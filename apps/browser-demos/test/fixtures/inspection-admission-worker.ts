@@ -1,17 +1,17 @@
 import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser-immediate-polyfill";
 import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { StorageCloseLedger } from "../../../../host/src/storage-close-ledger";
+import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { openMemoryComputer } from "../../../../host/test/support/memory-disk";
 import { exerciseInspectionAdmission } from "../../../../host/test/fixtures/inspection-admission";
 
 installBrowserSetImmediatePolyfill();
 
 self.onmessage = async event => {
-  const { source, kernelWasm, binding, name, variant, phase } = event.data;
+  const { source, kernelWasm, name, variant, phase } = event.data;
   let image: FileSystemSyncAccessHandle | undefined;
-  let journal: OpfsOverlayStorageFile | undefined;
+  const storage = new StorageCloseLedger();
   const failures: string[] = [];
   const fatalErrors: string[] = [];
   let result: Record<string, unknown> = {};
@@ -21,12 +21,11 @@ self.onmessage = async event => {
     const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
       useSharedMemory: true, kernelMaxPages: 1024 }, new BrowserTimeProvider(),
     { onKernelFatal: error => fatalErrors.push(String(error)) });
-    configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(), persistentImageBinding: binding,
+    configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(),
       nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });
     await worker.init(kernelWasm);
-    journal = (await OpfsOverlayStorageFile.openEntry(name, "journal", phase === "exercise")) ?? undefined;
-    if (journal === undefined) throw new Error("inspection recovery journal missing");
-    await openMemoryComputer(worker, journal);
+    await worker.openSavedComputer(opfsDiskDirectory(name, storage),
+      { requireExisting: phase === "recover", report: () => {} });
     if (phase === "recover") {
       result = { marker: new TextDecoder().decode(worker.rootfsReadFile("/after-inspection-refusal")) };
     } else {
@@ -35,8 +34,8 @@ self.onmessage = async event => {
     worker.syncRootfsPersistence();
   } catch (error) { failures.push(String(error)); }
   finally {
-    for (const storage of [journal, image]) {
-      try { storage?.close(); } catch (error) { failures.push(String(error)); }
+    for (const close of [() => storage.closeAll(), () => image?.close()]) {
+      try { close(); } catch (error) { failures.push(String(error)); }
     }
   }
   self.postMessage({ ...result, fatalErrors, failures, closed: failures.length === 0 });

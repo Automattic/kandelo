@@ -8,7 +8,6 @@ function fixture() {
   let flushes = 0;
   const target: PositionedImageTarget = {
     len: () => bytes.length,
-    truncate: length => { bytes = bytes.slice(0, Number(length)); },
     flush: () => { flushes++; },
     readExactAt: (offset, destination) => {
       const position = Number(offset);
@@ -44,8 +43,6 @@ describe("positioned image target byte transport", () => {
     expect(new Uint8Array(state.memory.buffer)[41]).toBe(23);
     expect(imports.host_image_target_flush(token)).toBe(0);
     expect(state.flushes()).toBe(1);
-    expect(imports.host_image_target_truncate(token, 6n)).toBe(0);
-    expect(imports.host_image_target_size(token)).toBe(6n);
     state.registry.detach(token);
     expect(imports.host_image_target_flush(token)).toBe(-ERRNO.EBADF);
   });
@@ -73,7 +70,6 @@ describe("positioned image target byte transport", () => {
     expect(imports.host_image_target_read(token, 0n, -1, 1)).toBe(-ERRNO.EFAULT);
     expect(imports.host_image_target_read(token, 0n, 0, -1)).toBe(-ERRNO.EFAULT);
     expect(imports.host_image_target_write(token, -1n, 0, 1)).toBe(-ERRNO.EOVERFLOW);
-    expect(imports.host_image_target_truncate(token, 9007199254740992n)).toBe(-ERRNO.EOVERFLOW);
     expect(imports.host_image_target_write(token, 9007199254740991n, 0, 1)).toBe(-ERRNO.EOVERFLOW);
     expect(state.bytes()).toHaveLength(0);
     state.registry.detach(token);

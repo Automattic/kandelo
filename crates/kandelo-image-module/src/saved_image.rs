@@ -34,7 +34,7 @@ pub(super) fn release() {
 pub(super) fn write() -> Result<u64, Errno> {
     release();
     super::seal_export_archives()?;
-    let mut image = SavedImage { chunks: Vec::new(), length: 0 };
+    let mut image = SavedImage::new();
     runtime_core::rootfs::export_volume(&mut image, None, super::image_source)?;
     let length = image.length;
     *slot() = Some(image);
@@ -49,6 +49,17 @@ pub(super) fn read(offset: u64, output: &mut [u8]) -> Result<usize, Errno> {
 }
 
 impl SavedImage {
+    pub(super) fn new() -> Self {
+        Self { chunks: Vec::new(), length: 0 }
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        let mut bytes = self.chunks.concat();
+        bytes.truncate(self.length as usize);
+        bytes
+    }
+
     fn each_part(
         &mut self,
         offset: u64,

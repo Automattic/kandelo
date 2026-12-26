@@ -1,14 +1,14 @@
 //! A saved KIFS generation has a mutable volume and an immutable lineage seal.
 //! KOGA binds the seal and supplies the expected volume identity.
 //!
-//! A KIFS generation is always checked with CRC32C. Its predecessor may be
-//! a legacy journal generation, whose activation is checked with SHA-256.
+//! A KIFS generation is always checked with CRC32C. The predecessor of the
+//! first one is the image, whose record is checked with SHA-256.
 use super::{ActivationRecord, Checksum, next_activation, read_u64};
 use crate::kifs_v3::checksum;
 use wasm_posix_shared::Errno;
 
 pub(crate) const SEAL_BYTES: usize = 136;
-// Seal version 1 and receipt revision 1 named SHA-256 KIFS volumes, which
+// Seal version 1 named SHA-256 KIFS volumes, which
 // only development builds made from 2026-11-27 to 2026-12-03 wrote.
 const RETIRED_SHA256_SEAL: u32 = 1;
 const FROM_SHA: u32 = 2;
@@ -16,8 +16,6 @@ const FROM_CRC: u32 = 3;
 const JOURNALED_FROM_SHA: u32 = 4;
 const JOURNALED_FROM_CRC: u32 = 5;
 
-// These two slots contain only KIFS volume files. Legacy journals and
-// checkpoints in the same numbered slots use separate filenames.
 fn target_slot(source: &ActivationRecord) -> u64 {
     u64::from(source.slot == Some(0))
 }
@@ -97,42 +95,6 @@ pub(crate) fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord
     Ok((source, next))
 }
 
-const RECEIPT_REVISION: u32 = 2;
-
-/// KIFR carries fresh entropy and the digests of the complete journal and its
-/// index that a disk was made of. The seal binds the receipt through its nonce
-/// field. It is 72 bytes long without an index.
-pub(crate) fn retirement_receipt(entropy: &[u8], journal: &[u8], index: Option<&[u8]>) -> [u8; 104] {
-    let mut receipt = [0; 104];
-    receipt[..4].copy_from_slice(b"KIFR");
-    receipt[4..8].copy_from_slice(&RECEIPT_REVISION.to_le_bytes());
-    receipt[8..40].copy_from_slice(entropy);
-    receipt[40..72].copy_from_slice(journal);
-    if let Some(index) = index { receipt[72..].copy_from_slice(index); }
-    receipt
-}
-
-pub(crate) fn retirement_binding(receipt: &[u8]) -> Result<[u8; 32], Errno> {
-    if !matches!(receipt.len(), 72 | 104) || receipt[..4] != *b"KIFR"
-        || receipt[4..8] != RECEIPT_REVISION.to_le_bytes()
-    {
-        return Err(Errno::EIO);
-    }
-    Ok(binding(receipt, &receipt[8..40]))
-}
-
-/// The digests of the older journal, and of its index if it had one, that
-/// `receipt` allows to be removed. `EIO` when it is not the receipt that the
-/// seal of `active` names.
-pub(crate) fn retired_digests<'a>(
-    active: &ActivationRecord, seal: &[u8], receipt: &'a [u8],
-) -> Result<&'a [u8], Errno> {
-    if lineage(seal)?.1 != *active || retirement_binding(receipt)?[..] != seal[104..] {
-        return Err(Errno::EIO);
-    }
-    Ok(&receipt[40..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,28 +134,6 @@ mod tests {
                 assert!(lineage(&sealed[..SEAL_BYTES - 1]).is_err());
             }
         }
-    }
-
-    #[test]
-    fn a_receipt_binds_each_older_file_to_the_seal() {
-        let source = predecessor(Some(0));
-        for index in [None, Some(&[6; 32][..])] {
-            let receipt = retirement_receipt(&[4; 32], &[5; 32], index);
-            let receipt = &receipt[..if index.is_some() { 104 } else { 72 }];
-            let sealed = seal(&source, &retirement_binding(receipt).unwrap(), false);
-            let (_, active) = lineage(&sealed).unwrap();
-            let digests = [&[5; 32][..], index.unwrap_or_default()].concat();
-            assert_eq!(retired_digests(&active, &sealed, receipt), Ok(&digests[..]));
-            for at in 0..receipt.len() {
-                let mut changed = receipt.to_vec();
-                changed[at] ^= 1;
-                assert_eq!(retired_digests(&active, &sealed, &changed), Err(Errno::EIO), "byte {at}");
-            }
-            assert_eq!(retired_digests(&source, &sealed, receipt), Err(Errno::EIO));
-        }
-        let mut old = retirement_receipt(&[4; 32], &[5; 32], None);
-        old[4..8].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(retirement_binding(&old[..72]), Err(Errno::EIO));
     }
 
     #[test]

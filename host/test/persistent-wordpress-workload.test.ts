@@ -1,16 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { nodeStorage } from "../src/vfs/node-overlay-storage";
-import { OverlayStorageFile } from "../src/vfs/overlay-storage";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
+import { writeImageFile } from "./fixtures/write-image";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "./fixtures/filesystem-memory";
 
 const encoder = new TextEncoder();
@@ -19,9 +17,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
 it("runs MariaDB mixed writes and source-free live recovery through the Node host", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-node-wordpress-workload-"));
-  const rawPath = join(directory, "source.vfs");
-  const configuredPath = join(directory, "configured.vfs");
-  const checkedPath = join(directory, "checked.base");
+  const imagePath = join(directory, "configured.kandelo-disk");
   const port = 59341;
   const timings: Array<{ phase: string; elapsedMs: number; kernelPages: number; hostPeak: number }> = [];
   const memory: Array<{ phase: string; report: ReturnType<typeof parseFilesystemMemory> }> = [];
@@ -39,41 +35,11 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
   };
   try {
     const preparationStarted = performance.now();
-    const rawDescriptor = openSync(rawPath, "wx");
-    try {
-      const decompression = spawnSync("zstd", ["-d", "-c", resolveBinary("programs/wasm32/lamp.kandelo-disk")], {
-        stdio: ["ignore", rawDescriptor, "pipe"], timeout: 180_000,
-      });
-      if (decompression.error) throw decompression.error;
-      expect(decompression.status, String(decompression.stderr)).toBe(0);
-    } finally { closeSync(rawDescriptor); }
-    const sourceDescriptor = openSync(rawPath, "r");
-    const filesystem = KandeloImageFs.createFromPositionedImage(
-      new Uint8Array(readFileSync(join(import.meta.dirname, "../../local-binaries/kandelo_image_module_positioned32.wasm"))),
-      statSync(rawPath).size, (offset, destination) => readSync(sourceDescriptor, destination, 0, destination.length, offset));
-    let binding;
-    try {
-      filesystem.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
-      configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false });
-      const target = OverlayStorageFile.open(nodeStorage(directory), "checked.base");
-      try {
-        const result = await filesystem.exportPersistentImageTo(target);
-        binding = { identitySha256: result.identitySha256, dataCachePages: 0, indexCachePages: 0 };
-      } finally { target.close(); }
-      const configuredDescriptor = openSync(configuredPath, "wx");
-      try {
-        for (const chunk of filesystem.exportContainerChunks(65536)) {
-          let written = 0;
-          while (written < chunk.length) {
-            const count = writeSync(configuredDescriptor, chunk, written, chunk.length - written);
-            if (count <= 0) throw new Error("configured image made no write progress");
-            written += count;
-          }
-        }
-      } finally { closeSync(configuredDescriptor); }
-    } finally {
-      try { filesystem.reset(); } finally { closeSync(sourceDescriptor); }
-    }
+    const filesystem = KandeloImageFs.create();
+    filesystem.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
+    filesystem.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/wasm32/lamp.kandelo-disk"))));
+    configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false });
+    writeImageFile(filesystem, imagePath);
     const preparationMs = performance.now() - preparationStarted;
     let postId = 0;
     let mediaPath = "";
@@ -86,10 +52,10 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
       host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, kernelMaxPages: 12288,
-        ...(persistent ? { rootfsImageFile: checkedPath, rootfsPersistentImageBinding: binding,
-          experimentalResizablePersistencePath: join(directory, "journal"),
+        ...(persistent ? { rootfsImageFile: imagePath,
+          experimentalResizablePersistencePath: join(directory, "computer"),
           requireExistingRootfsPersistence: phase === "persistent-reopen" } : {
-          rootfsImage: new Uint8Array(readFileSync(configuredPath)),
+          rootfsImage: new Uint8Array(readFileSync(imagePath)),
         }), onStdout: accept, onStderr: accept });
       await host.init();
       let serviceExited = false;
@@ -167,13 +133,9 @@ for ((index=0; index<64; index++)); do test "$(cat /home/projects/node-workload/
       cleanShutdown = host.getPersistenceShutdownFailure() === null;
       expect(cleanShutdown, logs).toBe(true);
       host = undefined;
-      if (phase === "persistent-install") {
-        rmSync(rawPath);
-        rmSync(configuredPath);
-      }
     }
     console.info("Node MariaDB persistence workload", JSON.stringify({ preparationMs,
-      physicalBaseBytes: statSync(checkedPath).size, configuredKernelPages: 12288, configuredProcessPages: 4096,
+      imageBytes: statSync(imagePath).size, configuredKernelPages: 12288, configuredProcessPages: 4096,
       timings, memory, imageCheckpoints: 0,
       interpretation: "Sequential desktop diagnostics. The memory baseline starts from image state, not the warmed database; not a matched speedup or mobile measurement." }));
   } finally {

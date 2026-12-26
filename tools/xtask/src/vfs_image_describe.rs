@@ -6,16 +6,14 @@
 //!
 //! # Why decode rather than compare bytes
 //!
-//! Two images can differ in their container bytes while holding the same
-//! filesystem: deferred-file metadata may be carried in the body's SDEF section
-//! or in the trailing KLZY section, and the order a writer lays blocks out in
-//! is not part of what a guest observes. A byte comparison says "different"
+//! Two images can differ in their bytes while holding the same filesystem: the
+//! order a writer lays blocks out in is not part of what a guest observes. A byte comparison says "different"
 //! without saying where; a decoded comparison says which path, mode, owner or
 //! content moved, which is what a reader diagnosing a non-reproducible build
 //! needs.
 //!
 //! It reads an image the way the kernel does -- through
-//! `runtime_core::kandelo_image_fs` -- rather than reimplementing the format,
+//! `runtime_core::image_reader` -- rather than reimplementing the format,
 //! so the description cannot disagree with what the kernel would mount.
 //!
 //! # What "the same thing" means, concretely
@@ -34,7 +32,7 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use runtime_core::{image_reader::ImageReader, kandelo_image_fs, kifs_v3::ROOT_INODE};
+use runtime_core::{image_reader::{ImageReader, file_type}, kifs_v3::ROOT_INODE};
 use wasm_posix_shared::Errno;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -58,10 +56,6 @@ pub struct ImageDescription {
 
 #[derive(Serialize)]
 pub struct Container {
-    /// The KIFS version. An image of version 3 is a volume, and the older ones
-    /// are a filesystem inside a container with flags of its own.
-    pub format: u32,
-    pub flags: u32,
     pub image_bytes: u64,
     /// The encoded growth ceiling. Part of the description because it is a
     /// published property of the artifact -- two images with identical trees
@@ -112,7 +106,7 @@ pub struct Deferred {
 }
 
 fn kind_of(mode: u32) -> &'static str {
-    match kandelo_image_fs::file_type(mode) {
+    match file_type(mode) {
         0x8000 => "file",
         0x4000 => "dir",
         0xa000 => "symlink",
@@ -153,10 +147,8 @@ pub fn describe(path: &Path) -> Result<ImageDescription, String> {
 /// round for a gate whose job is to notice a change.
 pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription, String> {
     let fs = ImageReader::open(&image).map_err(|e| match e {
-        // Nothing has written a KLZY section since the TypeScript image writer
-        // was deleted, and the kernel refuses an image that carries one.
         Errno::EOPNOTSUPP => {
-            format!("{label}: the kernel no longer reads this image; rebuild it")
+            format!("{label}: this image is in a format from before KIFS v3, which Kandelo no longer reads; rebuild it")
         }
         e => format!("{label}: not a readable image: {e:?}"),
     })?;
@@ -195,8 +187,6 @@ pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription,
 
     Ok(ImageDescription {
         container: Container {
-            format: fs.format_version(),
-            flags: fs.container_flags(),
             image_bytes: image.len() as u64,
             growth_ceiling_bytes: fs
                 .capacity_bytes()
@@ -339,7 +329,7 @@ fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
 ///
 /// The comparison is the decoded description `diff` uses, minus inode numbers
 /// (an export assigns its own) and container fields (an export chooses its own
-/// capacity and format). It is not byte equality, and must not be.
+/// capacity). It is not byte equality, and must not be.
 fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     // `load_container` already handles the `.kandelo-disk` every production image
     // but the rootfs ships as; reusing it rather than writing a second reader
@@ -434,39 +424,6 @@ fn trees_match(a: &ImageDescription, b: &ImageDescription) -> Result<bool, Strin
     Ok(entries(a)? == entries(b)? && deferred(a)? == deferred(b)? && groups(a) == groups(b))
 }
 
-/// Write an image in the format saved computers use, KIFS v3. The tree,
-/// metadata, archives and capacity stay as they are.
-fn convert(input: &Path, output: &Path) -> Result<(), String> {
-    let compressed = std::fs::read(input)
-        .map_err(|e| format!("{}: {e}", input.display()))?
-        .starts_with(&ZSTD_MAGIC);
-    let volume = crate::vfs_image_build::edit::load_checked(input).and_then(|image| {
-        convert_loaded(&image).map_err(|e| format!("{}: convert: {e:?}", input.display()))
-    });
-    runtime_core::rootfs::reset();
-    let mut bytes = volume?;
-    if compressed {
-        bytes = crate::vfs_image_build::compress_image(&bytes)
-            .map_err(|e| format!("{}: {e}", output.display()))?;
-    }
-    std::fs::write(output, bytes).map_err(|e| format!("{}: {e}", output.display()))
-}
-
-/// The loaded image as a KIFS v3 volume. `image` holds the files' bytes.
-fn convert_loaded(image: &[u8]) -> Result<Vec<u8>, Errno> {
-    let capacity = runtime_core::rootfs::loaded_image_capacity_bytes()
-        .ok_or(Errno::EINVAL)?
-        .div_ceil(runtime_core::kifs_v3::BLOCK_BYTES as u64);
-    let mut volume = crate::vfs_image_build::MemoryVolume::default();
-    runtime_core::rootfs::stage_kifs_v3(
-        &mut volume,
-        capacity,
-        runtime_core::image_reader::IMAGE_IDENTITY,
-        crate::vfs_image_build::compose::image_source(image),
-    )?;
-    Ok(volume.0)
-}
-
 pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("build") => crate::vfs_image_build::run(&args[1..]),
@@ -493,26 +450,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if ja == jb {
                 println!("EQUIVALENT: {a} and {b} decode identically");
                 Ok(())
-            } else if da.container.format != db.container.format
-                && trees_match(&da, &db)?
-                && da.archives == db.archives
-                && da.container.metadata == db.container.metadata
-                && da.container.growth_ceiling_bytes == db.container.growth_ceiling_bytes
-            {
-                println!(
-                    "EQUIVALENT: {a} and {b} hold the same tree, in KIFS v{} and v{}",
-                    da.container.format, db.container.format
-                );
-                Ok(())
             } else {
                 report_difference(&da, &db);
                 Err(format!("NOT EQUIVALENT: {a} and {b}"))
             }
         }
-        Some("convert") => match &args[1..] {
-            [input, output] => convert(Path::new(input), Path::new(output)),
-            _ => Err("usage: xtask vfs-image convert <in> <out>".into()),
-        },
         Some("roundtrip") => {
             let path = args
                 .get(1)
@@ -521,7 +463,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|stage-node-archives|check-layout|check-ci-base-guest|entries|describe|extract|add|convert|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|stage-node-archives|check-layout|check-ci-base-guest|entries|describe|extract|add|diff|roundtrip> ...".to_string()),
     }
 }
 
@@ -729,15 +671,6 @@ fn report_difference(a: &ImageDescription, b: &ImageDescription) {
             b.container.metadata.as_deref().unwrap_or("<none>")
         );
     }
-    if a.container.flags != b.container.flags {
-        eprintln!(
-            "container flags: {:#x} vs {:#x}",
-            a.container.flags, b.container.flags
-        );
-    }
-    if a.container.format != b.container.format {
-        eprintln!("format: KIFS v{} vs v{}", a.container.format, b.container.format);
-    }
     let pa: BTreeMap<_, _> = a.entries.iter().map(|e| (&e.path, e)).collect();
     let pb: BTreeMap<_, _> = b.entries.iter().map(|e| (&e.path, e)).collect();
     let mut shown = 0;
@@ -789,94 +722,28 @@ fn report_difference(a: &ImageDescription, b: &ImageDescription) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime_core::kandelo_image_write::{
-        Content, KandeloImageConfig, KandeloImageWriter, NoContent,
-    };
-
-    /// Wrap a raw KIFS body in the minimal VFS image container.
-    ///
-    /// This exists only for the tests. It is deliberately NOT a general
-    /// container writer: writing containers belongs with the image writer in
-    /// runtime-core, and a helper that grew into one would be a second
-    /// implementation of the layout.
-    fn wrap_vfsi(body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(body.len() + 20);
-        out.extend_from_slice(&0x5646_5349u32.to_le_bytes()); // "VFSI"
-        out.extend_from_slice(&1u32.to_le_bytes()); // version
-        out.extend_from_slice(&0u32.to_le_bytes()); // flags: no lazy sections
-        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        out.extend_from_slice(body);
-        out.extend_from_slice(&0u32.to_le_bytes()); // empty lazy section
-        out
-    }
+    use runtime_core::rootfs;
 
     /// One small tree, with the two knobs the sensitivity tests turn.
     fn build(hello_mode: u32, hello_body: &[u8]) -> Vec<u8> {
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 128 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 128 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
-        let hello = w
-            .create_file(root, b"hello.txt", hello_mode, Content::Bytes(hello_body))
-            .expect("create");
-        w.set_mode(hello, hello_mode).expect("chmod");
-        let dir = w.mkdir(root, b"dir", 0o755).expect("mkdir");
-        w.symlink(dir, b"link", b"../hello.txt").expect("symlink");
-        let image = w.finish().expect("finish");
-        wrap_vfsi(&image.to_vec(&NoContent).expect("to_vec"))
+        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
+        let none = |_: rootfs::ByteReq, _: &mut [u8]| Err(Errno::EIO);
+        rootfs::reset();
+        rootfs::write_file_at(b"/hello.txt", 0, hello_body, hello_mode, true, &mut { none }).unwrap();
+        rootfs::mkdir(b"/dir", 0o755, 0, 0).unwrap();
+        rootfs::symlink(b"../hello.txt", b"/dir/link", 0, 0).unwrap();
+        rootfs::set_image_capacity(CEILING).unwrap();
+        rootfs::set_export_timestamp(Some(0)).unwrap();
+        let mut image = crate::vfs_image_build::MemoryVolume::default();
+        rootfs::export_volume(&mut image, None, none).unwrap();
+        rootfs::reset();
+        image.0
     }
+
+    const CEILING: u64 = 512 * 1024;
 
     fn describe_ok(bytes: &[u8]) -> ImageDescription {
         describe_container(bytes, "test").expect("describe")
-    }
-
-    #[test]
-    fn a_converted_image_holds_the_same_tree() {
-        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(256 * 1024)).unwrap();
-        let root = w.root();
-        let file = w.create_file(root, b"file", 0o640, Content::Bytes(&[7; 9000])).unwrap();
-        let dir = w.mkdir(root, b"dir", 0o1777).unwrap();
-        w.link(dir, b"alias", file).unwrap();
-        w.symlink(dir, b"link", b"../file").unwrap();
-        w.declare_lazy_archive(3, 8_000, b"https://example.invalid/a.zip", &[1; 32], b"")
-            .unwrap();
-        w.create_deferred_file(dir, b"member", 0o755, 42, 3, b"bin/x", b"", &[2; 32], b"")
-            .unwrap();
-        let metadata = format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION);
-        let older = runtime_core::vfsi_container::wrap(
-            &w.finish().unwrap().to_vec(&NoContent).unwrap(),
-            &runtime_core::vfsi_container::ContainerSections {
-                lazy_json: b"",
-                archive_json: None,
-                metadata_json: Some(metadata.as_bytes()),
-                kernel_lazy: None,
-            },
-        )
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = |name: &str| dir.path().join(name).display().to_string();
-        std::fs::write(path("older"), &older).unwrap();
-        run(&["convert".into(), path("older"), path("newer")]).unwrap();
-
-        let (before, after) = (describe_ok(&older), describe(Path::new(&path("newer"))).unwrap());
-        assert_eq!((before.container.format, after.container.format), (1, 3));
-        assert!(trees_match(&before, &after).unwrap());
-        assert_eq!(after.hardlink_groups.len(), 1);
-        assert_eq!(after.deferred[0].real_size, 42);
-        run(&["diff".into(), path("older"), path("newer")]).unwrap();
-        assert!(!trees_match(&before, &describe_ok(&build(0o644, b"other"))).unwrap());
-
-        // Compressed in, compressed out.
-        let zipped = crate::vfs_image_build::compress_image(&older).unwrap();
-        std::fs::write(path("zipped"), zipped).unwrap();
-        run(&["convert".into(), path("zipped"), path("newer.zst")]).unwrap();
-        assert!(std::fs::read(path("newer.zst")).unwrap().starts_with(&ZSTD_MAGIC));
-        run(&["diff".into(), path("newer"), path("newer.zst")]).unwrap();
     }
 
     fn as_json(d: &ImageDescription) -> serde_json::Value {
@@ -911,13 +778,7 @@ mod tests {
     #[test]
     fn the_description_carries_the_growth_ceiling() {
         let d = describe_ok(&build(0o644, b"hello image\n"));
-        // `build` asks for no explicit maximum, and mkfs then uses the
-        // vendor's default of four times the initial size: 128 KiB -> 512 KiB.
-        assert_eq!(
-            d.container.growth_ceiling_bytes,
-            512 * 1024,
-            "the ceiling must be read from the image, not defaulted",
-        );
+        assert_eq!(d.container.growth_ceiling_bytes, CEILING);
     }
 
     #[test]
@@ -976,24 +837,13 @@ mod tests {
         );
     }
 
-    /// The refusal the round trip's second load exists to hear.
-    ///
-    /// The loader refuses an image that describes its deferred files nowhere
-    /// (neither SDEF nor KLZY) as a stale artifact. If it accepted one, the
-    /// round trip's re-entry would stop being able to fail on that shape.
+    /// An image from before KIFS v3 is told apart from a damaged one.
     #[test]
-    fn an_image_describing_its_deferred_files_nowhere_is_refused() {
-        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
-        // `build` writes a small tree and never calls `declare_deferred_section`,
-        // which is the shape the loader must refuse.
-        let image = wrap_vfsi(&build(0o644, b"hello"));
-
-        let err = load_into_kernel(&image, "refused")
-            .expect_err("an image that describes its deferred files nowhere must be refused");
-        assert!(
-            err.contains("EINVAL"),
-            "refused for the stale-artifact reason, got {err}",
-        );
+    fn an_image_in_an_older_format_says_so() {
+        let mut image = b"VFSI".to_vec();
+        image.resize(4096, 0);
+        let error = describe_container(&image, "old").err().unwrap();
+        assert!(error.contains("before KIFS v3"), "{error}");
     }
 }
 

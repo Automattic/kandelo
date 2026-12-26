@@ -11,22 +11,6 @@
  * Nothing here knows what a VFS image contains. It decides whether bytes are
  * compressed, bounds what they may decompress to, and hands back bytes.
  *
- * # Why it does not parse the container
- *
- * This module once also carried a header parser, the container's magic,
- * version and section flags, and slicers for the two host-side JSON sections.
- * Their only callers were in the deleted TypeScript filesystem, and with it
- * gone nothing called `parseImageHeader`, `sectionOffsetAfterArchives`,
- * `lazySectionBytes`, `archiveSectionBytes` or `assertSectionFlagsConsistent`.
- * The format's authority for those flags is
- * `crates/runtime-core/src/vfsi_container.rs`, which is where the reader that
- * still parses containers lives; the TypeScript constants were a second
- * spelling of them with nothing reading it.
- *
- * `VFS_IMAGE_FLAG_HAS_KERNEL_LAZY` survives alone because a test still needs to
- * NAME that bit: `rootfs-image-load.test.ts` clears it to build the stale image
- * whose loud refusal it asserts.
- *
  * # The bound is the point
  *
  * A zstd frame declares how much it expands to, and a hostile one can declare
@@ -50,22 +34,8 @@ const ZSTD_SKIPPABLE_MAGIC_MIN = 0x184d2a50;
 const ZSTD_SKIPPABLE_MAGIC_MAX = 0x184d2a5f;
 const ZSTD_MAX_BLOCK_BYTES = 128 * 1024;
 
-/** magic(4) + version(4) + flags(4) + sabLen(4). The floor a bound may name. */
-export const VFS_IMAGE_HEADER_SIZE = 16;
-const VFS_IMAGE_MAX_METADATA_BYTES = 64 * 1024;
-const VFS_IMAGE_MAX_LAZY_METADATA_BYTES = 16 * 1024 * 1024;
-const VFS_IMAGE_MAX_LAZY_ARCHIVE_METADATA_BYTES = 16 * 1024 * 1024;
-/** The bound on a `KLZY` section, kept because the decompression ceiling below
- *  is the sum of every section a container may declare. */
-const VFS_IMAGE_MAX_KERNEL_LAZY_BYTES = 16 * 1024 * 1024;
-export const VFS_IMAGE_MAX_DECOMPRESSED_BYTES =
-  1024 * 1024 * 1024
-  + VFS_IMAGE_MAX_LAZY_METADATA_BYTES
-  + VFS_IMAGE_MAX_LAZY_ARCHIVE_METADATA_BYTES
-  + VFS_IMAGE_MAX_METADATA_BYTES
-  + VFS_IMAGE_MAX_KERNEL_LAZY_BYTES
-  + VFS_IMAGE_HEADER_SIZE
-  + 16;
+/** An image of 1 GiB of files, with room for what KIFS keeps about them. */
+export const VFS_IMAGE_MAX_DECOMPRESSED_BYTES = 1088 * 1024 * 1024;
 
 function hasZstdFrameMagic(image: Uint8Array): boolean {
   return image.byteLength >= ZSTD_MAGIC_BYTES.length &&
@@ -81,7 +51,7 @@ export function maybeDecompressImage(
 ): Uint8Array {
   if (maximum === undefined) maximum = VFS_IMAGE_MAX_DECOMPRESSED_BYTES;
   if (
-    !Number.isSafeInteger(maximum) || maximum < VFS_IMAGE_HEADER_SIZE ||
+    !Number.isSafeInteger(maximum) || maximum < 1 ||
     maximum > VFS_IMAGE_MAX_DECOMPRESSED_BYTES
   ) {
     throw new Error("VFS image decompressed byte bound is invalid");
@@ -232,15 +202,3 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number, zipWindow?:
     throw new Error("zstd VFS image contains no data frame");
   }
 }
-
-/**
- * The container declares a kernel-facing lazy-linkage (`KLZY`) section.
- *
- * The TypeScript encoder and decoder for that section are deleted, but the
- * flag stays because containers that declare the section still exist, and a
- * reader must be able to say so: an
- * image the kernel refuses because it describes its deferred files NOWHERE is
- * a different artifact from one that describes them in a section this reader
- * no longer decodes.
- */
-export const VFS_IMAGE_FLAG_HAS_KERNEL_LAZY = 1 << 4;

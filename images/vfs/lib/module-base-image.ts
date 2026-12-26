@@ -6,12 +6,11 @@
  * The deferred BYTES come from the module: it holds the image and serves any
  * offset, which is what `open`/`read`/`close` and the image window need.
  *
- * The lazy METADATA comes from the module too. `KLZY` carries no fetch
- * description; every builder writes the image's own `SDEF` section, where the
- * address is a typed field the kernel itself reads, and no host-side JSON
- * sections at all. So there is one path: ask the module. A caller that passes
- * no module gets nothing, which is the truthful answer to "what does this
- * container say about its deferred files" from a reader that has asked nobody.
+ * The lazy METADATA comes from the module too: an image keeps the address of a
+ * deferred file with the file, in the filesystem that only the module reads. A
+ * caller that passes no module gets nothing, which is the truthful answer to
+ * "what does this image say about its deferred files" from a reader that has
+ * asked nobody.
  */
 import { resolveLazyUrl } from "../../../host/src/vfs/lazy-url";
 
@@ -111,9 +110,8 @@ export function createBaseImageFromContainer(
   /**
    * Where the lazy metadata lives: the module that holds the loaded image.
    *
-   * A module-built image records each deferred URL in the image's own `SDEF`
-   * section and writes no host-side JSON sections, so this argument is the
-   * only way to get an answer.
+   * An image records each deferred URL in its own filesystem, so this argument
+   * is the only way to get an answer.
    *
    * OMITTING IT IS STILL LEGAL AND STILL ANSWERS NOTHING, which is what both
    * worker entries do today: a boot then holds no transport policy and fetches
@@ -149,8 +147,8 @@ export function createBaseImageFromContainer(
           }));
       }
       // NO MODULE, NO ANSWER — and that is the truthful one. The image's
-      // deferred description lives in its own `SDEF` section, which only the
-      // module reads; a caller that did not pass one is holding a container it
+      // deferred description lives in its own filesystem, which only the
+      // module reads; a caller that did not pass one is holding an image it
       // has asked nobody about.
       return [];
     },

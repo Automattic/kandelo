@@ -171,7 +171,7 @@ test("Config shows the mounted filesystem and refreshes kernel memory counters a
   const configuration = internals.getByRole("table", { name: "Filesystem configuration", exact: true });
   await expect(configuration.getByRole("rowheader", { name: "Storage format", exact: true }).locator("..")).toContainText(computer.storageFormat);
   await expect(configuration.getByRole("rowheader", { name: "OPFS directory", exact: true }).locator("..")).toContainText(`kandelo/computers/${computer.id}/filesystem`);
-  await expect(configuration.getByRole("rowheader", { name: "Base checking", exact: true }).locator("..")).toContainText("CRC32C");
+  await expect(configuration.getByRole("rowheader", { name: "Checking", exact: true }).locator("..")).toContainText("CRC32C");
   await expect(configuration.getByRole("rowheader", { name: "Retention", exact: true }).locator("..")).toContainText("Temporary");
   await expect(configuration.getByRole("rowheader", { name: "Filesystem version", exact: true }).locator("..")).toContainText("KIFS v3");
   // The computer runs from one disk, so there is no image file beside it.
@@ -180,7 +180,7 @@ test("Config shows the mounted filesystem and refreshes kernel memory counters a
   }
   await expect(internals.getByText("kandelo.image_hash", { exact: true })).toHaveCount(0);
   const memory = internals.getByRole("table", { name: "Filesystem memory admission", exact: true });
-  await expect(memory.getByRole("rowheader", { name: "journal_writeback", exact: true })).toBeVisible();
+  await expect(memory.getByRole("rowheader", { name: "io_writeback", exact: true })).toBeVisible();
   const io = memory.getByRole("rowheader", { name: "io", exact: true }).locator("..").getByRole("cell").first();
   const before = Number((await io.innerText()).replaceAll(",", ""));
   if (testInfo.project.name === "chromium") await page.screenshot({ path: resolve(import.meta.dirname, "../../../.scratch/internals-filesystem-config.png"), animations: "disabled" });
@@ -503,23 +503,22 @@ test("kandelo-preview selects Web and leaves the command and terminal usable", a
   await expect(page.frameLocator("iframe.kweb-frame").locator("body")).toContainText("arbitrary guest service /command?q=yes");
 });
 
-test("the log keeps one row per image step and its raw view shows each start and end", async ({ page }) => {
+test("the log keeps one row per image step and its raw view shows the download's start and end", async ({ page }) => {
   test.setTimeout(240_000);
   await shell(page); await clickDockTool(page, "Internals");
   const operations = page.locator(".ksys-line[data-progress-operation]");
   const ids = await operations.evaluateAll(rows => rows.map(row => row.getAttribute("data-progress-operation")));
   expect(ids.length).toBeGreaterThan(0);
   expect(new Set(ids).size).toBe(ids.length);
-  const writing = page.locator('.ksys-line[data-progress-operation$="/persistent-image/write"]');
-  const verifying = page.locator('.ksys-line[data-progress-operation$="/persistent-image/verify"]');
-  await expect(writing).toHaveCount(1);
-  await expect(verifying).toHaveCount(1);
-  await expect(writing).toContainText("persistent image write:");
-  await expect(verifying).toContainText("persistent image verify:");
+  const downloading = page.locator('.ksys-line[data-progress-operation$="/download"]');
+  const opening = page.locator('.ksys-line[data-progress-operation$="/mount"]');
+  await expect(downloading).toHaveCount(1);
+  await expect(opening).toHaveCount(1);
+  await expect(downloading).toContainText("Downloading ");
+  await expect(opening).toContainText("Opening ");
   await page.getByRole("checkbox", { name: "Show raw log", exact: true }).check();
   expect(await operations.count()).toBeGreaterThan(ids.length);
-  expect(await writing.count()).toBeGreaterThan(1);
-  expect(await verifying.count()).toBeGreaterThan(1);
+  expect(await downloading.count()).toBeGreaterThan(1);
   await page.getByRole("checkbox", { name: "Show raw log", exact: true }).uncheck();
   expect(await operations.count()).toBe(ids.length);
 });

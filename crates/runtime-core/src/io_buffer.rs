@@ -239,18 +239,6 @@ impl<Value> IoBuffer<Value> {
         Ok(())
     }
 
-    /// Admit the backing being copied in the temporary I/O pool and publish
-    /// it only if its final capacity can replace the live backing.
-    pub(crate) fn grow_via_staging(&mut self, capacity: usize) -> Result<(), Errno> {
-        if capacity <= self.values.capacity() { return Ok(()); }
-        let StagedIoBuffer { mut values, mut reservation } = StagedIoBuffer::try_with_capacity(capacity)?;
-        IO_MEMORY.exchange(&mut [&mut reservation], &mut [&mut self.reservation])?;
-        values.append(&mut self.values);
-        self.values = values;
-        self.reservation = reservation;
-        Ok(())
-    }
-
     pub(crate) fn capacity(&self) -> usize { self.values.capacity() }
     pub fn as_slice(&self) -> &[Value] { &self.values }
     pub(crate) fn clear(&mut self) { self.values.clear(); }
@@ -259,7 +247,6 @@ impl<Value> IoBuffer<Value> {
     pub(crate) fn remove(&mut self, index: usize) -> Value { self.values.remove(index) }
     pub(crate) fn swap_remove(&mut self, index: usize) -> Value { self.values.swap_remove(index) }
     pub(crate) fn retain(&mut self, keep: impl FnMut(&Value) -> bool) { self.values.retain(keep); }
-    pub(crate) fn retain_mut(&mut self, keep: impl FnMut(&mut Value) -> bool) { self.values.retain_mut(keep); }
 
     pub fn push(&mut self, value: Value) {
         assert!(self.values.len() < self.values.capacity(), "I/O buffer publication lacks admitted capacity");
@@ -449,12 +436,6 @@ impl<Value: Copy> IoDeque<Value> {
         self.values.extend(values.iter().copied());
     }
 
-    pub(crate) fn try_clone_with_headroom(&self, additional: usize) -> Result<Self, Errno> {
-        let mut cloned = Self::new();
-        cloned.try_reserve(self.len().checked_add(additional).ok_or(Errno::ENOMEM)?)?;
-        for value in self.values.iter().copied() { cloned.push_back(value); }
-        Ok(cloned)
-    }
 }
 
 impl<Value> Deref for IoDeque<Value> {

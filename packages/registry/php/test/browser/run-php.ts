@@ -167,7 +167,7 @@ async function main() {
     // `KandeloImageFs.create()` is synchronous and a fetch is not, so a browser
     // page installs the image-writer module once before the first create. Node
     // reads it off disk; the browser cannot, and the bridge says so by name
-    // rather than falling back to a reader that cannot see an `SDEF` section.
+    // rather than falling back.
     KandeloImageFs.installModuleBytes(new Uint8Array(imageModuleBytes));
 
     // Run the dedicated intl/fork contract only for its Playwright case. The

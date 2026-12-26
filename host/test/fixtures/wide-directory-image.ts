@@ -3,7 +3,6 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 export function wideDirectoryImage(): {
   image: Uint8Array;
-  firstChildBlockOffset: number;
   rootEntries: number;
   samplePath: string;
   sha256: string;
@@ -20,24 +19,7 @@ export function wideDirectoryImage(): {
   for (let index = 8191; index >= 0; index--) {
     filesystem.writeFile(`/f${index.toString().padStart(4, "0")}-${suffix}`, new Uint8Array(0));
   }
-  const image = filesystem.exportContainer();
-  const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
-  if (view.getUint32(4, true) !== 1) throw new Error("directory fixture requires a v1 container");
-  const table = 16 + view.getUint32(16 + 36, true) * 4096;
-  const rootBlock = 16 + view.getUint32(table + 128 + 48, true) * 4096;
-  let firstChildBlockOffset: number | undefined;
-  for (let offset = rootBlock; offset < rootBlock + 4096;) {
-    const inode = view.getUint32(offset, true);
-    const recordLength = view.getUint16(offset + 4, true);
-    const nameLength = view.getUint16(offset + 6, true);
-    if (recordLength < 8) throw new Error("invalid directory fixture record");
-    if (inode !== 0 && nameLength > 0 && image[offset + 8] === "d".charCodeAt(0)) {
-      firstChildBlockOffset = 16 + view.getUint32(table + inode * 128 + 48, true) * 4096;
-      break;
-    }
-    offset += recordLength;
-  }
-  if (firstChildBlockOffset === undefined) throw new Error("directory fixture has no child directory");
-  return { image, firstChildBlockOffset, rootEntries: 9216, samplePath: `/d1023-${suffix}/file`,
+  const image = filesystem.exportImage();
+  return { image, rootEntries: 9216, samplePath: `/d1023-${suffix}/file`,
     sha256: createHash("sha256").update(image).digest("hex") };
 }

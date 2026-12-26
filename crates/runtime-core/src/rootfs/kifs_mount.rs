@@ -166,7 +166,7 @@ impl MountedKifs {
 
     // 2026-11-30: Admit the redo record before the regular namespace
     // applies quota and mutates its live tree. VFS watches then observe
-    // exactly the accepted operation, with the same dispatch as classic KIFS.
+    // exactly the accepted operation.
     fn mutate<R>(
         &mut self,
         mutation: Mutation<'_>,
@@ -235,7 +235,7 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::PersistentRegular) && !inode.has_verified_deferred_bytes() {
+        if !matches!(inode.kind, InodeKind::VolumeRegular) && !inode.has_verified_deferred_bytes() {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;
@@ -380,7 +380,7 @@ impl MountedKifs {
         &mut self,
         pins: &[Option<Inode>],
         target: MetadataTarget<'_>,
-        update: impl FnOnce(&mut PersistentInodeMetadata) -> Result<(), Errno>,
+        update: impl FnOnce(&mut InodeMetadata) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let number = match target {
             MetadataTarget::Path(path) => self.lookup(&split_components(path))?.0,
@@ -390,7 +390,7 @@ impl MountedKifs {
             }
         };
         let apply = |record: &mut InodeRecord| {
-            let mut fields = PersistentInodeMetadata::from_kifs(record);
+            let mut fields = InodeMetadata::from_kifs(record);
             update(&mut fields)?;
             fields.apply_to_kifs(record);
             Ok(())
@@ -412,7 +412,7 @@ impl MountedKifs {
         let usage = self.namespace.usage();
         let free = usage.capacity_blocks.saturating_sub(usage.allocated_blocks());
         WasmStatfs {
-            f_type: crate::kandelo_image_fs::KANDELO_IMAGE_SUPER_MAGIC,
+            f_type: crate::kifs_v3::SUPER_MAGIC,
             f_bsize: crate::kifs_v3::BLOCK_BYTES as u32,
             f_blocks: usage.capacity_blocks,
             f_bfree: free,
@@ -648,7 +648,7 @@ pub(super) fn now_timestamp() -> Timestamp {
     }
 }
 
-impl PersistentInodeMetadata {
+impl InodeMetadata {
     pub(super) fn from_kifs(record: &InodeRecord) -> Self {
         Self {
             mode: record.mode & 0o7777,
@@ -724,7 +724,7 @@ pub(super) fn open_file(
     let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
     let index = match kifs.open_target(components, flags)? {
         OpenTarget::Existing(number, record) => {
-            let index = state.pin_kifs_inode(number, record, InodeKind::PersistentRegular)?;
+            let index = state.pin_kifs_inode(number, record, InodeKind::VolumeRegular)?;
             if flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY {
                 if let Err(error) = state.truncate_kifs(index, 0) {
                     state.get_mut(index).unwrap().open_count -= 1;
@@ -741,7 +741,7 @@ pub(super) fn open_file(
             let record = crate::kifs_v3::InodeRecord::new(S_IFREG | (mode & 0o1777), uid, gid, time);
             let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
             let number = kifs.create(parent, name, record, None)?;
-            let mut inode = Inode::new(InodeKind::PersistentRegular, mode & 0o1777, uid, gid, 1, number);
+            let mut inode = Inode::new(InodeKind::VolumeRegular, mode & 0o1777, uid, gid, 1, number);
             inode.open_count = 1;
             state.insert_prepared_inode(inode)
         }
@@ -820,7 +820,7 @@ impl RootfsState {
             return Ok(index as u32);
         }
         let mut inode = Inode::new(kind, record.mode & 0o7777, record.uid, record.gid, record.links, number);
-        if matches!(inode.kind, InodeKind::PersistentRegular) {
+        if matches!(inode.kind, InodeKind::VolumeRegular) {
             let namespace = &mut self.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
             if let Some(file) = namespace.deferred_file(number)? {
                 inode.deferred_digest = file.digest;

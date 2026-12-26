@@ -72,10 +72,10 @@ import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
-import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
+import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
-import { isImageIntegrity, sha256Words, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
+import { isImageIntegrity, sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
+import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
@@ -266,22 +266,17 @@ import {
   FORK_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
   DISK_DONE_INSTALL_FAILED,
-  DISK_DONE_JOURNAL,
+  DISK_DONE_OLDER_FORMAT,
   DISK_DONE_MOUNTED,
   DISK_DONE_MOUNT_FAILED,
   DISK_DONE_NO_GENERATION,
   DISK_DONE_STOPPED,
   DISK_DONE_UNCONFIRMED,
   DISK_DONE_UNFINISHED,
-  DISK_OPEN_CONVERT_IMAGE,
-  DISK_OPEN_FIXED,
   DISK_OPEN_HAS_BASE,
   DISK_OPEN_INSTALL,
   DISK_OPEN_NOSUID,
   DISK_OPEN_REQUIRE_EXISTING,
-  DISK_OPEN_UPGRADE,
-  DISK_OPEN_UPGRADE_DEVELOPMENT,
-  DISK_OPEN_UPGRADE_JOURNALED,
   DISK_OPEN_WITHOUT_IMAGE,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
@@ -2845,7 +2840,7 @@ export class CentralizedKernelWorker {
       this.#rootfsCompactionWait = wait;
       const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
       void Promise.resolve().then(() => {
-        if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
+        if (this.#rootfsCompactionHandler === null) throw new Error("The saved computer has no compactor");
         return this.#rootfsCompactionHandler();
       }).then(() => finish(0), error => {
         const errno = typeof error === "object" && error !== null
@@ -3037,21 +3032,16 @@ export class CentralizedKernelWorker {
    * `#maybeLoadKernelRootfs` installs the positioned byte reader and
    * asks the kernel to parse the image itself (`kernel_rootfs_load_image`). The
    * host resolves no names: the kernel mounts the image's own filesystem, walks
-   * it, and reads the image's own deferred-file section (`SDEF`; an image
-   * still carrying the retired `KLZY` section is refused). What the host still supplies is bytes the image does not carry — a URL-backed lazy file's
-   * and a lazy archive's — through `#rootfsResolution`.
-   *
-   * An image that declares no `SDEF` section is refused by the kernel, which
-   * cannot tell "no lazy files" from "lazy files recorded only in the host-side
-   * JSON I cannot read". That failure is loud and the fix is to rebuild the
-   * image; there is no host-walked fallback to absorb it.
+   * it, and reads where the image's deferred files are. What the host still
+   * supplies is bytes the image does not carry — a URL-backed lazy file's and a
+   * lazy archive's — through `#rootfsResolution`. The kernel refuses an image
+   * from before KIFS v3; the fix is to rebuild the image.
    *
    * Zero when the entry supplied no image, which is the no-`/` boot. The
    * reader remains available after load for image-backed file content.
    */
   #rootfsImageLength = 0;
   #rootfsFormatVersion: number | undefined;
-  #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   /** What the image must be. The kernel checks it before it loads the image. */
   #rootfsImageIntegrity: ImageIntegrity | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
@@ -5092,18 +5082,15 @@ export class CentralizedKernelWorker {
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
     deferredDispose?: () => void,
-    persistentImageBinding?: PersistentImageReadBinding,
     integrity?: ImageIntegrity,
   ): void {
     if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
-    const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
     this.configureRootfsTransport(resolution, store, rootNosuid, deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
     }
     this.#rootfsImageLength = imageLength;
     this.#rootfsImageRead = imageRead;
-    this.#rootfsPersistentImageBinding = binding;
     this.#rootfsImageIntegrity = integrity ?? null;
   }
 
@@ -5249,13 +5236,12 @@ export class CentralizedKernelWorker {
     return this.#savedDisk !== null;
   }
 
-  /** `volume` is false for a computer with an older journal. */
-  #savedDisk: { volume: boolean; journaled: boolean } | null = null;
+  #savedDisk: { journaled: boolean } | null = null;
   #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
 
-  /** Open the saved computer in `directory`, or make one. True when its disk is a volume. */
-  async openSavedComputer(directory: DiskDirectory, options: SavedComputerOptions): Promise<boolean> {
-    const { profile, disk, report } = options;
+  /** Open the saved computer in `directory`, or make one. */
+  async openSavedComputer(directory: DiskDirectory, options: SavedComputerOptions): Promise<void> {
+    const { disk, report } = options;
     const files = new DiskFiles(this.#kernel.openFiles, directory, {
       name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
         const bytes = new TextEncoder().encode(name);
@@ -5280,17 +5266,12 @@ export class CentralizedKernelWorker {
           options.imageLoaded?.();
         } catch (error) { failure = error as Error; throw error; }
       },
-      note: (text, upgrade) => report(text, upgrade ? "Filesystem upgrade" : undefined),
+      note: report,
       done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
     });
-    const digest = disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256;
-    const development = profile === "development";
+    const digest = disk?.installImageSha256;
     const flags = (disk?.installImageSha256 !== undefined ? DISK_OPEN_INSTALL : disk !== undefined ? DISK_OPEN_WITHOUT_IMAGE : 0)
       | (options.requireExisting ? DISK_OPEN_REQUIRE_EXISTING : 0)
-      | (development && options.journalEnabled ? DISK_OPEN_CONVERT_IMAGE | DISK_OPEN_UPGRADE_JOURNALED : 0)
-      | (development || profile === "custom" ? DISK_OPEN_UPGRADE : 0)
-      | (development ? DISK_OPEN_UPGRADE_DEVELOPMENT : 0)
-      | (options.resizable ? 0 : DISK_OPEN_FIXED)
       | (digest !== undefined ? DISK_OPEN_HAS_BASE : 0)
       | (this.#rootfsNosuid ? DISK_OPEN_NOSUID : 0);
     const base = sha256Words(digest ?? "0".repeat(64));
@@ -5306,7 +5287,6 @@ export class CentralizedKernelWorker {
       return status;
     }).catch((error: unknown) => { throw failure ?? error; });
     this.setRootfsCompactionHandler(() => this.compactSavedDisk());
-    return this.#volumeMounted;
   }
 
   /** Compact the disk now, or wait for the compaction under way. */
@@ -5358,8 +5338,8 @@ export class CentralizedKernelWorker {
     const waiters = this.#diskWaiters;
     this.#diskWaiters = [];
     const opening = operation === 0;
-    const ended = how === DISK_DONE_MOUNTED || how === DISK_DONE_JOURNAL;
-    if (ended) this.#savedDisk = { volume: how === DISK_DONE_MOUNTED, journaled: detail === 1 };
+    const ended = how === DISK_DONE_MOUNTED;
+    if (ended) this.#savedDisk = { journaled: detail === 1 };
     const failure = ended ? null : this.#diskFailure(how, detail);
     void Promise.resolve().then(() => {
       if (failure instanceof UnconfirmedDiskError) this.failPersistenceWriter(failure);
@@ -5378,6 +5358,7 @@ export class CentralizedKernelWorker {
   #diskFailure(how: number, errno: number): Error {
     const cause = this.#kernel.openFiles.failure;
     if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
+    if (how === DISK_DONE_OLDER_FORMAT) return new OlderComputerError();
     if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
     if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedDiskError(cause ?? new Error(`errno ${errno}`));
     if (how === DISK_DONE_MOUNT_FAILED) return refusedVolume(errno);
@@ -5408,7 +5389,7 @@ export class CentralizedKernelWorker {
 
   /** `/` is a KIFS volume that the kernel writes changes to. */
   get #volumeMounted(): boolean {
-    return this.#positionedRootfs !== null || this.#savedDisk?.volume === true;
+    return this.#positionedRootfs !== null || this.#savedDisk !== null;
   }
 
   hasRootfs(): boolean {
@@ -5424,7 +5405,7 @@ export class CentralizedKernelWorker {
   }
 
   startRootfsWriteback(): void {
-    if (!this.#volumeMounted && this.#savedDisk === null || this.#rootfsWritebackTimer !== undefined) return;
+    if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
     this.#rootfsWritebackTimer = this.#registerInterval(() => {
       let status = 0;
       try {
@@ -5463,22 +5444,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     if (status !== 0) throw new Error(`rootfs persistence sync failed (errno ${-(status ?? 5)})`);
-  }
-
-  rootfsJournalStateMemory(): { used: number; pressure: boolean } {
-    let result: { used: number; pressure: boolean } | undefined;
-    this.#runImmediateKernelEntry("read rootfs journal memory", (entry) => {
-      const exports = this.#kernelInstanceForEntry(entry).exports;
-      const used = exports.kernel_rootfs_journal_state_used_bytes as (() => number) | undefined;
-      const pressure = exports.kernel_rootfs_journal_state_memory_pressure as (() => number) | undefined;
-      if (typeof used !== "function" || typeof pressure !== "function") {
-        throw new Error("kernel lacks journal-state memory exports");
-      }
-      result = { used: used(), pressure: pressure() === 1 };
-      return undefined;
-    });
-    if (result === undefined) throw new Error("kernel did not report journal-state memory");
-    return result;
   }
 
   rootfsIoMemory(): { used: number; limit: number } {
@@ -5560,7 +5525,6 @@ export class CentralizedKernelWorker {
     const imageLenLo = imageLength >>> 0;
     const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
     let loaded: number;
-    const binding = this.#rootfsPersistentImageBinding;
     if (volume !== null) {
       const handle = this.#kernel.openFiles.add(volume.storage);
       const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
@@ -5571,7 +5535,7 @@ export class CentralizedKernelWorker {
         this.#kernel.openFiles.release(handle);
         return refusedVolume(-loaded);
       }
-    } else if (binding === null) {
+    } else {
       const integrity = this.#rootfsImageIntegrity;
       if (integrity !== null) {
         const checkImage = instance.exports.kernel_rootfs_check_image as
@@ -5585,33 +5549,14 @@ export class CentralizedKernelWorker {
         if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
       }
       loaded = loadImage(imageLenLo, imageLenHi);
-    } else {
-      const loadPersistentImage = instance.exports.kernel_rootfs_load_persistent_image as
-        ((...args: number[]) => number) | undefined;
-      if (typeof loadPersistentImage !== "function") {
-        return new Error("kernel lacks demand-verified persistent image support");
-      }
-      const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-        sha256Words(binding.identitySha256);
-      const dataCachePages = binding.dataCachePages;
-      const indexCachePages = binding.indexCachePages;
-      loaded = loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages);
     }
     if (loaded < 0) {
-      // `-EINVAL` here is most often a stale image: one whose body declares no
-      // `SDEF` deferred-file section, which the kernel refuses rather than
-      // reading best-effort into a tree where every deferred file reports
-      // size 0, or one that still carries the retired `KLZY` section. Say
-      // so, because "rebuild the image" is the fix and a bare errno is not a
-      // hint. Every other code is a real image or transport defect.
+      // An image that must be built again gets a hint: a bare errno is none.
       const hint = loaded === -ERRNO.ENOMEM
         ? `; rootfs metadata budget is ${selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages)} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
-        : loaded === -ERRNO.EINVAL
-          ? binding === null
-            ? "; an image without SDEF, or with the retired KLZY section, must be rebuilt"
-            : "; persistent base format, geometry or verified metadata is invalid"
-          : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
-          : "";
+        : loaded === -ERRNO.EOPNOTSUPP ? "; it is in a format from before KIFS v3 and must be rebuilt"
+        : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
+        : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
     }
     // Publish the `/` mount's set-ID policy before enabling authority. A kernel
@@ -5627,8 +5572,7 @@ export class CentralizedKernelWorker {
     enable(1);
     this.#adoptRootfs(instance);
 
-    // The positioned reader remains installed for image-backed files and
-    // the fixed-persistence digest of the complete container.
+    // The positioned reader remains installed for image-backed files.
   }
 
   /** What the kernel needs before it mounts any `/`. */
@@ -5652,13 +5596,6 @@ export class CentralizedKernelWorker {
     const budgetStatus = setMetadataBudget(metadataBudgetBytes);
     if (budgetStatus !== 0) {
       return Object.assign(new Error(`kernel refused rootfs metadata budget ${metadataBudgetBytes} bytes (errno ${-budgetStatus})`), { errno: -budgetStatus });
-    }
-    const setJournalBudget = instance.exports.kernel_rootfs_set_journal_state_budget_bytes as ((limit: number) => number) | undefined;
-    if (typeof setJournalBudget !== "function") throw new Error("kernel lacks journal-state budget export");
-    const journalBudgetBytes = selectRootfsJournalStateBytes(this.config.kernelMaxPages);
-    const journalBudgetStatus = setJournalBudget(journalBudgetBytes);
-    if (journalBudgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused journal-state budget ${journalBudgetBytes} bytes (errno ${-journalBudgetStatus})`), { errno: -journalBudgetStatus });
     }
 
     const nowMs = Date.now();
@@ -5968,8 +5905,8 @@ export class CentralizedKernelWorker {
 
   /**
    * {@link rootfsWriteFile} for a host request that can wait, such as an
-   * Activity installing its assets (`write_vfs_file`). A persistent overlay
-   * whose journal tail is at its bound refuses the next chunk with `EAGAIN`
+   * Activity installing its assets (`write_vfs_file`). A saved computer's
+   * disk whose redo journal is full refuses the next chunk with `EAGAIN`
    * and asks for compaction, having accepted none of that chunk. A guest
    * syscall waits for the compactor and retries
    * (`#waitForRootfsCompaction`); this does the same for the host's write,

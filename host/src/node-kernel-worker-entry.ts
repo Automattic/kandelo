@@ -48,7 +48,7 @@ import { retryKernelEntryResult } from "./kernel-entry-retry";
 import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
 import { nodeDiskDirectory, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { NoValidOverlayGenerationError, UnconfirmedDiskError, validateSavedKifsProfile } from "./vfs/saved-computer";
+import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError } from "./vfs/saved-computer";
 import {
   NodeTimeProvider,
 } from "./vfs";
@@ -362,12 +362,10 @@ async function handleInit(msg: InitMessage) {
   if (msg.observeProcessGenerations === true) runtime.observe();
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
-  validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistencePath !== undefined);
   const v3Identity = msg.experimentalKifsV3Identity;
   if (v3Identity !== undefined) {
     if (msg.rootfsImageFile === undefined || msg.rootfsImage !== undefined
-      || msg.rootfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
-      || msg.experimentalFixedPersistencePath !== undefined || msg.experimentalResizablePersistencePath !== undefined
+      || msg.rootfsImageIntegrity !== undefined || msg.experimentalResizablePersistencePath !== undefined
       || msg.requireExistingRootfsPersistence || (msg.extraMounts?.length ?? 0) !== 0
       || msg.rootfsNosuid !== undefined || (msg.sessionSeedTrees?.length ?? 0) !== 0) {
       throw new Error("KIFS v3 requires a standalone disposable rootfs file with default mounts");
@@ -376,14 +374,9 @@ async function handleInit(msg: InitMessage) {
     if (msg.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
     }
-    if (msg.rootfsPersistentImageBinding !== undefined && msg.rootfsImageIntegrity !== undefined) {
-      throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
-    }
     nodeImageReader = NodeImageReader.open(msg.rootfsImageFile);
   } else if (msg.rootfsImageIntegrity !== undefined) {
     throw new Error("rootfs image file integrity requires a file source");
-  } else if (msg.rootfsPersistentImageBinding !== undefined) {
-    throw new Error("persistent image binding requires a file source");
   }
   const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null || v3Identity !== undefined;
   // Process and pthread Workers belong to the Worker supervisor, the
@@ -496,7 +489,7 @@ async function handleInit(msg: InitMessage) {
     const rootfsContainer = msg.rootfsImage === undefined
       ? null
       : new Uint8Array(msg.rootfsImage);
-    if (v3Identity !== undefined || msg.experimentalFixedPersistencePath !== undefined || msg.experimentalResizablePersistencePath !== undefined) {
+    if (v3Identity !== undefined || msg.experimentalResizablePersistencePath !== undefined) {
       if (sessionDir === null) throw new Error("Persistent rootfs byte storage requires a session directory");
       resolvedStore = openNodeDeferredByteStorage(sessionDir!);
     }
@@ -506,7 +499,6 @@ async function handleInit(msg: InitMessage) {
           ? imageReadFromContainer(rootfsContainer!)
           : (at, destination) => reader.readAt(at, destination),
         imageLength: reader?.length ?? rootfsContainer!.byteLength,
-        persistentImageBinding: msg.rootfsPersistentImageBinding,
         integrity: msg.rootfsImageIntegrity,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
@@ -536,7 +528,7 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistencePath !== undefined || msg.experimentalFixedPersistencePath !== undefined);
+    msg.experimentalResizablePersistencePath !== undefined);
   processMemories = programs.openMemories({
     maxTotalBytes: msg.config.maxProcessMemoryBytes,
     pressCollector: processMemoryRetirementPressureHook,
@@ -566,31 +558,26 @@ async function handleInit(msg: InitMessage) {
     );
     names?.dispose();
   };
-  if (msg.experimentalResizablePersistencePath === undefined && msg.experimentalFixedPersistencePath === undefined) {
+  if (msg.experimentalResizablePersistencePath === undefined) {
     findRepositoryFiles(v3Identity !== undefined);
   }
 
   kernelWorker.claimPcmTransport(false);
 
-  const persistencePath = msg.experimentalResizablePersistencePath ?? msg.experimentalFixedPersistencePath;
-  if (msg.requireExistingRootfsPersistence && persistencePath === undefined) {
-    throw new Error("requireExistingRootfsPersistence requires a journal path");
+  const path = msg.experimentalResizablePersistencePath;
+  if (msg.requireExistingRootfsPersistence && path === undefined) {
+    throw new Error("requireExistingRootfsPersistence requires a path");
   }
-  if (persistencePath !== undefined) {
-    const path = persistencePath;
-    const resizable = msg.experimentalResizablePersistencePath !== undefined;
+  if (path !== undefined) {
     const lock = await acquireRootfsStorageLock(path);
     try {
       persistentOverlayLock = lock;
-      const volume = await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
-        resizable, requireExisting: msg.requireExistingRootfsPersistence, profile: msg.kifsUpgradeProfile,
-        journalEnabled: msg.journalEnabled,
-        report: (message, source) => post({
-          type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
-        }),
-        imageLoaded: () => findRepositoryFiles(v3Identity !== undefined),
+      await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
+        requireExisting: msg.requireExistingRootfsPersistence,
+        report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
+        imageLoaded: () => findRepositoryFiles(false),
       });
-      if (volume) findRepositoryFiles(true);
+      findRepositoryFiles(true);
     } catch (error) {
       if (persistentOverlayLock !== lock) lock.close();
       throw error;
@@ -1173,7 +1160,7 @@ port.on("message", (msg: MainToKernelMessage) => {
           error: formatHostErrorDiagnostic(error),
           ...(error instanceof NoValidOverlayGenerationError
             ? { recovery: "no-valid-overlay-generation" as const }
-            : {}),
+            : error instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
         });
       });
       break;

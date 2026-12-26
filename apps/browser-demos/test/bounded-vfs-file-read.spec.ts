@@ -12,13 +12,13 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
   test.setTimeout(180_000);
   const directory = mkdtempSync(join(tmpdir(), "kandelo-browser-read-budget-"));
   try {
-    const fixture = await hostFileReadImage(directory);
+    const fixture = hostFileReadImage(directory);
     const imageUrl = new URL("/read-budget.img", baseURL).href;
     const kernelUrl = new URL("/read-budget-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ imageUrl, kernelUrl, binding, kernelModule }) => {
+    const result = await page.evaluate(async ({ imageUrl, kernelUrl, kernelModule }) => {
       const { BrowserKernel } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const name = `read-budget-${crypto.randomUUID()}`;
@@ -32,7 +32,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       const boot = async (existing: boolean) => {
         active = new BrowserKernel({ kernelMaxPages: 1024,
           maxMemoryPages: 1024, maxWorkers: 1, memoryProfile: "constrained", maxVfsFileReadBytes: 1024 });
-        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file, persistentImageBinding: binding,
+        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
           experimentalResizablePersistenceName: name, persistentComputerName: name,
           requireExistingRootfsPersistence: existing });
         return active;
@@ -68,7 +68,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
           if (filename.startsWith(`${name}.`)) await overlay.removeEntry(filename, { recursive: true });
         }
       }
-    }, { imageUrl, kernelUrl, binding: fixture.binding,
+    }, { imageUrl, kernelUrl,
       kernelModule: new URL(`/@fs/${join(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href });
     expect(result.link).toEqual([...fixture.value]);
     expect(result.recoveredLink).toEqual([...fixture.value]);

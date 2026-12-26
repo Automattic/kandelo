@@ -1,4 +1,4 @@
-//! A new computer's disk, made from a KIFS v3 image without converting it.
+//! A new computer's disk, made from an image.
 use super::kifs_image::{
     FILE, Hostile, Record, build_every_kind_of_entry, describe, inode, last_block, load, memory, stage,
 };
@@ -7,12 +7,6 @@ use crate::kifs_v3::{BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, KifsVolume};
 use crate::positioned_storage::PositionedStorage;
 
 const COMPUTER: [u8; 32] = [9; 32];
-
-/// An image in the format before KIFS v3.
-fn older_image() -> Vec<u8> {
-    let base = build_every_kind_of_entry();
-    drain_container(1 << 16, &mut image_host(&base))
-}
 
 /// Load an image and make a disk of it, the way a kernel does.
 fn install(image: &[u8]) -> Result<(SharedJournalStorage, SharedJournalStorage), Errno> {
@@ -82,10 +76,10 @@ fn a_disk_saves_as_an_image() {
 #[test]
 fn an_installed_image_keeps_a_larger_size_of_its_own() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     let storage = memory();
     let blocks = DEFAULT_VOLUME_BLOCKS + 7;
-    stage_kifs_v3(storage.clone(), blocks, [0; 32], image_host(&older)).unwrap();
+    stage_kifs_v3(storage.clone(), blocks, [0; 32], image_host(&base)).unwrap();
     let image = storage.0.lock().clone();
     let (volume, journal) = install(&image).unwrap();
     mount(&volume, &journal).unwrap();
@@ -129,9 +123,9 @@ impl PositionedStorage for Counted {
 const RECORDS_ONLY: u64 = 64 * BLOCK_BYTES as u64;
 
 fn image_with_a_large_file() -> Vec<u8> {
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     write_file_at(b"/large", 0, &vec![5; 400 * BLOCK_BYTES], 0o600, true, &mut no_bytes()).unwrap();
-    stage(image_host(&older))
+    stage(image_host(&base))
 }
 
 #[test]
@@ -146,7 +140,7 @@ fn installing_does_not_read_what_is_in_the_files() {
 }
 
 /// A copy checks what it reads and what storage says about each write. It does
-/// not read the finished copy, in either format of the computer's disk.
+/// not read the finished copy.
 #[test]
 fn a_live_export_does_not_read_its_copy_again() {
     let _guard = TestGuard::acquire();
@@ -337,26 +331,13 @@ fn bytes_after_the_end_of_a_file_stay_out_of_an_unsaved_computer() {
 #[test]
 fn a_disk_does_not_grant_setuid_to_bytes_its_image_cannot_name() {
     let _guard = TestGuard::acquire();
-    let older = url_backed_image(b"https://example.invalid/big.bin", 777);
-    load(&older).unwrap();
+    let base = url_backed_image(b"https://example.invalid/big.bin", 777);
+    load(&base).unwrap();
     chmod(b"/big.bin", 0o6755).unwrap();
-    let image = stage(image_host(&older));
+    let image = stage(image_host(&base));
     let (volume, journal) = install(&image).unwrap();
     mount(&volume, &journal).unwrap();
     assert_eq!(lstat(b"/big.bin").unwrap().st_mode & 0o7777, 0o755);
-}
-
-#[test]
-fn an_older_image_is_converted_into_the_disk() {
-    let _guard = TestGuard::acquire();
-    let older = older_image();
-    load(&older).unwrap();
-    let paths = [&b"/"[..], b"/dir", b"/dir/dense", b"/link", b"/dir/fifo", b"/php", b"/big.bin"];
-    let before = paths.map(describe);
-    let (volume, journal) = install(&older).unwrap();
-    mount(&volume, &journal).unwrap();
-    assert_eq!(paths.map(describe), before);
-    assert_eq!(statfs(b"/").unwrap().f_blocks, DEFAULT_VOLUME_BLOCKS);
 }
 
 /// A download can be written where the disk will be. Nothing copies it again.
@@ -373,21 +354,10 @@ fn a_volume_that_already_holds_the_image_becomes_the_disk() {
 }
 
 #[test]
-fn an_older_image_does_not_replace_what_the_volume_holds() {
-    let _guard = TestGuard::acquire();
-    let older = older_image();
-    load(&older).unwrap();
-    let volume = SharedJournalStorage(Arc::new(Mutex::new(older.clone())));
-    let result = install_image(volume.clone(), memory(), COMPUTER, image_host(&older));
-    assert_eq!(result, Err(Errno::EEXIST));
-    assert!(*volume.0.lock() == older);
-}
-
-#[test]
 fn the_volume_must_be_the_loaded_image() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    let other = stage(image_host(&older));
+    let base = build_every_kind_of_entry();
+    let other = stage(image_host(&base));
     let image = Hostile::new().build();
     load(&image).unwrap();
     let volume = SharedJournalStorage(Arc::new(Mutex::new(other)));
@@ -433,16 +403,7 @@ impl PositionedStorage for Interrupted {
 #[test]
 fn an_interrupted_install_never_mounts_as_a_different_disk() {
     let _guard = TestGuard::acquire();
-    let older = older_image();
-    let file = &b"/dir/dense"[..];
-    load(&older).unwrap();
-    let size = lstat(file).unwrap().st_size;
-    interrupt_installing(&older, file, size);
-    interrupt_installing(&Hostile::new().build(), b"/dir/file", 5000);
-}
-
-fn interrupt_installing(image: &[u8], file: &[u8], size: u64) {
-    let converted = !image.starts_with(b"KIFS");
+    let image = &Hostile::new().build()[..];
     let (mut finished, mut was_image, mut adopted, mut mounted) = (false, false, false, false);
     for allowed in 0..2000 {
         let (volume, journal) = (memory(), memory());
@@ -461,7 +422,7 @@ fn interrupt_installing(image: &[u8], file: &[u8], size: u64) {
         }
         if mount(&volume, &journal).is_ok() {
             // Everything was written and only the last flush is missing.
-            assert_eq!(lstat(file).unwrap().st_size, size);
+            assert_eq!(lstat(b"/dir/file").unwrap().st_size, 5000);
             mounted = true;
         }
         // The volume is unfinished, the image, or this computer's disk.
@@ -474,8 +435,7 @@ fn interrupt_installing(image: &[u8], file: &[u8], size: u64) {
         adopted = disk;
         was_image |= image;
     }
-    // A converted disk is never anybody's image.
-    assert!(finished && adopted && was_image != converted);
+    assert!(finished && adopted && was_image);
 }
 
 #[test]

@@ -76,7 +76,7 @@ for (const outcome of ["reject", "native-barrier"] as const) {
         };
         const { createLiveHost } = await import(parameters.liveModule) as typeof import("../pages/kandelo/kernel-host/live-setup");
         state.host = await createLiveHost({ vfsUrl: parameters.imageUrl, profile: parameters.profile,
-          experimentalPersistenceName: parameters.name, experimentalPersistenceMode: "resizable" });
+          experimentalPersistenceName: parameters.name });
       }, { name, imageUrl, profile, outcome, liveModule: `/@fs/${resolve(import.meta.dirname, "../pages/kandelo/kernel-host/live-setup.ts")}`,
         routeModule: `/@fs/${resolve(import.meta.dirname, "../lib/init/persistent-web-route.ts")}` });
       await page.waitForFunction(() => {

@@ -3,12 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 const { load, stage } = vi.hoisted(() => ({ load: vi.fn(), stage: vi.fn() }));
 vi.mock("../../apps/browser-demos/lib/kernel-owned-boot", () => ({ loadPositionedImageWriterModuleBytes: load }));
-vi.mock("../../apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec", () => ({
+vi.mock("../../apps/browser-demos/pages/kandelo/kernel-host/image-stager", () => ({
   stageSourceImageFile: stage,
-  UnprovenImageCodecCleanupError: class extends Error {
+  UnprovenStagingError: class extends Error {
     readonly retainTarget = true;
     constructor(cause: unknown) {
-      super("Persistent image worker cleanup is unproven; retain its staged target", { cause });
+      super("Image staging worker cleanup is unproven; retain its staged target", { cause });
     }
   },
 }));
@@ -45,22 +45,30 @@ function fixture() {
   return { directory: directory as unknown as FileSystemDirectoryHandle, files, held, root, storage, response, opens: directory.getFileHandle };
 }
 
+/** A staging whose worker may still have its file open. */
+async function quarantine(stageRawVfsSourceImage: typeof import("../../apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image").stageRawVfsSourceImage, fixtureState: ReturnType<typeof fixture>) {
+  const { UnprovenStagingError } = await import("../../apps/browser-demos/pages/kandelo/kernel-host/image-stager");
+  stage.mockImplementationOnce(async () => { throw new UnprovenStagingError(new Error("close refused")); });
+  await expect(stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory))
+    .rejects.toBeInstanceOf(UnprovenStagingError);
+}
+
 it("refuses staging dispatch after quarantine during module loading and removes the healthy unopened stage", async () => {
   const fixtureState = fixture();
   const { stageRawVfsSourceImage } = await import("../../apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image");
-  const protectedSource = await stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory);
-  const initialNames = [...fixtureState.files.keys()];
   let resume!: (bytes: Uint8Array) => void;
   let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   load.mockImplementationOnce(() => { entered(); return new Promise<Uint8Array>(resolve => { resume = resolve; }); });
   const pending = stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory);
   await started;
-  protectedSource.retain();
+  const others = new Set(fixtureState.files.keys());
+  await quarantine(stageRawVfsSourceImage, fixtureState);
+  const quarantined = [...fixtureState.files.keys()].filter(name => !others.has(name));
   resume(new Uint8Array([0, 97, 115, 109]));
   await expect(pending).rejects.toThrow(/quarantined/);
   expect(stage).toHaveBeenCalledOnce();
-  expect([...fixtureState.files.keys()]).toEqual(initialNames);
+  expect([...fixtureState.files.keys()]).toEqual(quarantined);
   expect(fixtureState.held.size).toBe(1);
   const before = fixtureState.opens.mock.calls.length;
   await expect(stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory)).rejects.toThrow(/quarantined/);
@@ -70,14 +78,13 @@ it("refuses staging dispatch after quarantine during module loading and removes 
 it("refuses a creating directory open after quarantine during its parent lookup", async () => {
   const fixtureState = fixture();
   const { stageRawVfsSourceImage } = await import("../../apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image");
-  const protectedSource = await stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory);
   let resume!: (root: typeof fixtureState.root) => void;
   let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   fixtureState.storage.getDirectory.mockImplementationOnce(() => { entered(); return new Promise(resolve => { resume = resolve; }); });
   const pending = stageRawVfsSourceImage(fixtureState.response(), () => {});
   await started;
-  protectedSource.retain();
+  await quarantine(stageRawVfsSourceImage, fixtureState);
   resume(fixtureState.root);
   await expect(pending).rejects.toThrow(/quarantined/);
   expect(fixtureState.root.getDirectoryHandle).not.toHaveBeenCalled();
@@ -87,8 +94,6 @@ it("refuses a creating directory open after quarantine during its parent lookup"
 it("removes an undispatched file when quarantine occurs during file creation", async () => {
   const fixtureState = fixture();
   const { stageRawVfsSourceImage } = await import("../../apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image");
-  const protectedSource = await stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory);
-  const initialNames = [...fixtureState.files.keys()];
   let resume!: () => void;
   let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
@@ -101,11 +106,13 @@ it("removes an undispatched file when quarantine occurs during file creation", a
   });
   const pending = stageRawVfsSourceImage(fixtureState.response(), () => {}, fixtureState.directory);
   await started;
-  protectedSource.retain();
+  const others = new Set(fixtureState.files.keys());
+  await quarantine(stageRawVfsSourceImage, fixtureState);
+  const quarantined = [...fixtureState.files.keys()].filter(name => !others.has(name));
   resume();
   await expect(pending).rejects.toThrow(/quarantined/);
   expect(stage).toHaveBeenCalledOnce();
   expect(load).toHaveBeenCalledOnce();
-  expect([...fixtureState.files.keys()]).toEqual(initialNames);
+  expect([...fixtureState.files.keys()]).toEqual(quarantined);
   expect(fixtureState.held.size).toBe(1);
 });

@@ -3,11 +3,10 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../../src/node-kernel-host";
 
 async function main(): Promise<void> {
-  const [imagePath, journalPath, kernelPath, writeMode, persistenceMode] = process.argv.slice(2);
+  const [imagePath, journalPath, kernelPath, writeMode] = process.argv.slice(2);
   if (!imagePath || !journalPath || !kernelPath
-    || (writeMode !== "synced" && writeMode !== "unsynced")
-    || (persistenceMode !== "fixed" && persistenceMode !== "resizable")) {
-    throw new Error("persistent crash writer requires image, journal, kernel, write mode, and persistence mode");
+    || (writeMode !== "synced" && writeMode !== "unsynced")) {
+    throw new Error("persistent crash writer requires image, journal, kernel and write mode");
   }
   const kernelBytes = readFileSync(kernelPath);
   const kernel = kernelBytes.buffer.slice(
@@ -16,9 +15,7 @@ async function main(): Promise<void> {
   ) as ArrayBuffer;
   const host = new NodeKernelHost({
     rootfsImageFile: imagePath,
-    ...(persistenceMode === "fixed"
-      ? { experimentalFixedPersistencePath: journalPath }
-      : { experimentalResizablePersistencePath: journalPath }),
+    experimentalResizablePersistencePath: journalPath,
   });
   await host.init(kernel);
   const { exit } = await host.spawnFromVfs(

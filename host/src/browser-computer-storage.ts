@@ -2,7 +2,7 @@ import { formatErrorSummary } from "./host-diagnostic";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const COMPUTER_ID = new RegExp(`^${UUID}$`);
-const STORAGE_NAME = new RegExp(`^computer-(${UUID})(?:_j-${UUID})?$`);
+const STORAGE_NAME = new RegExp(`^computer-(${UUID})$`);
 
 export function assertBrowserComputerId(id: string): void {
   if (!COMPUTER_ID.test(id)) throw new Error("Invalid computer ID");
@@ -39,13 +39,6 @@ export async function browserPersistenceDirectory(name: string): Promise<FileSys
   const id = browserComputerIdForStorageName(name);
   if (id !== null) return (await browserComputerDirectory(id, false)).getDirectoryHandle("filesystem", { create: true });
   return (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay", { create: true });
-}
-
-export function browserJournalBelongsToComputer(name: string, journal: string): boolean {
-  if (journal === name) return true;
-  return browserComputerIdForStorageName(name) === null
-    ? new RegExp(`^j-${UUID}$`).test(journal)
-    : new RegExp(`^${name}_j-${UUID}$`).test(journal);
 }
 
 /**
