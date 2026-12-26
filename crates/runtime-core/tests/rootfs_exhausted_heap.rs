@@ -196,7 +196,7 @@ impl Host {
             for piece in bytes.chunks(64 * 1024) {
                 resolved::data(self, request, piece).unwrap();
             }
-            resolved::end(self, request, 0).unwrap();
+            resolved::end(self, request, 0, None).unwrap();
         }
         while resolved::step(self) & STEP_MORE != 0 {}
         true
@@ -204,14 +204,14 @@ impl Host {
 }
 
 impl ResolutionPorts for Host {
-    fn resolve(&mut self, request: u32, uri: &[u8], _size: u64, _reload: bool) -> Result<(), Errno> {
+    fn resolve(&mut self, request: u32, uri: &[u8], _size: u64, _reload: bool) -> Result<u32, Errno> {
         self.pending.push((request, uri.to_vec()));
-        Ok(())
+        Ok(0)
     }
     fn cancel(&mut self, request: u32) {
         self.pending.retain(|(pending, _)| *pending != request);
     }
-    fn rejected(&mut self, uri: &[u8]) {
+    fn failed(&mut self, uri: &[u8], _error: Option<Errno>) {
         panic!("the kernel refused {}", String::from_utf8_lossy(uri));
     }
     fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
@@ -226,6 +226,11 @@ impl ResolutionPorts for Host {
         Ok(src.len())
     }
     fn wake(&mut self, _events: i32) {}
+    // Every resolution ends before the next step: no time passes.
+    fn now_ms(&mut self) -> u64 {
+        0
+    }
+    fn alarm(&mut self, _ms: u64) {}
 }
 
 /// A fresh `/` holding `/big`: a member of the archive at `uri`, or (with no

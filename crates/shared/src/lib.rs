@@ -3402,7 +3402,9 @@ pub mod abi {
     ///     image (`kernel_rootfs_check_image`).
     /// 107: the kernel owns the list of mounts
     ///     (`kernel_rootfs_set_foreign_mount_roots`).
-    pub const HOST_ADAPTER_VERSION: u32 = 107;
+    /// 108: the kernel decides how often to fetch a deferred file and how long to
+    ///     wait (`host_kernel_alarm`).
+    pub const HOST_ADAPTER_VERSION: u32 = 108;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3658,7 +3660,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
-        HostAdapterKernelExport::required("kernel_resolve_restart"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),

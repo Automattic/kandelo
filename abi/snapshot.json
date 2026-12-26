@@ -2628,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 107,
+      "required_host_adapter_version": 108,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2951,7 +2951,6 @@
       "kernel_reset_tcp_connection",
       "kernel_resolve_data",
       "kernel_resolve_end",
-      "kernel_resolve_restart",
       "kernel_retirement_checks_module32_len",
       "kernel_retirement_checks_module32_ptr",
       "kernel_rootfs_check_image",
@@ -2995,7 +2994,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 107,
+    "version": 108,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5521,12 +5520,7 @@
     {
       "kind": "func",
       "name": "kernel_resolve_end",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_resolve_restart",
-      "signature": "(i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6421,6 +6415,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_kernel_alarm",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_kernel_wake",
       "signature": "(i32) -> ()"
     },
@@ -6721,8 +6721,8 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_resolution_rejected",
-      "signature": "(i32,i32) -> ()"
+      "name": "host_resolution_failed",
+      "signature": "(i32,i32,i32) -> ()"
     },
     {
       "kind": "func",

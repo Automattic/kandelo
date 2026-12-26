@@ -14,7 +14,7 @@ import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
-import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';
+import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
 import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
 import { NodeWorkerAdapter } from '../../src/worker-adapter';
 import {
@@ -64,13 +64,12 @@ async function execute() {
     onKgpuKick: () => { kicks++; },
   });
   const image: Uint8Array = readFileSync(workerData.image);
-  const finishRootfs = configureRootfsOverlayFromImage(kernel, {
+  configureRootfsOverlayFromImage(kernel, {
     imageLength: image.byteLength, imageRead: imageReadFromContainer(image),
     nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
   });
   note('init');
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
-  finishRootfs();
   kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
   session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
     (_pid, code) => exitResolve(code), (_pid, error) => diagnostics.push(error.message));

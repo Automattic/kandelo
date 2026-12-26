@@ -11,6 +11,7 @@ anyhow = "1"
 fork-resume = { path = "../fork-resume" }
 rustix = { version = "1", features = ["fs"] }
 runtime-core = { path = "../runtime-core" }
+sha2 = "0.10"
 wasm-posix-shared = { path = "../shared" }
 wasmparser = "0.247"
 wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc"] }

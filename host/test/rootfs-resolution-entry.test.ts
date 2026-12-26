@@ -27,8 +27,10 @@ function resolutionHarness() {
       order.push(`data ${request} ${[...bytes].join(",")}`);
       return request === 9 ? -2 : 0; // ENOENT: a request the kernel ended
     },
-    kernel_resolve_restart: (request: number) => { order.push(`restart ${request}`); return 0; },
-    kernel_resolve_end: (request: number, status: number) => { order.push(`end ${request} ${status}`); return 0; },
+    kernel_resolve_end: (request: number, status: number, retryAfterMs: number) => {
+      order.push(`end ${request} ${status} ${retryAfterMs}`);
+      return 0;
+    },
   };
   const gate = new KernelEntryGate();
   const instance = createKernelEntryGatedInstance(
@@ -38,7 +40,7 @@ function resolutionHarness() {
       () => implementations,
       () => SCRATCH_OFFSET,
       4,
-      ["kernel_resolve_data", "kernel_resolve_restart", "kernel_resolve_end"],
+      ["kernel_resolve_data", "kernel_resolve_end"],
     ),
     gate,
   );
@@ -73,7 +75,7 @@ describe("deferred resolution kernel entries", () => {
     const { worker, order, tasks, queueOtherIngress } = resolutionHarness();
     const kernel = worker.rootfsResolutionKernel();
     const data = kernel.resolveData(3, new Uint8Array([7, 8, 9]));
-    const restart = kernel.resolveRestart(3);
+    const busy = kernel.resolveEnd(3, -11, 250);
     const end = kernel.resolveEnd(3, 0);
     expect(order, "nothing enters the kernel on the caller's task").toEqual([]);
     expect(tasks).toHaveLength(3);
@@ -86,12 +88,12 @@ describe("deferred resolution kernel entries", () => {
     }
 
     await expect(data).resolves.toBe(0);
-    await expect(restart).resolves.toBe(0);
+    await expect(busy).resolves.toBe(0);
     await expect(end).resolves.toBe(0);
     expect(order).toEqual([
       "audio 1", "data 3 7,8,9",
-      "audio 2", "restart 3",
-      "audio 3", "end 3 0",
+      "audio 2", "end 3 -11 250",
+      "audio 3", "end 3 0 -1",
     ]);
   });
 
