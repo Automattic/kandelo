@@ -22,10 +22,6 @@ import {
 } from "../../../../packages/registry/mariadb/test/environment";
 import productCatalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../lib/init/mariadb-image-layout";
-import {
-  hostMountSpecFromProductMounts,
-  type VfsMountIntentV1,
-} from "../../../../host/src/vfs/product-mount-contract";
 
 const MYSQL_PORT = 3306;
 const MARIADB_PRODUCT = productCatalog.products.find(
@@ -35,9 +31,6 @@ if (MARIADB_PRODUCT === undefined) {
   throw new Error("test-mariadb is absent from the canonical VFS product catalog");
 }
 const MARIADB_BOOT = MARIADB_PRODUCT.manifest.boot;
-const MARIADB_MOUNTS = hostMountSpecFromProductMounts(
-  MARIADB_PRODUCT.manifest.mounts as VfsMountIntentV1[],
-);
 
 const MARIADB_TEST_VFS_IMPORTERS = {
   ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-test.kandelo-disk", {
@@ -212,7 +205,6 @@ async function init() {
     kernelWasm: kernelBytes,
     vfsImage,
     lazyUrlBase: import.meta.env.BASE_URL,
-    rootfsMountSpec: MARIADB_MOUNTS,
     argv: [...MARIADB_BOOT.argv],
     env: Object.entries(MARIADB_BOOT.env).map(
       ([name, value]) => `${name}=${value}`,

@@ -134,8 +134,7 @@ import type {
   ClosedLazyAsset,
   ClosedLazyAssetSource,
 } from "./vfs/closed-lazy-assets";
-import type { MountSpec } from "./vfs/default-mounts";
-import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
+import type { NodeSessionSeedTree } from "./vfs/session-seed";
 
 export type { HttpRequest, HttpResponse };
 export type { HostDiagnostic } from "./host-diagnostic";
@@ -209,7 +208,7 @@ export interface InitMessage {
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
-  rootfsMountSpec?: MountSpec[];
+  rootfsNosuid?: boolean;
   /** Base used to resolve relative lazy URLs embedded in rootfsImage. */
   rootfsLazyUrlBase?: string;
   /** Where package members are served; image-owned addresses resolve under it. */

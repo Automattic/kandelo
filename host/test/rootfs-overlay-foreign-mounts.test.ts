@@ -25,7 +25,6 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 
@@ -62,10 +61,6 @@ describe.runIf(havePrereqs)(
         let stdout = "";
         const host = new NodeKernelHost({
           rootfsImage: new Uint8Array(readFileSync(rootfsImagePath!)),
-          rootfsMountSpec: [
-            ...DEFAULT_MOUNT_SPEC,
-            { path: "/var/lib/kandelo-tests", source: "scratch", mode: 0o755, nosuid: true },
-          ],
           sessionSeedTrees: [
             { destinationPath: "/var/lib/kandelo-tests/runner", sourcePath: seedRoot },
           ],

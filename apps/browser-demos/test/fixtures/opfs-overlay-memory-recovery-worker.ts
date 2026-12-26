@@ -25,7 +25,7 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "fixed" | "res
     configureRootfsOverlayFromImage(worker, {
       imageLength: source.getSize(),
       imageRead: (offset, destination) => source.read(destination, { at: offset }),
-      foreignPrefixes: [], nosuid: false,
+      nosuid: false,
     });
     await worker.init(kernelWasm);
     let attempts = 0;

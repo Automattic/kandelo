@@ -3400,7 +3400,9 @@ pub mod abi {
     ///     between mounts.
     /// 106: the kernel checks an image's digest and caches what it reads of the
     ///     image (`kernel_rootfs_check_image`).
-    pub const HOST_ADAPTER_VERSION: u32 = 106;
+    /// 107: the kernel owns the list of mounts
+    ///     (`kernel_rootfs_set_foreign_mount_roots`).
+    pub const HOST_ADAPTER_VERSION: u32 = 107;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -2263,7 +2263,7 @@ fn reject_fixed_persistence_mutation() -> Result<(), Errno> {
 /// the syscall falls through to that mount.
 ///
 /// Populated once by the host at overlay-configure time via
-/// `set_foreign_prefixes`. tmpfs scratch mounts are excluded separately by
+/// `mount_host_directories`. tmpfs scratch mounts are excluded separately by
 /// `tmpfs::owns_path`, so the overlay never claims a path under either. A
 /// prefix that is exactly `/tmp` also takes `/tmp` from the tmpfs
 /// (`tmpfs::claims_path`); see [`is_foreign_mount_point`].
@@ -2301,9 +2301,9 @@ unsafe impl Sync for ForeignMounts {}
 
 static FOREIGN_MOUNTS: ForeignMounts = ForeignMounts::new();
 
-/// Register the set of foreign mount prefixes (see [`ForeignMounts`]). `buf` is
-/// a NUL-separated list of canonical absolute mount points supplied by the host
-/// at overlay-configure time. Replaces any previously registered set. Entries
+/// Register the set of foreign mount prefixes (see [`ForeignMounts`]) for a
+/// test. `buf` is a NUL-separated list of canonical absolute mount points.
+/// Replaces any previously registered set. Entries
 /// that are empty, non-absolute, or exactly `/` are ignored (`/` is the
 /// overlay's own root, never foreign); trailing slashes are trimmed and
 /// duplicates dropped. Returns the number of prefixes registered.
@@ -2312,6 +2312,7 @@ static FOREIGN_MOUNTS: ForeignMounts = ForeignMounts::new();
 /// [`ensure_foreign_mount_parents`]. The two belong together because a mount
 /// point the overlay refuses to claim but cannot be walked to is not a mount —
 /// it is an `ENOENT` the guest sees instead of the mounted filesystem.
+#[cfg(test)]
 pub fn set_foreign_prefixes(buf: &[u8]) -> usize {
     revoke_stat_routes();
     let mut prefixes: Vec<Vec<u8>> = Vec::new();
@@ -2336,13 +2337,46 @@ pub fn set_foreign_prefixes(buf: &[u8]) -> usize {
     count
 }
 
+/// Mount the host's directories: `buf` as for [`set_foreign_mount_roots`].
+///
+/// The kernel then serves nothing at or below their mount points. A mount
+/// point must be a canonical absolute path, given once, that the guest can
+/// reach: not below a scratch mount that hides it. Otherwise nothing changes
+/// and this fails with `EINVAL`.
+pub fn mount_host_directories(buf: &[u8]) -> Result<usize, Errno> {
+    let mut mount_points: Vec<&[u8]> = Vec::new();
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let (_, path) = rest.split_at_checked(8).ok_or(Errno::EINVAL)?;
+        let end = path.iter().position(|&byte| byte == 0).ok_or(Errno::EINVAL)?;
+        let (path, next) = (&path[..end], &path[end + 1..]);
+        rest = next;
+        let canonical = path == b"/"
+            || path.strip_prefix(b"/").is_some_and(|names| {
+                names.split(|&byte| byte == b'/').all(|name| !matches!(name, b"" | b"." | b".."))
+            });
+        if !canonical || mount_points.contains(&path) {
+            return Err(Errno::EINVAL);
+        }
+        mount_points.push(path);
+    }
+    if mount_points.iter().any(|path| crate::tmpfs::hides(path, |point| mount_points.contains(&point))) {
+        return Err(Errno::EINVAL);
+    }
+    let count = set_foreign_mount_roots(buf);
+    // The kernel's own root is no mount in it. A host that serves `/` itself
+    // starts without an image.
+    let prefixes = mount_points.iter().filter(|path| **path != b"/").map(|path| path.to_vec()).collect();
+    FOREIGN_MOUNTS.with(|slot| *slot = prefixes);
+    Ok(count)
+}
+
 /// Registry of host directory anchors: the canonical guest path of a host
 /// directory, and the handle the host issued for it.
 ///
-/// Deliberately independent of [`ForeignMounts`]. The two answer different
-/// questions — *which paths are host-owned* versus *which host directory
-/// anchors a path* — and coupling them would impose a publication order on the
-/// host for no gain.
+/// Separate from [`ForeignMounts`], which answers another question: *which
+/// paths are host-owned* rather than *which host directory anchors a path*.
+/// [`mount_host_directories`] sets both.
 struct MountRoots {
     locked: AtomicBool,
     roots: UnsafeCell<Vec<(Vec<u8>, i64)>>,
@@ -2395,10 +2429,7 @@ static HOST_ROOT_HANDLE: AtomicI64 = AtomicI64::new(NO_HOST_ROOT);
 /// `buf` is a sequence of self-describing records, each an 8-byte little-endian
 /// `i64` root handle followed by the directory's canonical guest path and a NUL
 /// terminator. Records carry their prefix rather than relying on position,
-/// because the host's mount table and the prefix list it published through
-/// `set_foreign_prefixes` are not guaranteed to share an ordering — a host that
-/// sorts its mounts by prefix length does not — so a positional payload would
-/// bind two orderings that can differ.
+/// so that no ordering is part of the contract.
 ///
 /// A record for `/` names a host that serves the root itself rather than
 /// sibling mounts beneath an overlay-owned `/`. It anchors every host path that
@@ -2829,6 +2860,8 @@ pub fn reset() {
     ROOTFS.with(|state| *state = RootfsState::new());
     crate::rootfs_image::clear();
     crate::page_cache::clear();
+    // The host mounts its directories before it loads an image.
+    #[cfg(test)]
     FOREIGN_MOUNTS.with(|slot| slot.clear());
     ROOTFS_NOSUID.store(false, Ordering::SeqCst);
     // An in-progress image export addresses the store it was built from, so a
@@ -11684,6 +11717,38 @@ mod tests {
         assert_eq!(n, 1);
         assert!(!owns_path(b"/dev/shm/x"));
         assert!(owns_path(b"/")); // root is never foreign
+    }
+
+    #[test]
+    fn a_host_directory_needs_a_canonical_mount_point_the_guest_can_reach() {
+        let _g = TestGuard::acquire();
+        let list = |paths: &[&str]| {
+            let mut list = Vec::new();
+            for (handle, path) in paths.iter().enumerate() {
+                list.extend_from_slice(&(handle as i64).to_le_bytes());
+                list.extend_from_slice(path.as_bytes());
+                list.push(0);
+            }
+            list
+        };
+        let refused: [&[&str]; 9] = [
+            &["relative"], &[""], &["/a/"], &["//a"], &["/a/../b"], &["/a/."], &["/a", "/b", "/a"],
+            &["/tmp/below"], &["/run"],
+        ];
+        for paths in refused {
+            assert_eq!(mount_host_directories(&list(paths)), Err(Errno::EINVAL), "{paths:?}");
+        }
+        let mut cut = list(&["/a"]);
+        cut.pop();
+        assert_eq!(mount_host_directories(&cut), Err(Errno::EINVAL));
+        assert!(owns_path(b"/a"));
+        // A host may serve /tmp, and then what is mounted below it is reached.
+        assert_eq!(mount_host_directories(&list(&["/", "/tmp", "/tmp/below", "/a"])), Ok(4));
+        assert!(!owns_path(b"/a/file") && owns_path(b"/"));
+        assert_eq!(mount_host_directories(b""), Ok(0));
+        assert!(owns_path(b"/a/file"));
+        // Other tests start their walks at this root.
+        assert_eq!(mount_host_directories(&list(&["/"])), Ok(1));
     }
 
     #[test]

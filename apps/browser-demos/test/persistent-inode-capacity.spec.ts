@@ -992,7 +992,7 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value, valueStore, prefixes, nosuid, length, imageRead, transfersInFlight) {
+            configureRootfsOverlay(value, valueStore, nosuid, length, imageRead, transfersInFlight) {
               resolution = value;
               // This stand-in kernel makes bytes readable when a transfer
               // ends, so a reader waits until none is in flight.
@@ -1006,7 +1006,7 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
             rootfsResolutionKernel: () => kernel,
           };
           configureRootfsOverlayFromImage(native, {
-            imageRead: () => 0, imageLength: 0, foreignPrefixes: [], nosuid: true,
+            imageRead: () => 0, imageLength: 0, nosuid: true,
             resolvedStore: store,
             lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
             lazyFetcher: async address => {

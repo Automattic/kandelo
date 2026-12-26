@@ -19,10 +19,6 @@ Exits with the guest command's status, or 124 when it ran out of time.";
 /// Where the build's workspace appears inside the guest.
 const WORKSPACE: &str = "/build";
 
-/// Where the kernel serves its own memory (`SCRATCH_MOUNTS` in
-/// crates/runtime-core/src/tmpfs.rs).
-const KERNEL_TMPFS: &[&str] = &["/tmp", "/run", "/dev/shm"];
-
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Mount {
@@ -192,7 +188,7 @@ fn check_input_path(guest: &str) -> Result<(), String> {
         .map_or_else(|| guest.to_string(), |(alias, real)| format!("{real}{}", &guest[alias.len()..]));
     // The kernel would show its own tmpfs there instead of the input, and one
     // at exactly /tmp would replace the machine's /tmp with a read-only input.
-    let shadow = KERNEL_TMPFS.iter().find(|prefix| under(&canonical, prefix));
+    let shadow = runtime_core::tmpfs::scratch_mount_points().find(|prefix| under(&canonical, prefix));
     match shadow {
         Some(prefix) => Err(format!("{guest} is under the in-kernel tmpfs at {prefix}")),
         None => Ok(()),

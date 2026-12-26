@@ -14,7 +14,6 @@ import {
   buildRunExampleGuestEnvironment,
   resolveRunExampleFilesystem,
 } from "../../examples/run-example-vfs";
-import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
 
 describe("run-example isolated filesystem", () => {
   it("preserves the legacy raw-host mode unless isolation is explicit", () => {
@@ -60,10 +59,6 @@ describe("run-example isolated filesystem", () => {
         rootfsImage: "default",
         // The isolated fixture is seeded under `/var/lib/kandelo-tests` (a host-backed mount the
         // in-kernel tmpfs never claims), so a spawned child can see it.
-        rootfsMountSpec: [
-          ...DEFAULT_MOUNT_SPEC,
-          { path: "/var/lib/kandelo-tests", source: "scratch", mode: 0o755, nosuid: true },
-        ],
         sessionSeedTrees: [{
           destinationPath: "/var/lib/kandelo-tests/runner",
           sourcePath: realpathSync(sourceRoot),

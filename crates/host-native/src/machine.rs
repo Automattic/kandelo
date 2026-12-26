@@ -113,6 +113,22 @@ impl Machine {
         );
         let kernel = link_kernel(&kernel_engine, &kernel_module, &mut store)?;
         check_versions(&mut store, &kernel, &memory)?;
+        let scratch: u32 =
+            call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
+        ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+        let mut roots = Vec::new();
+        for (path, directory) in &startup.mounts {
+            let handle = store.data_mut().directories.mount(directory)?;
+            roots.extend(handle.to_le_bytes());
+            roots.extend(path.as_bytes());
+            roots.push(0);
+        }
+        ensure!(roots.len() <= MIN_CHANNEL_SIZE, "too many mounts");
+        write(&memory, scratch.into(), &roots)?;
+        let mounted = call(
+            &mut store, &kernel, "kernel_rootfs_set_foreign_mount_roots", (scratch, roots.len() as u32),
+        )?;
+        check("mount directories", mounted)?;
         let length = image.len() as u64;
         let halves = (length as u32, (length >> 32) as u32);
         if let Some([a, b, c, d, e, f, g, h]) = startup.image_sha256 {
@@ -121,29 +137,7 @@ impl Machine {
             ensure!(check("check image", intact)? == 1, "the image is damaged");
         }
         check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
-        let scratch: u32 =
-            call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
-        ensure!(scratch != 0, "failed to allocate kernel channel scratch");
-        let mut prefixes = Vec::new();
-        let mut roots = Vec::new();
-        for (path, directory) in &startup.mounts {
-            let handle = store.data_mut().directories.mount(directory)?;
-            roots.extend(handle.to_le_bytes());
-            for list in [&mut prefixes, &mut roots] {
-                list.extend(path.as_bytes());
-                list.push(0);
-            }
-        }
-        // The paths first: the kernel must not serve them itself.
-        for (name, list) in [
-            ("kernel_rootfs_set_foreign_prefixes", prefixes),
-            ("kernel_rootfs_set_foreign_mount_roots", roots),
-        ] {
-            ensure!(list.len() <= MIN_CHANNEL_SIZE, "too many mounts");
-            write(&memory, scratch.into(), &list)?;
-            let count = check(name, call(&mut store, &kernel, name, (scratch, list.len() as u32))?)?;
-            ensure!(count as usize == startup.mounts.len(), "{name} took {count} mounts");
-        }
+        check("enable tmpfs", call(&mut store, &kernel, "kernel_set_tmpfs_enabled", 1)?)?;
         check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for

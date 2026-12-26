@@ -27,7 +27,6 @@ import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import type { MountSpec } from "../src/vfs/default-mounts";
 
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(
@@ -65,12 +64,9 @@ async function run(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
-  const rootfsMountSpec: MountSpec[] | undefined = nosuid
-    ? [{ path: "/", source: "image", readonly: false, nosuid: true }]
-    : undefined;
   const host = new NodeKernelHost({
     rootfsImage: image,
-    ...(rootfsMountSpec ? { rootfsMountSpec } : {}),
+    rootfsNosuid: nosuid,
     onStdout: (_pid, bytes) => {
       stdout += new TextDecoder().decode(bytes);
     },
