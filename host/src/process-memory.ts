@@ -337,6 +337,15 @@ export function isEngineMemoryRefusal(error: unknown): boolean {
 }
 
 /**
+ * How much ended processes' memory builds up before a host that can run its
+ * collector does. A collection takes about 9 ms in the kernel worker of a
+ * full machine, so this is 1-2% of the time of a build that starts Ruby or a
+ * compiler for each step.
+ * Evidence: docs/measurements/2026-12-25-process-memory-collection.md.
+ */
+export const COLLECTION_RETIRED_BYTES = 256 * 1024 * 1024;
+
+/**
  * Build a coalesced collection-pressure hook for the persistent kernel realm.
  *
  * Engines decide how ordinary ArrayBuffer storage is committed and when
@@ -352,9 +361,15 @@ export function isEngineMemoryRefusal(error: unknown): boolean {
  * whole-worker containment remain the safety mechanism. Preserve the dated
  * cross-engine evidence before changing this default:
  * docs/measurements/2026-07-28-process-memory-retirement-rss.md.
+ *
+ * The buffer is the same size whatever a process used, so on V8 about 16
+ * ended processes stay resident: gigabytes when each used 200 MiB. A host
+ * that can run its collector passes `collect`, which runs each time
+ * `COLLECTION_RETIRED_BYTES` have been retired.
  */
 export function createProcessMemoryRetirementPressureHook(
   pressureBytes = 4 * 1024 * 1024,
+  collect?: () => void,
 ): (retirement: ProcessMemoryRetirementNotice) => void {
   if (!Number.isSafeInteger(pressureBytes) || pressureBytes < 0) {
     throw new Error(
@@ -362,8 +377,11 @@ export function createProcessMemoryRetirementPressureHook(
     );
   }
   let pending = false;
-  return (_retirement) => {
-    if (pressureBytes === 0 || pending) return;
+  let retiredBytes = 0;
+  return (retirement) => {
+    if (pressureBytes === 0) return;
+    retiredBytes += retirement.byteLength;
+    if (pending) return;
     pending = true;
     setTimeout(() => {
       // WHY: a bounded ordinary allocation makes native-memory churn visible
@@ -373,6 +391,10 @@ export function createProcessMemoryRetirementPressureHook(
       // docs/measurements/2026-07-28-process-memory-retirement-rss.md.
       // Keep the newest bounded allocation rooted until the next retirement.
       keepReachable("process-memory-retirement-pressure", new ArrayBuffer(pressureBytes));
+      if (collect !== undefined && retiredBytes >= COLLECTION_RETIRED_BYTES) {
+        retiredBytes = 0;
+        collect();
+      }
       pending = false;
     }, 0);
   };

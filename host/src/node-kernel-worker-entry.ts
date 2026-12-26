@@ -154,6 +154,7 @@ import {
   type FreshProcessMemory,
   type ProcessMemoryLease,
 } from "./process-memory";
+import { v8Collector } from "./v8-collector";
 import {
   VforkAddressSpaceBusyError,
   VforkLifetimeCoordinator,
@@ -242,6 +243,7 @@ const reclamationMeasurementPressure = (() => {
 const processMemoryRetirementPressureHook =
   createProcessMemoryRetirementPressureHook(
     reclamationMeasurementPressure,
+    v8Collector(),
   );
 let vfsExecIO: PlatformIO | null = null;
 /** The transport this boot resolves the `/` image's deferred addresses
