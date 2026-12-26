@@ -2622,7 +2622,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 115,
+      "required_host_adapter_version": 116,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2686,7 +2686,6 @@
       "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_memory_break",
-      "kernel_group_memory_layout_install",
       "kernel_group_operation",
       "kernel_group_place_open",
       "kernel_group_place_release",
@@ -2964,7 +2963,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 115,
+    "version": 116,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4926,11 +4925,6 @@
       "kind": "func",
       "name": "kernel_group_memory_break",
       "signature": "(i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_group_memory_layout_install",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -8781,21 +8775,6 @@
         "ack": 4,
         "begin": 1,
         "cancel": 3,
-        "forkDetached": 9,
-        "forkImageRetired": 8,
-        "forkLaunched": 7,
-        "forkNativeCompleted": 12,
-        "forkNativeConstructorUnknown": 17,
-        "forkNativeEntered": 11,
-        "forkNativeFailed": 13,
-        "forkNativeNoMemory": 16,
-        "forkNativeNotApplied": 19,
-        "forkNativePoll": 10,
-        "forkNativeProtocolFailed": 15,
-        "forkNativeTimeout": 14,
-        "forkNativeValidate": 18,
-        "forkSetupFailed": 20,
-        "forkSetupNoMemory": 21,
         "poll": 2,
         "threadBindingEnter": 24,
         "threadBindingFailed": 22,
@@ -8819,29 +8798,6 @@
       "effects": {
         "complete": 1,
         "detachThreadBinding": 6,
-        "forkBind": 26,
-        "forkCancelNative": 34,
-        "forkConnect": 28,
-        "forkContain": 37,
-        "forkDeactivate": 39,
-        "forkDeliver": 31,
-        "forkDispose": 40,
-        "forkFailed": 42,
-        "forkFatal": 43,
-        "forkLaunch": 8,
-        "forkObjects": 24,
-        "forkPublish": 25,
-        "forkReady": 30,
-        "forkReferences": 38,
-        "forkRegister": 27,
-        "forkRemoveTransport": 10,
-        "forkReplay": 32,
-        "forkRetireTransport": 9,
-        "forkRuntime": 33,
-        "forkSeal": 35,
-        "forkStart": 29,
-        "forkSucceeded": 41,
-        "forkWaitStop": 36,
         "native": 2,
         "operation": 4,
         "prepareThreadBinding": 5,
@@ -8870,27 +8826,6 @@
         "threadExecution": 16,
         "threadRetired": 8
       },
-      "fork_continuations": {
-        "main": 0,
-        "thread": 1
-      },
-      "fork_layout": {
-        "argPtr": 12,
-        "channelOffset": 24,
-        "fnPtr": 8,
-        "forkBufAddr": 4,
-        "kind": 0,
-        "slotLen": 20,
-        "slotStart": 16
-      },
-      "fork_layout_offset": 32,
-      "fork_loader_control_words_wasm32": [
-        12,
-        20,
-        24,
-        32,
-        28
-      ],
       "kinds": {
         "clone": 6,
         "fork": 5,
@@ -8941,28 +8876,6 @@
       },
       "thread_receipt_offset": 48,
       "transport_gone": 2147483648
-    },
-    "layout": {
-      "bytes": 96,
-      "capability": 4,
-      "fields": {
-        "brkBase": 40,
-        "brkLimit": 56,
-        "channel": 80,
-        "controlBase": 64,
-        "controlEnd": 72,
-        "initialPages": 32,
-        "maximumPages": 36,
-        "mmapBase": 48,
-        "mode": 88,
-        "receipt": 0,
-        "reserved": 92
-      },
-      "modes": {
-        "fresh": 0,
-        "inherited": 1
-      },
-      "version": 1
     },
     "mapping": {
       "capability": 2,

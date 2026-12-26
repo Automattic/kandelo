@@ -20,39 +20,6 @@ pub trait Memory {
     fn wake(&mut self, address: u32, count: u32);
 }
 
-/// Wait on the exact task's kernel-owned fork gate. No allocation, commit or
-/// lifecycle decision is made here: only the kernel can publish the outcome.
-pub fn wait_fork_replay(memory: &mut impl Memory, replica: u32) -> i32 {
-    if replica < L::PAGE_BYTES
-        || replica % L::PAGE_BYTES != 0
-        || u64::from(replica) + u64::from(L::REPLICA_BYTES) > memory.bytes()
-        || memory.load(replica + L::REPLICA_MAGIC_OFFSET) != L::REPLICA_MAGIC
-    {
-        return METADATA;
-    }
-    loop {
-        if memory.load(replica + L::REPLICA_RUN) != 1 {
-            return PROTECTION;
-        }
-        match memory.load(replica + L::REPLICA_FORK_REPLAY) {
-            L::REPLAY_COMMITTED => return 0,
-            L::REPLAY_CANCELLED => return PROTECTION,
-            L::REPLAY_PENDING => {
-                memory.wait_value(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_PENDING)
-            }
-            L::REPLAY_PAUSED => {
-                let epoch = memory.load(replica + L::REPLICA_REQUEST);
-                if epoch != 0 {
-                    memory.store(replica + L::REPLICA_ACK, epoch);
-                    memory.wake(replica + L::REPLICA_ACK, u32::MAX);
-                    memory.wait_value(replica + L::REPLICA_REQUEST, epoch);
-                }
-            }
-            _ => return METADATA,
-        }
-    }
-}
-
 /// Whether the control block at `replica` still runs exactly this task's image
 /// over the page table at `root`. Zero when it does; `PROTECTION` once the
 /// kernel stopped the replica (exit, exec or kill), `METADATA` for any other
@@ -353,51 +320,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fork_replay_wait_obeys_commit_cancel_stop_and_exact_control_bounds() {
-        let mut memory = Bytes::new(3);
-        let replica = L::PAGE_BYTES;
-        assert_eq!(wait_fork_replay(&mut memory, replica), METADATA);
-        memory.store(replica + L::REPLICA_MAGIC_OFFSET, L::REPLICA_MAGIC);
-        memory.store(replica + L::REPLICA_RUN, 1);
-        memory.store(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_COMMITTED);
-        assert_eq!(wait_fork_replay(&mut memory, replica), 0);
-        memory.store(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_CANCELLED);
-        assert_eq!(wait_fork_replay(&mut memory, replica), PROTECTION);
-        memory.store(replica + L::REPLICA_FORK_REPLAY, 9);
-        assert_eq!(wait_fork_replay(&mut memory, replica), METADATA);
-        memory.store(replica + L::REPLICA_RUN, 0);
-        memory.store(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_COMMITTED);
-        assert_eq!(wait_fork_replay(&mut memory, replica), PROTECTION);
-        assert_eq!(wait_fork_replay(&mut memory, replica + 4), METADATA);
-        assert_eq!(wait_fork_replay(&mut memory, u32::MAX), METADATA);
-    }
-    #[test]
-    fn fork_replay_wait_acknowledges_pause_then_resumes_without_a_lost_gate_wake() {
-        let mut memory = Bytes::new(3);
-        let replica = L::PAGE_BYTES;
-        memory.store(replica + L::REPLICA_MAGIC_OFFSET, L::REPLICA_MAGIC);
-        memory.store(replica + L::REPLICA_RUN, 1);
-        memory.store(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_PAUSED);
-        memory.store(replica + L::REPLICA_REQUEST, 7);
-        memory.wait_actions.push((
-            replica + L::REPLICA_REQUEST,
-            7,
-            vec![
-                (replica + L::REPLICA_REQUEST, 0),
-                (replica + L::REPLICA_FORK_REPLAY, L::REPLAY_PENDING),
-            ],
-        ));
-        memory.wait_actions.push((
-            replica + L::REPLICA_FORK_REPLAY,
-            L::REPLAY_PENDING,
-            vec![(replica + L::REPLICA_FORK_REPLAY, L::REPLAY_COMMITTED)],
-        ));
-        assert_eq!(wait_fork_replay(&mut memory, replica), 0);
-        assert_eq!(memory.load(replica + L::REPLICA_ACK), 7);
-        assert_eq!(memory.wakes, vec![(replica + L::REPLICA_ACK, u32::MAX)]);
-        assert!(memory.wait_actions.is_empty());
-    }
     #[test]
     fn a_copy_is_refused_once_its_replica_stops_or_belongs_to_another_image() {
         let mut memory = Bytes::new(3);

@@ -123,7 +123,7 @@ fn lent_slot_is_back(order: &Order, launch: &ForkLaunch) {
 }
 
 /// Remove a process that its launch made. A reap can have been first.
-fn take_back(pid: u32) {
+pub(super) fn take_back(pid: u32) {
     let removed = remove_process_and_cleanup(pid);
     if removed != 0 && removed != -(Errno::ESRCH as i32) {
         panic!("process {pid} could not be taken back: {removed}");
@@ -133,7 +133,11 @@ fn take_back(pid: u32) {
 impl LaunchKernel for Launches {
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
         if let Some(Asked::Fork { mode, launch, .. }) = self.asked().get_mut(&order.id) {
-            return fork(order, *mode, launch);
+            return match launch {
+                // Its memory group made it.
+                Some(launch) => Ok((launch.child, 0)),
+                None => fork(order, *mode, launch),
+            };
         }
         // A program is read from its file as mappings last published it; see
         // `fence_channel_storage`.
@@ -372,6 +376,13 @@ pub extern "C" fn kernel_launch_fork(
         begin(place, pid, caller_tid, Asked::Fork { mode, room, launch: None })
     })();
     wait_or_errno(begun)
+}
+
+/// Launch the child that the memory group of task `caller_tid` of `pid` made
+/// for its `fork` (`runtime_core::group_operation`). Returns the generation of
+/// the caller's wait.
+pub(super) fn launch_group_fork(pid: u32, caller_tid: u32, launch: ForkLaunch) -> Result<u64, Errno> {
+    begin(Place::Fork, pid, caller_tid, Asked::Fork { mode: Mode::Fork, room: [0, 0], launch: Some(launch) })
 }
 
 /// Write what the host needs for the `FORK` of `program` to `out`

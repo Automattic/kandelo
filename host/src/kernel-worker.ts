@@ -22,11 +22,10 @@ import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } fro
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
 import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
-  fillProcessBytes, checkProcessWriteRange, processMemoryByteLength, prepareProcessNativeObservationI32, type CapturedProcessRead,
+  fillProcessBytes, checkProcessWriteRange, prepareProcessNativeObservationI32, type CapturedProcessRead,
   type ProcessMemorySource } from "./process-memory-views";
 import {
   decodeMemoryGroupReceipt, decodeMemoryGroupSnapshot, memoryGroupU32,
-  encodeGroupMemoryLayout,
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
 import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL } from "./generated/abi";
@@ -1750,26 +1749,6 @@ interface FrozenChannelRequest extends FrozenCancellationPointIdentity {
   readonly syscallNr: number;
 }
 
-/** Concrete native objects and observations; the actual fork operation owns
- * their progression, deadlines, commit, cancellation and release permissions. */
-export interface GroupedForkPlatformEffects {
-  createObjects(receipt: MemoryGroupTaskReceipt): void;
-  publishTransport(launch: GroupReplicaLaunch): void;
-  bindWorker(): void;
-  registerProcess(): void;
-  connectImports(secureExec: boolean): void;
-  startWorker(): void;
-  constructorUncertain(): boolean;
-  waitReady(): Promise<void>;
-  deliverLaunch(): void;
-  waitReplay(): Promise<void>;
-  installRuntimeListeners(): void;
-  cancelNativeObservers(): void;
-  sealAbsence(): void;
-  contain(): Promise<void>;
-  disposeObjects(): void;
-}
-
 function decodePieces(pieces: readonly Uint8Array[]): string {
   const decoder = new TextDecoder();
   return pieces.map((piece) => decoder.decode(piece, { stream: true })).join("") + decoder.decode();
@@ -2010,15 +1989,6 @@ interface OwnedKernelWakeEvent {
   wakeType: number;
 }
 
-/**
- * Where the child of a grouped fork goes on: at the stack its parent saved at
- * `forkBufAddr`, which begins at a thread's start routine or at `_start`.
- */
-type ForkContinuationContext = { readonly forkBufAddr: number } & (
-  | { readonly kind: "main" }
-  | { readonly kind: "thread"; readonly fnPtr: number; readonly argPtr: number }
-);
-
 /** What the kernel says about a `fork` child (`fork_launch_contract`). */
 export interface ForkLaunch {
   /** Where its parent saved the stack that it goes on with. */
@@ -2029,22 +1999,6 @@ export interface ForkLaunch {
   /** Where a `vfork` child works in its parent's memory, and what its parent
    * measured that it needs there. */
   readonly slot?: { readonly address: number; readonly prefixBytes: number; readonly scratchBytes: number };
-}
-
-/** Disposable-kernel-realm launch only. The child already owns its private
- * page snapshot and Rust admission; never clone the group's physical Memory.
- * Resolve after normal Worker continuation replay/adoption, and retire any
- * partial host registration before rejecting, as for ordinary onFork.
- * Result-bearing kernel calls retry only pre-entry contention through
- * retryKernelEntryResult, separately for each publication/registration step.
- */
-export interface GroupedForkLaunchRequest {
-  readonly parentPid: number;
-  readonly childPid: number;
-  readonly parentSource: GroupProcessAddressSpace;
-  readonly childReplica: PreparedGroupReplica;
-  readonly channelOffset: number;
-  readonly continuation: ForkContinuationContext;
 }
 
 const threadChannelAttachmentBrand: unique symbol = Symbol(
@@ -2200,7 +2154,6 @@ interface PendingGroupImageOperation {
   done: boolean;
 }
 interface PendingGroupMapping extends PendingGroupImageOperation {
-  readonly kind: 'mapping';
   readonly syscall: number;
   readonly args: readonly bigint[];
   cancel?: number;
@@ -2212,25 +2165,6 @@ interface PendingGroupMapping extends PendingGroupImageOperation {
   };
   ownedMapping?: { dispatch: PlannedBlockingChannelDispatch };
 }
-/** Terminal native-launch outcome supplied by the Rust fork transaction. */
-class GroupForkLaunchRefusal extends GroupMemoryStorageRefusal {}
-
-interface PendingGroupFork extends PendingGroupImageOperation {
-  readonly kind: 'fork';
-  readonly args: number[];
-  readonly launch: NonNullable<CentralizedKernelCallbacks['onGroupedFork']>;
-  continuation?: ForkContinuationContext;
-  childChannelOffset?: number;
-  childReceipt?: MemoryGroupTaskReceipt;
-  prepared?: PreparedGroupReplica;
-  launching: boolean;
-  cancel?: number;
-  kernelEffect?: number;
-  nativeWake?: () => void;
-  nativeChanged?: boolean;
-  scheduled: boolean;
-}
-
 interface BlockingRetryDisposition extends FrozenCancellationPointIdentity {
   readonly persistenceBackpressure?: boolean;
   /** Request-local flags such as MSG_DONTWAIT forbid a host-owned park. */
@@ -2331,19 +2265,11 @@ export interface CentralizedKernelCallbacks {
    */
   onKernelFatal?: (error: Error) => void;
 
-  /** Explicit grouped backend. No fallback to the native Memory-copy path. */
-  onGroupedFork?: (request: GroupedForkLaunchRequest) => Promise<void>;
+
 
   /** The kernel began to launch a program, for `posix_spawn` or by itself.
    * It answers the host's next program report with what there is to do. */
   onLaunch?: () => void;
-
-  /**
-   * A failed grouped fork child has been removed from Rust's process table.
-   * Runs outside the kernel entry. Hosts may finish owned-job bookkeeping
-   * once the child's Worker resources have also been detached.
-   */
-  onChildLaunchRolledBack?: (childPid: number) => void;
 
   /**
    * Called when a process calls clone (thread creation). The callback should
@@ -3044,8 +2970,7 @@ export class CentralizedKernelWorker {
   #cpuSlice: { channel: ChannelInfo; start: number } | undefined = undefined;
   private pendingEntropyReads = new Map<ChannelInfo, PendingEntropyRead>();
   private pendingGroupMappings = new Map<ChannelInfo, PendingGroupMapping>();
-  private pendingGroupForks = new Map<ChannelInfo, PendingGroupFork>();
-  private pendingGroupImageOperations = new Map<ChannelInfo, PendingGroupMapping | PendingGroupFork>();
+  private pendingGroupImageOperations = new Map<ChannelInfo, PendingGroupMapping>();
   /** Detached cleanup remains owned even after its exact channel is removed. */
   private retiringGroupMappings = new Set<PendingGroupMapping>();
   private activeChannels: ChannelInfo[] = [];
@@ -7715,15 +7640,6 @@ export class CentralizedKernelWorker {
     return place;
   }
 
-  /** The place of a running program, for an image that the host made in another
-   * way: a fork child. */
-  groupPlaceOf(handle: PreparedGroupReplica, layout: ProcessLayout): GroupPlace {
-    const store = this.#memoryGroupReplicas.get(handle);
-    if (!store) return this.#memoryGroupProtocolError("Unknown program of a memory group");
-    const { receipt, memory, source: space } = store.processRegistration(handle);
-    return new GroupPlace(this, receipt.pid, receipt.generation, store, memory, layout, { handle, space });
-  }
-
   openGroupPlace({ pid, generation, store }: GroupPlace): OpenGroupPlace {
     let opened: OpenGroupPlace | undefined, status = 0;
     this.#runImmediateKernelEntry(`memory group place opening pid=${pid}`, (entry) => {
@@ -7843,140 +7759,6 @@ export class CentralizedKernelWorker {
         });
       },
     }, this.#requireMainScratchRegion(), this.#kernelInstance!);
-  }
-
-  readonly #groupForkLaunches = new WeakMap<PreparedGroupReplica, PendingGroupFork>();
-  readonly #groupForkEffectScopes = new WeakMap<PreparedGroupReplica, { pending: PendingGroupFork; sequence: number; effect: number }>();
-
-  #forkNativeCall(pending: PendingGroupFork, command: number, sequence = 0,
-    start?: (reply: GroupOperationEffect) => void): GroupOperationEffect {
-    let reply!: GroupOperationEffect, refusal: GroupMemoryStorageRefusal | undefined;
-    this.#runImmediateKernelEntry('advance actual kernel fork native operation', entry => {
-      try { reply = pending.store.operation(pending.receipt, command, pending.operation!, sequence, entry)!; }
-      catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = error; return undefined; }
-      if (!reply) this.#memoryGroupProtocolError('Missing native fork continuation');
-      if (start && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute) {
-        const issued = reply;
-        entry.deferProtocolTransactionStart(() => { start(issued); return undefined; });
-      }
-      return undefined;
-    });
-    if (refusal) throw refusal;
-    return reply;
-  }
-
-  #validateForkNativeScope(handle: PreparedGroupReplica, allowed: readonly number[], entry: KernelWorkerEntryContext): boolean {
-    const scope = this.#groupForkEffectScopes.get(handle);
-    if (!scope) return true;
-    if (!allowed.includes(scope.effect)) return false;
-    try {
-      const reply = scope.pending.store.operation(scope.pending.receipt, MEMORY_GROUP_PROTOCOL.driver.commands.forkNativeValidate,
-        scope.pending.operation!, scope.sequence, entry);
-      return !!reply && reply.effect === scope.effect && !!(reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute);
-    } catch (error) {
-      if (error instanceof GroupMemoryStorageRefusal && (error.errno === EBUSY || error.errno === ESRCH)) return false;
-      throw error;
-    }
-  }
-
-  async runMemoryGroupForkLaunch(request: GroupedForkLaunchRequest, platform: GroupedForkPlatformEffects): Promise<void> {
-    const handle = request.childReplica, pending = this.#groupForkLaunches.get(handle);
-    if (!pending || pending.prepared !== handle || !pending.childReceipt || pending.childReceipt.pid !== request.childPid)
-      this.#memoryGroupProtocolError('Unknown exact native fork operation');
-    const p = MEMORY_GROUP_PROTOCOL.driver, c = p.commands, e = p.effects;
-    let failure: unknown;
-    const wake = () => { pending.nativeChanged = true; pending.nativeWake?.(); };
-    const call = (command: number, sequence = 0) => retryKernelEntryResult(() => this.#forkNativeCall(pending, command, sequence));
-    const report = (command: number, sequence: number, cause?: unknown) => {
-      failure ??= cause;
-      this.#observeProtocolCompletionFailure(call(command, sequence).then(wake));
-    };
-    const scoped = <T>(sequence: number, effect: number, operation: () => T): Promise<T> => retryKernelEntryResult(() => {
-      this.#groupForkEffectScopes.set(handle, { pending, sequence, effect });
-      try { return operation(); } finally { this.#groupForkEffectScopes.delete(handle); }
-    });
-    const nativeAction = (sequence: number, effect: number, operation: (entry: KernelWorkerEntryContext) => void): Promise<void> => scoped(sequence, effect, () => {
-      let failed = false, cause: unknown, revoked = false;
-      this.#runImmediateKernelEntry('apply exact kernel-issued fork native effect', entry => {
-        if (!this.#validateForkNativeScope(handle, [effect], entry)) { revoked = true; return undefined; }
-        try { operation(entry); } catch (error) { failed = true; cause = error; }
-        return undefined;
-      });
-      if (revoked) throw new GroupMemoryStorageRefusal(EBUSY);
-      if (failed) throw cause;
-    });
-    const execute = async (reply: GroupOperationEffect): Promise<void> => {
-      const sequence = reply.length, effect = reply.effect;
-      switch (effect) {
-        case e.forkObjects: await nativeAction(sequence, effect, () => platform.createObjects(pending.childReceipt!)); break;
-        case e.forkPublish:
-          await nativeAction(sequence, effect, () => {
-            platform.publishTransport(pending.store.bindPublishedExecution(handle, reply.storage));
-          });
-          break;
-        case e.forkBind: await scoped(sequence, effect, () => platform.bindWorker()); break;
-        case e.forkRegister: await scoped(sequence, effect, () => platform.registerProcess()); break;
-        case e.forkConnect: await nativeAction(sequence, effect, entry => platform.connectImports(this.#processSecureExecWithinKernelEntry(request.childPid, entry))); break;
-        case e.forkStart: {
-          let completed!: () => void, failed!: (cause: unknown) => void;
-          const settlement = new this.#promiseReceiver<void>((resolve, reject) => { completed = resolve; failed = reject; });
-          void settlement.catch(() => {});
-          const permission = await retryKernelEntryResult(() => this.#forkNativeCall(pending, c.forkNativeValidate, sequence, issued => {
-            if (issued.effect !== e.forkStart) this.#memoryGroupProtocolError('Kernel changed the native fork start effect');
-            try { platform.startWorker(); completed(); } catch (cause) { failed(cause); }
-          }));
-          if (!(permission.flags & p.flags.nativeExecute)) throw new GroupMemoryStorageRefusal(EBUSY);
-          await settlement;
-          break;
-        }
-        case e.forkReady: await platform.waitReady(); break;
-        case e.forkDeliver: await nativeAction(sequence, effect, () => platform.deliverLaunch()); break;
-        case e.forkReplay: await platform.waitReplay(); break;
-        case e.forkRuntime: platform.installRuntimeListeners(); break;
-        case e.forkCancelNative:
-          await nativeAction(sequence, effect, () => {
-            platform.cancelNativeObservers();
-          });
-          break;
-        case e.forkSeal: await scoped(sequence, effect, () => platform.sealAbsence()); break;
-        case e.forkWaitStop: await this.waitForMemoryGroupReplicaQuiescence(handle); break;
-        case e.forkContain: await platform.contain(); break;
-        case e.forkReferences:
-          if (!await this.releaseMemoryGroupWorkerReferences(handle)) throw Error('Kernel-selected fork references did not detach');
-          break;
-        case e.forkDeactivate:
-          if (!await scoped(sequence, effect, () => this.#deactivateGroupProgram(handle))) throw Error('Kernel-selected fork channel detachment failed');
-          break;
-        case e.forkDispose: platform.disposeObjects(); break;
-        default: this.#memoryGroupProtocolError('Unknown native fork platform effect');
-      }
-    };
-    for (;;) {
-      const reply = await call(c.forkNativePoll);
-      if (reply.effect === e.forkSucceeded) return;
-      if (reply.effect === e.forkFailed) throw new GroupForkLaunchRefusal(reply.errno, { cause: failure });
-      if (reply.effect === e.forkFatal) return this.containMemoryGroupLaunchFailure(failure ?? Error('Kernel retained uncertain native fork'));
-      if (reply.effect === p.effects.yield) {
-        if (pending.nativeChanged) { pending.nativeChanged = false; continue; }
-        const timedOut = await new this.#promiseReceiver<boolean>(resolve => {
-          const timer = reply.delay === 0 ? undefined : this.#registerTimeout(() => { pending.nativeWake = undefined; resolve(true); }, reply.delay);
-          pending.nativeWake = () => { this.#cancelRegisteredTimeout(timer); pending.nativeWake = undefined; resolve(false); };
-        });
-        pending.nativeChanged = false;
-        if (timedOut && reply.flags & p.flags.nativePending) await call(c.forkNativeTimeout, reply.length);
-        continue;
-      }
-      await retryKernelEntryResult(() => this.#forkNativeCall(pending, c.forkNativeEntered, reply.length, issued => {
-        const completion = execute(issued);
-        this.#continuePromise(completion, () => report(c.forkNativeCompleted, issued.length), cause => {
-          const command = (issued.effect === e.forkDeliver || issued.effect === e.forkStart) && cause instanceof GroupMemoryStorageRefusal && cause.errno === EBUSY ? c.forkNativeNotApplied
-            : issued.effect === e.forkStart && platform.constructorUncertain() ? c.forkNativeConstructorUnknown
-            : cause instanceof MemoryGroupProtocolFault ? c.forkNativeProtocolFailed
-            : cause instanceof GroupMemoryStorageRefusal && cause.errno === ENOMEM ? c.forkNativeNoMemory : c.forkNativeFailed;
-          report(command, issued.length, cause);
-        });
-      }));
-    }
   }
 
   /** Rust owns the complete control/preparation transaction; this transport
@@ -8201,7 +7983,6 @@ export class CentralizedKernelWorker {
     const joins = options.terminationProvesQuiescence;
     let revoked = false;
     this.#runImmediateKernelEntry('observe exact grouped Worker', entry => {
-      if (!this.#validateForkNativeScope(handle, [MEMORY_GROUP_PROTOCOL.driver.effects.forkBind, MEMORY_GROUP_PROTOCOL.driver.effects.forkSeal], entry)) { revoked = true; return undefined; }
       if (!this.#validateThreadNativeScope(handle, [MEMORY_GROUP_PROTOCOL.driver.effects.threadBind], entry)) { revoked = true; return undefined; }
       if (store.isUnexposed(handle, entry)) throw Error('Grouped Worker needs a published replica');
       const stale = typeof this.#exactMemoryGroupReceiptWithinKernelEntry(receipt, entry) === 'number';
@@ -8586,12 +8367,11 @@ export class CentralizedKernelWorker {
     this.#registerProcess(pid, memory, channelOffsets, options);
   }
 
-  /** The same for a program in a memory group. Its commit laid out its address
-   * space, unless it `inherits` that as a fork child. */
+  /** The same for a program in a memory group. */
   registerGroupProgram(
     handle: PreparedGroupReplica,
     channelOffset: number,
-    { inherits = false, ...options }: RegisterProcessOptions & { readonly inherits?: boolean } = {},
+    options?: RegisterProcessOptions,
   ): void {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -8603,7 +8383,7 @@ export class CentralizedKernelWorker {
       throw new Error("Grouped main replica has already installed its process image");
     }
     const image = store.processRegistration(handle);
-    this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, inherits, ...image });
+    this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, ...image });
   }
 
   #registerProcess(
@@ -8614,7 +8394,6 @@ export class CentralizedKernelWorker {
     grouped?: ReturnType<GroupMemoryTransport["processRegistration"]> & {
       readonly store: GroupMemoryTransport;
       readonly handle: PreparedGroupReplica;
-      readonly inherits: boolean;
     },
   ): void {
     if (!this.#initialized) throw new Error("Kernel not initialized");
@@ -8706,9 +8485,6 @@ export class CentralizedKernelWorker {
     const deferred = this.#runKernelEntryNowOrReject(
       `kernel process registration pid=${pid}`,
       (entry) => {
-        if (grouped && !this.#validateForkNativeScope(grouped.handle, [MEMORY_GROUP_PROTOCOL.driver.effects.forkRegister], entry)) {
-          registrationPreconditionError = new GroupMemoryStorageRefusal(EBUSY); return undefined;
-        }
         const getProcessState = this.#kernelInstanceForEntry(entry).exports
           .kernel_get_process_state as
           ((pid: number) => number) | undefined;
@@ -8737,7 +8513,7 @@ export class CentralizedKernelWorker {
           return undefined;
         }
         if (this.#memoryGroupAdmissionAvailable(entry, grouped
-          ? MEMORY_GROUP_PROTOCOL.capability_admission | MEMORY_GROUP_PROTOCOL.layout.capability : MEMORY_GROUP_PROTOCOL.capability_admission)) {
+          ? MEMORY_GROUP_PROTOCOL.capability_admission | MEMORY_GROUP_PROTOCOL.place.capability : MEMORY_GROUP_PROTOCOL.capability_admission)) {
           const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(pid, pid, execGeneration, entry);
           if (grouped) {
             const expected = grouped.receipt;
@@ -8796,17 +8572,6 @@ export class CentralizedKernelWorker {
         // publishing a host registration. Complete that transaction before
         // mutating any layout field so a failed attempt leaves the whole
         // kernel Process unchanged and can be retried safely.
-        if (grouped?.inherits) {
-          const packet = encodeGroupMemoryLayout(grouped.receipt, {
-            initialPages: processMemoryByteLength(source) / 65536, maximumPages: grouped.maximumVirtualPages,
-            channel: stableChannelOffsets[0]!, mode: 'inherited',
-          });
-          const status = this.#requireMainScratchRegion().withLease(lease => {
-            lease.copyFrom(packet, 0, 0, packet.length);
-            return this.#invokeEntryScratchExport(entry, lease, "kernel_group_memory_layout_install", [lease.exportPointer(0, packet.length), packet.length]);
-          });
-          if (this.#checkedMemoryGroupStatus(status) !== 0) throw new Error(`Kernel refused grouped image layout: errno ${-status}`);
-        }
         // A parked blocking transfer re-executes on the caller's own buffer,
         // which the kernel finds from the request in the caller's channel.
         const setMainChannel = this.#kernelInstanceForEntry(entry).exports
@@ -10342,14 +10107,6 @@ export class CentralizedKernelWorker {
     if (reply.errno !== 0) this.#memoryGroupProtocolError(`Kernel retirement failed: errno ${reply.errno}`);
   }
 
-  /** Detach a fork child that its parent will not get. */
-  #deactivateGroupProgram(handle: PreparedGroupReplica): boolean {
-    const store = this.#memoryGroupReplicas.get(handle);
-    if (!store) return true;
-    const { receipt, source } = store.processRegistration(handle);
-    return this.deactivateProcess(receipt.pid, source);
-  }
-
   deactivateProcess(
     pid: number,
     space?: ProcessMemorySource,
@@ -11631,14 +11388,6 @@ export class CentralizedKernelWorker {
   }
 
   private retireChannelHostWaits(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
-    const fork = this.pendingGroupForks?.get(channel);
-    if (fork) {
-      fork.cancel = (ESRCH | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
-      if (entry) this.#cancelGroupFork(fork, entry);
-      else this.#runOrDeferKernelEntry('retire exact grouped fork', next => {
-        this.#cancelGroupFork(fork, next); return undefined;
-      }, fork);
-    }
     const mapping = this.pendingGroupMappings?.get(channel);
     if (mapping) {
       mapping.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
@@ -11704,9 +11453,6 @@ export class CentralizedKernelWorker {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingGroupMappings?.keys() ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingGroupForks?.keys() ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingSelectRetries?.keys() ?? []) {
@@ -12639,8 +12385,7 @@ export class CentralizedKernelWorker {
     if (active) {
       const grouped = this.pendingGroupImageOperations.get(channel);
       if (grouped) {
-        if (grouped.kind === 'fork') this.#advanceGroupFork(grouped, entry);
-        else this.#advanceGroupMapping(grouped, entry);
+        this.#advanceGroupMapping(grouped, entry);
         return null;
       }
       const entropy = this.pendingEntropyReads.get(channel);
@@ -16125,9 +15870,6 @@ export class CentralizedKernelWorker {
     }
     if (reply.effect === protocol.effects.fatal) throw new MemoryGroupProtocolFault('Kernel quarantined grouped resume');
     if (reply.effect !== protocol.effects.resumed) return false;
-    for (const fork of this.pendingGroupForks.values()) if (fork.childReceipt?.pid === pid && fork.launching) {
-      fork.nativeChanged = true; fork.nativeWake?.();
-    }
     for (const clone of this.pendingGroupMappings.values()) if (clone.receipt.pid === pid && clone.cloning?.launching) {
       clone.cloning.nativeChanged = true; clone.cloning.nativeWake?.();
     }
@@ -16142,9 +15884,6 @@ export class CentralizedKernelWorker {
 
   /** Tell the grouped launches under way that `pid` goes on. */
   #wakeGroupedLaunches(pid: number): void {
-    for (const fork of this.pendingGroupForks.values()) if (fork.childReceipt?.pid === pid && fork.launching) {
-      fork.nativeChanged = true; fork.nativeWake?.();
-    }
     for (const clone of this.pendingGroupMappings.values()) if (clone.receipt.pid === pid && clone.cloning?.launching) {
       clone.cloning.nativeChanged = true; clone.cloning.nativeWake?.();
     }
@@ -16378,10 +16117,6 @@ export class CentralizedKernelWorker {
       cancel(channel.pid, pending.tid, pending.token);
     }
     this.pendingEntropyReads.clear();
-    for (const pending of this.pendingGroupForks.values()) {
-      pending.cancel = (ESRCH | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
-      this.#cancelGroupFork(pending, entry);
-    }
     for (const pending of this.pendingGroupMappings.values()) {
       pending.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
       this.retiringGroupMappings.add(pending); this.#cancelGroupMapping(pending, entry);
@@ -19618,8 +19353,7 @@ export class CentralizedKernelWorker {
 
     const grouped = this.pendingGroupImageOperations.get(channel);
     if (grouped) {
-      if (grouped.kind === 'fork') this.#advanceGroupFork(grouped, entry);
-      else this.#advanceGroupMapping(grouped, entry);
+      this.#advanceGroupMapping(grouped, entry);
       return;
     }
     const entropy = this.pendingEntropyReads.get(channel);
@@ -20454,200 +20188,9 @@ export class CentralizedKernelWorker {
       result.retVal, result.errVal, [], entry);
   }
 
-  #beginGroupFork(channel: ChannelInfo, args: number[], entry: KernelWorkerEntryContext): void {
-    const previous = this.pendingGroupForks.get(channel);
-    if (previous) { this.#advanceGroupFork(previous, entry); return; }
-    const registration = this.processes.get(channel.pid), request = this.activeChannelRequests.get(channel);
-    const grouped = registration?.grouped, launch = this.callbacks.onGroupedFork;
-    if (!registration || !request || !grouped || !launch || registration.source !== channel.source) {
-      this.#memoryGroupProtocolError('Grouped fork has no exact image/request/backend');
-    }
-    this.#bindKernelTidForChannel(channel, entry);
-    const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(channel.pid, this.guestTidForChannel(channel), registration.execGeneration, entry);
-    if (typeof receipt === 'number' || receipt.group !== grouped.receipt.group) this.#memoryGroupProtocolError('Grouped fork caller has lost its image admission');
-    let finish!: () => void;
-    const finished = new this.#promiseReceiver<void>(resolve => { finish = resolve; });
-    const pending: PendingGroupFork = { kind: 'fork', channel, registration, request, receipt, store: grouped.store,
-      args: [...args], launch, finished, finish, launching: false, scheduled: false, done: false };
-    channel.handling = true;
-    this.pendingGroupImageOperations.set(channel, pending);
-    this.pendingGroupForks.set(channel, pending); this.#advanceGroupFork(pending, entry);
-  }
-
-  #advanceGroupFork(pending: PendingGroupFork, entry: KernelWorkerEntryContext): void {
-    if (pending.done || pending.scheduled || pending.launching) return;
-    const protocol = MEMORY_GROUP_PROTOCOL.driver;
-    if (!this.#groupOperationTransportCurrent(pending)) pending.cancel = (ESRCH | protocol.transport_gone) >>> 0;
-    let reply: GroupOperationEffect | undefined;
-    try {
-      if (pending.operation === undefined) {
-        if (pending.cancel !== undefined) { this.#completeGroupForkDriverTransport(pending, undefined, entry); return; }
-        reply = pending.store.operation(pending.receipt, protocol.commands.begin, 0n, 0, entry,
-          { kind: protocol.kinds.fork, syscall: SYS_FORK, args: [] });
-      } else {
-        reply = pending.store.operation(pending.receipt,
-          pending.cancel === undefined ? protocol.commands.poll : protocol.commands.cancel,
-          pending.operation, pending.cancel ?? 0, entry);
-        pending.cancel = undefined;
-      }
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
-      this.#completeForkWithinKernelEntry(pending.channel, pending.args, -1, error.errno, entry);
-      this.#completeGroupForkDriverTransport(pending, undefined, entry); return;
-    }
-    if (!reply) this.#memoryGroupProtocolError('Missing fork operation effect');
-    pending.operation = reply.operation;
-    this.#consumeGroupForkEffect(pending, reply, entry);
-  }
-
   #decodeKernelGroupWords(bytes: Uint8Array, fields: Readonly<Record<string, number>>): Record<string, number> {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     return Object.fromEntries(Object.entries(fields).map(([name, offset]) => [name, view.getUint32(offset, true)]));
-  }
-
-  #consumeGroupForkEffect(pending: PendingGroupFork, reply: GroupOperationEffect, entry: KernelWorkerEntryContext): void {
-    const protocol = MEMORY_GROUP_PROTOCOL.driver;
-    pending.kernelEffect = reply.effect;
-    if (reply.effect === protocol.effects.forkLaunch || reply.effect === protocol.effects.forkRemoveTransport
-        || reply.effect === protocol.effects.forkRetireTransport) {
-      const fields = MEMORY_GROUP_PROTOCOL.receipt_fields;
-      const pid = new DataView(reply.payload.buffer, reply.payload.byteOffset, reply.payload.byteLength).getUint32(fields.pid, true);
-      pending.childReceipt = decodeMemoryGroupReceipt(reply.payload.slice(0, MEMORY_GROUP_PROTOCOL.receipt_bytes),
-        { group: pending.receipt.group, pid, tid: pid });
-    }
-    if (reply.effect === protocol.effects.forkLaunch) {
-      try {
-        const child = pending.childReceipt!;
-        const handle = pending.store.adoptExecution(reply.storage, child);
-        pending.prepared = handle; this.#memoryGroupReplicas.set(handle, pending.store);
-        this.#groupForkLaunches.set(handle, pending);
-        this.inheritHostFdMirrors(pending.receipt.pid, child.pid, entry);
-        const wire = this.#decodeKernelGroupWords(reply.payload.subarray(protocol.fork_layout_offset), protocol.fork_layout);
-        pending.childChannelOffset = wire.channelOffset;
-        pending.continuation = wire.kind === protocol.fork_continuations.thread
-          ? { kind: 'thread', fnPtr: wire.fnPtr, argPtr: wire.argPtr, forkBufAddr: wire.forkBufAddr }
-          : wire.kind === protocol.fork_continuations.main ? { kind: 'main', forkBufAddr: wire.forkBufAddr }
-          : this.#memoryGroupProtocolError('Unknown kernel fork continuation kind');
-        this.#launchGroupFork(pending, entry);
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        const cancelled = pending.store.operation(pending.receipt,
-          error instanceof GroupMemoryStorageRefusal && error.errno === ENOMEM ? protocol.commands.forkSetupNoMemory : protocol.commands.forkSetupFailed,
-          pending.operation!, 0, entry);
-        if (!cancelled) this.#memoryGroupProtocolError('Missing fork setup refusal effect');
-        this.#consumeGroupForkEffect(pending, cancelled, entry);
-      }
-      return;
-    }
-    if (reply.effect === protocol.effects.forkRetireTransport) {
-      const handle = pending.prepared;
-      if (!handle) this.#memoryGroupProtocolError('Fork retirement lost its platform image handle');
-      pending.scheduled = true;
-      entry.deferProtocolEffect(() => {
-        const { pid, generation } = pending.childReceipt!;
-        const { source: space } = pending.store.processRegistration(handle);
-        void this.releaseGroupPlace({ pid, generation, store: pending.store, opened: { handle, space } }, true).then(() => {
-          this.#runOrDeferAllocatedForkCompletionKernelEntry(pending.childReceipt!.pid, 'report fork image retirement', next => {
-            pending.scheduled = false;
-            const result = pending.store.operation(pending.receipt, protocol.commands.forkImageRetired,
-              pending.operation!, 0, next);
-            if (!result) this.#memoryGroupProtocolError('Missing fork retirement result');
-            this.#consumeGroupForkEffect(pending, result, next); return undefined;
-          }, pending);
-        }).catch(error => this.#failKernelInstance(error));
-        return undefined;
-      });
-      return;
-    }
-    if (reply.effect === protocol.effects.forkRemoveTransport) {
-      const child = pending.childReceipt!, handle = pending.prepared;
-      if (this.processes.has(child.pid)) this.#memoryGroupProtocolError('Failed fork still has a live host registration');
-      if (handle && this.#memoryGroupReplicas.get(handle) === pending.store) {
-        pending.store.forgetCancelledReplica(handle, entry); this.#memoryGroupReplicas.delete(handle);
-        pending.store.releaseUnexposedImage(child);
-      }
-      this.#cleanupProcessNetworkWithinKernelEntry(child.pid, entry);
-      const detached = pending.store.operation(pending.receipt, protocol.commands.forkDetached, pending.operation!, 0, entry);
-      if (!detached) this.#memoryGroupProtocolError('Missing fork transport detachment result');
-      this.#consumeGroupForkEffect(pending, detached, entry); return;
-    }
-    this.#consumeGroupOperationEffect(pending, reply, entry);
-  }
-
-  #launchGroupFork(pending: PendingGroupFork, entry: KernelWorkerEntryContext): void {
-    const child = pending.childReceipt!, handle = pending.prepared!;
-    pending.launching = true;
-    const reject = (cause: unknown) => {
-      this.#runOrDeferAllocatedForkCompletionKernelEntry(child.pid, 'grouped fork launch rejection', next => {
-        if (pending.done) return undefined;
-        pending.launching = false;
-        next.deferObserverEffect(() => {
-          // Rust may cancel a pending fork because its parent or child exited.
-          // Preserve that terminal errno instead of reporting its interrupted
-          // native listener as an unexpected Worker failure.
-          const cancelled = cause instanceof GroupForkLaunchRefusal && cause.errno === ESRCH;
-          const detail = cause instanceof Error && cause.cause !== undefined ? `; ${String(cause.cause)}` : '';
-          const message = `[kernel-worker] grouped fork ${cancelled ? 'cancelled' : 'launch failed'}: pid=${child.pid} parent=${pending.receipt.pid}: ${String(cause)}${detail}`;
-          if (cancelled) console.debug(message); else console.error(message);
-          return undefined;
-        });
-        const commands = MEMORY_GROUP_PROTOCOL.driver.commands;
-        const result = pending.store.operation(pending.receipt,
-          cause instanceof GroupMemoryStorageRefusal && cause.errno === ENOMEM ? commands.forkSetupNoMemory : commands.forkSetupFailed,
-          pending.operation!, 0, next);
-        if (!result) this.#memoryGroupProtocolError('Missing kernel fork setup failure result');
-        this.#consumeGroupForkEffect(pending, result, next); return undefined;
-      }, pending);
-    };
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<void>;
-      try {
-        launch = this.#resolvePromise(pending.launch({ parentPid: pending.receipt.pid, childPid: child.pid,
-          parentSource: pending.registration.source as GroupProcessAddressSpace, childReplica: handle, channelOffset: pending.childChannelOffset!, continuation: pending.continuation! }));
-      } catch (cause) { reject(cause); return undefined; }
-      this.#continuePromise(launch, () => {
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(child.pid, 'grouped fork launch completion', next => {
-          if (!this.#registeredMemoryGroupReplicas.has(handle)) this.#memoryGroupProtocolError('Fork callback resolved without child transport adoption');
-          pending.launching = false; pending.cancel = undefined;
-          const result = pending.store.operation(pending.receipt, MEMORY_GROUP_PROTOCOL.driver.commands.forkLaunched,
-            pending.operation!, 0, next);
-          if (!result) this.#memoryGroupProtocolError('Missing fork launch completion effect');
-          const ended = this.#processExitStatusWithinKernelEntry(child.pid, next);
-          if (ended !== undefined) this.#processEndedWithinKernelEntry(child.pid, pending.receipt.pid, ended, next);
-          this.#consumeGroupForkEffect(pending, result, next); return undefined;
-        }, pending);
-      }, reject);
-      return undefined;
-    });
-  }
-
-  #completeGroupForkDriverTransport(pending: PendingGroupFork, reply: GroupOperationEffect | undefined,
-    entry: KernelWorkerEntryContext): void {
-    pending.done = true;
-    if (this.pendingGroupForks.get(pending.channel) === pending) this.pendingGroupForks.delete(pending.channel);
-    if (this.pendingGroupImageOperations.get(pending.channel) === pending) this.pendingGroupImageOperations.delete(pending.channel);
-    if (reply?.errno && pending.childReceipt) {
-      const pid = pending.childReceipt.pid;
-      entry.deferProtocolEffect(() => { this.callbacks.onChildLaunchRolledBack?.(pid); return undefined; });
-    }
-    if (pending.prepared) this.#groupForkLaunches.delete(pending.prepared);
-    pending.nativeWake?.(); pending.nativeWake = undefined;
-    pending.prepared = undefined;
-    entry.deferProtocolEffect(() => { pending.finish(); return undefined; });
-    if (reply && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.deliver && this.#groupOperationTransportCurrent(pending)) {
-      this.#completeForkWithinKernelEntry(pending.channel, pending.args, reply.value, reply.errno, entry);
-    }
-  }
-
-  #cancelGroupFork(pending: PendingGroupFork, entry: KernelWorkerEntryContext): void {
-    pending.cancel ??= EIO;
-    if (pending.launching && pending.operation !== undefined) {
-      pending.store.operation(pending.receipt, MEMORY_GROUP_PROTOCOL.driver.commands.cancel, pending.operation, pending.cancel, entry);
-      pending.nativeChanged = true; pending.nativeWake?.();
-      return;
-    }
-    this.#advanceGroupFork(pending, entry);
   }
 
   #readGroupMemoryBreak(pid: number, tid: number, entry: KernelWorkerEntryContext): number {
@@ -20692,7 +20235,7 @@ export class CentralizedKernelWorker {
     let finish!: () => void;
     const finished = new this.#promiseReceiver<void>(resolve => { finish = resolve; });
     // Host custody is allocated before asking Rust to retain a metadata plan.
-    const pending: PendingGroupMapping = { kind: 'mapping', channel, registration, request, receipt, syscall, args: Object.freeze(copied),
+    const pending: PendingGroupMapping = { channel, registration, request, receipt, syscall, args: Object.freeze(copied),
       store: grouped.store, finished, finish, scheduled: false, done: false,
       ownedMapping: ownedDispatch ? { dispatch: ownedDispatch } : undefined,
       cloning: cloning ? { launching: false } : undefined };
@@ -20719,7 +20262,8 @@ export class CentralizedKernelWorker {
         }
         const payload = pending.ownedMapping?.dispatch.plannedChannelScratchArgs.find(arg => arg.desc.argIndex === 2)?.inputBytes;
         reply = pending.store.operation(pending.receipt, protocol.commands.begin, 0n, 0, entry, {
-          kind: pending.cloning ? protocol.kinds.clone : pending.ownedMapping ? protocol.kinds.ownedMapping : protocol.kinds.mapping,
+          kind: pending.syscall === SYS_FORK ? protocol.kinds.fork
+            : pending.cloning ? protocol.kinds.clone : pending.ownedMapping ? protocol.kinds.ownedMapping : protocol.kinds.mapping,
           syscall: pending.syscall, args: pending.args, payload: payload ?? undefined,
         });
       } else {
@@ -20858,12 +20402,11 @@ export class CentralizedKernelWorker {
     this.#consumeGroupOperationEffect(pending, reply, entry);
   }
 
-  #consumeGroupOperationEffect(pending: PendingGroupMapping | PendingGroupFork, reply: GroupOperationEffect, entry: KernelWorkerEntryContext): void {
+  #consumeGroupOperationEffect(pending: PendingGroupMapping, reply: GroupOperationEffect, entry: KernelWorkerEntryContext): void {
     const protocol = MEMORY_GROUP_PROTOCOL.driver;
     if (reply.effect === protocol.effects.complete) {
       pending.store.operation(pending.receipt, protocol.commands.ack, reply.operation, 0, entry);
-      if (pending.kind === 'fork') this.#completeGroupForkDriverTransport(pending, reply, entry);
-      else this.#completeGroupDriverTransport(pending, reply, entry);
+      this.#completeGroupDriverTransport(pending, reply, entry);
       return;
     }
     pending.scheduled = true;
@@ -20919,6 +20462,9 @@ export class CentralizedKernelWorker {
       if (this.#finishSignalTermination(pending.channel, entry)) return;
       this.completeChannel(pending.channel, SYS_IOCTL, [], undefined, reply.value, reply.errno,
         [{ ptr: argument.processPointer, bytes: reply.payload }], entry);
+    } else if (pending.syscall === SYS_FORK && reply.errno === 0) {
+      // The kernel made the child, and launches it as any other.
+      this.#launchBeganWithinKernelEntry(pending.channel, SYS_FORK, [], BigInt(reply.value), entry);
     } else this.#completeGroupMemorySyscall(pending.channel, reply.value, reply.errno, entry);
   }
 
@@ -20934,13 +20480,12 @@ export class CentralizedKernelWorker {
     this.#advanceGroupMapping(pending, entry);
   }
 
-  #queueGroupMappingTurn(pending: PendingGroupMapping | PendingGroupFork, delay = 0): void {
+  #queueGroupMappingTurn(pending: PendingGroupMapping, delay = 0): void {
     if (pending.done || this.#kernelFatalError !== null || !this.#kernelInstance) return;
     this.#registerTimeout(() => {
       pending.scheduled = false;
       if (!pending.done) this.#runOrDeferKernelEntry('kernel group operation effect', next => {
-        if (pending.kind === 'fork') this.#advanceGroupFork(pending, next);
-        else this.#advanceGroupMapping(pending, next);
+        this.#advanceGroupMapping(pending, next);
         return undefined;
       }, pending);
     }, delay);
@@ -21298,69 +20843,18 @@ export class CentralizedKernelWorker {
     return { value, errno: 0 };
   }
 
-  #completeForkWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    retVal: number,
-    errno: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.completeChannel(
-      channel,
-      SYS_FORK,
-      origArgs,
-      undefined,
-      retVal,
-      errno,
-      [],
-      entry,
-    );
-  }
-
-  /** A completed/replaced caller never revokes cleanup of an allocated child.
-   * Each continuation receives fresh lexical authority, not an entry captured
-   * while Rust allocated the child. Publication separately checks its ticket. */
-  #runOrDeferAllocatedForkCompletionKernelEntry(
-    childPid: number,
-    label: string,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-    state: object,
-  ): void {
-    try {
-      this.#kernelEntryGate.runOrDeferVoidIngress(
-        `${label} child=${childPid}`,
-        (scope, effects) => {
-          if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-            return this.#runKernelEntryOperation(scope, effects, (entry) =>
-              this.#runNativeFsObservedOperation(entry, operation),
-            );
-          }
-          return this.#runKernelEntryOperation(scope, effects, operation);
-        },
-        state,
-      );
-    } catch (error) {
-      // A deliberately poisoned generation already has its fatal observer
-      // scheduled. Do not turn that same exact fault into an unowned Promise
-      // rejection; every other ingress failure must still propagate loudly.
-      if (error !== this.#kernelFatalError) throw error;
-    }
-  }
-
   /**
    * Handle SYS_FORK and SYS_VFORK. The kernel does it, and ends the caller's
    * wait with the child's pid. What only a host can do comes as the effects of
-   * a program report. A memory group forks through its own operation.
+   * a program report.
    */
   private handleFork(
     channel: ChannelInfo, syscallNr: number, origArgs: number[], mode: ProcessForkMode, entry: KernelWorkerEntryContext,
   ): void {
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      if (mode !== PROCESS_FORK_MODE_FORK || !this.callbacks.onGroupedFork) {
-        this.#completeForkWithinKernelEntry(channel, origArgs, -1, ERRNO.EOPNOTSUPP, entry);
-        return;
-      }
-      this.#beginGroupFork(channel, origArgs, entry);
+    if (channel.source instanceof GroupProcessAddressSpace && mode === PROCESS_FORK_MODE_FORK) {
+      // The pages of the group are copied while no thread of the caller runs.
+      channel.handling = true;
+      this.#beginGroupMapping(channel, SYS_FORK, [], entry);
       return;
     }
     // The child must see what the caller wrote to a shared file. The kernel

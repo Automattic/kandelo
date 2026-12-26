@@ -6,7 +6,6 @@ pub(super) struct ImageOperation {
     admission: GroupAdmission,
     image: ImageKey,
     pause: Option<u32>,
-    child: Option<ImageKey>,
 }
 impl MapMemory for ImageOperation {
     fn heap_bytes(&self) -> Result<usize, Errno> {
@@ -50,7 +49,6 @@ impl Storage {
             admission,
             image,
             pause: None,
-            child: None,
         };
         let entry = PreparedMapSlot::new_in(&IO_MEMORY, 0)?.finish(token, operation)?;
         self.operations.publish_io(entry);
@@ -90,9 +88,6 @@ impl Storage {
         // still waits for every earlier live operation on this image.
         self.image_operation_ready(admission, token)?;
         let operation = self.operations.get(&token).ok_or(Errno::ESRCH)?;
-        if operation.child.is_some() {
-            return Err(Errno::EBUSY);
-        }
         if operation.pause.is_some()
             && self.images.get(&operation.image).ok_or(Errno::ESRCH)?.pause == operation.pause
         {
@@ -102,55 +97,10 @@ impl Storage {
         Ok(())
     }
 
-    /// Retain the copied image until launch handover or proven-stop rollback.
-    /// A child can exit before the platform launch callback reaches the parent.
-    pub(crate) fn hold_operation_child(
-        &mut self,
-        admission: GroupAdmission,
-        token: u64,
-        child: GroupAdmission,
-    ) -> Result<(), Errno> {
-        let image = self.owned(admission)?.image;
-        let child_image = self.owned(child)?.image;
-        if image == child_image {
-            return Err(Errno::EINVAL);
-        }
-        let operation = self.operations.get_mut(&token).ok_or(Errno::ESRCH)?;
-        if operation.admission != admission || operation.image != image {
-            return Err(Errno::ESRCH);
-        }
-        if operation.child.is_some_and(|held| held != child_image) {
-            return Err(Errno::EBUSY);
-        }
-        operation.child = Some(child_image);
-        Ok(())
-    }
-
-    pub(crate) fn release_operation_child(
-        &mut self,
-        admission: GroupAdmission,
-        token: u64,
-        child: wasm_posix_shared::memory_group::ReceiptRecord,
-    ) -> Result<(), Errno> {
-        let operation = self.operations.get_mut(&token).ok_or(Errno::ESRCH)?;
-        if operation.admission != admission || child.group != admission.record().group {
-            return Err(Errno::ESRCH);
-        }
-        let key = ImageKey {
-            pid: child.pid,
-            generation: child.generation,
-        };
-        if operation.child.is_some_and(|held| held != key) {
-            return Err(Errno::ESRCH);
-        }
-        operation.child = None;
-        Ok(())
-    }
-
     pub(super) fn image_has_operations(&self, image: ImageKey) -> bool {
         self.operations
             .values()
-            .any(|operation| operation.image == image || operation.child == Some(image))
+            .any(|operation| operation.image == image)
     }
 
     pub(super) fn task_has_operations(&self, admission: GroupAdmission) -> bool {
@@ -275,92 +225,5 @@ mod tests {
         );
         store.finish_image_operation(root, token).unwrap();
         assert!(store.release_stopped_image(&mut memory, root).is_ok());
-    }
-    #[test]
-    fn fork_child_cannot_reclaim_or_finish_its_parent_operation_before_handover() {
-        let (mut groups, mut store, mut memory, parent) = image(32);
-        let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
-        store
-            .prepare_image(
-                &mut memory,
-                child,
-                ImageLayout {
-                    initial_pages: 2,
-                    maximum_pages: 32,
-                    scratch_bytes: PAGE,
-                },
-            )
-            .unwrap();
-        store.publish(child).unwrap();
-        let token = store.begin_image_operation(parent).unwrap();
-        store.hold_operation_child(parent, token, child).unwrap();
-        store.note_quiescent(&mut memory, child).unwrap();
-        store.revoke_source(&mut memory, child).unwrap();
-        let before = store
-            .pool()
-            .unwrap()
-            .snapshot(&mut memory)
-            .unwrap()
-            .allocated_pages;
-        assert_eq!(
-            store.release_stopped_image(&mut memory, child),
-            Err(Errno::EAGAIN)
-        );
-        assert_eq!(
-            store.finish_image_operation(parent, token),
-            Err(Errno::EBUSY)
-        );
-        let wrong = groups.prepare_image(parent.group(), 103, 1).unwrap();
-        assert_eq!(
-            store.release_operation_child(parent, token, wrong.record()),
-            Err(Errno::ESRCH)
-        );
-        assert_eq!(
-            store.release_operation_child(child, token, child.record()),
-            Err(Errno::ESRCH)
-        );
-        assert_eq!(
-            store
-                .pool()
-                .unwrap()
-                .snapshot(&mut memory)
-                .unwrap()
-                .allocated_pages,
-            before
-        );
-        store
-            .release_operation_child(parent, token, child.record())
-            .unwrap();
-        store.release_stopped_image(&mut memory, child).unwrap();
-        store.finish_image_operation(parent, token).unwrap();
-    }
-
-    #[test]
-    fn prepared_child_cancellation_requires_its_exact_fork_hold_to_end() {
-        let (mut groups, mut store, mut memory, parent) = image(32);
-        let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
-        store
-            .prepare_image(
-                &mut memory,
-                child,
-                ImageLayout {
-                    initial_pages: 2,
-                    maximum_pages: 32,
-                    scratch_bytes: PAGE,
-                },
-            )
-            .unwrap();
-        let token = store.begin_image_operation(parent).unwrap();
-        store.hold_operation_child(parent, token, child).unwrap();
-        assert_eq!(
-            store.cancel_unpublished(&mut memory, child),
-            Err(Errno::EAGAIN)
-        );
-        assert!(store.descriptor(child).is_ok());
-        store
-            .release_operation_child(parent, token, child.record())
-            .unwrap();
-        store.cancel_unpublished(&mut memory, child).unwrap();
-        store.finish_image_operation(parent, token).unwrap();
     }
 }

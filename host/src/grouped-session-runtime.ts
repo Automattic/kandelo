@@ -1,6 +1,6 @@
 /**
- * Memory groups of a machine: what is in use, and how their programs fork and
- * start threads. Everything else about such a program is as for any other
+ * Memory groups of a machine: what is in use, and how their programs start
+ * threads. Everything else about such a program is as for any other
  * (program-runtime.ts); only its memory is a place in the group's
  * (group-place.ts).
  *
@@ -10,9 +10,7 @@
 import { formatHostErrorDiagnostic } from './host-diagnostic';
 import { ERRNO } from './generated/abi';
 import * as G from './generated/program-extensions';
-import type { ForkExternrefProcessOwner } from './fork-externref-process-owner';
 import type { ForkHostImportOwnerRuntime } from './fork-host-import-runtime';
-import { launchGroupedForkWorker } from './grouped-fork-launch';
 import { launchGroupedThreadWorker } from './grouped-thread-launch';
 import type { GroupedWorkerObjects } from './grouped-worker-objects';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
@@ -20,34 +18,23 @@ import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from './kern
 import { memoryGroupUsageInBytes, type MemoryGroupUsage } from './memory-group-usage';
 import type { ProgramDriver } from './program-driver';
 import type { LaunchedImage } from './program-launcher';
-import type { programWorkerEvents } from './program-worker-events';
 import { classifiedFailureCauseOrFallback, hostProcessFailureExitStatus, observeWasmIndirectCallTrap } from './trap-signals';
 import type { WorkerAdapter } from './worker-adapter';
-import { createWorkerQuiescence } from './worker-quiescence';
 
-type ForkRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedFork']>>[0];
 type CloneRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedClone']>>[0];
 
 export interface GroupedSessionHost<Image extends LaunchedImage> {
   kernel(): CentralizedKernelWorker;
   readonly images: ReadonlyMap<number, Image>;
-  readonly programs: Pick<ProgramDriver<Image>, 'exited' | 'failed' | 'hasEnded'>;
-  readonly externrefs: ForkExternrefProcessOwner;
+  readonly programs: Pick<ProgramDriver<Image>, 'failed' | 'hasEnded'>;
   readonly forkHostImports: ForkHostImportOwnerRuntime;
-  readonly events: Pick<ReturnType<typeof programWorkerEvents<Image>>, 'message' | 'error' | 'exit'>;
   readonly createWorker: WorkerAdapter['createWorker'];
   readonly terminationProvesQuiescence: boolean;
-  /** Add what only this host keeps with an image. */
-  complete(image: LaunchedImage): Image;
-  /** `image` runs as `pid` from now on. */
-  publish(pid: number, image: Image): void;
 }
 
 export class GroupedSessionRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly #host: GroupedSessionHost<Image>;
   readonly #threads = new Map<number, GroupedWorkerObjects>();
-  /** Children of `fork` whose image does not run yet. */
-  readonly #forks = new Map<number, GroupedWorkerObjects>();
 
   constructor(host: GroupedSessionHost<Image>) {
     this.#host = host;
@@ -79,42 +66,6 @@ export class GroupedSessionRuntime<Image extends LaunchedImage = LaunchedImage> 
     const image = this.#host.images.get(pid);
     if (!image?.space || this.#host.programs.hasEnded(image)) throw Error(`Pid ${pid} runs no program of a memory group`);
     return image as Image & { space: NonNullable<Image['space']> };
-  }
-
-  async fork(request: ForkRequest): Promise<void> {
-    const { images, programs, events, externrefs, forkHostImports: imports, ...host } = this.#host;
-    const kernel = host.kernel(), forks = this.#forks;
-    const { parentPid, childPid: pid, childReplica, channelOffset } = request;
-    const parent = this.#member(parentPid);
-    const libraries = kernel.sharedLibraries.forFork(parent.programModule, parent.libraries, true);
-    let child: Image | undefined;
-    await launchGroupedForkWorker({
-      kernel, request, externrefs, imports, libraries,
-      adapter: { createWorker: host.createWorker },
-      parentGeneration: parent.externrefGeneration, programBytes: parent.programBytes, programModule: parent.programModule,
-      terminationProvesQuiescence: host.terminationProvesQuiescence,
-      isCurrent: (owner) => forks.get(pid) === owner || images.get(pid)?.worker === owner.worker,
-      retain: (owner) => { forks.set(pid, owner); },
-      discard: (owner) => { if (forks.get(pid) === owner) forks.delete(pid); },
-      onRunning: ({ worker, generation }, secureExec) => {
-        const layout = { ...parent.layout, channelOffset };
-        const place = kernel.groupPlaceOf(childReplica, layout);
-        child = host.complete({
-          memory: place.memory, space: place.opened!.space, memoryLease: place,
-          workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence(),
-          programBytes: parent.programBytes, programModule: parent.programModule, libraries, worker,
-          argv: parent.argv, channelOffset, ptrWidth: 4, secureExec, layout, externrefGeneration: generation,
-        });
-        host.publish(pid, child);
-        forks.delete(pid);
-      },
-      onMessage: (message, { worker }) => events.message(worker, pid, message),
-      onError: (error, { worker }) => events.error(worker, pid, error),
-      onExit: (code, { worker }) => events.exit(worker, pid, code),
-    });
-    // It can have ended before its image was here.
-    const status = await retry(() => kernel.processExitStatus(pid));
-    if (status !== undefined && images.get(pid) === child) void programs.exited(pid, status, undefined, child);
   }
 
   async clone(attachment: CloneRequest): Promise<void> {

@@ -19,7 +19,6 @@ pub mod retirement_control;
 pub mod program_control;
 pub mod group_access;
 pub mod group_memory_change;
-pub mod group_memory_layout;
 pub mod group_exec;
 pub mod process_layout;
 
@@ -2988,9 +2987,7 @@ pub mod process_memory {
     /// load's owner (u32 each) and the generation fence (u64). Fork's copy
     /// carries them to the child, which walks the archive to replay each
     /// loaded module. The host loader owns their meaning
-    /// (host/src/worker-main.ts); the kernel reads them only to give a child
-    /// that runs on another task's channel the process's words
-    /// (`Storage::adopt_fork_loader_control`).
+    /// (host/src/worker-main.ts).
     pub const DLOPEN_HEAD_OFFSET_WASM32: u32 = 12;
     pub const DLOPEN_HEAD_OFFSET_WASM64: u32 = 24;
     pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
@@ -2999,17 +2996,6 @@ pub mod process_memory {
     pub const DLOPEN_OWNER_OFFSET_WASM64: u32 = 36;
     pub const DLOPEN_GENERATION_OFFSET_WASM32: u32 = 32;
     pub const DLOPEN_GENERATION_OFFSET_WASM64: u32 = 48;
-
-    /// The 32-bit words of the wasm32 loader control slots, as distances
-    /// below the save buffer: head, lock, owner, and the generation fence's
-    /// two halves.
-    pub const DLOPEN_CONTROL_WORDS_WASM32: [u32; 5] = [
-        DLOPEN_HEAD_OFFSET_WASM32,
-        DLOPEN_LOCK_OFFSET_WASM32,
-        DLOPEN_OWNER_OFFSET_WASM32,
-        DLOPEN_GENERATION_OFFSET_WASM32,
-        DLOPEN_GENERATION_OFFSET_WASM32 - 4,
-    ];
 
     /// Main-thread fork-save/scratch page, relative to `controlBasePage`.
     pub const MAIN_FORK_SAVE_PAGE: u32 = 0;
@@ -3457,7 +3443,9 @@ pub mod abi {
     /// 115: a program in a memory group starts and ends like any other; its
     ///     memory is a place in the group's (`kernel_group_place_reserve`,
     ///     `_open`, `_stop`, `_release`).
-    pub const HOST_ADAPTER_VERSION: u32 = 115;
+    /// 116: a child that a program in a memory group forks starts like any
+    ///     other. The group operation only makes it and copies its pages.
+    pub const HOST_ADAPTER_VERSION: u32 = 116;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3638,7 +3626,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
-        HostAdapterKernelExport::optional("kernel_group_memory_layout_install"),
         HostAdapterKernelExport::optional("kernel_group_operation"),
         HostAdapterKernelExport::optional("kernel_group_place_open"),
         HostAdapterKernelExport::optional("kernel_group_place_release"),

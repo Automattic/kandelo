@@ -3793,20 +3793,7 @@ pub extern "C" fn kernel_memory_group_protocol_version() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_capabilities() -> u32 {
     wasm_posix_shared::memory_group::CAPABILITY_ADMISSION | wasm_posix_shared::group_memory_change::CAPABILITY
-        | wasm_posix_shared::group_memory_layout::CAPABILITY | wasm_posix_shared::group_exec::CAPABILITY
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_layout_install(record_ptr: *const u8, record_len: u32) -> i32 {
-    use wasm_posix_shared::group_memory_layout::{BYTES, Record};
-    if record_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if record_len as usize != BYTES { return -(Errno::EINVAL as i32); }
-    let record = match Record::decode(unsafe { core::slice::from_raw_parts(record_ptr, BYTES) }) {
-        Ok(record) => record, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.install_group_memory_layout(record).map(|()| 0).unwrap_or_else(|error| -(error as i32))
+        | wasm_posix_shared::group_exec::CAPABILITY
 }
 
 #[unsafe(no_mangle)]
@@ -3924,12 +3911,6 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
         W::command::THREAD_BINDING_FAILED | W::command::THREAD_BINDING_NO_MEMORY if request_len == 0 && argument == 0 =>
             table.report_group_thread_binding_failure(receipt, token, command == W::command::THREAD_BINDING_NO_MEMORY, &mut WasmHostIO),
         W::command::THREAD_BINDING_ENTER if request_len == 0 => table.enter_group_thread_binding(receipt, token, argument),
-        W::command::FORK_LAUNCHED | W::command::FORK_IMAGE_RETIRED | W::command::FORK_DETACHED if request_len == 0 =>
-            table.report_group_fork_effect(receipt, token, command, argument, &mut WasmHostIO),
-        native if (W::command::FORK_NATIVE_POLL..=W::command::FORK_NATIVE_NOT_APPLIED).contains(&native) && request_len == 0 =>
-            table.group_fork_launch_control(receipt, token, native, argument, &mut WasmHostIO),
-        W::command::FORK_SETUP_FAILED | W::command::FORK_SETUP_NO_MEMORY if request_len == 0 && argument == 0 =>
-            table.report_group_fork_setup_failure(receipt, token, command == W::command::FORK_SETUP_NO_MEMORY, &mut WasmHostIO),
         native if (W::command::THREAD_NATIVE_POLL..=W::command::THREAD_NATIVE_NOT_APPLIED).contains(&native) && request_len == 0 =>
             table.group_thread_launch_control(receipt, token, native, argument, &mut WasmHostIO),
         W::command::THREAD_SETUP_FAILED | W::command::THREAD_SETUP_NO_MEMORY | W::command::THREAD_SETUP_UNAVAILABLE if request_len == 0 && argument == 0 =>
@@ -3941,7 +3922,7 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
     };
     // Native lifecycle effects execute in this same real kernel entry. JS
     // cannot supply a target PID or advance a different continuation's phase.
-    for _ in 0..4 {
+    for _ in 0..8 {
         let Ok(reply) = &result else { break; };
         let operation = reply.operation;
         match reply.effect {
@@ -3965,33 +3946,9 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
                     Err(error) => return -(error as i32),
                 }
             }
-            W::effect::KERNEL_FORK_CREATE => {
-                let pages = match table.group_operation_fork_create_input(receipt, operation) {
-                    Ok(pages) => pages, Err(error) => return -(error as i32),
-                };
-                let child = table.fork_group_memory_process(receipt, pages);
-                if let Err(error) = table.finish_group_operation_fork_create(receipt, operation, child) { return -(error as i32); }
-                result = table.poll_group_operation(receipt, operation, None, &mut WasmHostIO);
-            }
-            W::effect::KERNEL_FORK_REMOVE => {
-                let target = match table.group_operation_fork_remove_target(receipt, operation) {
-                    Ok(target) => target, Err(error) => return -(error as i32),
-                };
-                if table.get(target.pid).is_some_and(|proc| proc.exec_generation != target.generation) { return -(Errno::ESRCH as i32); }
-                let removed = if table.get(target.pid).is_none() { Ok(()) } else {
-                    match lifecycle::run(table, &mut WasmHostIO, LifecycleRequest::Remove { pid: target.pid, reap: false }) {
-                        Ok(LifecycleCompletion::Removed(removed)) => { finish_removed_process(removed); Ok(()) },
-                        Ok(_) => unreachable!("grouped fork removal completion"),
-                        Err(error) => Err(error),
-                    }
-                };
-                match removed {
-                    Ok(()) => result = table.finish_group_operation_fork_remove(receipt, operation, &mut WasmHostIO),
-                    Err(Errno::EBUSY) | Err(Errno::EAGAIN) => {
-                        let mut reply = W::Reply::new(receipt, operation, W::effect::YIELD); reply.delay = 10; result = Ok(reply);
-                    }
-                    Err(error) => return -(error as i32),
-                }
+            W::effect::KERNEL_FORK_MAKE | W::effect::KERNEL_FORK_LAUNCH | W::effect::KERNEL_FORK_REMOVE => {
+                let launch = |fork| program_launch::launch_group_fork(receipt.pid, receipt.tid, fork);
+                result = table.drive_group_fork(receipt, operation, &mut WasmHostIO, launch, program_launch::take_back);
             }
             _ => break,
         }

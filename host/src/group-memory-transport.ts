@@ -139,7 +139,7 @@ export class GroupMemoryTransport {
       return lease.copyOut(output, count);
     });
     if (!bytes) return undefined;
-    return this.#operationReply(bytes, receipt, begin ? undefined : token, command >= protocol.commands.forkNativePoll ? 'nativeLaunch' : 'operation');
+    return this.#operationReply(bytes, receipt, begin ? undefined : token, command >= protocol.commands.threadBindingFailed ? 'nativeLaunch' : 'operation');
   }
 
   retirementControl(receipt: MemoryGroupTaskReceipt, command: number, entry: GroupMemoryEntry, argument = 0): GroupOperationEffect {
@@ -321,11 +321,6 @@ export class GroupMemoryTransport {
       this.#detachImage(handle); this.#images.delete(replica.descriptor.root);
     }
     this.#replicas.delete(handle);
-  }
-  releaseUnexposedImage(receipt: MemoryGroupTaskReceipt): void {
-    for (const [handle, replica] of this.#replicas) if (replica.descriptor.receipt.pid === receipt.pid && replica.descriptor.receipt.generation === receipt.generation) {
-      this.#replicas.delete(handle); this.#images.delete(replica.descriptor.root);
-    }
   }
   prepareChannelObservation(handle: PreparedGroupReplica, receipt: MemoryGroupTaskReceipt, address: number, entry: GroupMemoryEntry): NativeI32Observation {
     const result = this.action(receipt, P.storage.actions.pinChannel, entry, 0n, address);

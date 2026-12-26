@@ -171,67 +171,50 @@ impl ProcessTable {
         ]))
     }
 
-    pub(super) fn group_fork_launch_layout(
-        &mut self,
-        caller: ReceiptRecord,
-        host: &mut dyn HostIO,
-    ) -> Result<L::Fork, Errno> {
+    /// Give `child` a copy of the pages of `caller`, whose threads stand still
+    /// for pause `epoch`, and say from where the child goes on.
+    pub(super) fn copy_for_group_fork(
+        &mut self, caller: ReceiptRecord, child: ReceiptRecord, epoch: u32, host: &mut dyn HostIO,
+    ) -> Result<ForkLaunch, Errno> {
         let channel = self.group_task_channel(caller)?;
-        let anchor = channel
-            .checked_sub(M::FORK_SAVE_BUFFER_SIZE)
-            .ok_or(Errno::EFAULT)?;
+        let anchor = channel.checked_sub(M::FORK_SAVE_BUFFER_SIZE).ok_or(Errno::EFAULT)?;
         let continuation = self.group_caller_word(caller, anchor, host)?;
-        let header =
-            wasm_posix_shared::abi::wpk_fork_linked_chunk_header_size(4).ok_or(Errno::EIO)?;
-        let root = continuation
-            .checked_sub(header)
-            .filter(|root| *root != 0 && *root % PAGE == 0)
-            .ok_or(Errno::EFAULT)?;
+        let header = wasm_posix_shared::abi::wpk_fork_linked_chunk_header_size(4).ok_or(Errno::EIO)?;
         let process = self.get(caller.pid).ok_or(Errno::ESRCH)?;
         let extent = process.memory.group_virtual_extent().ok_or(Errno::EFAULT)?;
-        if u64::from(root) + u64::from(PAGE) > u64::from(extent) * u64::from(PAGE) {
+        let chunk = continuation.checked_sub(header).filter(|chunk| *chunk != 0 && *chunk % PAGE == 0);
+        if chunk.is_none_or(|chunk| u64::from(chunk) + u64::from(PAGE) > u64::from(extent) * u64::from(PAGE)) {
             return Err(Errno::EFAULT);
         }
-        let mut words = [L::MAIN, continuation, 0, 0, 0, 0, channel];
-        let entry = if caller.tid != caller.pid {
-            let thread = process.get_thread(caller.tid).ok_or(Errno::ESRCH)?;
-            let entry = thread.grouped_entry.ok_or(Errno::ESRCH)?;
-            let (start, length) = process.memory.group_thread_control_interval(caller)?;
-            if start as u64 != u64::from(entry.slot_start)
-                || length as u64 != u64::from(entry.slot_length)
-            {
+        // Where the caller's stack begins, if not where the program does.
+        let entry = if caller.tid == caller.pid {
+            process.grouped_main_entry
+        } else {
+            let entry = process.get_thread(caller.tid).and_then(|thread| thread.grouped_entry).ok_or(Errno::ESRCH)?;
+            let interval = process.memory.group_thread_control_interval(caller)?;
+            if interval != (entry.slot_start as usize, entry.slot_length as usize) {
                 return Err(Errno::ESRCH);
             }
             Some(entry)
-        } else {
-            process.grouped_main_entry
         };
-        if let Some(entry) = entry {
-            words[0] = L::THREAD;
-            words[2] = entry.function;
-            words[3] = entry.argument;
-            words[4] = entry.slot_start;
-            words[5] = entry.slot_length;
-        }
-        Ok(L::Fork(words))
-    }
-
-    pub(super) fn install_group_fork_entry(
-        &mut self,
-        child: ReceiptRecord,
-        layout: L::Fork,
-    ) -> Result<(), Errno> {
+        let main = u32::try_from(process.main_channel_addr).ok().filter(|main| *main != 0).ok_or(Errno::EFAULT)?;
+        self.memory_groups().prepare_storage_fork(caller, child, epoch, host)?;
+        // The call in the copied mailbox is the parent's.
+        let (store, admission) = self.memory_groups().storage_owner(child)?;
+        store.initialize_fork_channel(&mut HostMemory { resource: store.resource(), host }, admission, main)?;
         let process = self.get_mut(child.pid).ok_or(Errno::ESRCH)?;
-        if process.exec_generation != child.generation {
-            return Err(Errno::ESRCH);
-        }
-        process.grouped_main_entry =
-            (layout.0[0] == L::THREAD).then_some(crate::process::GroupedThreadEntry {
-                function: layout.0[2],
-                argument: layout.0[3],
-                slot_start: layout.0[4],
-                slot_length: layout.0[5],
-            });
-        Ok(())
+        process.grouped_main_entry = entry;
+        process.main_channel_addr = main.into();
+        Ok(ForkLaunch {
+            child: child.pid,
+            continuation: continuation.into(),
+            root: entry.map(|entry| ThreadRoot {
+                function: entry.function,
+                argument: entry.argument,
+                address: entry.slot_start as usize,
+                length: entry.slot_length as usize,
+            }),
+            slot: None,
+        })
     }
 }

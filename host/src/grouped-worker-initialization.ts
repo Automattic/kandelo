@@ -47,8 +47,7 @@ function expectation(value: unknown): Expectation {
 }
 function ready(expected: Expectation) {
   return { type: READY, receipt: expected.receipt, version: G.MEMORY_GROUP_VERSION, hostAdapter: HOST_ADAPTER_VERSION,
-    threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2,
-    forkReplay: G.MEMORY_GROUP_FORK_REPLAY_VERSION } as const;
+    threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2 } as const;
 }
 /** Start the exact normal Worker entry without exposing any process backing. */
 export function createGroupedWorkerPrepare(expected: Expectation) {
@@ -95,8 +94,7 @@ export async function waitForGroupedWorkerReady(worker: WorkerHandle, expected: 
   return observeGroupedWorkerReady(worker, createGroupedWorkerPrepare(expected), timeoutMs).result;
 }
 /** Send only after readiness and exact Rust publication have both succeeded.
- * Every launch needs `cache`: a fork parent and child must agree on the program
- * key it supplies. */
+ * Every launch needs `cache` for the program key it supplies. */
 export function createGroupedWorkerLaunch(init: GroupedWorkerInit, envelope: ProcessMemoryEnvelope,
     cache: WasmModuleCache): unknown {
   const data = own(init);
@@ -105,9 +103,8 @@ export function createGroupedWorkerLaunch(init: GroupedWorkerInit, envelope: Pro
   // the kernel Worker's compiler can supply the module in its launch message.
   delete data.programModule;
   delete data.cachedGroupProgram;
-  if ((data.type === 'centralized_init' || data.type === 'centralized_thread_init') && data.programBytes instanceof SharedArrayBuffer) {
-    const variant = data.type === 'centralized_thread_init' ? 'thread' : 'program';
-    const compiled = cache.cachedModuleForOwnedBytes(data.programBytes, variant);
+  if (data.type === 'centralized_thread_init' && data.programBytes instanceof SharedArrayBuffer) {
+    const compiled = cache.cachedModuleForOwnedBytes(data.programBytes, 'thread');
     if (compiled) data.cachedGroupProgram = compiled;
     // Without this key the Worker copies the whole program to hash it.
     const templateId = cache.programTemplateId(data.programBytes);
@@ -126,9 +123,8 @@ type ReceivedInitialization =
   | { init?: undefined; grouped?: undefined; stopped: MemoryGroupTaskReceipt };
 
 /** One-shot authenticated parent transport shared by Node and browser entries.
- * A program in a memory group hears of its place with its init. A `fork` child
- * or a thread in one first establishes a separate memory-free expectation on
- * this same channel.
+ * A program in a memory group hears of its place with its init. A thread in one
+ * first establishes a separate memory-free expectation on this same channel.
  */
 export async function receiveGroupedWorkerInitialization(
   first: unknown,
@@ -164,8 +160,7 @@ export async function receiveGroupedWorkerInitialization(
   if (launch.type !== LAUNCH) return fail('Expected one admitted grouped launch');
   const init = own(launch.init);
   if (Object.hasOwn(init, 'memory') || init.pid !== expected.receipt.pid
-      || (init.type !== 'centralized_init' && init.type !== 'centralized_thread_init')
-      || (init.type === 'centralized_init' ? expected.receipt.tid !== init.pid : init.tid !== expected.receipt.tid)) {
+      || init.type !== 'centralized_thread_init' || init.tid !== expected.receipt.tid) {
     return fail('Grouped launch disagrees with its prepared Worker identity');
   }
   const program = init.cachedGroupProgram instanceof WebAssembly.Module

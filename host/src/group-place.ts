@@ -33,7 +33,6 @@ export interface GroupPlaceKernel {
 export class GroupPlace implements ProcessMemoryLease {
   readonly #kernel: GroupPlaceKernel;
   #open?: OpenGroupPlace;
-  readonly #running?: PlacedProgram;
   #released?: Promise<void>;
 
   constructor(
@@ -43,20 +42,23 @@ export class GroupPlace implements ProcessMemoryLease {
     readonly store: GroupMemoryTransport,
     readonly memory: WebAssembly.Memory,
     readonly layout: ProcessLayout,
-    /** The program, if it runs there already. */
-    running?: PlacedProgram,
   ) {
     this.#kernel = kernel;
-    this.#running = running;
   }
 
   get opened(): PlacedProgram | undefined {
-    return this.#open ?? this.#running;
+    return this.#open;
   }
 
   /** The program's Worker is about to be made. */
   open(): OpenGroupPlace {
     return this.#open ??= this.#kernel.openGroupPlace(this);
+  }
+
+  /** The place of child `pid`, which got a copy of these pages when the kernel
+   * forked it. */
+  ofChild(pid: number): GroupPlace {
+    return new GroupPlace(this.#kernel, pid, 0n, this.store, this.memory, this.layout);
   }
 
   retainAlias(): ProcessMemoryLease {

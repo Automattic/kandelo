@@ -92,11 +92,6 @@ pub extern "C" fn notify(address: u32, count: u32, nonblocking: u32) -> i64 {
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn wait_fork_replay(replica: u32) -> i32 {
-    group_access::wait_fork_replay(&mut Imported, replica)
-}
-
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     wasm32::unreachable()

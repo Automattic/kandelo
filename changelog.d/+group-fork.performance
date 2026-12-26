@@ -1,0 +1,1 @@
+**Programs in a memory group fork faster.** `fork` in a group, such as that of the desktop, takes 23 to 41% less time on Node.js, Chromium and Firefox. In WebKit it takes as long as before.

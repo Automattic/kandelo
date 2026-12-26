@@ -197,18 +197,13 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       traceVfork: lifecycle.traceVforkMechanism,
       failureContext: platform.failureContext && ((pid) => platform.failureContext!(pid)),
     });
-    const complete = (image: LaunchedImage) => ({ ...image, ...platform.imageFields() }) as Image;
     this.#groups = new GroupedSessionRuntime<Image>({
       kernel,
       images,
       programs: this.programs,
-      externrefs: this.#externrefs,
       forkHostImports: this.#forkHostImports,
-      events,
       createWorker: (init) => platform.createWorker(init as CentralizedWorkerInitMessage),
       terminationProvesQuiescence: platform.terminationProvesQuiescence,
-      complete,
-      publish: (pid, image) => this.#publish(pid, image),
     });
     this.#launcher = new ProgramLauncher<Image>({
       kernel,
@@ -224,7 +219,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       intentionallyTerminated,
       createWorker: (init) => platform.createWorker(init),
       endWorker: (worker) => this.#endWorker(worker),
-      complete,
+      complete: (image) => ({ ...image, ...platform.imageFields() }) as Image,
       publish: (pid, image) => this.#publish(pid, image),
       withdraw: (pid, image) => { if (images.get(pid) === image) this.#withdraw(pid, image); },
       listen: events.listen,
@@ -416,18 +411,12 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    | "onGroupedFork" | "onGroupedClone" | "onLaunch"
-    | "onChildLaunchRolledBack" | "onClone" | "onThreadExit" | "onExit"
+    | "onGroupedClone" | "onLaunch" | "onClone" | "onThreadExit" | "onExit"
   > {
     const { creators } = this;
     return {
-      onGroupedFork: (request) => creators.run("a grouped fork Worker", () => {
-        this.#announceChild(request.parentPid, request.childPid);
-        return this.#groups.fork(request);
-      }),
       onGroupedClone: (request) => creators.run("a grouped pthread Worker", () => this.#groups.clone(request)),
       onLaunch: () => this.programs.poll(),
-      onChildLaunchRolledBack: (childPid) => this.#childTakenBack(childPid),
       onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
       onThreadExit: (pid, tid) => this.#groups.threadExit(pid, tid),
       onExit: (pid, status) => this.exited(pid, status),

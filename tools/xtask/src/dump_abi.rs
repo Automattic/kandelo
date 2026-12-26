@@ -8373,13 +8373,6 @@ fn memory_group_contract() -> Value {
             "reserved_bytes": shared::group_place::RESERVED_BYTES,
             "layout_offset": shared::group_place::LAYOUT_OFFSET,
         },
-        "layout": {
-            "version": shared::group_memory_layout::VERSION,
-            "capability": shared::group_memory_layout::CAPABILITY,
-            "bytes": shared::group_memory_layout::BYTES,
-            "fields": fields(shared::group_memory_layout::FIELDS),
-            "modes": { "fresh": shared::group_memory_layout::FRESH, "inherited": shared::group_memory_layout::INHERITED },
-        },
         "receipt_bytes":group::RECEIPT_BYTES,
         "snapshot_bytes":group::SNAPSHOT_BYTES,
         "receipt_fields":fields(group::RECEIPT_FIELDS),
@@ -8394,16 +8387,9 @@ fn memory_group_contract() -> Value {
             "native_event_limit": shared::group_operation::NATIVE_EVENT_RECORD_LIMIT,
             "thread_layout": fields(shared::group_operation::layout::THREAD_FIELDS),
             "thread_receipt_offset": shared::group_operation::layout::THREAD_RECEIPT_OFFSET,
-            "fork_layout": fields(shared::group_operation::layout::FORK_FIELDS),
-            "fork_layout_offset": shared::group_operation::layout::FORK_OFFSET,
-            "fork_continuations": { "main": shared::group_operation::layout::MAIN, "thread": shared::group_operation::layout::THREAD },
-            // A child forked from a pthread runs on that thread's channel;
-            // the kernel copies these loader words of the process's save page
-            // to the child's (Storage::adopt_fork_loader_control).
-            "fork_loader_control_words_wasm32": shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32,
             "commands": shared::group_operation::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
             "kinds": { "mapping": shared::group_operation::kind::MAPPING, "ownedMapping": shared::group_operation::kind::OWNED_MAPPING, "clone": shared::group_operation::kind::CLONE, "fork": shared::group_operation::kind::FORK },
-            "effects": shared::group_operation::DRIVER_EFFECTS.iter().chain(shared::group_operation::FORK_NATIVE_EFFECTS).copied().collect::<BTreeMap<_,_>>(),
+            "effects": shared::group_operation::DRIVER_EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
             "flags": { "deliver": shared::group_operation::flags::DELIVER, "ownedPacket": shared::group_operation::flags::OWNED_PACKET, "threadRetired": shared::group_operation::flags::THREAD_RETIRED, "threadExecution": shared::group_operation::flags::THREAD_EXECUTION, "nativeExecute": shared::group_operation::flags::NATIVE_EXECUTE, "nativePending": shared::group_operation::flags::NATIVE_PENDING },
         },
         "completion": {

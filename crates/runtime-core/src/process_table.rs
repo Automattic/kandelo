@@ -971,7 +971,6 @@ impl ProcessTable {
     ) -> Result<(), Errno> {
         let receipt = self.memory_groups.resolve_receipt(record)?;
         if action == wasm_posix_shared::memory_group::TaskAction::Start {
-            self.validate_fork_control_start(record)?;
             self.validate_clone_control_start(record)?;
             self.validate_task(record.pid, record.tid)?;
             if self

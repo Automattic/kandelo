@@ -889,7 +889,8 @@ impl MemoryGroups {
 
     /// Forget an image that got no pages.
     pub(crate) fn forget_image_without_pages(&mut self, pid: u32, generation: u64) {
-        if !self.image_has_pages(ImageKey { pid, generation }) {
+        let key = ImageKey { pid, generation };
+        if self.images.contains_key(&key) && !self.image_has_pages(key) {
             self.forget_image(pid, generation).expect("an admitted image vanished");
         }
     }

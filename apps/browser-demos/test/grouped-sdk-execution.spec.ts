@@ -40,6 +40,7 @@ async function run(page: Page, program: GroupedProgram, times: number, holds = f
     const output = new GroupedConsole(), diagnostics: unknown[] = [];
     const host = new BrowserKernel({
       maxMemoryPages: program.maximumPages ?? 2048, kernelMaxPages: 1024,
+      ...(program.fault ? { env: [`${program.fault}=once`] } : {}),
       onStdout: output.onStdout, onStderr: output.onStderr, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {

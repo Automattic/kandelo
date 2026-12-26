@@ -81,6 +81,11 @@ impl AddressSpace {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn install_for_test(layout: &Layout, proc: &mut crate::process::Process) {
+    AddressSpace::new(layout).unwrap().install(proc);
+}
+
 /// The allocator and the wait queue of a group are locked by whichever
 /// program uses them, and then answer `EAGAIN`, as a full group does. To a
 /// host, `EINTR` says that it has to ask again.
@@ -232,11 +237,9 @@ impl ProcessTable {
             }
         }
         let Some(root) = self.group_place_root(pid, generation)? else {
-            // It has no pages, or they went back before.
-            match self.memory_groups().retire_image(pid, generation) {
-                Ok(()) | Err(Errno::ENOENT) => return Ok(true),
-                Err(error) => return Err(error),
-            }
+            // It got no pages, or they went back before.
+            self.memory_groups().forget_image_without_pages(pid, generation);
+            return Ok(true);
         };
         if gone == Gone::Perhaps {
             // Nobody can use these pages again.
