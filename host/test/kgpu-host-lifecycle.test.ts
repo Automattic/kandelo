@@ -584,6 +584,36 @@ describe("KgpuHost lifecycle", () => {
     expect(states).toEqual([]);
   });
 
+  it("says nothing when a group ends before its worker is ready", async () => {
+    // A program that exits within milliseconds. Its worker's exit used to
+    // be reported as a failed restart.
+    let current: WebAssembly.Memory | null = null;
+    const { host, workers, diagnostics, states } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING });
+    host.backingEnded();
+    current = backing();
+    host.backingStarted();
+    await settle();
+    expect(workers).toHaveLength(1);
+    // An embedder's restart that waits for this worker ends with it.
+    const restarted = host.restart();
+    current = null;
+    host.backingEnded();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    await expect(restarted).resolves.toBeUndefined();
+    expect(host.status()).toMatchObject({ state: "parked", resets: 0, workersStarted: 1 });
+    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+    // A worker that fails by itself is still reported.
+    current = backing();
+    host.backingStarted();
+    await settle();
+    workers[1]!.simulateExit(1);
+    workers[1]!.gone();
+    await settle();
+    expect(diagnostics.join("\n")).toContain("kgpu restart failed: Error: GPU worker exited with 1");
+  });
+
   it("ends a reported fault when the group ends before the restart", async () => {
     // A worker fails and its group ends before the restart. The embedder
     // was told of the fault, so it is told that it is over; the next
