@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, it, expect } from "vitest";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { resolveBinary } from "../src/binary-resolver";
-import { VBLANK_PERIOD_MS } from "../src/dri/vblank-clock";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+
+const VBLANK_PERIOD_MS = 1000 / 60;
 
 const programBinary = resolveBinary("programs/kms-pageflip-smoke.wasm");
 

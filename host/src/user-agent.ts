@@ -7,7 +7,7 @@
  * one check so every JavaScriptCore boundary follows the same detection.
  *
  * WHY its own module, with no imports: the GPU worker (`kgpu/gpu-worker.ts`)
- * reaches it through `dri/vblank-clock.ts`, and Node loads that worker
+ * reaches it through `dri/vblank-frames.ts`, and Node loads that worker
  * through type stripping, which resolves only explicit `.ts` specifiers.
  */
 export function isJavaScriptCoreUserAgent(

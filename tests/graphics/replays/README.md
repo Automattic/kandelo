@@ -44,7 +44,9 @@ a set over 32 MiB (Open decision 6).
 
 A replay fails loudly when:
 
-- it was recorded at another stream, protocol or shell interface version
+- it was recorded at a stream or protocol version the executor does not run, or
+  before the oldest shell interface whose calls mean the same
+  (`REPLAY_MIN_INTERFACE`)
   ("replay recorded at stream version N; this executor is M; re-record with
   `scripts/record-kgpu-replays.sh`"); there is no compatibility path;
 - it ends before its named present, or a recorded frame is not drawn;
@@ -54,8 +56,9 @@ A replay fails loudly when:
 
 ## Re-recording
 
-A change to `KGPU_STREAM_VERSION`, `KGPU_PROTOCOL_VERSION` or
-`GE_INTERFACE_VERSION` requires re-recording in the change that bumps it:
+A change to `KGPU_PROTOCOL_VERSION`, or one that raises
+`KGPU_STREAM_MIN_VERSION` or `REPLAY_MIN_INTERFACE` past what a replay was
+recorded at, requires re-recording in the same change:
 
 ```sh
 ./run.sh partial shell bibata-cursor-theme cage curl desktop-data fbdoom ffmpeg \
