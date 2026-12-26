@@ -15,7 +15,15 @@
 # This archive is a link input for guest programs, never loaded by a host.
 #
 # Usage (inside scripts/dev-shell.sh):
-#   CARGO_TARGET_DIR=DIR bash crates/kandelo-gl/build-archive.sh --out FILE
+#   CARGO_TARGET_DIR=DIR bash crates/kandelo-gl/build-archive.sh [--pic] --out FILE
+#
+# --pic builds the driver for a shared library (packages/registry/kandelo-gl):
+# position-independent, with the crate's `shared` feature. WHY a second build
+# and not one for both: position-independent code reads its table and memory
+# bases on each access to a function address or a static, which programs that
+# link the driver statically would pay for nothing. The target spec stays
+# static, so the archive those programs link does not change. Give each kind
+# its own target directory: the flag is part of every crate's identity.
 #
 # Cargo's target directory must be named, and source and target paths are
 # remapped, so the bytes do not depend on where the checkout or the target
@@ -33,12 +41,19 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 TARGET_SPEC="sdk/rust/wasm32-unknown-kandelo.json"
-[ "$#" = 2 ] && [ "$1" = --out ] || { echo "usage: $0 --out FILE" >&2; exit 2; }
+PIC=0
+[ "${1:-}" = --pic ] && { PIC=1; shift; }
+[ "$#" = 2 ] && [ "$1" = --out ] || { echo "usage: $0 [--pic] --out FILE" >&2; exit 2; }
 ARTIFACT="$2"
 : "${CARGO_TARGET_DIR:?--out needs CARGO_TARGET_DIR}"
 printf -v CARGO_ENCODED_RUSTFLAGS '%s\037%s' \
     "--remap-path-prefix=$REPO_ROOT=/kandelo/source" \
     "--remap-path-prefix=$CARGO_TARGET_DIR=/kandelo/build"
+FEATURES=()
+if [ "$PIC" = 1 ]; then
+    CARGO_ENCODED_RUSTFLAGS+=$'\037-Crelocation-model=pic'
+    FEATURES=(--features shared)
+fi
 export CARGO_ENCODED_RUSTFLAGS
 
 # The target spec already selects panic = abort; naming it keeps the
@@ -46,7 +61,7 @@ export CARGO_ENCODED_RUSTFLAGS
 export CARGO_PROFILE_RELEASE_PANIC=abort
 # Only the staticlib: rustc skips LTO when an rlib is produced alongside it,
 # which would leave every core and alloc codegen unit as its own member.
-cargo rustc --release -p kandelo-gl --lib --crate-type staticlib \
+cargo rustc --release -p kandelo-gl --lib --crate-type staticlib ${FEATURES[@]+"${FEATURES[@]}"} \
     -Z json-target-spec -Z build-std=core,alloc,compiler_builtins \
     --target "$TARGET_SPEC"
 SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl.a"

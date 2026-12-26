@@ -1,10 +1,9 @@
 //! kandelo-gl: Kandelo's userspace EGL 1.5 and OpenGL ES 2.0 driver.
 //!
-//! Ownership: one wasm32 static library (`libkandelo_gl.a`) defines both the
-//! EGL and the GLES entry points a C program links against. It models EGL
-//! and GL state in process, encodes `kgpu-stream` records into a heap
-//! command buffer, and reaches the kernel only through `kgpu::Device`
-//! (the `kandelo.kgpu.v2` program extension) to create contexts, submit
+//! Ownership: one wasm32 library defines both the EGL and the GLES entry
+//! points a C program links against. It models EGL and GL state in process,
+//! encodes `kgpu-stream` records into a heap command buffer, and reaches the
+//! kernel only through `kgpu::Device` (the `kandelo.kgpu.v2` program extension) to create contexts, submit
 //! and wait. See docs/plans/2026-11-27-rust-gpu-driver-design.md.
 //!
 //! Every GLES 2.0 and EGL 1.4 entry point is defined, so a program that
@@ -14,7 +13,8 @@
 //! made-up value; EGL 1.4 functions all give their real answers.
 //!
 //! `build-archive.sh` builds it, and `scripts/build-musl.sh` installs it in
-//! the SDK sysroot as `libEGL.a` and `libGLESv2.a`.
+//! the SDK sysroot as `libEGL.a` and `libGLESv2.a`. The `kandelo-gl` package
+//! builds it position-independent and links it as `libkandelo-gl.so.1`.
 // WHY wasm32 only: the guest build supplies its own allocator and panic
 // handler (sys.rs). A native build, such as CI's workspace check of the
 // staticlib, has neither, so it links std, as the kernel crate does.

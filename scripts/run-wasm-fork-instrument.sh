@@ -37,7 +37,7 @@ else
         fi
         # Rebuild progress goes to stderr: callers read this script's stdout
         # as the tool's own output (inventories, reports).
-        bash "$REPO_ROOT/scripts/build-fork-instrument-tool.sh" >&2
+        bash "$REPO_ROOT/scripts/build-fork-instrument-tool.sh" --if-stale >&2
     fi
 
     INSTALLED_INPUT_HASH=""

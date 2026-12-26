@@ -107,11 +107,14 @@ wasm_drop_build_only_sections() {
 #
 #   * `__wasm_posix_*` — private libc/glue helpers.
 #   * `drmFoo` / `gbm_foo` / `eglFoo` / `glFoo` — entry points of the sysroot
-#     platform libraries scripts/build-{dri,gles}-stubs.sh install. The host
-#     implements none of them by name (guests reach the real implementation
-#     through /dev/dri ioctls), so seeing one as an import always means the
-#     link did not pick the archive up. That is exactly how kandelo.dev came
-#     to ship an sdl2.wasm that died on `env.drmAuthMagic`.
+#     platform libraries scripts/build-dri-stubs.sh and
+#     scripts/build-gl-driver.sh install. The host implements none of them by
+#     name (guests reach the real implementation through /dev/dri ioctls and
+#     the kgpu extension), so seeing one as an import means the link did not
+#     pick the archive up. That is exactly how kandelo.dev came to ship an
+#     sdl2.wasm that died on `env.drmAuthMagic`. A library linked against the
+#     shared GL driver does import EGL and GLES, from that driver; the
+#     inventory tool leaves those out.
 #
 # A missing entry point is therefore a loud build failure, not a runtime trap:
 # add the symbol to the relevant sysroot library, or link the library the

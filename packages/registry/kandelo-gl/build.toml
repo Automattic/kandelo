@@ -1,0 +1,17 @@
+script_path = "packages/registry/kandelo-gl/build-kandelo-gl.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+inputs = [
+  "packages/registry/kandelo-gl/build-kandelo-gl.sh",
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+  "tools/xtask/src/local_abi_identity.rs",
+  "tools/xtask/src/side_module_imports.rs",
+  "tools/xtask/src/stamp_abi_contract.rs",
+]

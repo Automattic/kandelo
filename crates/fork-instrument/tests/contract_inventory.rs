@@ -256,6 +256,33 @@ fn inventories_reserved_env_imports_in_modern_modules() {
     );
 }
 
+/// A library that names the shared GL driver imports EGL and GLES from it.
+/// Any other library that is given leaves them unresolved, and libdrm, GBM
+/// and libc's private helpers exist only as archives.
+#[test]
+fn a_library_linked_against_the_shared_gl_driver_imports_it() {
+    let library = |needed: &str| {
+        // WASM_DYLINK_NEEDED (2) with one name.
+        let section = format!("\\02\\{:02x}\\01\\{:02x}{needed}", needed.len() + 2, needed.len());
+        wat::parse_str(format!(
+            r#"(module
+                 (@custom "dylink.0" (before first) "{section}")
+                 (import "env" "eglInitialize" (func))
+                 (import "env" "glClear" (func))
+                 (import "env" "gbm_surface_create" (func))
+                 (import "env" "drmAuthMagic" (func))
+                 (import "env" "__wasm_posix_after_fork_child" (func)))"#
+        ))
+        .expect("compile a library")
+    };
+    let refused = |needed: &str| -> Vec<String> {
+        reserved_env_imports(&library(needed)).unwrap().into_iter().map(|import| import.identity).collect()
+    };
+    let others = ["env.gbm_surface_create", "env.drmAuthMagic", "env.__wasm_posix_after_fork_child"];
+    assert_eq!(refused("libkandelo-gl.so.1"), others);
+    assert_eq!(refused("libscene.so.1"), [&["env.eglInitialize", "env.glClear"][..], &others].concat());
+}
+
 #[test]
 fn inventories_sysroot_platform_library_imports() {
     // Entry points of sysroot/lib/{libdrm,libgbm,libEGL,libGLESv2}.a. The host

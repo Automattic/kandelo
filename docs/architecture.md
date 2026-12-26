@@ -8752,9 +8752,8 @@ choice; since the Rust GPU switch every machine is a display machine.
   worker's JavaScript, not by libc's trampoline, so its requests carry
   `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` and no handler is ever dequeued
   for them (defect D1, found by `kgpu-park-signal`). The signal stays
-  pending, and the driver delivers it through libc's
-  `__wasm_posix_signal_checkpoint` before it looks at the answer
-  (`kgpu::raw`), so the handler runs before the call returns, as on
+  pending, and the driver delivers it with an ordinary system call
+  (`getpid`) before it looks at the answer (`kgpu::raw`), so the handler runs before the call returns, as on
   Linux; otherwise a re-issued call would meet the same signal and
   answer `EINTR` again. Since nothing committed, the driver then
   re-issues the request as libdrm's `drmIoctl` does
@@ -9492,7 +9491,17 @@ and `libGLESv2.a` whenever `scripts/build-musl.sh` provisions a sysroot,
 so `-lEGL`, `-lGLESv2`, `egl.pc` and `glesv2.pc` name it. The driver is a
 separately stamped sysroot layer: a driver edit rebuilds that layer, not
 libc, and re-keys only the packages that declare the driver's inputs
-(see the SDK guide, "Sysroot platform libraries"). The Khronos headers it implements (`GLES2/`, `GLES3/`,
+(see the SDK guide, "Sysroot platform libraries").
+
+The `kandelo-gl` package builds the crate a second time, as
+position-independent code (`build-archive.sh --pic`), and links it as one
+shared library, `libkandelo-gl.so.1`. It is one library and not one each for
+EGL and GLES because both are one driver with one state. Programs that link
+the driver statically do not pay for position-independent code, and only
+packages that use the shared library build it. The SDK guide says
+[when to use it](sdk-guide.md#the-gl-driver-as-a-shared-library).
+
+The Khronos headers it implements (`GLES2/`, `GLES3/`,
 `EGL/` and `KHR/` under `libc/musl-overlay/include`) are derived from pinned
 Khronos registry revisions recorded, with each file's hash and licence, in
 `khronos-sources.json` there: copied, generated from `egl.xml` by the

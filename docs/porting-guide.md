@@ -266,7 +266,9 @@ ioctl sequence, complete drain, and zero discarded data.
 The SDK sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
 (`crates/kandelo-gl`; see the SDK guide, "Sysroot platform libraries"). A
 GL package links `-lEGL -lGLESv2` (or `pkg-config egl glesv2`) like any
-other library and needs no dependency for the driver. The driver is not a
+other library and needs no dependency for the driver. A shared library that
+calls EGL or GLES depends on `kandelo-gl` instead
+([why](sdk-guide.md#the-gl-driver-as-a-shared-library)). The driver is not a
 global package input, so a package that links it declares its inputs in
 `build.toml` (`cargo:kandelo-gl`, `crates/kandelo-gl/build-archive.sh`,
 `sdk/rust/wasm32-unknown-kandelo.json`, `scripts/build-gl-driver.sh`,
