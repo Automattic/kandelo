@@ -505,7 +505,7 @@
         # closure in /nix/store, outside every PATH directory. Linux only.
         packages.ci-base-native = pkgs.symlinkJoin {
           name = "kandelo-ci-base-native";
-          paths = [ nodePkgs.nodejs_24 llvmTree pkgs.binaryen ];
+          paths = [ nodePkgs.nodejs_24 llvmTree kandeloBinaryen ];
         };
         # Builds the image's own native programs: kandelo-cc and its
         # compiler plugin against llvmTree, the guest shim as a static musl
