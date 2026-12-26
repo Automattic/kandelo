@@ -448,6 +448,10 @@ fn legacy_getdents(
     let InodeKind::Dir(map) = &dir.kind else {
         return Err(Errno::ENOTDIR);
     };
+    let parent_ino = match comps.split_last() {
+        Some((_, parent)) => state.get(state.walk(root, parent)?).ok_or(Errno::ENOENT)?.ino,
+        None => dir.ino,
+    };
     for &child_idx in map.values() {
         state.get(child_idx).ok_or(Errno::ENOENT)?;
     }
@@ -463,14 +467,14 @@ fn legacy_getdents(
     let mut written = 0;
     let mut cookie = offset;
     while cookie < 2 {
-        let name = if cookie == 0 {
-            b".".as_slice()
+        let (name, ino) = if cookie == 0 {
+            (b".".as_slice(), dir.ino)
         } else {
-            b"..".as_slice()
+            (b"..".as_slice(), parent_ino)
         };
         let next_cookie = cookie + 1;
         let bytes =
-            crate::procfs::write_dirent64(buf, written, dir.ino, next_cookie, DT_DIR as u8, name);
+            crate::procfs::write_dirent64(buf, written, ino, next_cookie, DT_DIR as u8, name);
         if bytes == 0 {
             return if written == 0 {
                 Err(Errno::EINVAL)

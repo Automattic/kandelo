@@ -15399,8 +15399,12 @@ mod tests {
         let mut buf = [0u8; 512];
         let (written, _cookie, _done) = getdents64(b"/usr/bin", &mut buf, 0, &[]).unwrap();
         assert!(written > 0);
-        // The formatter injects "." and ".."; the raw buffer should contain the
-        // child names too.
+        // The listing starts with "." and "..", each with its own inode.
+        let inode = |record: usize| u64::from_le_bytes(buf[record..record + 8].try_into().unwrap());
+        assert_eq!(inode(0), lstat(b"/usr/bin").unwrap().st_ino);
+        assert_eq!(inode(24), lstat(b"/usr").unwrap().st_ino);
+        assert_ne!(inode(0), inode(24));
+        // The raw buffer should contain the child names too.
         let hay = &buf[..written];
         assert!(hay.windows(5).any(|w| w == b"hello"));
         assert!(hay.windows(2).any(|w| w == b"hi"));

@@ -1,0 +1,1 @@
+**Directory listings give `.` and `..` the inode numbers `stat` reports.** In a directory backed by the host, `readdir` gave both entries inode 1, and in image and in-memory directories `..` had the inode of the directory itself. `ls -ai` and other programs that read inode numbers from the listing now see the same numbers as on other systems.

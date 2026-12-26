@@ -2981,6 +2981,20 @@ fn parent_path(path: &[u8]) -> Vec<u8> {
     }
 }
 
+/// The inode number `stat` reports for `name`, which is "." or "..", in the
+/// directory `path`. A host mount doesn't list either name, so the kernel
+/// adds them. ".." of a mount's root is the directory the mount is in.
+/// An open directory that no longer has a path keeps the placeholder 1:
+/// POSIX lets it list no entries at all, and 0 would mark one as deleted.
+fn dot_entry_inode(proc: &Process, host: &mut dyn HostIO, path: &[u8], name: &[u8]) -> u64 {
+    let stat = if name == b".." {
+        namespace_lstat_raw(proc, host, &parent_path(path))
+    } else {
+        namespace_lstat_raw(proc, host, path)
+    };
+    stat.map_or(1, |stat| stat.st_ino)
+}
+
 fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let st = namespace_lstat_raw(proc, host, path)?;
     if st.st_mode & S_IFMT != S_IFDIR {
@@ -10437,7 +10451,7 @@ pub fn sys_readdir(
             return Err(Errno::ERANGE);
         }
         let dirent = WasmDirent {
-            d_ino: 1,
+            d_ino: dot_entry_inode(proc, host, &stream_path, name),
             d_type: 4, // DT_DIR
             d_namlen: name_len as u32,
         };
@@ -10779,8 +10793,9 @@ pub fn sys_getdents64(
             .get(ofd_idx)
             .ok_or(Errno::EBADF)?
             .dir_entry_offset;
+        let parent_ino = if entry_offset < 2 { dot_entry_inode(proc, host, &path, b"..") } else { 0 };
         let (bytes, new_offset, exhausted) =
-            crate::tmpfs::getdents64(&path, buf, entry_offset)?;
+            crate::tmpfs::getdents64(&path, buf, entry_offset, parent_ino)?;
         if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
             ofd.dir_entry_offset = new_offset;
             ofd.set_directory_offset(new_offset);
@@ -10924,8 +10939,9 @@ pub fn sys_getdents64(
         let mut next_synth_state = synth_state;
         for name in synth_entries {
             entry_offset += 1;
+            let ino = dot_entry_inode(proc, host, &path, name);
             let written =
-                crate::procfs::write_dirent64(buf, pos, 1, entry_offset, 4 /* DT_DIR */, name);
+                crate::procfs::write_dirent64(buf, pos, ino, entry_offset, 4 /* DT_DIR */, name);
             if written == 0 {
                 if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
                     ofd.dir_entry_offset = entry_offset - 1; // didn't emit this one
@@ -30032,6 +30048,29 @@ pub(crate) mod tests {
             sys_getdents64(&mut proc, &mut host, fd, &mut one_record),
             Ok(0)
         );
+    }
+
+    #[test]
+    fn dot_entries_have_the_inodes_lstat_reports() {
+        let mut proc = Process::new(81_073);
+        let mut host = MockHostIO::new();
+        host.dir_entry_count = 0;
+        let fd = sys_open(&mut proc, &mut host, b"/tmp", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        let mut buf = [0u8; 512];
+        let len = sys_getdents64(&mut proc, &mut host, fd, &mut buf).unwrap();
+        let listed = parse_linux_dirents64(&buf, len);
+        let directory = sys_lstat(&mut proc, &mut host, b"/tmp").unwrap().st_ino;
+        let parent = sys_lstat(&mut proc, &mut host, b"/").unwrap().st_ino;
+        assert_ne!(directory, 1, "1 was the placeholder");
+        assert_eq!((listed[0].0, listed[0].2.as_slice()), (directory, b".".as_slice()));
+        assert_eq!((listed[1].0, listed[1].2.as_slice()), (parent, b"..".as_slice()));
+
+        let dir = sys_opendir(&mut proc, &mut host, b"/tmp").unwrap();
+        for expected in [directory, parent] {
+            let (mut entry, mut name) = ([0u8; 16], [0u8; 256]);
+            assert_eq!(sys_readdir(&mut proc, &mut host, dir, &mut entry, &mut name), Ok(1));
+            assert_eq!(u64::from_le_bytes(entry[..8].try_into().unwrap()), expected);
+        }
     }
 
     #[test]

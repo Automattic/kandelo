@@ -2448,8 +2448,15 @@ pub fn is_dir(path: &[u8]) -> bool {
 /// plus 2 (see [`DirEntries`]), and the listing resumes at the position the
 /// caller passes, so a reader that removes entries as it goes still sees
 /// every remaining one exactly once. Only the entries that fit in `buf` are
-/// visited. Returns `(bytes_written, new_cookie, exhausted)`.
-pub fn getdents64(path: &[u8], buf: &mut [u8], offset: i64) -> Result<(usize, i64, bool), Errno> {
+/// visited. `parent_ino` is the inode of `..`, which the caller looks up
+/// because it can be on another mount. Returns
+/// `(bytes_written, new_cookie, exhausted)`.
+pub fn getdents64(
+    path: &[u8],
+    buf: &mut [u8],
+    offset: i64,
+    parent_ino: u64,
+) -> Result<(usize, i64, bool), Errno> {
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
@@ -2465,14 +2472,12 @@ pub fn getdents64(path: &[u8], buf: &mut [u8], offset: i64) -> Result<(usize, i6
         let dir_ino = dir.ino;
         let mut pos = 0usize;
         let mut cookie = offset;
-        // `..` inode is not tracked across the tmpfs/host boundary; report the
-        // directory's own inode, which callers never rely on for `..`.
-        let dots: [(i64, &[u8]); 2] = [(0, b"."), (1, b"..")];
-        for (dot_cookie, name) in dots {
+        let dots: [(i64, u64, &[u8]); 2] = [(0, dir_ino, b"."), (1, parent_ino, b"..")];
+        for (dot_cookie, ino, name) in dots {
             if cookie != dot_cookie {
                 continue;
             }
-            let written = crate::procfs::write_dirent64(buf, pos, dir_ino, dot_cookie + 1, DT_DIR as u8, name);
+            let written = crate::procfs::write_dirent64(buf, pos, ino, dot_cookie + 1, DT_DIR as u8, name);
             if written == 0 {
                 return if pos == 0 { Err(Errno::EINVAL) } else { Ok((pos, cookie, false)) };
             }
@@ -2582,7 +2587,7 @@ mod tests {
         let mut cookie = 0i64;
         let mut buf = [0u8; 512];
         loop {
-            let (len, next, exhausted) = getdents64(dir, &mut buf, cookie).unwrap();
+            let (len, next, exhausted) = getdents64(dir, &mut buf, cookie, 1).unwrap();
             for name in dirent_names(&buf, len) {
                 if name == b"." || name == b".." {
                     continue;
@@ -2625,7 +2630,7 @@ mod tests {
         let mut buf = [0u8; 1024];
         let mut added = false;
         loop {
-            let (len, next, _) = getdents64(dir, &mut buf, cookie).unwrap();
+            let (len, next, _) = getdents64(dir, &mut buf, cookie, 1).unwrap();
             if len == 0 {
                 break;
             }
