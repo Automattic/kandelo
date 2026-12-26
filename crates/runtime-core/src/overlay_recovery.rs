@@ -3,11 +3,13 @@ use wasm_posix_shared::Errno;
 use crate::overlay_activation::wire_integer;
 use crate::persistent_overlay_index::CheckpointHeader;
 
-const CONVERSION_BYTES: u64 = 32 * 1024 * 1024;
+/// A journal this long is converted to one with an index before it is mounted.
+pub(crate) const CONVERSION_BYTES: u64 = 32 * 1024 * 1024;
 const EVIDENCE_BYTES: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceKind {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SourceKind {
+    #[default]
     None,
     SelfBound,
     Unsealed,
@@ -15,7 +17,7 @@ enum SourceKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceVerdict {
+pub(crate) enum SourceVerdict {
     Eligible,
     Stale,
     Superseded,
@@ -23,16 +25,18 @@ enum SourceVerdict {
     VerifyDigest,
 }
 
-struct SourceEvidence {
-    kind: SourceKind,
-    expected_length: u64,
-    observed_length: u64,
-    unverified_seal_length: u64,
-    has_digest: bool,
-    digest_matches: Option<bool>,
-    verified_predecessor: bool,
-    superseded_predecessor: bool,
-    slot_reused: bool,
+/// What is left of the generation that a sealed one was made of.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SourceEvidence {
+    pub(crate) kind: SourceKind,
+    pub(crate) expected_length: u64,
+    pub(crate) observed_length: u64,
+    pub(crate) unverified_seal_length: u64,
+    pub(crate) has_digest: bool,
+    pub(crate) digest_matches: Option<bool>,
+    pub(crate) verified_predecessor: bool,
+    pub(crate) superseded_predecessor: bool,
+    pub(crate) slot_reused: bool,
 }
 
 impl SourceEvidence {
@@ -72,7 +76,7 @@ impl SourceEvidence {
         Ok(evidence)
     }
 
-    fn classify(&self) -> SourceVerdict {
+    pub(crate) fn classify(&self) -> SourceVerdict {
         match self.kind {
             SourceKind::None => SourceVerdict::Eligible,
             SourceKind::SelfBound => SourceVerdict::Superseded,

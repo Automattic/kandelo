@@ -65,7 +65,7 @@ function importsOf(
 }
 
 describe("host storage and resolution import seams", () => {
-  it.each([4, 8] as const)("shares one isolated image/journal/index/compaction staging backing and recovers from storage detachment for width %s", width => {
+  it.each([4, 8] as const)("shares one isolated image and disk staging backing and recovers from storage detachment for width %s", width => {
     const { kernel, memory } = kernelHarness({}, width);
     const imports = importsOf(kernel, memory);
     const buffers = new Set<ArrayBufferLike>();
@@ -76,26 +76,22 @@ describe("host storage and resolution import seams", () => {
     });
     expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(4);
     try {
-      for (const [setter, imported] of [
-        ["setPersistentOverlayStorage", "host_overlay_read"],
-        ["setPersistentOverlayTargetStorage", "host_overlay_target_read"],
-        ["setPersistentOverlayCompactionStorage", "host_overlay_compaction_read"],
-      ]) {
-        kernel[setter!]({ readExactAt(_offset: bigint, bytes: Uint8Array) {
+      for (let file = 0; file < 3; file++) {
+        const handle = kernel.openFiles.add({ readExactAt(_offset: bigint, bytes: Uint8Array) {
           buffers.add(bytes.buffer);
           expect(new Uint8Array(bytes.buffer).every(value => value === 0)).toBe(true);
           expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(-EIO);
           bytes.fill(0x5a);
         } });
-        expect(imports.env[imported!]!(17n, pointer, 4)).toBe(0);
+        expect(imports.env.host_disk_read(handle, 17n, pointer, 4)).toBe(0);
         expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x5a));
       }
       expect(buffers.size).toBe(1);
-      kernel.setPersistentOverlayStorage({ readExactAt(_offset: bigint, bytes: Uint8Array) {
+      const detaching = kernel.openFiles.add({ readExactAt(_offset: bigint, bytes: Uint8Array) {
         const backing = bytes.buffer as ArrayBuffer;
         structuredClone(backing, { transfer: [backing] });
       }, len: () => 0, writeAllAt: () => {}, flush: () => {}, truncate: () => {}, close: () => {} });
-      expect(imports.env.host_overlay_read(17n, pointer, 4)).toBe(-EIO);
+      expect(imports.env.host_disk_read(detaching, 17n, pointer, 4)).toBe(-EIO);
       expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x5a));
       expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(4);
       expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x39));
@@ -164,25 +160,21 @@ describe("host storage and resolution import seams", () => {
     expect([...new Uint8Array(memory.buffer, 8192, 4)]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
   });
 
-  it.each([4, 8] as const)("keeps storage-read failures atomic and diagnostics bounded across slots for pointer width %s", width => {
+  it.each([4, 8] as const)("keeps storage-read failures atomic and diagnostics bounded across files for pointer width %s", width => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      for (const [setter, imported] of [
-        ["setPersistentOverlayStorage", "host_overlay_read"],
-        ["setPersistentOverlayTargetStorage", "host_overlay_target_read"],
-        ["setPersistentOverlayCompactionStorage", "host_overlay_compaction_read"],
-      ]) {
+      for (let file = 0; file < 3; file++) {
         const { kernel, memory } = kernelHarness({}, width);
         const imports = importsOf(kernel, memory);
         const destination = new Uint8Array(memory.buffer, 4096, 4);
         destination.fill(0x5a);
-        kernel[setter!]({ readExactAt(_offset: bigint, staged: Uint8Array) {
+        const handle = kernel.openFiles.add({ readExactAt(_offset: bigint, staged: Uint8Array) {
           staged.fill(0xff);
           throw Object.assign(new Error("storage read failed"), { code: "EIO" });
         } });
         const pointer = width === 8 ? 4096n : 4096;
-        expect(imports.env[imported!]!(17n, pointer, 4)).toBe(-EIO);
-        expect(imports.env[imported!]!(18n, pointer, 4)).toBe(-EIO);
+        expect(imports.env.host_disk_read(handle, 17n, pointer, 4)).toBe(-EIO);
+        expect(imports.env.host_disk_read(handle, 18n, pointer, 4)).toBe(-EIO);
         expect([...destination]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
       }
       expect(warning).toHaveBeenCalledTimes(3);
@@ -213,10 +205,10 @@ describe("host storage and resolution import seams", () => {
     const onHostDiagnostic = vi.fn();
     const { kernel, memory } = kernelHarness({}, 4, { onHostDiagnostic });
     const fail = () => { throw Object.assign(new Error("fixture storage failure"), { code }); };
-    kernel.setPersistentOverlayStorage({ len: () => 0, readExactAt: fail, writeAllAt: fail, flush: fail, truncate: fail, close() {} });
+    const handle = kernel.openFiles.add({ len: () => 0, readExactAt: fail, writeAllAt: fail, flush: fail, truncate: fail, close() {} });
     const imports = importsOf(kernel, memory);
-    expect(imports.env.host_overlay_write(0n, 4096, 1)).toBe(-28);
-    expect(imports.env.host_overlay_flush()).toBe(-28);
+    expect(imports.env.host_disk_write(handle, 0n, 4096, 1)).toBe(-28);
+    expect(imports.env.host_disk_flush(handle)).toBe(-28);
     expect(onHostDiagnostic).toHaveBeenCalledOnce();
     expect(onHostDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ source: "storage-capacity" }));
   });

@@ -41,7 +41,7 @@ async function run(): Promise<Record<string, unknown>> {
 
   const open = async (create: boolean) => {
     try {
-      const storage = await OpfsOverlayStorageFile.openFile(journalName, "g0", "journal", create);
+      const storage = await OpfsOverlayStorageFile.openEntry(journalName, "g0.journal", create);
       storage?.close();
       return { resolved: true, missing: storage === null };
     } catch (error) {

@@ -5,6 +5,7 @@ import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
+import { openMemoryComputer } from "../support/memory-disk";
 import { exerciseInspectionAdmission } from "./inspection-admission";
 
 const { imagePath, binding, kernelWasm, directory, variant, phase } = workerData;
@@ -23,7 +24,7 @@ try {
     imageRead: (offset, output) => readSync(descriptor!, output, 0, output.length, offset) });
   await worker.init(kernelWasm);
   storage = OverlayStorageFile.open(nodeStorage(directory), "journal", phase === "exercise");
-  worker.enableResizableRootfsPersistence(storage);
+  await openMemoryComputer(worker, storage);
   result = phase === "exercise" ? await exerciseInspectionAdmission(worker, variant)
     : { marker: new TextDecoder().decode(worker.rootfsReadFile("/after-inspection-refusal")) };
   worker.syncRootfsPersistence();

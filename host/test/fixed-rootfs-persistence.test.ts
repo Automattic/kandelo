@@ -20,7 +20,8 @@ import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { OverlayStorageFile, type PersistentOverlayStorage } from "../src/vfs/overlay-storage";
 import { verifyOverlayGenerationSeal, writeOverlayGenerationSeal } from "./fixtures/native-overlay-activation";
-import { NoValidOverlayGenerationError } from "../src/vfs/overlay-generation-selection";
+import { openMemoryComputer } from "./support/memory-disk";
+import { NoValidOverlayGenerationError } from "../src/vfs/saved-computer";
 import { decodeOverlayActivation, encodeOverlayActivation } from "./fixtures/native-overlay-activation";
 import { appendUnusedBlockTombstones } from "./fixtures/journal-block-tombstones";
 import { persistenceOverwriteProgramPath } from "./fixtures/persistence-overwrite-program";
@@ -292,7 +293,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         expect(committed.byteLength).toBeGreaterThan(72);
         const denied = createHost(replayDenialBudget, true);
         try {
-          await expect(denied.init(kernel)).rejects.toThrow("kernel refused resizable rootfs persistence (errno 12)");
+          await expect(denied.init(kernel)).rejects.toThrow("The kernel has too little memory for this computer's disk (errno 12)");
         } finally { await denied.destroy(); }
         mark("denied-closed");
         expect(readFileSync(journalPath)).toEqual(committed);
@@ -628,23 +629,21 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
   }, 90_000);
 
   it.skipIf(guestProgramPath === null).each([
-    { label: "fixed injected refusal", mode: "fixed", tombstones: 0 },
-    { label: "resizable injected refusal", mode: "resizable", tombstones: 0 },
-    { label: "resizable admitted replay", mode: "resizable", tombstones: 65_000 },
-    { label: "resizable proactive pressure", mode: "resizable", tombstones: 30_000 },
-  ] as const)("converts a memory-limited small journal ($label) through Rust and reopens later guest writes", async ({ mode, tombstones }) => {
+    { label: "more than there is", tombstones: 65_000 },
+    { label: "nearly all there is", tombstones: 30_000 },
+  ])("replaces a small journal that needs $label of the memory and reopens later guest writes", async ({ tombstones }) => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-memory-recovery-"));
     const path = join(directory, "overlay.journal");
     try {
       const image = await makeImage("abcdefgh");
-      const first = await boot(image, path, mode === "resizable");
+      const first = await boot(image, path, true);
       try {
         const { exit } = await first.spawnFromVfs(guestProgramName, ["persistence-overwrite"]);
         expect(await exit).toBe(0);
       } finally {
         await first.destroy();
       }
-      if (tombstones !== 0) writeFileSync(path, await appendUnusedBlockTombstones(readFileSync(path), tombstones));
+      writeFileSync(path, await appendUnusedBlockTombstones(readFileSync(path), tombstones));
       const before = readFileSync(path);
       expect(before.byteLength).toBeGreaterThan(72);
       expect(before.byteLength).toBeLessThan(32 * 1024 * 1024);
@@ -653,7 +652,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       const kernelBytes = readFileSync(kernelPath!);
       const worker = new Worker(`import { register } from ${JSON.stringify(tsxApiUrl)}; register(); await import(${JSON.stringify(fixtureUrl)});`, {
         eval: true,
-        workerData: { image, path, mode, injectMemoryRefusal: tombstones === 0, reportMemory: tombstones !== 0,
+        workerData: { image, path,
           kernelWasm: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) },
       });
       let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -664,26 +663,20 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
           worker.once("error", reject);
           worker.once("exit", code => reject(new Error(`memory-recovery worker exited before its result (${code})`)));
         });
-        expect(result).toMatchObject({ visible: "XYcdefgh", attempts: tombstones === 30_000 ? 1 : 2,
-          conversions: tombstones === 30_000 ? 0 : 1, slot: "g0" });
-        if (tombstones !== 0) {
-          const memory = result as { initialMemory: { used: number; pressure: boolean }; finalMemory: { used: number; pressure: boolean }; compactions: number };
-          expect(memory.initialMemory.used).toBeLessThanOrEqual(8 * 1024 * 1024);
-          expect(memory.initialMemory.pressure).toBe(tombstones === 30_000);
-          expect(memory.compactions).toBe(tombstones === 30_000 ? 1 : 0);
-          expect(memory.finalMemory).toEqual({ used: 0, pressure: false });
-          const ioMemory = (result as { ioMemory: { used: number; limit: number } }).ioMemory;
-          expect(ioMemory.limit).toBe(8 * 1024 * 1024);
-          expect(ioMemory.used).toBeGreaterThan(0);
-          expect(ioMemory.used).toBeLessThanOrEqual(ioMemory.limit);
-        }
+        const { visible, memory, ioMemory } = result as { visible: string;
+          memory: { used: number; pressure: boolean }; ioMemory: { used: number; limit: number } };
+        expect(visible).toBe("XYcdefgh");
+        expect(memory).toEqual({ used: 0, pressure: false });
+        expect(ioMemory.limit).toBe(8 * 1024 * 1024);
+        expect(ioMemory.used).toBeGreaterThan(0);
+        expect(ioMemory.used).toBeLessThanOrEqual(ioMemory.limit);
       } finally {
         clearTimeout(timeout);
         await worker.terminate();
       }
       expect(readFileSync(path)).toEqual(before);
       expect(readFileSync(`${path}.g0.seal`).byteLength).toBeGreaterThan(96);
-      const continued = await boot(image, path, mode === "resizable", true);
+      const continued = await boot(image, path, true, true);
       try {
         expect(new TextDecoder().decode((await continued.readFileFromVfs("/state"))!)).toBe("XYcdefgh");
         const { exit } = await continued.spawnFromVfs(guestProgramName, ["persistence-overwrite", "mmap-fsync"]);
@@ -691,7 +684,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       } finally {
         await continued.destroy();
       }
-      const recovered = await boot(image, path, mode === "resizable", true);
+      const recovered = await boot(image, path, true, true);
       try {
         expect(new TextDecoder().decode((await recovered.readFileFromVfs("/state"))!)).toBe("MScdefgh");
       } finally {
@@ -728,18 +721,9 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       truncate: () => {},
       close: () => {},
     };
-    const enable = () => mode === "fixed"
-      ? worker.enableFixedRootfsPersistence(storage)
-      : worker.enableResizableRootfsPersistence(storage);
-    let rejection: unknown;
-    try {
-      enable();
-    } catch (error) {
-      rejection = error;
-    }
+    const rejection = await openMemoryComputer(worker, storage, mode === "resizable").catch((error: unknown) => error);
     expect(rejection).toBeInstanceOf(Error);
-    expect((rejection as Error).message).toContain("persistent overlay host storage failed during kernel initialization");
-    expect((rejection as Error).message).toContain("injected host journal read failure");
+    expect(rejection).not.toBeInstanceOf(NoValidOverlayGenerationError);
     expect((rejection as Error).cause).toBe(failure);
   });
 
@@ -777,8 +761,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     const backend = faultingStorage(directory);
     const memoryStorage = storageKind === "memory" ? new FaultingMemoryOverlayStorage() : null;
     const storage = memoryStorage ?? OverlayStorageFile.open(backend, "source.journal");
-    if (mode === "fixed") worker.enableFixedRootfsPersistence(storage);
-    else worker.enableResizableRootfsPersistence(storage);
+    await openMemoryComputer(worker, storage, mode === "resizable");
 
     const pid = worker.createProcess(CAPTURED_STDIO);
     const layout = layOutProgram(worker, pid);
@@ -862,8 +845,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     await worker.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength));
     const storage = new FaultingMemoryOverlayStorage();
-    if (mode === "fixed") worker.enableFixedRootfsPersistence(storage);
-    else worker.enableResizableRootfsPersistence(storage);
+    await openMemoryComputer(worker, storage, mode === "resizable");
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
@@ -936,7 +918,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     await worker.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength));
     const storage = new FaultingMemoryOverlayStorage();
-    worker.enableResizableRootfsPersistence(storage);
+    await openMemoryComputer(worker, storage);
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
@@ -1016,7 +998,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     await worker.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength));
     const storage = new FaultingMemoryOverlayStorage();
-    worker.enableResizableRootfsPersistence(storage);
+    await openMemoryComputer(worker, storage);
     const memory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
     const pid = worker.createProcess(CAPTURED_STDIO);
     const [channel] = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({

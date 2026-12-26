@@ -1,0 +1,1 @@
+**An older saved computer is harder to lose in a power failure.** When a computer that still keeps its changes in a journal was compacted or upgraded, the names of the new files could reach the disk after the record that points at them, or after the old file was gone. The kernel now has the names written first.

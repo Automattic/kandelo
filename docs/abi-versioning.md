@@ -4887,3 +4887,15 @@ outcomes. This replaces `kernel_rootfs_install_image`,
 and the KIFS handoff exports.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 110
+
+The kernel also opens, converts and compacts the older journal of a saved
+computer through `kernel_disk_open` and `kernel_disk_compact`, with four new
+flags (`OPEN_FIXED` and `OPEN_UPGRADE*`). The exports that enabled, converted,
+checkpointed and compacted a journal or staged a KIFS copy of it are gone, and so
+are the fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` and
+`kernel_rootfs_storage_digest` take the handle of an open file, not a storage
+slot.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

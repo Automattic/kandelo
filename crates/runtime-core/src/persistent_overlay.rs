@@ -25,7 +25,7 @@ const MAGIC: &[u8; 4] = b"KOVL";
 const TRANSACTION_MAGIC: &[u8; 4] = b"KTXN";
 const COMMIT_MAGIC: &[u8; 4] = b"DONE";
 const VERSION: u32 = 1;
-const HEADER_BYTES: usize = 72;
+pub(crate) const HEADER_BYTES: usize = 72;
 const TRANSACTION_HEADER_BYTES: usize = 24;
 const TRANSACTION_TRAILER_BYTES: usize = 36;
 const MAX_TRANSACTION_BYTES: usize = 1024 * 1024;
@@ -2018,6 +2018,11 @@ impl<S: OverlayStorage> OverlayJournal<S> {
             Ok(false)
         })?;
         Ok(first)
+    }
+
+    /// Fail as if the storage had: nothing is written any more.
+    pub(crate) fn refuse(&mut self, error: Errno) {
+        self.failure.get_or_insert(error);
     }
 
     pub(crate) fn recorded_error(&self) -> Option<Errno> {
