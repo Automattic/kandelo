@@ -9873,6 +9873,8 @@ export class CentralizedKernelWorker {
         ((available: number) => void) | undefined;
       if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_renderer export");
       set(available ? 1 : 0);
+      // A create waiting out the restart re-executes now.
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
   }
@@ -9938,6 +9940,8 @@ export class CentralizedKernelWorker {
       const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
       if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
       answer = watchdog() | 0;
+      // A restart that timed out fails the creates that waited for it.
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
     return answer;

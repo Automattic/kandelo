@@ -168,6 +168,34 @@ describe("KgpuHost lifecycle", () => {
     expect(host.status().state).toBe("running");
   });
 
+  it("falls silent with a GPU worker that has nothing to do", async () => {
+    // Each side used to ring the other after every pass, sent or not, so
+    // an idle GL program kept two workers busy: thousands of messages a
+    // second in every browser, and gigabytes of garbage in WebKit.
+    const record = submitRecord(1, 1n, []);
+    const { host, workers } = harness(undefined, { drained: [record] });
+    host.onKick();
+    await settle();
+    // The worker's side, as `gpu-worker.ts` ends each pass.
+    const init = workers[0]!.sentMessages[0] as GpuWorkerInit;
+    const submissions = new ByteRing(init.submissions), completions = new ByteRing(init.completions);
+    const taken = new Uint8Array(64 * 1024);
+    let doorbells = 0, records = 0;
+    const pass = () => {
+      do { while (submissions.pop(taken) > 0) records++; } while (!submissions.idle());
+      if (completions.wakeConsumer()) init.port.postMessage(null);
+    };
+    init.port.onmessage = () => { doorbells++; pass(); };
+    pass();
+    for (let i = 0; i < 20; i++) await settle();
+    expect(records).toBe(1);
+    // At most the one that announced the record.
+    expect(doorbells).toBeLessThanOrEqual(1);
+    const ended = host.terminate();
+    workers[0]!.gone();
+    await ended;
+  });
+
   it("resets the device only after a failed worker is proven gone (R15)", async () => {
     const { host, calls, workers } = harness();
     host.onKick();
@@ -560,6 +588,32 @@ describe("KgpuHost lifecycle", () => {
     await settle();
     expect(host.status()).toMatchObject({ state: "running", resets: 0, workersStarted: 2 });
     expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+  });
+
+  it("forwards records that were queued while no worker ran", async () => {
+    // The kernel kicks once, when its outbox turns non-empty. A kick that
+    // comes while the device waits for a group starts nothing, and none
+    // follows it, so the next worker's start must look for the records.
+    let current: WebAssembly.Memory | null = backing();
+    const drained: Uint8Array[] = [];
+    const { host, workers } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING, drained });
+    host.onKick();
+    await settle();
+    current = null;
+    host.backingEnded();
+    workers[0]!.gone();
+    await settle();
+    expect(host.status().state).toBe("parked");
+    const record = submitRecord(1, 1n, []);
+    drained.push(record);
+    host.onKick();
+    await settle();
+    current = backing();
+    host.backingStarted();
+    await settle();
+    expect(workers).toHaveLength(2);
+    const init = workers[1]!.sentMessages[0] as GpuWorkerInit;
+    expect(new ByteRing(init.submissions).pop(new Uint8Array(64 * 1024))).toBe(record.byteLength);
   });
 
   it("a device that never ran a worker waits for the next group too", async () => {
@@ -2279,6 +2333,32 @@ describe("Task 3 review fixes", () => {
     const { shell, failures } = await nullShell({ ge_flush: () => -1 });
     shell.pump();
     expect(failures.map(String)).toEqual(["Error: kgpu device work refused a WebGL call"]);
+  });
+
+  it("asks to be woken when its last poll overfills the completion ring", async () => {
+    // Nothing else would deliver what is left: an idle host rings no more.
+    const TOTAL = 30 * 64;
+    let left = TOTAL;
+    const { shell, failures } = await nullShell({
+      ge_alloc: () => 16, ge_flush: () => 0,
+      ge_poll: (_out: number, cap: number) => {
+        const n = Math.min(left, cap / KGPU_COMPLETION_SIZE);
+        left -= n;
+        return n * KGPU_COMPLETION_SIZE;
+      },
+    });
+    const completions = new ByteRing(shell.init.completions), out = new Uint8Array(KGPU_COMPLETION_SIZE);
+    let taken = 0;
+    const take = () => { while (completions.pop(out) > 0) taken++; };
+    shell.pump();
+    take();
+    expect(taken).toBeLessThan(TOTAL);
+    expect(completions.wakeProducer()).toBe(true);
+    shell.message(null);
+    take();
+    expect(taken).toBe(TOTAL);
+    expect(completions.wakeProducer()).toBe(false);
+    expect(failures).toEqual([]);
   });
 
   it("a device fault on a lost renderer reports the loss (slice 7 J5)", async () => {

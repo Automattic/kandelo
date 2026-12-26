@@ -90,8 +90,8 @@ async function time(engine: Engine, variant: Variant) {
 }
 
 /** The least and most memory seen, in bytes. WHY the least: engines keep
- * garbage for long, WebKit up to 2 GB of it for a minute, and one reading can
- * fall anywhere in that. The least is what the programs need. */
+ * garbage for a while, and one reading can fall anywhere in that. The least is
+ * what the programs need. */
 async function footprints(engine: Engine, samples: number) {
   const seen: number[] = [];
   for (let i = 0; i < samples; i++) { await settle(4000); seen.push(await engine.footprint()); }

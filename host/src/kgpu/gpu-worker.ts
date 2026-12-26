@@ -13,7 +13,7 @@
  * `ge_flush`, which fences the pump's batch, and `ge_poll`, which answers
  * `Retired` for every batch the GPU has completed. WebGL updates a fence's
  * status only between tasks, so while `ge_pending` is nonzero the shell
- * polls again from a `setTimeout(…, 1)` chain. It holds no guest memory
+ * polls again about every millisecond (`#armPoll`). It holds no guest memory
  * except the group backing, reads that only at extents a record names, and
  * never writes it (ruling G5): every readback is read into a fresh buffer
  * and posted on the session port (`KgpuReadback`), and `KgpuHost` writes
@@ -314,6 +314,7 @@ export class GpuShell {
   #pumping = false;
   /** The armed poll timer, if any. */
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
+  #pollPort: MessagePort | null = null;
   /** The renderer is gone (a lost WebGL context). */
   #rendererLost = false;
   /** The display's vblank clock (a kgpu display machine, Task 8a). */
@@ -1187,13 +1188,27 @@ export class GpuShell {
     if (this.#rendererLost) this.#failRendererLost();
   }
 
-  /** While the executor holds fenced batches, poll again in a later task. */
+  /** While the executor holds fenced batches, poll again in a later task.
+   *
+   * WHY the timer posts a message that polls: browsers stretch a timer set
+   * from a chain of timers to 4 ms, and then programs learn of finished work
+   * that much later. A message task starts no such chain. */
   #armPoll(): void {
     if (this.#pollTimer !== null || this.#exports!.ge_pending() === 0) return;
-    this.#pollTimer = setTimeout(() => {
-      this.#pollTimer = null;
-      this.pump();
-    }, POLL_INTERVAL_MS);
+    this.#pollTimer = setTimeout(() => this.#pollTurn().postMessage(null), POLL_INTERVAL_MS);
+  }
+
+  /** The port that polls when posted to, made at the first poll. */
+  #pollTurn(): MessagePort {
+    if (this.#pollPort === null) {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        this.#pollTimer = null;
+        this.pump();
+      };
+      this.#pollPort = port2;
+    }
+    return this.#pollPort;
   }
 
   #run(): void {
@@ -1201,11 +1216,7 @@ export class GpuShell {
     for (;;) {
       // Records after a renderer loss are moot: the device is being reset.
       if (this.#rendererLost) return;
-      while (this.#pending.length > 0 && this.#completions.push(this.#pending[0]!)) this.#pending.shift();
-      if (this.#pending.length > 0) {
-        if (this.#completions.blocked(KGPU_COMPLETION_SIZE)) break;
-        continue;
-      }
+      if (this.#pendingBlocked()) break;
       if (this.#handleStaged()) continue;
       const n = this.#submissions.pop(this.#chunk);
       if (n > 0) {
@@ -1223,6 +1234,17 @@ export class GpuShell {
     if (this.#completions.wakeConsumer()) doorbell = true;
     if (this.#submissions.wakeProducer()) doorbell = true;
     if (doorbell) this.init.port.postMessage(null);
+  }
+
+  /** Push the completions that waited for room. Returns whether some still
+   * wait: the ring then holds the blocked mark, so the host rings once it
+   * has made room. */
+  #pendingBlocked(): boolean {
+    for (;;) {
+      while (this.#pending.length > 0 && this.#completions.push(this.#pending[0]!)) this.#pending.shift();
+      if (this.#pending.length === 0) return false;
+      if (this.#completions.blocked(KGPU_COMPLETION_SIZE)) return true;
+    }
   }
 
   /** Handle every whole staged record while completions can be queued;
@@ -1250,7 +1272,9 @@ export class GpuShell {
     if (this.#pending.length > 0 || !this.#completions.push(completion)) this.#pending.push(completion);
   }
 
-  /** Every completion the executor has decided (`ge_poll`), in order. */
+  /** Every completion the executor has decided (`ge_poll`), in order. Ends
+   * a pump and a vblank, so whatever the full ring left over must ask for a
+   * doorbell here: no later pass is certain. */
   #poll(): void {
     const exports = this.#exports!;
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
@@ -1264,8 +1288,9 @@ export class GpuShell {
       for (let at = 0; at < written; at += KGPU_COMPLETION_SIZE) {
         this.#emit(out.slice(at, at + KGPU_COMPLETION_SIZE));
       }
-      if (written < cap) return;
+      if (written < cap) break;
     }
+    this.#pendingBlocked();
   }
 
   /** Hand one record to the executor and emit what it decided now: a
