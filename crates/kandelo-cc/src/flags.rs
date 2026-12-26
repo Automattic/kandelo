@@ -705,6 +705,11 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
         "-Wl,--experimental-pic",
         "-Wl,--shared",
         "-Wl,--shared-memory",
+        // Shared memory needs these features, which the linker reads from the
+        // object files. A library may have none: Python's libpython3.so only
+        // names the library that holds the code. -Xlinker keeps the comma.
+        "-Xlinker",
+        "--extra-features=atomics,bulk-memory",
         "-Wl,--kandelo-side-dynsym",
         "-Wl,--allow-undefined",
         // The host gives each thread its own thread-local block through these.
