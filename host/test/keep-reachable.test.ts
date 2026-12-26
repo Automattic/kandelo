@@ -52,7 +52,7 @@ describe("keepReachable", () => {
     bundled.createHeapSafepointImport(safari)();
     expect(keptReachable("heap-safepoint")).toBeInstanceOf(ArrayBuffer);
 
-    bundled.createProcessMemoryRetirementPressureHook(16)();
+    bundled.createProcessMemoryRetirementPressureHook(16)(0);
     await expect.poll(() => keptReachable("process-memory-retirement-pressure")).toBeInstanceOf(ArrayBuffer);
 
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A
