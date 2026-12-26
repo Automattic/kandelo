@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import {

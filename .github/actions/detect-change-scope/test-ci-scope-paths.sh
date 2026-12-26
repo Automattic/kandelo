@@ -116,12 +116,12 @@ for shell_host_input in \
   host/src/pathconf.ts \
   host/src/statfs.ts \
   host/src/types.ts \
-  host/src/vfs/image-helpers.ts \
-  host/src/vfs/lazy-archive-paths.ts \
-  host/src/vfs/vfs-errors.ts \
+  images/vfs/lib/image-helpers.ts \
+  images/vfs/lib/lazy-archive-paths.ts \
+  images/vfs/lib/vfs-errors.ts \
   host/src/vfs/vfs-image-transport.ts \
   host/src/vfs/types.ts \
-  host/src/vfs/zip.ts
+  images/vfs/lib/zip.ts
 do
   assert_matches package_archive_changed_files \
     "$shell_host_input" \

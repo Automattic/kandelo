@@ -6,7 +6,7 @@ import { expect, test, type Page } from "../playwright-test";
 import { zipSync } from "fflate";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 test.use({ serviceWorkers: "block" });
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

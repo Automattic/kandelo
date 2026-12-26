@@ -1,5 +1,5 @@
 import { zipSync } from "fflate";
-import { parseZipCentralDirectory } from "../../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

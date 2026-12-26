@@ -5,7 +5,7 @@ import { tryResolveBinary } from "../src/binary-resolver";
 // inside it. Presence in a BUILT image is guarded separately, by
 // tests/package-system/source-rootfs-shell-bridge.test.ts.
 import { registerShellProfileScripts } from "../../images/vfs/scripts/shell-lazy-archives";
-import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
 

@@ -10,7 +10,7 @@ import { COREUTILS_ALIASES } from "../../images/vfs/lib/init/shell-manifest-file
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
 import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manifest-files";
 import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
-import { ensureDirRecursive, symlink, writeVfsFile } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, symlink, writeVfsFile } from "../../images/vfs/lib/image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 

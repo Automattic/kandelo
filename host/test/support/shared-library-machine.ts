@@ -4,7 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { ensureDirRecursive, writeVfsBinary } from "../../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
 import { resolveBinary } from "../../src/binary-resolver";
 import { NodeKernelHost } from "../../src/node-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";

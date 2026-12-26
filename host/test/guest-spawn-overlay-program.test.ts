@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(

@@ -24,8 +24,8 @@ import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../host/src/vfs/image-helpers";
-import type { ZipEntry } from "../../host/src/vfs/zip";
+} from "../../images/vfs/lib/image-helpers";
+import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { checkShellDemoConfig, requireOwnedDemoCommands, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
 import { CANONICAL_SHELL_SELECTION } from "../../images/vfs/scripts/shell-selection";
 import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";

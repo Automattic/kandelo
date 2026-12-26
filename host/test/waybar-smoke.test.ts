@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
-import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");

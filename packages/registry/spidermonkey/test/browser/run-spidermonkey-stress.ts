@@ -4,7 +4,7 @@ import {
   ensureDir,
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../../../../host/src/vfs/image-helpers";
+} from "../../../../../images/vfs/lib/image-helpers";
 import kernelWasmUrl from "@kernel-wasm?url";
 
 const stdoutEl = document.getElementById("stdout")!;

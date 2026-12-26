@@ -1,6 +1,6 @@
-import { ensureDir, writeVfsBinary } from "../../src/vfs/image-helpers";
-import type { VfsImageFilesystem } from "../../src/vfs/vfs-image-filesystem";
-import { extractZipEntry, parseZipCentralDirectory } from "../../src/vfs/zip";
+import { ensureDir, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
+import type { VfsImageFilesystem } from "../../../images/vfs/lib/vfs-image-filesystem";
+import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 function exists(fs: VfsImageFilesystem, path: string): boolean {
   try {

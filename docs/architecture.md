@@ -5716,8 +5716,8 @@ section at all, which its build script verifies) staged as
 `local-binaries/kandelo_image_module32.wasm` by the local build. Node reads it
 from there; the browser fetches it once and installs it with
 `KandeloImageFs.installModuleBytes`. `VfsImageFilesystem`
-(`host/src/vfs/vfs-image-filesystem.ts`) is the interface builders and the
-image helpers in `host/src/vfs/image-helpers.ts` are written against.
+(`images/vfs/lib/vfs-image-filesystem.ts`) is the interface builders and the
+image helpers in `images/vfs/lib/image-helpers.ts` are written against.
 
 The bridge's whole-file `readFile` rejects lengths that do not fit its wasm32
 buffer arguments with `EOVERFLOW`, rather than silently reading a low-word

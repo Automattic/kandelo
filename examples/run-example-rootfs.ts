@@ -13,7 +13,7 @@ import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import type { PersistentImageReadBinding } from "../host/src/vfs/image-integrity";
 import { HostFileSystem } from "../host/src/vfs/host-fs";
 import { OverlayStorageFile } from "../host/src/vfs/overlay-storage";
-import { ensureDirRecursive } from "../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../images/vfs/lib/image-helpers";
 
 const ROOTFS_LAZY_URL_BASE = "https://kandelo-runner.invalid/";
 

@@ -55,7 +55,7 @@ for canonical_input in \
     images/vfs/lib/kandelo-image-fs.ts \
     crates/kandelo-image-module/build-wasm.sh \
     host/src/vfs/tar.ts \
-    host/src/vfs/zip.ts \
+    images/vfs/lib/zip.ts \
     web-libs/kandelo-session/src/experimental-terminal-session.ts \
     web-libs/kandelo-session/src/demo-config.ts \
     web-libs/kandelo-session/src/vfs-capacity.ts \

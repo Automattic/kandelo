@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
-import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { CTS_SUITES } from '../../tests/graphics/cts-plan.mjs';
 
 const root = resolve(import.meta.dirname, '../..');

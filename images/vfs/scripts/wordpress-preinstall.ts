@@ -15,11 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../../../host/src/node-kernel-host";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 import { saveShellDerivedBuildGuestSnapshot } from "./package-shell-vfs-build";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 import { WORDPRESS_SECRET_NAMES } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";

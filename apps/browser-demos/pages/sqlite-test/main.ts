@@ -5,7 +5,7 @@
  */
 import { BrowserKernel } from "@host/browser-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { writeVfsFile } from "@host/vfs/image-helpers";
+import { writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
 import { finalizeKernelOwnedImage, settleWebKitReclaim } from "../../lib/kernel-owned-boot";
 import {

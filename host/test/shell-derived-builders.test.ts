@@ -12,7 +12,7 @@ import {
   saveShellDerivedBuildGuestSnapshot,
 } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { ABI_VERSION } from "../src/generated/abi";
-import type { ZipEntry } from "../src/vfs/zip";
+import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { EXPERIMENTAL_TERMINAL_SESSION_PATH } from "../../web-libs/kandelo-session/src/experimental-terminal-session";
 

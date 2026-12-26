@@ -1,4 +1,4 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 /**
  * The WordPress images' first-boot secrets service.
  *

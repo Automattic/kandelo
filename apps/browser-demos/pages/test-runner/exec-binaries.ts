@@ -1,5 +1,5 @@
 import type { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { writeVfsBinary } from "@host/vfs/image-helpers";
+import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { fetchRequiredExecutable } from "./required-executable";
 import bashWasmUrl from "@binaries/programs/wasm32/bash/bash.wasm?url";
 import coreutilsWasmUrl from "@binaries/programs/wasm32/coreutils/coreutils.wasm?url";

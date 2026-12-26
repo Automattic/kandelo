@@ -5,7 +5,7 @@ import { test as persistentTest } from "./support/persistent-page";
 import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-program-manifests";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
-import { ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";

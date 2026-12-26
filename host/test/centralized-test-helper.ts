@@ -32,7 +32,7 @@ import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../src/vfs/image-helpers";
+} from "../../images/vfs/lib/image-helpers";
 import {
   ForkHostImportOwnerRuntime,
   type ForkHostImportOwnerWorker,

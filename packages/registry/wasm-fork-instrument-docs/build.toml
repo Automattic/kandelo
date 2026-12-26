@@ -10,6 +10,9 @@ inputs = [
   # writer it reaches are part of the output's identity (see coreutils-docs).
   "host/src",
   "images/vfs/lib/kandelo-image-fs.ts",
+  "images/vfs/lib/image-helpers.ts",
+  "images/vfs/lib/lazy-archive-paths.ts",
+  "images/vfs/lib/vfs-errors.ts",
   "cargo:kandelo-image-module",
   "cargo:runtime-core",
   "crates/kandelo-image-module/build-wasm.sh",

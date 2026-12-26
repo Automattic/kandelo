@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { resolveBinary } from "../host/src/binary-resolver";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
-import type { FilesystemLayoutScope } from "../host/src/vfs/vfs-image-filesystem";
+import type { FilesystemLayoutScope } from "../images/vfs/lib/vfs-image-filesystem";
 import { readKandeloDemoConfigFromVfs } from "../web-libs/kandelo-session/src/demo-config-vfs";
 import { MAX_SESSION_MANIFEST_BYTES, parsePackageSessions } from "../web-libs/kandelo-session/src/package-sessions";
 

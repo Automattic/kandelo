@@ -10,7 +10,7 @@ import {
  * For host-disk-aware utilities (walking a directory, saving to a file),
  * see scripts-side helpers.
  */
-import { OPEN_FLAGS } from "../generated/abi";
+import { OPEN_FLAGS } from "../../../host/src/generated/abi";
 
 const O_WRONLY_CREAT_TRUNC =
   OPEN_FLAGS.O_WRONLY | OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_TRUNC;

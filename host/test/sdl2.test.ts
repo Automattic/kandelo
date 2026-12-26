@@ -19,7 +19,7 @@ import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
-import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 it("SDL2 playground reports the Node renderer boundary before editor startup", async () => {

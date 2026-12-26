@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureDirRecursive, symlink, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import { ensureDirRecursive, symlink, writeVfsBinary } from "../lib/image-helpers";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import type { ManifestEntry, ManifestNode } from "../lib/manifest-entries.ts";
 
 // WHY TypeScript: installs manifest declarations into an in-process image

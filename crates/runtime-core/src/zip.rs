@@ -1,4 +1,4 @@
-//! Read-only ZIP archive reader. Ported from host/src/vfs/zip.ts.
+//! Read-only ZIP archive reader. Ported from images/vfs/lib/zip.ts.
 //! no_std + alloc. Parses ZIP central-directory metadata and extracts
 //! member bytes in stored, Deflate, and Zstandard archives.
 
@@ -65,7 +65,7 @@ fn r32(b: &[u8], off: usize) -> Option<u32> {
 /// Locate the End Of Central Directory record by scanning backward from
 /// `len - EOCD_MIN` down to `max(0, len - EOCD_MAX_SEARCH)` for `EOCD_SIG`.
 ///
-/// Mirrors `findEOCD` in `host/src/vfs/zip.ts`.
+/// Mirrors `findEOCD` in `images/vfs/lib/zip.ts`.
 pub fn find_eocd(data: &[u8]) -> Result<usize, Errno> {
     if data.len() < EOCD_MIN {
         return Err(Errno::EINVAL);
@@ -86,7 +86,7 @@ pub fn find_eocd(data: &[u8]) -> Result<usize, Errno> {
 
 /// Walk the central directory and return every member entry.
 ///
-/// Mirrors `parseZipCentralDirectory` in `host/src/vfs/zip.ts`.
+/// Mirrors `parseZipCentralDirectory` in `images/vfs/lib/zip.ts`.
 pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, Errno> {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -173,7 +173,7 @@ pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, 
 /// local header's).
 ///
 /// Re-validates the local header's method and filename against the central
-/// directory entry, mirroring `zipCompressedData` in `host/src/vfs/zip.ts`.
+/// directory entry, mirroring `zipCompressedData` in `images/vfs/lib/zip.ts`.
 fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno> {
     let local_offset = usize::try_from(e.local_offset).map_err(|_| Errno::EINVAL)?;
 
@@ -216,7 +216,7 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// bytes.
 ///
 /// Mirrors `extractZipEntry`/`extractZipEntryBounded` in
-/// `host/src/vfs/zip.ts`. Method 0 (stored) copies the raw compressed range
+/// `images/vfs/lib/zip.ts`. Method 0 (stored) copies the raw compressed range
 /// verbatim. Method 8 (deflate) raw-inflates via `miniz_oxide` and requires
 /// the decompressed length to match the declared `uncompressed_size`.
 ///
@@ -246,7 +246,7 @@ pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> 
             out.resize(expected, 0);
             // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper), so
             // `zlib_header` is false, matching fflate's `inflateSync` used by
-            // `extractZipEntryBounded` (host/src/vfs/zip.ts:224-267). The
+            // `extractZipEntryBounded` (images/vfs/lib/zip.ts:224-267). The
             // output slice is exactly the declared size: a stream that would
             // write more stops with `HasMoreOutput`, mirroring the bounded JS
             // path's rejection of output beyond the declared size, and one

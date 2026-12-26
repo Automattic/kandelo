@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { KandeloImageFs, KandeloImageError } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { ABI_VERSION, ERRNO, OPEN_FLAGS } from "../src/generated/abi";
-import type { ZipEntry } from "../src/vfs/zip";
+import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { oversizedDeferredMetadataImage } from "./fixtures/oversized-metadata-image";
 import { wideDirectoryImage } from "./fixtures/wide-directory-image";
 import { sparseComposerFileImage } from "./fixtures/sparse-composer-file-image";

@@ -36,7 +36,7 @@ import { StorageCloseLedger } from "../../../../../host/src/storage-close-ledger
 import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-runtime-urls";
 import type { FixedPersistenceImageHandle } from "./fixed-persistence-image";
 import { ensureImageWriterInstalled, loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
-import { ensureDirRecursive } from "../../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../../../../images/vfs/lib/image-helpers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   KANDELO_MACHINE_PROFILE_PATH,

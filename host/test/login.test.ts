@@ -8,7 +8,7 @@ import {
   DEMO_LOGIN_PASSWORD,
   DEMO_LOGIN_PASSWORD_HASH,
 } from "../../images/vfs/lib/demo-login";
-import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
 

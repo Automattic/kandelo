@@ -5,7 +5,7 @@ import { registerDeclaredShellLazyArchive, SHELL_LAZY_ARCHIVE_SPECS } from "../.
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
-import { ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { resolveImageOwnedLazyAsset } from "../../../host/src/vfs/vfs-asset-group-reference";
 
 // An isolated guest image exercises the packaged executables and canonical

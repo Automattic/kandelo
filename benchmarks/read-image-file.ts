@@ -1,4 +1,4 @@
-import type { VfsImageFilesystem } from "../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../images/vfs/lib/vfs-image-filesystem";
 
 type ImageReader = Pick<VfsImageFilesystem, "stat" | "open" | "read" | "close">;
 

@@ -4349,7 +4349,7 @@ fn render_ts_module() -> String {
     // `host/src/exec-target.ts` each hand-wrote the subset they needed.
     //
     // Consumers that follow the negated-errno convention must negate
-    // explicitly; see `host/src/vfs/vfs-errors.ts`. Emitting the POSIX sign
+    // explicitly; see `images/vfs/lib/vfs-errors.ts`. Emitting the POSIX sign
     // and negating at one visible place beats baking a second convention into
     // the generated table.
     out.push_str("export const ERRNO = {\n");

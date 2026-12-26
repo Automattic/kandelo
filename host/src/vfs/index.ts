@@ -16,12 +16,6 @@ export type {
 } from "./vfs";
 export { HostFileSystem } from "./host-fs";
 export {
-  assertVfsDeferredTreeCollectionUsage,
-  VFS_DEFERRED_TREE_COLLECTION_LIMITS,
-  VFS_DEFERRED_TREE_LIMITS,
-} from "./deferred-tree-limits";
-export type { VfsDeferredTreeUsage } from "./deferred-tree-limits";
-export {
   createClosedLazyAssetFetcher,
   loadClosedLazyAssetSources,
   MAX_CLOSED_LAZY_ASSETS,

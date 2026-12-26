@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { resolveRootfsArtifact } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 // Exercise the packaged utility via guest PATH lookup. Sortix separately

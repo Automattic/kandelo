@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manifest-files";
 import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
-import type { VfsImageFilesystem } from "../src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../../images/vfs/lib/vfs-image-filesystem";
 
 function installedCommand(): { script: string; mode: number } {
   const files: { path: string; content: string; mode: number }[] = [];

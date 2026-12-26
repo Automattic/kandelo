@@ -11,7 +11,7 @@ import { zipSync, type Zippable } from "fflate";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 interface LazyAcceptanceResult {
   readText: string;
