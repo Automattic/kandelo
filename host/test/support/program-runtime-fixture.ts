@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import { ABI_VERSION, PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
 import type { CentralizedKernelWorker, ForkLaunchRequest } from "../../src/kernel-worker";
-import type { PreparedExecLaunchRequest, PreparedProgram } from "../../src/exec-target";
+import type { PreparedProgram } from "../../src/exec-target";
 import { ForkExternrefProcessOwner } from "../../src/fork-externref-process-owner";
 import type { ProcessLayout } from "../../src/process-layout";
 import type { LaunchedImage } from "../../src/program-launcher";
@@ -17,7 +17,8 @@ import { decidingKernel } from "./program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./syscall-submit-module";
 
 const PAGE = 65536;
-export const PARENT = 41, CHILD = 73;
+export const PARENT = 41, CHILD = 73, FIRST = 90;
+const ESRCH = 3;
 const CHANNEL = 2 * PAGE;
 const programBytes = new Uint8Array(new SharedArrayBuffer(8));
 programBytes.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
@@ -44,7 +45,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const exits: [number, number][] = [];
   const workers: { init: CentralizedWorkerInitMessage; handle: WorkerHandle }[] = [];
   /** What the kernel answers. */
-  const answers = { start: "started" as StartAnswer, lives: true, exitSignal: 0, handoff: false };
+  const answers = { start: "started" as StartAnswer, lives: true, exitSignal: 0, handoff: false, commit: 0 };
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
   let run!: () => void, cancel!: () => void;
   let startAsked = Promise.withResolvers<void>();
@@ -52,13 +53,13 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     diagnosticPath: "/bin/child", argv: ["child"], envp: [], layout,
     targetBytes: programBytes.buffer as SharedArrayBuffer, targetModule: programModule,
   };
-  const { effects: EFFECT, facts: FACT, kernel_programs } = PROGRAM_CONTROL;
+  const { effects: EFFECT, facts: FACT, drops: DROP, kernel_programs } = PROGRAM_CONTROL;
   /** What the kernel says next about the programs it launches. */
   const launchEffects: ProgramRecord[] = [];
   const tell = (kind: number, record: Partial<ProgramRecord>): void => {
     launchEffects.push({ kind, program: 0, task: 0, a: 0, b: 0, c: 0, ...record });
   };
-  const launches = new Map<number, { pid: number; prepared(errno: number): void }>();
+  const launches = new Map<number, { pid: number; stays: boolean; exec: boolean; prepared(errno: number): void }>();
   let nextLaunch = kernel_programs;
   const deciding = await decidingKernel();
   const kernel = Object.assign(deciding, {
@@ -67,9 +68,14 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
         const launch = launches.get(program);
         if (launch === undefined || kind !== FACT.prepared) continue;
         const task = launch.pid;
-        if (a !== 0) tell(EFFECT.drop, { program, task, a: 1 });
-        else tell(answers.lives ? EFFECT.start : EFFECT.drop, { program, task });
-        launch.prepared(a);
+        const errno = a || (launch.stays && answers.commit) || (launch.stays && !answers.lives ? ESRCH : 0);
+        if (errno !== 0) tell(EFFECT.drop, { program, task, a: launch.stays ? DROP.stays : DROP.removed, b: errno });
+        else if (!answers.lives) tell(EFFECT.drop, { program, task, a: DROP.ended });
+        else {
+          tell(EFFECT.start, { program, task, c: launch.exec ? 1 : 0 });
+          if (launch.exec) note(`commit ${task}`, undefined);
+        }
+        launch.prepared(errno);
       }
       report(facts, (effects) => perform([...launchEffects.splice(0), ...effects]));
     })(deciding.programReport) as CentralizedKernelWorker["programReport"],
@@ -96,7 +102,6 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     finalizeExecHandoffTermination: () => answers.exitSignal || -1,
     finishProcessExecHandoff: (pid) => note(`handed over ${pid}`, undefined),
     finalizePendingChildTermination: () => answers.exitSignal,
-    takeCommittedExecSecureExec: () => false,
     takeVforkSlot: () => note("vfork slot", { id: 1, ...threadSlotAt(0, 4 * PAGE, { offset: 0, byteLength: PAGE }) }),
     giveBackThreadSlot: (_pid, id) => note(`slot ${id} back`, undefined),
     reserveHostRegionAt: (_pid, address) => address,
@@ -147,10 +152,12 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     fatal: (error) => { throw error; },
   });
   const callbacks = runtime.callbacks();
-  /** Launch `pid` as the kernel does. Resolves once the host is done with it,
-   * to the errno of a launch that failed. */
-  const launch = async (parentPid: number, pid: number): Promise<number> => {
+  /** Launch a program as the kernel does: in new process `pid`, a child of
+   * `parentPid`, or in the place of what `pid` runs. Resolves once the host is
+   * done with it, to the errno of a launch that failed. */
+  const launch = async (pid: number, parentPid?: number): Promise<number> => {
     const id = nextLaunch++;
+    const exec = parentPid === undefined;
     const { creators } = runtime;
     const done = Promise.withResolvers<void>();
     const acquire = creators.acquire.bind(creators);
@@ -160,8 +167,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     };
     try {
       const prepared = Promise.withResolvers<number>();
-      launches.set(id, { pid, prepared: prepared.resolve });
-      tell(EFFECT.child, { program: id, task: pid, a: parentPid });
+      launches.set(id, { pid, exec, stays: exec, prepared: prepared.resolve });
+      if (!exec) tell(EFFECT.child, { program: id, task: pid, a: parentPid });
       tell(EFFECT.prepare, { program: id, task: pid });
       callbacks.onLaunch!();
       const errno = await prepared.promise;
@@ -174,7 +181,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     }
   };
   /** A running parent, started as a child of nobody. */
-  await launch(1, PARENT);
+  await launch(PARENT, 1);
   const parent = runtime.images.get(PARENT)!;
   // No guest forked, so the parent's memory has no graph to copy.
   const forkExternrefs = vi.spyOn(ForkExternrefProcessOwner.prototype, "forkGenerationFromContinuation")
@@ -197,13 +204,31 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     get startAsked() { return startAsked.promise; },
     run: () => run(),
     cancel: () => cancel(),
-    spawn: () => launch(PARENT, CHILD),
+    spawn: () => launch(CHILD, PARENT),
     fork: () => callbacks.onFork!(forkRequest(PROCESS_FORK_MODE_FORK)),
     vfork: () => callbacks.onFork!(forkRequest(PROCESS_FORK_MODE_VFORK)),
-    exec: (pid = PARENT) => callbacks.onExec!({
-      pid, diagnosticPath: "/bin/next", argv: ["next"], envp: [], layout,
-      targetBytes: program.targetBytes, targetModule: programModule,
-    } satisfies PreparedExecLaunchRequest),
+    exec: (pid = PARENT) => launch(pid),
+    /** Have the machine's file /bin/first launched for the embedder. The
+     * kernel starts it, or refuses it with `errno` for `reason`. */
+    async first(errno = 0, reason = "", stage: "find" | "commit" = "find"): Promise<Extract<ProgramMessage, { type: "response" }>> {
+      const program = nextLaunch++;
+      Object.assign(kernel, {
+        createProcess: () => note("create", FIRST),
+        setCredentials: () => {},
+        installHostStdinPipe: () => {},
+        removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
+        execRequestRefusal: () => reason,
+        launchFirst(pid) {
+          launches.set(program, { pid, exec: false, stays: true, prepared() { launches.delete(program); } });
+          answers.commit = stage === "commit" ? errno : 0;
+          if (stage === "find" && errno !== 0) tell(EFFECT.drop, { program, task: pid, a: DROP.stays, b: errno });
+          else tell(EFFECT.prepare, { program, task: pid });
+          return 5;
+        },
+      } satisfies Partial<CentralizedKernelWorker>);
+      await runtime.spawn({ requestId: 9, programPath: "/bin/first", argv: ["first"] }, []);
+      return messages.find((message) => message.type === "response")!;
+    },
     /** The Worker said that it no longer uses its memory. */
     quiesce(image: LaunchedImage) { image.workerQuiescence.settle(); image.execRetirement.settle(); },
   };

@@ -1011,57 +1011,6 @@ describe("complete kernel-owned path transfers", () => {
   );
 });
 
-describe("trusted host executable target preparation", () => {
-  it("commits an unregistered initial image once and captures its secure state", () => {
-    const harness = makeScratchHarness();
-    const consumed = vi.fn();
-    const commit = vi.fn(() => { expect(consumed).toHaveBeenCalledOnce(); return 0; });
-    const cancel = vi.fn(() => 0);
-    harness.kernelExports.kernel_exec_target_size = () => 123n;
-    harness.kernelExports.kernel_initial_exec_commit = commit;
-    harness.kernelExports.kernel_exec_target_cancel = cancel;
-    harness.kernelExports.kernel_process_secure_exec = () => 1;
-    expect(harness.worker.kernelInitialExecCommit(100, 71, 123, consumed)).toBe(0);
-    expect(commit).toHaveBeenCalledExactlyOnceWith(100, 71);
-    expect(cancel).not.toHaveBeenCalled();
-    expect(harness.worker.takeCommittedExecSecureExec(100)).toBe(true);
-    expect(() => harness.worker.takeCommittedExecSecureExec(100)).toThrow(/no committed/);
-  });
-
-  it("cancels rather than committing a registered image or changed initial size", () => {
-    for (const pid of [41, 100]) {
-      const harness = makeScratchHarness();
-      const consumed = vi.fn();
-      const commit = vi.fn(() => 0);
-      const cancel = vi.fn(() => 0);
-      harness.kernelExports.kernel_exec_target_size = () => pid === 41 ? 123n : 124n;
-      harness.kernelExports.kernel_initial_exec_commit = commit;
-      harness.kernelExports.kernel_exec_target_cancel = cancel;
-      expect(harness.worker.kernelInitialExecCommit(pid, 71, 123, consumed)).toBe(pid === 41 ? -EINVAL : -EIO);
-      expect(cancel).toHaveBeenCalledExactlyOnceWith(pid, 71);
-      expect(consumed).toHaveBeenCalledOnce();
-      expect(commit).not.toHaveBeenCalled();
-      expect(() => harness.worker.takeCommittedExecSecureExec(pid)).toThrow(/no committed/);
-    }
-  });
-
-  it("leaves the initial token unconsumed when the entry gate is busy", () => {
-    const harness = makeScratchHarness();
-    const consumed = vi.fn();
-    const commit = vi.fn(() => 0);
-    harness.kernelExports.kernel_initial_exec_commit = commit;
-    harness.kernelExports.kernel_exec_target_size = () => {
-      expect(() => harness.worker.kernelInitialExecCommit(100, 71, 123, consumed))
-        .toThrow(/cannot run while kernel_exec_target_size is active/);
-      return 123n;
-    };
-    expect(harness.worker.execTargetSize(100, 71)).toBe(123n);
-    expect(consumed).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
-  });
-
-});
-
 describe("kernel-owned file publication rename", () => {
   it.each([4, 8] as const)("lends both paths through checked %i-byte scratch pointers", (width) => {
     const harness = makeScratchHarness(width);

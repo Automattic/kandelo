@@ -200,12 +200,24 @@ pub mod effect {
     pub const PREPARE: u32 = 21;
     /// Process `task` runs the program of `PREPARE` now. Start its Worker. `a`
     /// is the memory group, or 0. `b` is 1 if the program runs with more
-    /// rights than its caller has (`AT_SECURE`). For a memory group, answer
-    /// with `STARTED`; what goes wrong otherwise ends the process.
+    /// rights than its caller has (`AT_SECURE`). `c` is 1 if it takes the place
+    /// of the program that `task` ran. Answer with `STARTED` for the memory
+    /// group of a `CHILD`; what goes wrong otherwise ends the process.
     pub const START: u32 = 22;
-    /// The program will not start. Give up what `PREPARE` made. `a` is 1 if
-    /// the kernel has removed process `task`.
+    /// The program will not start. Give up what `PREPARE` made. `a` is one of
+    /// [`super::drop`], for process `task`. `b` is the errno, if the launch
+    /// failed.
     pub const DROP: u32 = 23;
+}
+
+/// What became of the process whose program did not start.
+pub mod drop {
+    /// It ended. Its parent waits for it.
+    pub const ENDED: u32 = 0;
+    /// The kernel has removed it.
+    pub const REMOVED: u32 = 1;
+    /// It stays as it is, with the program that it has, if it has one.
+    pub const STAYS: u32 = 2;
 }
 
 /// Why a program ends.

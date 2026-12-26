@@ -77,10 +77,6 @@ function signatures(
       parameters: [pointer, i32],
       result: i32,
     },
-    kernel_exec_commit: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
     kernel_exec_target_layout: {
       parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,
@@ -96,10 +92,6 @@ function signatures(
     kernel_exec_target_size: {
       parameters: [i32, i32],
       result: i64,
-    },
-    kernel_initial_exec_commit: {
-      parameters: [i32, i32],
-      result: i32,
     },
     kernel_fd_is_open: {
       parameters: [i32, i32],
@@ -248,7 +240,6 @@ function signatures(
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_configure_machine: { parameters: [i64, i32, i32], result: i32 },
     kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
-    kernel_exec_target_backend: { parameters: [i32, i32], result: i32 },
     kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_prepare_process: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_memory_group_retire_image: { parameters: [i32, i32, i32], result: i32 },
@@ -456,16 +447,13 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_exec_request_begin: {
-      parameters: [i32, i32, i32, i64, i64, i64, i32],
-      result: i32,
-    },
-    kernel_exec_request_first: { parameters: [i32, pointer, pointer], result: i32 },
+    kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
+    kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
+    kernel_launch_first: { parameters: [i32, pointer, pointer], result: i32 },
+    kernel_exec_request_caller: { parameters: [i32, i32], result: i32 },
     kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
-    kernel_exec_request_resolve: { parameters: [i32, i32, i32], result: i32 },
     kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
     kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
-    kernel_exec_request_end: { parameters: [i32, i32], result: i32 },
     kernel_exec_request_read: {
       parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,

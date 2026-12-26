@@ -85,6 +85,7 @@ export async function programDriverFixture() {
     forget: (pid) => { images.delete(pid); },
     onEnded: (_pid, _image, result) => { results.push(result); },
     onDetached: (pid) => { log.push(`detached ${pid}`); },
+    launch: () => { throw new Error("nothing is launched here"); },
     onShutdownProgress: (...event) => { progress.push(event); },
     observations,
     reportDiagnostic: ({ message }) => { diagnostics.push(message); },

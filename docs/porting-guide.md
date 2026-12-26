@@ -621,9 +621,10 @@ const kernelWorker = new CentralizedKernelWorker(
       // that can be derived from the child channel.
       // See examples/run-example.ts for full implementation
     },
-    onExec: async (pid, path, argv, envp) => {
-      // Resolve path to wasm binary, replace process
-      // Return 0 on success, -2 (ENOENT) if not found
+    onLaunch: () => {
+      // The kernel launches a program, for posix_spawn or exec. Make a
+      // program report and do what it answers with; see
+      // host/src/program-driver.ts and program-launcher.ts.
     },
     onClone: async (attachment) => {
       const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory } =

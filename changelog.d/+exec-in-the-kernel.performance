@@ -1,0 +1,1 @@
+**A program replaces itself with another in less time.** `execve` now runs in the kernel, and the host only compiles the new program and starts its Worker. On a Mac with Apple silicon it takes a fifth less time in Node and Firefox; Chromium and WebKit are unchanged. [How exec works](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#exec)

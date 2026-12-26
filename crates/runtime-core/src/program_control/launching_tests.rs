@@ -1,6 +1,6 @@
 use super::*;
 use alloc::{vec, vec::Vec};
-use wasm_posix_shared::program_control::RECORD_BYTES;
+use wasm_posix_shared::program_control::{RECORD_BYTES, drop};
 
 /// For tests in which nothing starts.
 pub(super) struct NoLaunches;
@@ -23,6 +23,7 @@ struct Fake {
     /// What the next calls answer. The last one stays.
     open: Vec<Result<(u32, u32), Errno>>,
     find: Vec<Result<Backend, Errno>>,
+    place: Place,
     ended: bool,
     commit: Result<bool, Errno>,
     caller_lives: bool,
@@ -37,16 +38,16 @@ fn next<T: Copy>(answers: &mut Vec<T>) -> T {
 impl LaunchKernel for Fake {
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
         assert_eq!((order.pid, order.caller_pid, order.caller_tid), (0, PARENT, PARENT + 90));
-        next(&mut self.open)
+        if self.place == Place::Child { next(&mut self.open) } else { Ok((PARENT, REQUEST)) }
     }
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno> {
-        assert_eq!((order.pid, order.request), (CHILD, REQUEST));
+        assert_eq!((order.pid, order.request), (if self.place == Place::Child { CHILD } else { PARENT }, REQUEST));
         let backend = next(&mut self.find)?;
         assert!(!image_tried || backend != Backend::Unknown);
         Ok(Found { target: TARGET, backend })
     }
     fn ended(&mut self, pid: u32) -> bool {
-        assert_eq!(pid, CHILD);
+        assert_eq!(pid, if self.place == Place::Child { CHILD } else { PARENT });
         self.ended
     }
     fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
@@ -72,6 +73,7 @@ impl Machine {
         let mut kernel = Fake {
             open: vec![Ok((CHILD, REQUEST))],
             find: vec![Ok(Backend::Own)],
+            place: Place::Child,
             ended: false,
             commit: Ok(false),
             caller_lives: true,
@@ -81,7 +83,8 @@ impl Machine {
         change(&mut kernel);
         let mut control = ProgramControl::new();
         let mut id = 0;
-        control.launch(&mut kernel, PARENT, PARENT + 90, |named| id = named);
+        let place = kernel.place;
+        control.launch(&mut kernel, place, PARENT, PARENT + 90, |named| id = named);
         assert_eq!(id, KERNEL_PROGRAMS);
         let mut machine = Self { control, kernel, id };
         let effects = machine.tell(&[]);
@@ -90,6 +93,10 @@ impl Machine {
 
     /// Report facts and return the effects, as kind and `a`.
     fn tell(&mut self, facts: &[(u32, u32, u32)]) -> Vec<(u32, u32)> {
+        self.tell_all(facts).iter().map(|effect| (effect.kind, effect.a)).collect()
+    }
+
+    fn tell_all(&mut self, facts: &[(u32, u32, u32)]) -> Vec<Record> {
         let mut wire = vec![0; facts.len() * RECORD_BYTES];
         for (&(kind, a, b), bytes) in facts.iter().zip(wire.chunks_mut(RECORD_BYTES)) {
             Record { kind, program: self.id, a, b, ..Record::default() }.encode(bytes).unwrap();
@@ -99,7 +106,7 @@ impl Machine {
         out[..written].chunks(RECORD_BYTES).map(|bytes| {
             let effect = Record::decode(bytes).unwrap();
             assert_eq!(effect.program, self.id);
-            (effect.kind, effect.a)
+            effect
         }).collect()
     }
 
@@ -111,8 +118,9 @@ impl Machine {
 const MADE: (u32, u32) = (effect::CHILD, PARENT);
 const PREPARE: (u32, u32) = (effect::PREPARE, TARGET);
 const START: (u32, u32) = (effect::START, 0);
-const TAKEN_BACK: (u32, u32) = (effect::DROP, 1);
-const GIVEN_UP: (u32, u32) = (effect::DROP, 0);
+const TAKEN_BACK: (u32, u32) = (effect::DROP, drop::REMOVED);
+const GIVEN_UP: (u32, u32) = (effect::DROP, drop::ENDED);
+const LEFT: (u32, u32) = (effect::DROP, drop::STAYS);
 const PREPARED: (u32, u32, u32) = (fact::PREPARED, 0, 0);
 
 #[test]
@@ -235,4 +243,46 @@ fn a_program_for_a_memory_group_is_looked_for_first() {
     assert_eq!((&full.kernel.answers[..], full.over()), (&[Err(Errno::ENOMEM)][..], true));
     let mut orphan = start(|kernel| kernel.caller_lives = false);
     assert_eq!((orphan.tell(&[(fact::STARTED, 0, 0)]), orphan.over()), (vec![], true));
+}
+
+#[test]
+fn a_program_for_the_callers_own_process_makes_no_child() {
+    for (place, replaces) in [(Place::Caller, 1), (Place::Empty, 0)] {
+        for group in [0, 3] {
+            let (mut machine, effects) = Machine::new(|kernel| {
+                kernel.place = place;
+                kernel.find = vec![Ok(if group == 0 { Backend::Own } else { Backend::Group(group) })];
+            });
+            assert_eq!(effects, [PREPARE]);
+            // Whoever called is gone with the commit, so nothing waits for a
+            // start.
+            let effects = machine.tell_all(&[PREPARED]);
+            let start = Record { kind: effect::START, program: machine.id, task: PARENT, a: group, b: 0, c: replaces };
+            assert_eq!(effects, [start]);
+            assert_eq!((machine.kernel.committed, machine.over()), (1, true));
+        }
+    }
+}
+
+#[test]
+fn a_program_that_fails_leaves_the_callers_process_as_it_was() {
+    let failed = |change: fn(&mut Fake), facts: &[(u32, u32, u32)]| {
+        let mut errors = [Place::Caller, Place::Empty].map(|place| {
+            let (mut machine, mut effects) = Machine::new(|kernel| {
+                kernel.place = place;
+                change(kernel);
+            });
+            effects.extend(machine.tell(facts));
+            assert_eq!((effects.last(), machine.over()), (Some(&LEFT), true));
+            assert_eq!(machine.kernel.answers.len(), 1);
+            machine.kernel.answers[0]
+        });
+        assert_eq!(errors[0], errors[1]);
+        core::mem::replace(&mut errors[0], Ok(()))
+    };
+    assert_eq!(failed(|kernel| kernel.find = vec![Err(Errno::ENOENT)], &[]), Err(Errno::ENOENT));
+    assert_eq!(failed(|_| {}, &[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), Err(Errno::ENOMEM));
+    assert_eq!(failed(|kernel| kernel.commit = Err(Errno::EACCES), &[PREPARED]), Err(Errno::EACCES));
+    // A signal can end the process meanwhile. Its end is not the launch's.
+    assert_eq!(failed(|kernel| kernel.ended = true, &[PREPARED]), Err(Errno::ESRCH));
 }

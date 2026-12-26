@@ -1,4 +1,3 @@
-import { preparedExecExports } from "./support/prepared-exec-exports";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +10,6 @@ import {
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { OwnedJobs } from "../src/owned-jobs";
-import type { PreparedExecLaunchRequest } from "../src/exec-target";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
@@ -39,9 +37,6 @@ const WASM32_CONTINUATION_HEADER_SIZE =
 const TEST_FORK_CONTINUATION =
   2 * WASM_PAGE_SIZE + WASM32_CONTINUATION_HEADER_SIZE;
 const UNTRACKED_THREAD_CHANNEL_OFFSET = 2 * WASM_PAGE_SIZE;
-const preparedExecFixture = new Uint8Array(
-  readFileSync(join(repoRoot, "local-binaries/programs/wasm32/exec-child.wasm")),
-);
 
 function publishMainForkContinuation(
   memory: WebAssembly.Memory,
@@ -107,10 +102,10 @@ describe("kernel task-ID authority", () => {
   it("does not let an untracked pthread replace the leader's program image", () => {
     const pid = 77;
     const pathPtr = 16;
-    const onExec = vi.fn(async () => 0);
+    const launch = vi.fn();
     const execHarness = createTaskAuthorityHarness({
       pid,
-      callbacks: { onExec },
+      kernelExports: { kernel_launch_exec: launch },
     });
     new Uint8Array(execHarness.processMemory.buffer).set(
       new TextEncoder().encode("/bin/program\0"),
@@ -134,7 +129,7 @@ describe("kernel task-ID authority", () => {
 
     const execveatHarness = createTaskAuthorityHarness({
       pid,
-      callbacks: { onExec },
+      kernelExports: { kernel_launch_exec: launch },
     });
     new Uint8Array(execveatHarness.processMemory.buffer).set(
       new TextEncoder().encode("/bin/program\0"),
@@ -151,78 +146,7 @@ describe("kernel task-ID authority", () => {
           ),
       expected,
     );
-    expect(onExec).not.toHaveBeenCalled();
-  });
-
-  it("passes the directory and flags of execveat to the kernel", async () => {
-    const pid = 77;
-    const fd = 17;
-    const pathPtr = 16;
-    const onRelativeExec = vi.fn(async () => -2);
-    const refuse = vi.fn(() => -20);
-    const relative = createTaskAuthorityHarness({
-      pid,
-      callbacks: { onExec: onRelativeExec },
-      kernelExports: {
-        kernel_exec_request_begin: refuse,
-      },
-    });
-    const relativeArgs = [fd, pathPtr, 0, 0, 0];
-    writeChannelSyscall(
-      relative.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT,
-      relativeArgs,
-    );
-
-    relative.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      relative.channel,
-    );
-
-    expect(refuse).toHaveBeenCalledExactlyOnceWith(pid, pid, fd, BigInt(pathPtr), 0n, 0n, 0);
-    expect(onRelativeExec).not.toHaveBeenCalled();
-    expect(relative.completeChannel).toHaveBeenCalledWith(
-      relative.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT,
-      [...relativeArgs, 0],
-      undefined,
-      -1,
-      20,
-    );
-
-    const onEmptyPathExec = vi.fn(async (request: PreparedExecLaunchRequest) => {
-      expect(request.pid).toBe(pid);
-      expect(Reflect.has(request, "ownerPid")).toBe(false);
-      expect(Reflect.has(request, "callerTid")).toBe(false);
-      expect(Reflect.has(request, "target")).toBe(false);
-      expect(Reflect.has(request, "commit")).toBe(false);
-      expect(request.argv).toEqual([]);
-      expect(request.envp).toEqual([]);
-      expect(new Uint8Array(request.targetBytes)).toEqual(preparedExecFixture);
-      return -2;
-    });
-    const beginRequest = vi.fn(() => 5);
-    const emptyPath = createTaskAuthorityHarness({
-      pid,
-      callbacks: { onExec: onEmptyPathExec },
-      kernelExports: (memory) => ({
-        ...preparedExecExports(memory, preparedExecFixture),
-        kernel_exec_request_begin: beginRequest,
-      }),
-    });
-    const emptyPathArgs = [fd, pathPtr, 0, 0, 0x1000];
-    writeChannelSyscall(
-      emptyPath.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT,
-      emptyPathArgs,
-    );
-
-    emptyPath.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      emptyPath.channel,
-    );
-    await drainTaskAuthorityGate();
-    await vi.waitFor(() => expect(onEmptyPathExec).toHaveBeenCalledOnce());
-
-    expect(beginRequest).toHaveBeenCalledExactlyOnceWith(pid, pid, fd, BigInt(pathPtr), 0n, 0n, 0x1000);
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("rejects a zero fork result before launching a child Worker", () => {
@@ -454,7 +378,6 @@ describe("kernel task-ID authority", () => {
       });
       const harness = createTaskAuthorityHarness({
         callbacks: {
-          onExec: vi.fn(async () => 0),
           onFork: vi.fn(async () => [WASM_PAGE_SIZE]),
         },
         kernelExports: {
@@ -498,13 +421,14 @@ describe("kernel task-ID authority", () => {
   it.each(untrackedTaskAuthorityOperations)(
     "rejects a cross-generation channel for $name test dispatch",
     async ({ args, invoke }) => {
-      const onExec = vi.fn(async () => 0);
+      const launch = vi.fn();
       const onFork = vi.fn(async () => [WASM_PAGE_SIZE]);
       const forkProcess = vi.fn(() => 347);
       const createProcess = vi.fn(() => 912);
       const harness = createTaskAuthorityHarness({
-        callbacks: { onExec, onFork },
+        callbacks: { onFork },
         kernelExports: {
+          kernel_launch_exec: launch,
           kernel_create_process_with_stdio: createProcess,
           kernel_fork_process: forkProcess,
         },
@@ -531,7 +455,7 @@ describe("kernel task-ID authority", () => {
           [...args],
         )
       ).toThrow(/current process Memory generation/);
-      expect(onExec).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
       expect(onFork).not.toHaveBeenCalled();
       expect(forkProcess).not.toHaveBeenCalled();
       expect(harness.completeChannel).not.toHaveBeenCalled();
@@ -569,9 +493,8 @@ describe("kernel task-ID authority", () => {
 
   it("requires every kernel child-allocation path in the host adapter ABI", () => {
     const requiredAuthorityExports = [
-      "kernel_exec_request_begin",
-      "kernel_exec_request_resolve",
-      "kernel_exec_commit",
+      "kernel_launch_exec",
+      "kernel_launch_first",
       "kernel_fork_process",
       "kernel_launch_spawn",
       "kernel_thread_exit",

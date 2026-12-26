@@ -4615,3 +4615,24 @@ when it began a launch, not the pid. These are gone: `kernel_spawn_process`,
 `kernel_spawn_exec_target_prepare_handle`, which nothing used.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 90
+
+The kernel runs `execve`, `execveat` and the first program of a process as it
+runs `posix_spawn`. `kernel_launch_exec(pid, caller_tid, dirfd, path, argv, envp,
+flags)` returns the wait of the caller, which ends with its program if the exec
+succeeds. `kernel_launch_first(pid, path, path_len)` launches a file for a
+process that the host made, and returns the exec request. The host makes a
+program report after either.
+
+`START` says in `c` whether the program takes the place of another one. `DROP`
+says in `a` what became of the process (`ended`, `removed` or `stays`) and in
+`b` the errno. After a first program that did not start, the host can read the
+reason from the request and removes the process.
+
+`kernel_exec_request_caller(pid, request)` returns the thread that execs. These
+are gone, because the kernel does all of it: `kernel_exec_request_begin`,
+`_first`, `_resolve` and `_end`; `kernel_exec_target_backend`;
+`kernel_exec_commit` and `kernel_initial_exec_commit`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
