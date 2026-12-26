@@ -19,9 +19,7 @@ pkg_check_modules(GREETING REQUIRED IMPORTED_TARGET greeting>=1.0)
 add_library(ops STATIC ops.c)
 target_include_directories(ops PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Kandelo cannot link executables against shared libraries, so CMake
-# warns and builds this one as a static library (under policy CMP0164's
-# NEW behavior, from cmake_minimum_required(VERSION 3.30), it refuses).
+# calc is linked against this shared library.
 add_library(plugin SHARED plugin.c)
 
 add_executable(calc main.cpp)

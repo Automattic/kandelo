@@ -35,23 +35,20 @@ The SDK's Meson cross files also declare `system = 'kandelo'`.
 
 One patch:
 
-- `patches/0002-kandelo-refuse-linking-programs-to-shared-libraries.patch`:
-  on a `kandelo` machine Meson refuses an executable's `link_with` of a
-  shared library, naming `static_library()`, `-Ddefault_library=static`
-  and `shared_module()`, instead of leaving the link to fail.
+- `patches/0001-kandelo-install-run-path.patch`: `meson install` replaces the
+  build tree's run path in a program with the project's `install_rpath`, as it
+  does in ELF, Mach-O and XCOFF files.
+
+`library()` builds a shared library that the project's programs are linked
+against. `shared_module()` builds a side module, `lib<name>.so`, that
+`dlopen()` loads, and `export_dynamic: true` on the executable
+(`-Wl,-export-dynamic`) exports its symbols, and the libc functions it links,
+to it. `dependency('dl')` is built in: the SDK links its loader into any
+program that calls `dlopen`. See "Programs that share libraries" and "Plugin
+modules" in `docs/sdk-guide.md`.
 
 ## Limits
 
-- **Modules, not shared libraries.** A Kandelo executable cannot link
-  against a shared library. `library()` defaults to shared, so Meson stops
-  at configure time with "a Kandelo program cannot be linked against a
-  shared library"; use `static_library()`, or
-  `meson setup -Ddefault_library=static`. `shared_module()` builds a side
-  module, `lib<name>.so`, that `dlopen()` loads, and `export_dynamic: true`
-  on the executable (`-Wl,-export-dynamic`) exports its symbols, and the
-  libc functions it links, to it. `dependency('dl')` is built in: the SDK
-  links its loader into any program that calls `dlopen`. See "Plugin
-  modules" in `docs/sdk-guide.md`.
 - Kandelo reports one online processor, so by default Ninja (and
   `meson compile`) runs two jobs at a time and `meson test` one test at a
   time. `-j` and `MESON_NUM_PROCESSES` override them.

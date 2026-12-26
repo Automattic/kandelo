@@ -728,6 +728,38 @@ static const char *program_run_path(void)
 }
 
 /*
+ * The run path directory of `length` bytes at `directory`, with $ORIGIN and
+ * ${ORIGIN} replaced by the directory of the program's file, as in musl
+ * (fixup_rpath). Build tools use it for programs that find their libraries
+ * beside them. Null when that directory is not known, or for a set-ID
+ * program, whose file another user may have linked elsewhere. The caller
+ * frees it.
+ */
+static char *run_path_directory(const char *directory, size_t length)
+{
+    char *path = strndup(directory, length);
+    char *found = path;
+    while (path && (found = strchr(found, '$'))) {
+        size_t token = !strncmp(found, "$ORIGIN", 7) ? 7 : !strncmp(found, "${ORIGIN}", 9) ? 9 : 0;
+        char program[PATH_MAX];
+        ssize_t size = token && !issetugid()
+            ? readlink("/proc/self/exe", program, sizeof program) : -1;
+        char *slash = size > 0 ? memrchr(program, '/', size) : 0;
+        char *expanded = slash ? malloc(slash - program + strlen(path) + 1) : 0;
+        if (expanded) {
+            size_t before = found - path, origin = slash - program;
+            memcpy(expanded, path, before);
+            memcpy(expanded + before, program, origin);
+            strcpy(expanded + before + origin, found + token);
+            found = expanded + before + origin;
+        }
+        free(path);
+        path = expanded;
+    }
+    return path;
+}
+
+/*
  * Load the library a dlopen name without a slash names. POSIX leaves the
  * search to the implementation; this is musl's (ldso/dynlink.c,
  * load_library and path_open): LD_LIBRARY_PATH unless the process is
@@ -746,7 +778,8 @@ static struct guest_module *load_searched(const char *name)
     size_t name_length = strlen(name);
     if (name_length <= NAME_MAX) {
         const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
-        const char *paths[] = { env_path, program_run_path(), KANDELO_LOADER_LIBRARY_PATH };
+        const char *run_path = program_run_path();
+        const char *paths[] = { env_path, run_path, KANDELO_LOADER_LIBRARY_PATH };
         for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             const char *s = paths[i];
             if (!s) continue;
@@ -756,15 +789,24 @@ static struct guest_module *load_searched(const char *name)
                 if (!l) break;
                 const char *dir = s;
                 s += l;
+                char *expanded = 0;
+                if (paths[i] == run_path && memchr(dir, '$', l)) {
+                    dir = expanded = run_path_directory(dir, l);
+                    if (!expanded) continue;
+                    l = strlen(expanded);
+                }
+                char *path = l + 1 + name_length < PATH_MAX ? malloc(l + 1 + name_length + 1) : 0;
+                if (path) {
+                    memcpy(path, dir, l);
+                    path[l] = '/';
+                    memcpy(path + l + 1, name, name_length + 1);
+                }
+                free(expanded);
                 if (l + 1 + name_length >= PATH_MAX) continue;
-                char *path = malloc(l + 1 + name_length + 1);
                 if (!path) {
                     __kandelo_loader_set_error("cannot allocate library path: ", name);
                     return 0;
                 }
-                memcpy(path, dir, l);
-                path[l] = '/';
-                memcpy(path + l + 1, name, name_length + 1);
                 int fd = open(path, O_RDONLY | O_CLOEXEC);
                 if (fd >= 0) {
                     close(fd);
