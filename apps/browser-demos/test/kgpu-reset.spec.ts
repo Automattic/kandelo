@@ -16,6 +16,7 @@
 // host/test/kgpu-host.test.ts (`worker_crash_restarts_device`) proves the
 // same recovery on Node, where the GPU worker is killed instead.
 import { test, expect } from '../playwright-test';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -58,6 +59,26 @@ test.beforeAll(async () => {
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
 type Run = { code: number; stdout: string; stderr: string; pinned: number };
+
+type GroupsEnded = { groupsEnded(host: { getMemoryGroupUsage(): Promise<readonly unknown[]> }): Promise<void> };
+
+/** Give the page `groupsEnded(host)`. A program's exit is reported a moment
+ * before its memory group ends. This waits for the end itself, so the
+ * test's next step finds no group with the GPU. */
+const installGroupsEnded = (page: Page) => page.addInitScript(() => {
+    (window as unknown as GroupsEnded).groupsEnded = async host => {
+        for (const deadline = Date.now() + 30_000; ;) {
+            // EAGAIN: the kernel is busy, so ask again.
+            const groups = await host.getMemoryGroupUsage().catch((error: unknown) => {
+                if (!/EAGAIN/.test(String(error))) throw error;
+                return null;
+            });
+            if (groups?.length === 0) return;
+            if (Date.now() > deadline) throw new Error(`memory groups: ${JSON.stringify(groups)}`);
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    };
+});
 
 test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => {
     test.setTimeout(120000);
@@ -155,6 +176,7 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
+    await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
@@ -179,11 +201,12 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
                     { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 await child.exit;
                 await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
+                await (window as unknown as GroupsEnded).groupsEnded(host);
             }
-            const down = states.slice();
+            const down = states.slice(), gpuDown = await host.getGpuStatus();
             await host.restartGpu();
             await settled(down.length + 1);
-            return { down, states, gpu: await host.getGpuStatus() };
+            return { down, gpuDown, states, gpu: await host.getGpuStatus() };
         } finally {
             await host.destroy();
         }
@@ -197,6 +220,7 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
         { state: 'down', resets: 4 },
     ]);
     expect(result.states.at(-1)).toEqual({ state: 'up', resets: 4 });
+    expect(result.gpuDown).toMatchObject({ state: 'down', resets: 4, workersStarted: 4 });
     // The embedder's restart took the device out of the kernel's limit.
     // Each run's group ended with it, so no group has the GPU: the device
     // waits for the next one, and no fifth worker runs yet.
@@ -214,6 +238,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
     test.setTimeout(180000);
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
+    await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     await page.evaluate(async ({ root, out, loseAfter }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
@@ -242,6 +267,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
                 if (Date.now() > deadline) throw new Error(`device states: ${JSON.stringify(states)}`);
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
+            await (window as unknown as GroupsEnded).groupsEnded(host);
         }
         if (states.at(-1)?.state !== 'down') throw new Error(`device states: ${JSON.stringify(states)}`);
     }, { root, out, loseAfter: LOSE_AFTER });

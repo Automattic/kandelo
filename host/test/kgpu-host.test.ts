@@ -384,6 +384,9 @@ describe('kgpu host', () => {
         await exit;
         // A restart is one restarting and one up; the fourth loss is down.
         await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
+        // An exit is reported a moment before the program's group ends. Wait
+        // for the end itself, so the next step finds no group with the GPU.
+        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       }
       const restarted = { state: 'restarting', delayMs: 100 };
       expect(states).toEqual([
@@ -397,6 +400,7 @@ describe('kgpu host', () => {
       // was over either way. The same holds for the embedder's own restart
       // of the device the kernel kept down: no group has the GPU now, so
       // the device leaves the limit and waits for one, with no worker.
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'down', resets: 4, workersStarted: 4 });
       await host.restartGpu();
       await settled(8);
       expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });
