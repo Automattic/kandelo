@@ -1,0 +1,1 @@
+**Starting a program with shared libraries wastes less memory.** To read the name of each function a library uses, the host copied 4 KB of the program's memory, about 7,000 times in every thread of a GTK 3 program. It now copies only the name. With five GTK programs open, a desktop takes about 100 MB less in Chromium.
