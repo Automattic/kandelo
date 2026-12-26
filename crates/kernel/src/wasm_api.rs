@@ -16516,7 +16516,7 @@ pub extern "C" fn kernel_kgpu_reset() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_set_renderer(available != 0);
+    table.kgpu_set_renderer(&WasmHostIO, available != 0);
 }
 
 /// A GPU worker's executor is running, with or without a renderer (Rust
@@ -16527,7 +16527,7 @@ pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_executor_ready() {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_executor_ready();
+    table.kgpu_executor_ready(&WasmHostIO);
 }
 
 /// Whether this is a kgpu display machine (Rust GPU slice 5 ruling G1):

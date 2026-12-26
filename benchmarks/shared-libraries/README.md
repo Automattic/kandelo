@@ -45,5 +45,5 @@ scripts/dev-shell.sh bash -c '
 ```
 
 `memory` records the least and the most over 80 seconds with four programs
-running. Compare the least: in WebKit the most is about 2 GB, with either
-driver and already with one idle program, until the engine collects it.
+running. Compare the least: engines keep garbage for a while, so the most
+includes some.
