@@ -43,17 +43,11 @@ export interface GuestDaemonConfig {
    * Docker build has none of the runner's), unless `seedFromImage` creates
    * it from the image.
    *
-   * `exclusiveNativeWriters` lets guest programs append (`>>`, logs,
-   * git's reflogs, `$GITHUB_ENV`): the host can report where an append
-   * ended only when no native writer races the guest's. In a job container
-   * the native writers are the runner between steps and delegated tools
-   * writing their own outputs.
-   *
    * `nativePermissions` writes the guest's permission bits to the native
    * files too, for a directory that outlives the daemon: a Docker build
    * keeps /usr/local as the next image layer.
    */
-  mounts: Array<{ path: string; readonly?: boolean; seedFromImage?: boolean; exclusiveNativeWriters?: boolean; nativePermissions?: boolean }>;
+  mounts: Array<{ path: string; readonly?: boolean; seedFromImage?: boolean; nativePermissions?: boolean }>;
   /** Run the guest's SDK compiler and linker natively (docs/sdk-guide.md). */
   sdkToolDelegation?: {
     /** The native `kandelo-cc`. */
@@ -118,7 +112,6 @@ async function main(): Promise<void> {
       uid: config.uid,
       gid: config.gid,
       seedFromImage: mount.seedFromImage,
-      exclusiveNativeWriters: mount.exclusiveNativeWriters,
       nativePermissions: mount.nativePermissions,
     })),
     sdkToolDelegation: delegation === undefined ? undefined : {

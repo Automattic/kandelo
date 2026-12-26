@@ -103,7 +103,7 @@ describe("ABI version marker", () => {
     expect(value).toBeGreaterThan(0);
   });
 
-  it("built kernel requires paired append and true positioned host I/O imports", async () => {
+  it("built kernel requires positioned host I/O and no host file position", async () => {
     const module = await WebAssembly.compile(kernelWasm as BufferSource);
     const envFunctionImports = new Set(
       WebAssembly.Module.imports(module)
@@ -113,19 +113,12 @@ describe("ABI version marker", () => {
         .map((entry) => entry.name),
     );
 
-    // WHY: append returns its exact end through a paired scalar import, while
-    // seek/read/seek is not pread and rounds wasm64 offsets if the split i64
-    // crosses JavaScript's safe-integer boundary. Keep this built-artifact
-    // guard beside the ABI marker because kernel imports are required host
-    // capabilities but are not represented in abi/snapshot.json.
-    expect([...envFunctionImports]).toEqual(
-      expect.arrayContaining([
-        "host_append",
-        "host_append_position",
-        "host_pread",
-        "host_pwrite",
-      ]),
-    );
+    // WHY: the kernel owns the position of every host file. A host that kept
+    // one of its own could disagree with it, and seek/read/seek is not pread.
+    for (const name of ["host_append", "host_pread", "host_pwrite"]) expect(envFunctionImports).toContain(name);
+    for (const name of ["host_append_position", "host_seek"]) {
+      expect(envFunctionImports).not.toContain(name);
+    }
   });
 
   it("freshly-built user programs export a matching __abi_version", async () => {

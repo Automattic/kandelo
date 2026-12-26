@@ -21,14 +21,11 @@ async function main(): Promise<number> {
     }
     return value;
   });
-  const privateWorkRoot = process.env.SQLITE_OFFICIAL_PRIVATE_WORK_ROOT;
-  const ownsWorkdir = privateWorkRoot !== undefined && privateWorkRoot !== ""
-    && resolve(workdir) === resolve(privateWorkRoot, "work");
   const host = new NodeKernelHost({
     rootfsImage: "default",
     offlineEgressLink: true,
     extraMounts: [
-      { mountPoint: guestWorkdir, hostPath: workdir, uid, gid, exclusiveNativeWriters: ownsWorkdir },
+      { mountPoint: guestWorkdir, hostPath: workdir, uid, gid },
       { mountPoint: "/tcl", hostPath: tclLibrary, readonly: true },
     ],
     onStdout: (_pid, bytes) => { process.stdout.write(bytes); },

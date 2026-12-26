@@ -24,7 +24,7 @@ function createSetIdFileSystem(): HostFileSystem {
   const fs = new HostFileSystem(root);
   fs.mkdir("/bin", 0o755);
   const fd = fs.open("/bin/tool", OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_RDWR, 0o755);
-  fs.write(fd, new Uint8Array([0, 97, 115, 109]), null, 4);
+  fs.write(fd, new Uint8Array([0, 97, 115, 109]), 0, 4);
   fs.close(fd);
   fs.chown("/bin/tool", 0, 42);
   fs.chmod("/bin/tool", 0o6755);

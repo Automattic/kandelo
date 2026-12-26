@@ -35,9 +35,6 @@ impl HostIO for MutableHost {
     fn host_write(&mut self, _handle: i64, _bytes: &[u8]) -> Result<usize, Errno> {
         panic!("write")
     }
-    fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-        panic!("seek")
-    }
     fn host_pread(&mut self, handle: i64, bytes: &mut [u8], offset: i64) -> Result<usize, Errno> {
         if handle == IMAGE && self.corrupt_source_on_image_read {
             self.source[4] ^= 1;

@@ -36,14 +36,6 @@ function exactI64(value: HostFileOffset): bigint {
   return value;
 }
 
-/** Validate a host-visible signed i64 file offset without narrowing it. */
-export function checkedHostFileOffset(
-  value: HostFileOffset,
-): HostFileOffset {
-  exactI64(value);
-  return value;
-}
-
 /** Validate a positioned-I/O offset, which must name a non-negative byte. */
 export function checkedHostFilePosition(
   value: HostFileOffset,
@@ -81,7 +73,7 @@ export function hostFilePositionForNodeRead(
  * Narrow an offset only for a backend API whose position contract is a
  * JavaScript safe integer.
  */
-export function hostFileOffsetToSafeNumber(
+function hostFileOffsetToSafeNumber(
   value: HostFileOffset,
 ): number {
   const exact = exactI64(value);
@@ -100,62 +92,4 @@ export function hostFilePositionToSafeNumber(
 ): number {
   const checked = checkedHostFilePosition(value);
   return hostFileOffsetToSafeNumber(checked);
-}
-
-/**
- * Add a seek delta without losing precision. Existing number-only callers
- * keep their prior overflow behavior; a bigint operand opts into exact i64
- * arithmetic and a bigint result.
- */
-export function checkedSeekPosition(
-  base: HostFileOffset,
-  offset: HostFileOffset,
-): HostFileOffset {
-  const exactBase = exactI64(base);
-  const exactOffset = exactI64(offset);
-  const position = exactBase + exactOffset;
-  if (position < 0n) {
-    throw offsetError("EINVAL", "negative seek offset");
-  }
-  if (position > MAX_I64) {
-    throw offsetError("EOVERFLOW", "seek result is outside signed i64");
-  }
-  if (typeof base === "number" && typeof offset === "number") {
-    if (position > MAX_SAFE_INTEGER) {
-      throw offsetError(
-        "EOVERFLOW",
-        "seek result is not exactly representable",
-      );
-    }
-    return intrinsicNumber(position);
-  }
-  return position;
-}
-
-/** Advance a stored position, widening to bigint when a read crosses 2^53. */
-export function advanceHostFilePosition(
-  position: HostFileOffset,
-  bytes: number,
-): HostFileOffset {
-  const exactPosition = exactI64(position);
-  if (!intrinsicNumberIsSafeInteger(bytes) || bytes < 0) {
-    throw offsetError("EOVERFLOW", "I/O byte count is not exactly representable");
-  }
-  const result = exactPosition + intrinsicBigInt(bytes);
-  if (result > MAX_I64) {
-    throw offsetError("EOVERFLOW", "file position is outside signed i64");
-  }
-  if (typeof position === "number" && result <= MAX_SAFE_INTEGER) {
-    return intrinsicNumber(result);
-  }
-  return result;
-}
-
-/** Keep ordinary native file sizes numeric while preserving large exact sizes. */
-export function hostFileOffsetFromBigInt(value: bigint): HostFileOffset {
-  exactI64(value);
-  if (value >= MIN_SAFE_INTEGER && value <= MAX_SAFE_INTEGER) {
-    return intrinsicNumber(value);
-  }
-  return value;
 }

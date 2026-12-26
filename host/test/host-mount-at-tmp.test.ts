@@ -29,7 +29,7 @@ async function run(hostPath: string, script: string): Promise<string> {
   let out = "";
   const host = new NodeKernelHost({
     rootfsImage: await image(),
-    extraMounts: [{ mountPoint: "/tmp", hostPath, uid: 1000, gid: 1000, exclusiveNativeWriters: true }],
+    extraMounts: [{ mountPoint: "/tmp", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
   });
   hosts.push(host);
