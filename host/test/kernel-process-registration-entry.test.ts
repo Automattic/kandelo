@@ -29,7 +29,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_process_metadata_stage",
   "kernel_set_max_addr",
   "kernel_set_main_channel_addr",
-  "kernel_vblank",
+  "kernel_kgpu_state",
 ] as const;
 
 interface ProcessEntryHarness {
@@ -172,7 +172,7 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_commit: commit,
       kernel_process_metadata_stage: stage,
       kernel_set_main_channel_addr: () => 0,
-      kernel_vblank: () => 0,
+      kernel_kgpu_state: () => 0,
     }, pointerWidth);
 
     const pid = harness.worker.createProcess(CAPTURED_STDIO);
@@ -220,7 +220,7 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_commit: exportCalls.metadataCommit,
       kernel_process_metadata_stage: exportCalls.metadataStage,
       kernel_set_main_channel_addr: () => 0,
-      kernel_vblank: () => {
+      kernel_kgpu_state: () => {
         const attempts: Array<() => unknown> = [
           () => harness.worker.createProcess(CAPTURED_STDIO),
           () => harness.worker.registerProcess(
@@ -243,7 +243,7 @@ describe("kernel process registration entry authority", () => {
     });
 
     (
-      harness.gatedInstance.exports.kernel_vblank as () => number
+      harness.gatedInstance.exports.kernel_kgpu_state as () => number
     )();
     await Promise.resolve();
 
@@ -339,7 +339,7 @@ describe("kernel process registration entry authority", () => {
         kernel_process_metadata_commit: commit,
         kernel_process_metadata_stage: stage,
         kernel_set_main_channel_addr: () => 0,
-        kernel_vblank: () => 0,
+        kernel_kgpu_state: () => 0,
       }, pointerWidth);
       const memory = processMemory();
 
@@ -388,7 +388,7 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_stage: () => {
         throw new Error("metadata stage trap");
       },
-      kernel_vblank: () => 0,
+      kernel_kgpu_state: () => 0,
     });
 
     expect(() => harness.worker.registerProcess(

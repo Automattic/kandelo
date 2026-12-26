@@ -4779,3 +4779,18 @@ change of the device's state is a device notice of kind `audioState`.
 `kernel_audio_channels` and `kernel_audio_pending` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 101
+
+The kernel runs the GPU device's worker. Two kinds of device notice carry its
+orders and its state (`gpuWorker`, `gpuState`), and the host answers with
+`kernel_kgpu_worker_event`. `kernel_kgpu_attach` says at init what the host can
+run. `kernel_kgpu_restart`, `kernel_kgpu_state` and `kernel_kgpu_backing` are new.
+`kernel_kgpu_drain` and `kernel_kgpu_complete` take the worker's generation first.
+The restart delay, both watchdogs, and the vblanks of a device that is down count
+in `kernel_wait_next_timeout_ns`. Gone are `kernel_kgpu_reset`,
+`kernel_kgpu_watchdog`, `kernel_kgpu_set_renderer`, `kernel_kgpu_executor_ready`,
+`kernel_kgpu_set_display`, `kernel_memory_group_serves_gpu`, `kernel_vblank`,
+`kernel_vblank_elapsed` and `kernel_kms_take_vblank_wake`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -622,19 +622,8 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_vblank: {
+    kernel_kgpu_state: {
       parameters: [],
-      // The production export is void. Returning an ignored i32 keeps this
-      // compact fixture's one-result encoder simple while exercising a
-      // genuine gated Wasm call.
-      result: i32,
-    },
-    kernel_kms_take_vblank_wake: {
-      parameters: [],
-      result: i32,
-    },
-    kernel_vblank_elapsed: {
-      parameters: [i32],
       result: i32,
     },
     kernel_set_wait_queue_enabled: {

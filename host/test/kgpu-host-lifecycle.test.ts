@@ -1,15 +1,16 @@
 // KgpuHost's worker lifecycle against a scripted worker handle and kernel
 // port, with no kernel or GPU worker: the orderings the end-to-end cases in
-// kgpu-host.test.ts can only observe indirectly. Ruling R15 is the main one:
-// the kernel device is reset only after the failed worker is proven gone,
-// since a worker that may still run could write frames the reset releases.
+// kgpu-host.test.ts can only observe indirectly. When a worker runs is the
+// kernel's decision (crates/runtime-core/src/dri/kgpu/lifecycle.rs). Ruling R15
+// is the host's part: the kernel hears that a worker is gone only once it is
+// proven gone, since one that may still run could write frames a reset releases.
 import { describe, expect, it, vi } from "vitest";
-import { KGPU_RESTART_AWAITS_BACKING, KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
+import { KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
 import {
-  KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
+  DEVICE_NOTICE_WIRE, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
   KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
 } from "../src/generated/abi";
 import { KGPU_READBACK, type GpuWorkerInit } from "../src/kgpu/protocol";
@@ -107,9 +108,7 @@ function fakeShell(worker: MockWorkerHandle) {
   };
 }
 
-function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })(),
-  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1, resetAnswers = [] as number[],
-    watchdogAnswers = [] as number[] } = {}) {
+function harness(memory = backing(), { drained = [] as Uint8Array[], zombie = false } = {}) {
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
@@ -119,31 +118,29 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
    * backing taken when it arrived. */
   const completed: { bytes: Uint8Array; group: Uint8Array }[] = [];
   const kernel: KgpuKernelPort = {
-    drain: () => { calls.push("drain"); return drained.shift() ?? new Uint8Array(0); },
-    complete: records => {
-      calls.push("complete");
-      completed.push({ bytes: records.slice(), group: new Uint8Array(memory()!.buffer).slice() });
-      return 0;
+    // As the real one: its first records come with the order to start a worker,
+    // and only the started one gets any.
+    drain: generation => {
+      calls.push(`drain ${generation}`);
+      if (generation === 0 && workers.length === 0) queueMicrotask(() => host.onStart(1, memory));
+      return (generation === 0 ? undefined : drained.shift()) ?? new Uint8Array(0);
     },
-    // The kernel's restart decision (ruling G6); -1 keeps the device down,
-    // so these cases see one session each unless they ask for a restart.
-    // `resetAnswers` scripts successive resets; `resetDelay` answers the rest.
-    reset: () => { calls.push("reset"); return resetAnswers.shift() ?? resetDelay; },
-    setRenderer: available => { calls.push(`renderer ${available}`); },
-    executorReady: () => { calls.push("executor ready"); },
-    // Idle unless a case scripts the kernel's hang watchdog.
-    watchdog: () => { calls.push("watchdog"); return watchdogAnswers.shift() ?? -1; },
+    complete: (generation, records) => {
+      calls.push(`complete ${generation}`);
+      completed.push({ bytes: records.slice(), group: new Uint8Array(memory.buffer).slice() });
+    },
+    workerEvent: (generation, event) => { calls.push(`${event} ${generation}`); },
+    restart: () => { calls.push("restart"); return true; },
   };
-  const host = new KgpuHost({
+  const host: KgpuHost = new KgpuHost({
     renderer: "webgl2",
     executor: { executorBytes: new ArrayBuffer(8) },
     createWorker: () => { const worker = zombie ? new ZombieWorker() : new HeldWorker(); workers.push(worker); return worker; },
-    groupMemory: memory,
     kernel,
     onDiagnostic: message => diagnostics.push(message),
     onDeviceState: state => states.push(state),
   });
-  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed, kernel, states };
+  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed, kernel, states, memory };
 }
 
 
@@ -157,23 +154,31 @@ function expectPendingRefusal(backend: { getError(): number }, result: number): 
 }
 
 describe("KgpuHost lifecycle", () => {
-  it("starts no worker before the first kick, then exactly one", async () => {
-    const { host, workers } = harness();
+  const READY = { type: "kandelo.kgpu.worker-ready.v1" };
+  const words = (calls: string[]) => calls.filter(call => /^(ready|gone)/.test(call));
+
+  it("runs the worker the kernel orders, on the memory it names", async () => {
+    const { host, calls, workers, memory } = harness();
     await settle();
-    expect(workers).toHaveLength(0);
+    expect(calls).toEqual([]);
     host.onKick();
     host.onKick();
     await settle();
     expect(workers).toHaveLength(1);
-    expect(host.status().state).toBe("running");
+    expect((workers[0]!.sentMessages[0] as GpuWorkerInit).groupMemory).toBe(memory);
+    expect(words(calls)).toEqual([]);
+    workers[0]!.simulateMessage(READY);
+    await settle();
+    expect(words(calls)).toEqual(["ready 1"]);
+    expect(host.status("running")).toMatchObject({ state: "running", workersStarted: 1, resets: 0 });
   });
 
   it("falls silent with a GPU worker that has nothing to do", async () => {
     // Each side used to ring the other after every pass, sent or not, so
     // an idle GL program kept two workers busy: thousands of messages a
     // second in every browser, and gigabytes of garbage in WebKit.
-    const record = submitRecord(1, 1n, []);
-    const { host, workers } = harness(undefined, { drained: [record] });
+    const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
+    const { host, workers } = harness(backing(), { drained: [record] });
     host.onKick();
     await settle();
     // The worker's side, as `gpu-worker.ts` ends each pass.
@@ -196,300 +201,153 @@ describe("KgpuHost lifecycle", () => {
     await ended;
   });
 
-  it("resets the device only after a failed worker is proven gone (R15)", async () => {
-    const { host, calls, workers } = harness();
+  it("forwards records that were queued while no worker ran", async () => {
+    // The kernel kicks once, when its outbox turns non-empty. A kick that
+    // comes while the device waits for a group starts nothing, and none
+    // follows it, so the next worker's start must look for the records.
+    const drained: Uint8Array[] = [];
+    const { host, workers } = harness(backing(), { drained });
+    host.onKick();
+    await settle();
+    host.onStop(1);
+    workers[0]!.gone();
+    await settle();
+    const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
+    drained.push(record);
+    host.onStart(2, backing());
+    await settle();
+    expect(workers).toHaveLength(2);
+    const init = workers[1]!.sentMessages[0] as GpuWorkerInit;
+    expect(new ByteRing(init.submissions).pop(new Uint8Array(64 * 1024))).toBe(record.byteLength);
+  });
+
+  it("says nothing when the kernel stops a worker that is still starting", async () => {
+    // A program that exits within milliseconds. Its worker's exit used to be
+    // reported as a failed restart.
+    const { host, workers, diagnostics, states } = harness();
+    host.onStart(1, backing());
+    await settle();
+    // An embedder's restart that waits for this worker ends with it.
+    const restarted = host.restart();
+    await settle();
+    host.onStop(1);
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await expect(restarted).resolves.toBeUndefined();
+    await settle();
+    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+    // A worker that fails by itself is still reported.
+    host.onStart(2, backing());
+    await settle();
+    workers[1]!.simulateExit(1);
+    expect(diagnostics).toEqual(["GPU worker exited with code 1"]);
+  });
+
+  it("tells the kernel of a failed worker only once it is proven gone (R15)", async () => {
+    const { host, calls, workers, diagnostics } = harness();
     host.onKick();
     await settle();
     workers[0]!.simulateError(new Error("renderer crashed"));
+    workers[0]!.simulateExit(1);
     await settle();
     // Termination was asked for but has not completed: the worker might
-    // still be running, so the kernel must not have released anything.
+    // still be running, so the kernel must not release anything.
     expect(workers[0]!.terminations).toBe(1);
-    expect(calls).not.toContain("reset");
-    expect(host.status().state).toBe("resetting");
+    expect(words(calls)).toEqual([]);
     workers[0]!.gone();
     await settle();
-    expect(calls.filter(call => call === "reset")).toHaveLength(1);
-    // The kernel kept the device down (-1): no restart, and the renderer
-    // is not set again.
-    expect(calls).not.toContain("renderer true");
-    expect(host.status()).toMatchObject({ state: "down", resets: 1, workersStarted: 1 });
-    host.onKick();
-    await settle();
-    expect(workers).toHaveLength(1);
-  });
-
-  it("a_hung_device_is_reset_through_the_ordinary_path (F17)", async () => {
-    // The kernel's watchdog answers "ask again in 5 ms", then "hung": the
-    // host fails the session, terminates the worker and resets the
-    // device, as for any failed worker.
-    const { host, calls, workers, diagnostics } = harness(undefined, {
-      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]])], watchdogAnswers: [5, 0],
-    });
-    host.onKick();
-    await settle();
-    for (let i = 0; i < 20 && calls.filter(c => c === "watchdog").length < 2; i++) await new Promise(r => setTimeout(r, 5));
-    workers[0]!.gone();
-    await settle();
-    expect(calls.filter(call => call === "watchdog")).toHaveLength(2);
-    expect(calls.filter(call => call === "reset")).toHaveLength(1);
-    expect(workers[0]!.terminations).toBe(1);
-    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
-  });
-
-  it("acts on a hang even when its own pump re-armed the watchdog (Task 7 review I2)", async () => {
-    // The watchdog's pre-pump drains a new submission, which arms the
-    // timer again, and then the kernel answers "hung". A hang is reported
-    // once per reset, so the re-armed timer would only meet -1: the host
-    // must fail the session now.
-    const { host, calls, workers, diagnostics } = harness(undefined, {
-      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]]), new Uint8Array(0),
-        submitRecord(1, 6n, [[KGPU_ACCESS_WRITE, [[0x200, 8]]]])],
-      watchdogAnswers: [0],
-    });
-    host.onKick();
-    await settle();
-    for (let i = 0; i < 20 && !calls.includes("watchdog"); i++) await new Promise(r => setTimeout(r, 5));
-    // The second submission was drained by the watchdog's own pump.
-    expect(calls.filter(call => call === "drain").length).toBeGreaterThanOrEqual(3);
-    await settle();
-    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
-    expect(workers[0]!.terminations).toBe(1);
-    workers[0]!.gone();
-    await settle();
-    expect(calls.filter(call => call === "reset")).toHaveLength(1);
-    expect(calls.filter(call => call === "watchdog")).toHaveLength(1);
-  });
-
-  it("pumps completions before asking the watchdog (Task 6 review I1)", async () => {
-    // A retirement the GPU worker wrote while this thread was stalled sits
-    // in the ring with no doorbell. The kernel must have it before it
-    // judges a hang, or a host stall would look like one.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const watchdogDelay = 5;
-    const { host, calls, workers } = harness(undefined, {
-      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]])], watchdogAnswers: [watchdogDelay, -1],
-    });
-    try {
-      host.onKick();
-      // Run the immediate pump and first watchdog without reaching the retry.
-      await vi.advanceTimersByTimeAsync(1);
-      expect(calls.filter(call => call === "watchdog")).toHaveLength(1);
-
-      const init = workers[0]!.sentMessages[0] as GpuWorkerInit;
-      const record = new Uint8Array(KGPU_COMPLETION_SIZE), view = new DataView(record.buffer);
-      view.setUint32(F.completion.kind, KGPU_COMPLETION_RETIRED, true);
-      view.setUint32(F.completion.context, 1, true);
-      view.setBigUint64(F.completion.seqno, 5n, true);
-      expect(new ByteRing(init.completions).push(record)).toBe(true);
-
-      const asked = calls.length;
-      await vi.advanceTimersByTimeAsync(watchdogDelay);
-      const after = calls.slice(asked);
-      expect(after).toContain("watchdog");
-      expect(after.indexOf("complete")).toBeGreaterThanOrEqual(0);
-      expect(after.indexOf("complete")).toBeLessThan(after.indexOf("watchdog"));
-    } finally {
-      const terminated = host.terminate();
-      workers[0]?.gone();
-      vi.useRealTimers();
-      await terminated;
-    }
-  });
-
-  it("resets once for a worker that errors and then exits", async () => {
-    const { host, calls, workers } = harness();
-    host.onKick();
-    await settle();
-    workers[0]!.simulateError(new Error("trap"));
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    expect(calls.filter(call => call === "reset")).toHaveLength(1);
-    expect(workers[0]!.terminations).toBe(1);
-  });
-
-  it("restarts_after_the_kernel_delay (G6)", async () => {
-    // The kernel answers the reset with a delay; the host obeys it with a
-    // new worker, and sets the renderer only once that one is ready.
-    const { host, calls, workers, diagnostics } = harness(undefined, { resetDelay: 20 });
-    host.onKick();
-    await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    expect(host.status()).toMatchObject({ state: "down", resets: 1, workersStarted: 1 });
-    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(words(calls)).toEqual(["gone 1"]);
+    expect(diagnostics).toEqual(["GPU worker error: renderer crashed"]);
+    // What comes next is the kernel's decision.
+    host.onStart(2, backing());
     await settle();
     expect(workers).toHaveLength(2);
-    expect(calls).not.toContain("renderer true");
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await settle();
-    expect(calls.at(-1)).toBe("renderer true");
-    expect(host.status()).toMatchObject({ state: "running", workersStarted: 2, resets: 1 });
-    expect(diagnostics.some(d => /stays down/.test(d))).toBe(false);
   });
 
-  it("restart_watch_stops_once_the_restart_serves (Task 3 review M1)", async () => {
-    // The restart watch asks the kernel while a restart is outstanding. An
-    // answer still in flight when the restarted worker serves must not
-    // re-arm it: once the device is up, a positive answer is the hang
-    // watchdog's "ms until due", which that watchdog owns.
-    const { host, calls, workers, kernel } = harness(undefined, { resetDelay: 20 });
-    let answer: ((ms: number) => void) | null = null;
-    const watchdogs = () => calls.filter(call => call === "watchdog").length;
-    kernel.watchdog = () => {
-      calls.push("watchdog");
-      return new Promise<number>(resolve => { answer = resolve; }) as unknown as number;
-    };
+  it("stops the worker the kernel names, and no other", async () => {
+    const { host, calls, workers, diagnostics } = harness();
     host.onKick();
     await settle();
-    workers[0]!.simulateExit(1);
+    host.onStop(7);
+    expect(workers[0]!.terminations).toBe(0);
+    host.onStop(1);
+    host.onStop(1);
+    expect(workers[0]!.terminations).toBe(1);
     workers[0]!.gone();
     await settle();
-    expect(watchdogs()).toBe(1);
-    await new Promise(resolve => setTimeout(resolve, 40));
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await settle();
-    expect(host.status()).toMatchObject({ state: "running", workersStarted: 2 });
-    answer!(5);
-    await new Promise(resolve => setTimeout(resolve, 30));
-    await settle();
-    expect(watchdogs()).toBe(1);
+    expect(words(calls)).toEqual(["gone 1"]);
+    expect(diagnostics).toEqual([]);
   });
 
-  it("stays_down_when_the_kernel_says_so (G6)", async () => {
-    const { host, calls, workers, diagnostics } = harness(undefined, { resetDelay: -1 });
-    host.onKick();
+  it("answers an order it cannot carry out", async () => {
+    const { host, calls, workers } = harness();
+    host.onStart(3, null);
     await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await new Promise(resolve => setTimeout(resolve, 40));
-    await settle();
-    expect(workers).toHaveLength(1);
-    expect(diagnostics.some(d => /stays down/.test(d))).toBe(true);
-    // The embedder's restart still works (BrowserKernel.restartGpu).
-    const restarted = host.restart();
-    await settle();
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await restarted;
-    expect(calls.at(-1)).toBe("renderer true");
+    expect(workers).toHaveLength(0);
+    expect(words(calls)).toEqual(["gone 3"]);
   });
 
-  it("reports_the_device_state_the_kernel_decided (slice 6 H9)", async () => {
-    // A reset the kernel answers with a delay is "restarting" with that
-    // delay, then "up" once the new worker serves; one it answers -1 is
-    // "down", until the embedder's restart brings it "up". Nothing before
-    // the first reset.
-    const delays = [20, -1];
-    const { host, workers, states, kernel } = harness();
-    kernel.reset = () => delays.shift() ?? -1;
-    host.onKick();
-    await settle();
-    expect(states).toEqual([]);
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    expect(states).toEqual([{ state: "restarting", resets: 1, delayMs: 20 }]);
-    await new Promise(resolve => setTimeout(resolve, 40));
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await settle();
-    expect(states.at(-1)).toEqual({ state: "up", resets: 1 });
-    workers[1]!.simulateExit(1);
-    workers[1]!.gone();
-    await settle();
-    expect(states.at(-1)).toEqual({ state: "down", resets: 2 });
-    const restarted = host.restart();
-    await settle();
-    workers[2]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await restarted;
+  it("reports the device states the kernel tells (slice 6 H9)", () => {
+    const { host, states, diagnostics } = harness();
+    const { up, restarting, downAtLimit, downTimedOut } = DEVICE_NOTICE_WIRE.gpuState;
+    host.onState(restarting, 1);
+    host.onState(up, 1);
+    host.onState(downAtLimit, 2);
+    host.onState(downTimedOut, 3);
     expect(states).toEqual([
-      { state: "restarting", resets: 1, delayMs: 20 }, { state: "up", resets: 1 },
-      { state: "down", resets: 2 }, { state: "up", resets: 2 },
+      { state: "restarting", resets: 1, delayMs: 100 }, { state: "up", resets: 1 },
+      { state: "down", resets: 2 }, { state: "down", resets: 3, restartTimedOut: true },
     ]);
+    expect(host.status("down").resets).toBe(3);
+    expect(diagnostics.join("\n")).toMatch(/restart limit[^]*did not serve in time/);
   });
 
-  it("reset_entry_throw_is_reported_as_such (Task 5 review m3)", async () => {
-    // A kernel reset entry that throws decided no restart: the device is
-    // down with the error, the reset is not counted, and the restart-limit
-    // diagnostic is not said.
-    const { host, workers, states, kernel, diagnostics } = harness();
-    kernel.reset = () => { throw new Error("kernel trapped"); };
-    host.onKick();
+  it("settles restart() when a worker serves, or the device stays down", async () => {
+    const { host, workers, kernel } = harness();
+    let served = false;
+    const restarted = host.restart().then(() => { served = true; });
     await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
+    host.onStart(1, backing());
     await settle();
-    expect(states).toEqual([{ state: "down", resets: 0, resetFailed: "Error: kernel trapped" }]);
-    expect(diagnostics.some(d => /restart limit/.test(d))).toBe(false);
-    expect(diagnostics.some(d => /reset failed: Error: kernel trapped/.test(d))).toBe(true);
-    expect(host.status()).toMatchObject({ state: "down", resets: 0 });
+    expect(served).toBe(false);
+    workers[0]!.simulateMessage(READY);
+    await restarted;
+
+    const failed = host.restart();
+    await settle();
+    host.onState(DEVICE_NOTICE_WIRE.gpuState.downTimedOut, 1);
+    await expect(failed).rejects.toThrow(/stays down/);
+
+    // Nothing is on its way, so there is nothing to wait for.
+    kernel.restart = () => false;
+    await host.restart();
   });
 
-  it("a_retried_set_renderer_skips_a_failed_session (Task 4 review M2)", async () => {
-    // The kernel is busy when the restarted worker is ready, so
-    // setRenderer is retried on a later turn; by then that worker has
-    // failed too. Setting the renderer would claim a worker that is gone.
+  it("does not say that a worker serves which has failed (Task 4 review M2)", async () => {
+    // The kernel is busy when the worker is ready, so the word is retried on a
+    // later turn; by then that worker has failed.
     const { host, calls, workers, kernel } = harness();
     host.onKick();
     await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    const setRenderer = kernel.setRenderer;
+    const workerEvent = kernel.workerEvent;
     let busy = true;
-    kernel.setRenderer = available => {
+    kernel.workerEvent = (generation, event) => {
       if (busy) {
         busy = false;
-        // The new worker dies while the entry waits for its retry.
-        workers[1]!.simulateExit(1);
-        throw new KernelReentrantEntryError("kgpu set renderer");
+        workers[0]!.simulateExit(1);
+        throw new KernelReentrantEntryError("kgpu worker event");
       }
-      setRenderer(available);
+      workerEvent(generation, event);
     };
-    const restarted = host.restart();
-    await settle();
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await restarted;
+    workers[0]!.simulateMessage(READY);
     await settle();
     expect(busy).toBe(false);
-    expect(calls).not.toContain("renderer true");
-    workers[1]!.gone();
-    await settle();
-    expect(host.status()).toMatchObject({ state: "down", resets: 2, workersStarted: 2 });
-  });
-
-  it("terminate_cancels_a_scheduled_restart (G6)", async () => {
-    const { host, workers } = harness(undefined, { resetDelay: 20 });
-    host.onKick();
-    await settle();
-    workers[0]!.simulateExit(1);
     workers[0]!.gone();
     await settle();
-    await host.terminate();
-    await new Promise(resolve => setTimeout(resolve, 40));
-    await settle();
-    expect(workers).toHaveLength(1);
+    expect(words(calls)).toEqual(["gone 1"]);
   });
 
-  it("sets the renderer again only once a restarted worker is ready", async () => {
-    const { host, calls, workers } = harness();
-    host.onKick();
-    await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    const restarted = host.restart();
-    await settle();
-    expect(workers).toHaveLength(2);
-    expect(calls).not.toContain("renderer true");
-    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
-    await restarted;
-    expect(calls.at(-1)).toBe("renderer true");
-    expect(host.status()).toMatchObject({ state: "running", workersStarted: 2, resets: 1 });
-  });
-
-  it("never resets the device at kernel teardown", async () => {
+  it("tells the kernel nothing at its teardown", async () => {
     const { host, calls, workers } = harness();
     host.onKick();
     await settle();
@@ -497,207 +355,13 @@ describe("KgpuHost lifecycle", () => {
     workers[0]!.gone();
     await closing;
     workers[0]!.simulateExit(1);
-    await settle();
-    expect(calls).not.toContain("reset");
-    expect(host.status().state).toBe("closed");
-  });
-
-  it("fails the worker, without draining, once the group backing it addresses is replaced", async () => {
-    // Records name offsets into the backing the kernel uses now; a worker
-    // holding the old backing would read and write the wrong memory.
-    let current = backing();
-    const { host, calls, workers, diagnostics } = harness(() => current);
+    host.onStart(2, backing());
     host.onKick();
-    await settle();
-    expect(calls).toContain("drain");
     calls.length = 0;
-    current = backing();
-    host.onKick();
     await settle();
-    expect(calls).not.toContain("drain");
-    expect(workers[0]!.terminations).toBe(1);
-    expect(diagnostics.join("\n")).toMatch(/backing/);
-    workers[0]!.gone();
-    await settle();
-    expect(calls).toEqual(["reset"]);
-  });
-
-  // The worker addresses the backing of the one memory group the kernel
-  // created with the GPU attribute. The kernel worker tells this host when
-  // that backing is dropped (`backingEnded`) and when the kernel creates
-  // the next one (`backingStarted`).
-  const READY = { type: "kandelo.kgpu.worker-ready.v1" };
-
-  it("parks when the group it serves ends, and starts a worker for the next one", async () => {
-    let current: WebAssembly.Memory | null = backing();
-    const { host, calls, workers, diagnostics, states } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING });
-    host.onKick();
-    await settle();
-    expect(host.status()).toMatchObject({ state: "running", workersStarted: 1 });
-
-    current = null;
-    host.backingEnded();
-    await settle();
-    // The worker is proven gone before the kernel is told (R15).
-    expect(workers[0]!.terminations).toBe(1);
-    expect(calls).not.toContain("reset");
-    workers[0]!.gone();
-    await settle();
-    expect(calls).toContain("reset");
-    // Not a fault: no reset is counted and nothing is reported.
-    expect(host.status()).toMatchObject({ state: "parked", resets: 0, workersStarted: 1 });
-    // No record can start a worker while no group has the GPU.
-    host.onKick();
-    await settle();
+    expect(calls).toEqual([]);
     expect(workers).toHaveLength(1);
-
-    const next = backing();
-    current = next;
-    host.backingStarted();
-    await settle();
-    expect(workers).toHaveLength(2);
-    expect((workers[1]!.sentMessages[0] as GpuWorkerInit).groupMemory).toBe(next);
-    expect(calls).not.toContain("renderer true");
-    workers[1]!.simulateMessage(READY);
-    await settle();
-    expect(calls).toContain("renderer true");
-    expect(host.status()).toMatchObject({ state: "running", resets: 0, workersStarted: 2 });
-    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
-  });
-
-  it("hands the device to a group whose backing appeared while the old worker was stopping", async () => {
-    let current = backing();
-    // The kernel answers the old worker's end with "start the next one now".
-    const { host, calls, workers, diagnostics, states } = harness(() => current, { resetDelay: 0 });
-    host.onKick();
-    await settle();
-    const next = backing();
-    current = next;
-    host.backingEnded();
-    host.backingStarted();
-    await settle();
-    // Nothing starts on the new backing until the old worker is gone.
-    expect(workers).toHaveLength(1);
-    expect(calls).not.toContain("reset");
-    workers[0]!.gone();
-    await settle();
-    await settle();
-    expect(workers).toHaveLength(2);
-    expect((workers[1]!.sentMessages[0] as GpuWorkerInit).groupMemory).toBe(next);
-    workers[1]!.simulateMessage(READY);
-    await settle();
-    expect(host.status()).toMatchObject({ state: "running", resets: 0, workersStarted: 2 });
-    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
-  });
-
-  it("forwards records that were queued while no worker ran", async () => {
-    // The kernel kicks once, when its outbox turns non-empty. A kick that
-    // comes while the device waits for a group starts nothing, and none
-    // follows it, so the next worker's start must look for the records.
-    let current: WebAssembly.Memory | null = backing();
-    const drained: Uint8Array[] = [];
-    const { host, workers } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING, drained });
-    host.onKick();
-    await settle();
-    current = null;
-    host.backingEnded();
-    workers[0]!.gone();
-    await settle();
-    expect(host.status().state).toBe("parked");
-    const record = submitRecord(1, 1n, []);
-    drained.push(record);
-    host.onKick();
-    await settle();
-    current = backing();
-    host.backingStarted();
-    await settle();
-    expect(workers).toHaveLength(2);
-    const init = workers[1]!.sentMessages[0] as GpuWorkerInit;
-    expect(new ByteRing(init.submissions).pop(new Uint8Array(64 * 1024))).toBe(record.byteLength);
-  });
-
-  it("a device that never ran a worker waits for the next group too", async () => {
-    // The first GPU group ended without drawing. The kernel holds a restart
-    // for the next one, so a context create waits and no record arrives to
-    // start the worker: the next backing starts it.
-    let current: WebAssembly.Memory | null = backing();
-    const { host, calls, workers, states } = harness(() => current);
-    current = null;
-    host.backingEnded();
-    await settle();
-    expect(host.status()).toMatchObject({ state: "parked", workersStarted: 0, resets: 0 });
-    expect(calls).not.toContain("reset");
-    current = backing();
-    host.backingStarted();
-    await settle();
-    expect(workers).toHaveLength(1);
-    workers[0]!.simulateMessage(READY);
-    await settle();
-    expect(calls).toContain("renderer true");
-    expect(host.status()).toMatchObject({ state: "running", workersStarted: 1, resets: 0 });
-    expect(states).toEqual([]);
-  });
-
-  it("says nothing when a group ends before its worker is ready", async () => {
-    // A program that exits within milliseconds. Its worker's exit used to
-    // be reported as a failed restart.
-    let current: WebAssembly.Memory | null = null;
-    const { host, workers, diagnostics, states } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING });
-    host.backingEnded();
-    current = backing();
-    host.backingStarted();
-    await settle();
-    expect(workers).toHaveLength(1);
-    // An embedder's restart that waits for this worker ends with it.
-    const restarted = host.restart();
-    current = null;
-    host.backingEnded();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    await expect(restarted).resolves.toBeUndefined();
-    expect(host.status()).toMatchObject({ state: "parked", resets: 0, workersStarted: 1 });
-    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
-    // A worker that fails by itself is still reported.
-    current = backing();
-    host.backingStarted();
-    await settle();
-    workers[1]!.simulateExit(1);
-    workers[1]!.gone();
-    await settle();
-    expect(diagnostics.join("\n")).toContain("kgpu restart failed: Error: GPU worker exited with 1");
-  });
-
-  it("ends a reported fault when the group ends before the restart", async () => {
-    // A worker fails and its group ends before the restart. The embedder
-    // was told of the fault, so it is told that it is over; the next
-    // group's worker starts without another report.
-    let current: WebAssembly.Memory | null = backing();
-    const { host, workers, states } = harness(() => current, { resetAnswers: [20], resetDelay: KGPU_RESTART_AWAITS_BACKING });
-    host.onKick();
-    await settle();
-    workers[0]!.simulateExit(1);
-    workers[0]!.gone();
-    await settle();
-    expect(states).toEqual([{ state: "restarting", resets: 1, delayMs: 20 }]);
-    current = null;
-    host.backingEnded();
-    // Nothing is being restarted any more: the fault is over, and the
-    // scheduled restart is dropped.
-    expect(host.status().state).toBe("parked");
-    expect(states.map(state => state.state)).toEqual(["restarting", "up"]);
-    await new Promise(resolve => setTimeout(resolve, 40));
-    await settle();
-    expect(workers).toHaveLength(1);
-    current = backing();
-    host.backingStarted();
-    await settle();
-    expect(workers).toHaveLength(2);
-    workers[1]!.simulateMessage(READY);
-    await settle();
-    expect(host.status()).toMatchObject({ state: "running", resets: 1, workersStarted: 2 });
-    // The recovery was reported once.
-    expect(states.map(state => state.state)).toEqual(["restarting", "up"]);
+    expect(host.status("running").state).toBe("closed");
   });
 });
 
@@ -713,7 +377,7 @@ describe("KgpuHost readbacks", () => {
 
   it("completion_waits_for_its_readbacks: the kernel sees Retired only after the bytes landed", async () => {
     group.fill(0);
-    const { host, workers, completed } = harness(() => memory, { drained: [record] });
+    const { host, workers, completed } = harness(memory, { drained: [record] });
     host.onKick();
     await settle();
     const shell = fakeShell(workers[0]!);
@@ -722,7 +386,7 @@ describe("KgpuHost readbacks", () => {
     shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
     await settle();
     expect(completed).toHaveLength(0);
-    expect(host.status().completions).toBe(0);
+    expect(host.status("running").completions).toBe(0);
     shell.readback(1, 5n, 1, 0, pixels());
     await settle();
     expect(completed).toHaveLength(1);
@@ -731,12 +395,12 @@ describe("KgpuHost readbacks", () => {
     const seen = completed[0]!.group;
     expect([...seen.subarray(0x100, 0x108), ...seen.subarray(0x200, 0x208)]).toEqual([...pixels()]);
     expect([...seen.subarray(0x108, 0x110)]).toEqual(new Array(8).fill(0));
-    expect(host.status()).toMatchObject({ state: "running", completions: 1, resets: 0 });
+    expect(host.status("running")).toMatchObject({ completions: 1, resets: 0 });
   });
 
   it("writes a readback at its offset in the entry", async () => {
     group.fill(0);
-    const { host, workers, completed } = harness(() => memory, { drained: [record] });
+    const { host, workers, completed } = harness(memory, { drained: [record] });
     host.onKick();
     await settle();
     const shell = fakeShell(workers[0]!);
@@ -750,7 +414,7 @@ describe("KgpuHost readbacks", () => {
   it("readback_past_buffer_faults_session, as does one for no forwarded submit", async () => {
     for (const [seqno, buffer, offset, length] of [[5n, 1, 0, 17], [5n, 1, 12, 5], [5n, 0, 0, 4], [6n, 1, 0, 4], [5n, 2, 0, 1]] as const) {
       group.fill(0);
-      const { host, calls, workers, diagnostics, completed } = harness(() => memory, { drained: [record.slice()] });
+      const { host, calls, workers, diagnostics, completed } = harness(memory, { drained: [record.slice()] });
       host.onKick();
       await settle();
       const shell = fakeShell(workers[0]!);
@@ -763,7 +427,7 @@ describe("KgpuHost readbacks", () => {
       expect(group.every(b => b === 0)).toBe(true);
       workers[0]!.gone();
       await settle();
-      expect(calls.filter(call => call === "reset")).toHaveLength(1);
+      expect(calls.filter(call => call === "gone 1")).toHaveLength(1);
     }
   });
 
@@ -771,7 +435,7 @@ describe("KgpuHost readbacks", () => {
    * entry 1), started and attached to a fake shell. */
   async function started() {
     group.fill(0);
-    const h = harness(() => memory, { drained: [record.slice()] });
+    const h = harness(memory, { drained: [record.slice()] });
     h.host.onKick();
     await settle();
     return { ...h, shell: fakeShell(h.workers[0]!) };
@@ -798,7 +462,7 @@ describe("KgpuHost readbacks", () => {
     shell.complete(KGPU_COMPLETION_CONTEXT_LOST, 1, 5n, 1);
     await settle();
     expect(completed).toHaveLength(0);
-    expect(host.status().completions).toBe(0);
+    expect(host.status("running").completions).toBe(0);
     shell.readback(1, 5n, 1, 0, pixels());
     await settle();
     expect(completed).toHaveLength(1);
@@ -826,7 +490,7 @@ describe("KgpuHost readbacks", () => {
     const close = vi.spyOn(MessagePort.prototype, "close");
     try {
       group.fill(0);
-      const { host, workers } = harness(() => memory, { drained: [record], zombie: true });
+      const { host, workers } = harness(memory, { drained: [record], zombie: true });
       host.onKick();
       await settle();
       const worker = workers[0]! as unknown as ZombieWorker;
@@ -851,13 +515,13 @@ describe("KgpuHost readbacks", () => {
     globalThis.MessageChannel = class extends Channel { constructor() { super(); made.push(this); } };
     try {
       group.fill(0);
-      const { host, calls, workers, completed } = harness(() => memory, { drained: [record], zombie: true });
+      const { host, calls, workers, completed } = harness(memory, { drained: [record], zombie: true });
       host.onKick();
       await settle();
       const shell = fakeShell(workers[0]!);
       workers[0]!.simulateError(new Error("renderer crashed"));
       await settle();
-      expect(calls).toContain("reset");
+      expect(calls).toContain("gone 1");
       const listener = made[0]!.port1.onmessage!;
       listener.call(made[0]!.port1, new MessageEvent("message", {
         data: { type: KGPU_READBACK, context: 1, seqno: 5n, buffer: 1, offset: 0, bytes: pixels(), ordinal: 0 },
@@ -874,23 +538,22 @@ describe("KgpuHost readbacks", () => {
 
   it("zombie_worker_cannot_write_after_reset: a worker that outlives terminate() reaches no listener", async () => {
     group.fill(0);
-    const { host, calls, workers, completed } = harness(() => memory, { drained: [record], zombie: true });
+    const { host, calls, workers, completed } = harness(memory, { drained: [record], zombie: true });
     host.onKick();
     await settle();
     const shell = fakeShell(workers[0]!);
     workers[0]!.simulateError(new Error("renderer crashed"));
     await settle();
-    // terminate() resolved, so the device was reset, but the fake shell
+    // terminate() resolved, so the kernel was told, but the fake shell
     // still runs: it posts a readback and pushes a completion.
-    expect(calls).toContain("reset");
-    expect(host.status().state).toBe("down");
+    expect(calls).toContain("gone 1");
     shell.readback(1, 5n, 1, 0, pixels());
     shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
     shell.complete(KGPU_COMPLETION_CONTEXT_LOST, 1, 0n, 1);
     await settle();
     expect(group.every(b => b === 0)).toBe(true);
     expect(completed).toHaveLength(0);
-    expect(calls.filter(call => call === "complete")).toHaveLength(0);
+    expect(calls.filter(call => call.startsWith("complete"))).toHaveLength(0);
   });
 });
 

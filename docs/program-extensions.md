@@ -365,12 +365,13 @@ moves records:
   display records exist.
 - After either call, the host drains the kernel's wake events, so freed room
   or a decided wait reaches the guest.
-- `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
-  context creation answers `-19`.
-- `kernel_kgpu_reset` resets the device after the host's GPU worker dies,
-  and answers the restart delay in ms the kernel decided, or -1 to stay
-  down (see [version 2](#gpu-command-submission-version-2)).
-  The host calls it after closing the worker's session port and
+- `kernel_kgpu_attach` says at init whether the host can run an executor, and
+  whether it renders. Without a renderer, context creation answers `-19`.
+- The kernel starts and stops the host's GPU worker with device notices, and
+  `kernel_kgpu_worker_event` tells it when that worker serves or is gone.
+- When a GPU worker is gone the kernel resets the device and decides about a
+  restart (see [version 2](#gpu-command-submission-version-2)).
+  The host says so after closing the worker's session port and
   terminating it. On Node the worker's exit is observed first. In browsers
   `Worker.terminate()` returns before the worker has stopped, but the GPU
   worker never writes guest memory: its readbacks travel on the session
@@ -417,9 +418,8 @@ completion that covers it (the completion's `aux` counts the readbacks
 posted before it). When the worker exits, errors, reports a
 fault (including the loss of its WebGL context) or breaks the protocol, the
 host terminates it, and only after
-termination completes does it call `kernel_kgpu_reset`. The same happens,
-before any further record reaches the worker, when the group backing it was
-given has been replaced (its group removed and another created): records
+termination completes does it tell the kernel, which resets the device. The
+kernel also stops the worker when the group backing it was given ends: records
 name offsets into the current backing, which that worker cannot see. The
 kernel then decides whether the device restarts (ruling G6; see
 [version 2](#gpu-command-submission-version-2), "Loss and restart"): after
@@ -507,19 +507,16 @@ also names the import's module itself
 (`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), and C code including
 `kgpu_v2.h` gets the same through its `import_module` attribute.
 
-**Loss and restart (ruling G6).** A device reset (`kernel_kgpu_reset`)
-answers the restart delay the kernel decided: 100 ms if this is at most
+**Loss and restart (ruling G6).** After a device reset the kernel starts a
+new GPU worker 100 ms later if this is at most
 the third reset in the trailing 60 s of host monotonic time
 (`RESTART_LIMIT`, `RESTART_WINDOW_NS` in `crates/runtime-core/src/dri/kgpu`),
-else -1, and the device stays down. The kernel worker's `KgpuHost` only
-obeys it: after the delay it starts a new GPU worker and sets the renderer
-once that worker is ready, and the kernel then replays the device state to
-it: every live kgpu BO is created again with zeroed contents, as VRAM is
+else the device stays down. Once the worker serves, the kernel replays the
+device state to it: every live kgpu BO is created again with zeroed contents, as VRAM is
 lost in a Linux GPU reset, then the current display state is applied.
 Contexts are not replayed: every context of the dead executor is lost, and
-a guest that wants one again creates it. Until the renderer is set again,
-context creation answers
-`-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+a guest that wants one again creates it. That waits for the restart, and
+answers `-19` if the device stays down. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
 the manual restart for a device the kernel kept down.
 
 **Guest robustness.** The driver reports a reset through

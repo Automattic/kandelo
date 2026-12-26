@@ -40,7 +40,7 @@ function harness(pointerWidth: 4 | 8 = 4) {
     },
     kernel_set_max_addr: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
-    kernel_vblank: () => 0,
+    kernel_kgpu_state: () => 0,
   };
   const raw = createKernelScratchTestInstance(pointerWidth, memory, () => implementations,
     () => pointerWidth === 8 ? 4096n : 4096, 4, Object.keys(implementations));
@@ -97,8 +97,8 @@ describe('kernel-Worker memory group metadata transport', () => {
     calls.push(() => worker.publishMemoryGroupReplica({} as any));
     calls.push(() => worker.cancelUnexposedMemoryGroupReplica({} as any));
     calls.push(() => worker.registerMemoryGroupProcess({} as any, [65536], groupedOptions));
-    implementations.kernel_vblank = () => { for (const call of calls) expect(call).toThrow(KernelReentrantEntryError); return 0; };
-    (instance.exports.kernel_vblank as () => void)();
+    implementations.kernel_kgpu_state = () => { for (const call of calls) expect(call).toThrow(KernelReentrantEntryError); return 0; };
+    (instance.exports.kernel_kgpu_state as () => void)();
     expect(implementations.kernel_memory_group_configure_machine).not.toHaveBeenCalled();
     expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
     expect(implementations.kernel_memory_group_prepare_process).not.toHaveBeenCalled();

@@ -570,7 +570,9 @@ export const WAKEUP_EVENT_RESERVED_INDICES = {
 } as const;
 export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
 
-export const DEVICE_NOTICE_WIRE = {"kinds":{"audioState":3,"clipboardGuestText":2,"clipboardOffer":1},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
+export const DEVICE_NOTICE_WIRE = {"gpuState":{"downAtLimit":2,"downTimedOut":3,"restarting":1,"up":0},"gpuWorker":{"start":1,"stop":0},"kinds":{"audioState":3,"clipboardGuestText":2,"clipboardOffer":1,"gpuState":5,"gpuWorker":4},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
+
+export const KGPU_HOST_CONTRACT = {"attach":{"renders":2,"runs":1},"restartDelayMs":100,"workerEvent":{"gone":2,"ready":1},"workerStates":{"down":3,"idle":0,"parked":4,"resetting":2,"running":1}} as const;
 
 export const HOST_INPUT_WIRE = {"headerBytes":24,"keyFlags":{"alt":16,"capsLockOff":128,"ctrl":4,"down":1,"meta":32,"modifiersKnown":64,"outside":256,"pasteChord":512,"repeat":2,"shift":8},"kinds":{"evdev":8,"evdevRange":9,"key":1,"keyboardLost":4,"modifiers":2,"pasteEnd":3,"pointer":5,"pointerLost":6,"wheel":7},"maxTextBytes":32,"pasteDone":1,"pointerFlags":{"anyButton":8,"down":16,"left":1,"middle":4,"outside":64,"relative":32,"right":2},"wheelLines":1} as const;
 
@@ -875,7 +877,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 100 as const;
+export const HOST_ADAPTER_VERSION = 101 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -973,12 +975,13 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_input_report",
   "kernel_install_host_stdin_pipe",
   "kernel_is_fd_nonblock",
+  "kernel_kgpu_attach",
+  "kernel_kgpu_backing",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
-  "kernel_kgpu_reset",
-  "kernel_kgpu_set_display",
-  "kernel_kgpu_set_renderer",
-  "kernel_kgpu_watchdog",
+  "kernel_kgpu_restart",
+  "kernel_kgpu_state",
+  "kernel_kgpu_worker_event",
   "kernel_kms_report_display",
   "kernel_launch_exec",
   "kernel_launch_first",

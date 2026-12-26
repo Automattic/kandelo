@@ -83,6 +83,7 @@
 extern crate alloc;
 
 mod context;
+mod lifecycle;
 mod queue;
 mod wait;
 
@@ -115,6 +116,7 @@ use crate::wait_park::Resume;
 use crate::wait_queue::{WaitKind, WakeSource};
 
 use context::Contexts;
+pub use lifecycle::{GPU_HANG_GRACE_NS, Overdue};
 use queue::{DisplayTag, Outbox, Record};
 
 /// The one device's identity in wake sources.
@@ -126,7 +128,7 @@ const DEVICE: u32 = 0;
 pub const RESTART_LIMIT: usize = 3;
 /// The trailing window of host monotonic time `RESTART_LIMIT` counts in.
 pub const RESTART_WINDOW_NS: u64 = 60_000_000_000;
-/// How long after a reset the host starts the new GPU worker.
+/// How long after a reset the new GPU worker starts.
 pub const RESTART_DELAY_MS: i32 = 100;
 /// How long after a reset its restart may take to serve (slice 7 Task 3,
 /// ruling T1): a replacement executor that has not reported ready by then
@@ -139,15 +141,10 @@ pub const RESTART_DELAY_MS: i32 = 100;
 /// (it starts in well under a second when it starts at all), and the reset
 /// spec's 10 s recovery bar fits inside it with the 100 ms delay.
 pub const RESTART_SERVE_TIMEOUT_NS: u64 = GPU_HANG_TIMEOUT_NS;
-/// The watchdog's answer when a restart has not served within
-/// `RESTART_SERVE_TIMEOUT_NS` (`KgpuDevice::watchdog`): the kernel has
-/// declared the device down, and the host stops the restart it started.
-pub const RESTART_TIMED_OUT: i64 = -2;
 /// A reset's answer when no memory group has the GPU: there is no backing
 /// for a GPU worker to address, so no restart is scheduled and none is
 /// counted against `RESTART_LIMIT`. The restart begins when a group with
-/// the GPU attribute gets its backing (`KgpuDevice::follow_backing`), and
-/// the host starts the worker then.
+/// the GPU attribute gets its backing (`KgpuDevice::follow_backing`).
 pub const RESTART_AWAITS_BACKING: i32 = -3;
 
 /// The GPU hang watchdog's timeout (ruling F17): the device is hung when
@@ -160,8 +157,8 @@ pub const RESTART_AWAITS_BACKING: i32 = -3;
 /// and the device's last retirement, for the same reason.
 pub const GPU_HANG_TIMEOUT_NS: u64 = 10_000_000_000;
 
-/// How late past the time the watchdog asked to be called again a call
-/// may come and still judge the GPU (Task 6 review I1). Later than that,
+/// How late past a deadline the kernel may look at the clock and still judge
+/// the GPU (Task 6 review I1). Later than that,
 /// the host itself was stalled (system sleep, a frozen tab, a debugger, a
 /// long kernel entry): the GPU worker may have completed work whose
 /// completions the kernel has not been handed yet, so the time says
@@ -291,8 +288,8 @@ pub struct KgpuDevice {
     /// rather than failing (`create`).
     restarting: bool,
     /// While `restarting`: the host monotonic time the restart's
-    /// `RESTART_SERVE_TIMEOUT_NS` counts from (the reset, or the call that
-    /// found the host stalled), which the watchdog watches (ruling T1).
+    /// `RESTART_SERVE_TIMEOUT_NS` counts from (the reset, or the look at the
+    /// clock that found the host stalled) (ruling T1).
     restart_since_ns: u64,
     /// The backing the executor addresses: the storage resource of the
     /// group the GPU serves, as the ledger last named it
@@ -330,13 +327,7 @@ pub struct KgpuDevice {
     /// When a submission last retired (host monotonic ns): progress, which
     /// restarts the hang watchdog's timeout (ruling F17).
     last_progress_ns: u64,
-    /// The watchdog has reported a hang; it reports nothing more until
-    /// the device is reset.
-    hung: bool,
-    /// When the watchdog last asked the host to call it again
-    /// (`watchdog`), while it watches: a call well past it is a host
-    /// stall, not a hang.
-    watch_due_ns: Option<u64>,
+    life: lifecycle::Lifecycle,
     /// The last host monotonic time read for a completion: the stamp of
     /// fences a completion signals when the clock cannot be read, so a
     /// failed read never stamps 0 (Task 5 review M8).
@@ -373,8 +364,7 @@ impl KgpuDevice {
             fences: BTreeMap::new(),
             bos: BTreeMap::new(),
             last_progress_ns: 0,
-            hung: false,
-            watch_due_ns: None,
+            life: lifecycle::Lifecycle::new(),
             last_clock_ns: 0,
             display_holds: Vec::new(),
             vblanks: Vec::new(),
@@ -392,85 +382,7 @@ impl KgpuDevice {
         self.last_clock_ns
     }
 
-    /// The GPU hang watchdog (ruling F17), at host monotonic time
-    /// `now_ns`: -1 when no forwarded submission is pending (nothing to
-    /// watch), 0 when the oldest one has made no progress for
-    /// `GPU_HANG_TIMEOUT_NS` (reported once; the host then resets the
-    /// device through the ordinary path, failing its GPU worker and calling
-    /// `kernel_kgpu_reset`), else the ns until it would.
-    ///
-    /// A hang is declared only by a call that comes when the watchdog
-    /// asked for it, within `WATCHDOG_STALL_SLACK_NS`. A later call (or a
-    /// first one already past the timeout) means the host was stalled, so
-    /// the timeout restarts from `now_ns` (Task 6 review I1). So a hang is
-    /// found late, never early: the host pumps completions before it asks.
-    ///
-    /// While a restart is scheduled it watches the restart instead
-    /// (`restart_watch`).
-    pub fn watchdog(&mut self, now_ns: u64) -> i64 {
-        if self.restarting {
-            // No group has the GPU: there is no restart to bound yet.
-            if self.awaiting_backing {
-                self.watch_due_ns = None;
-                return -1;
-            }
-            return self.restart_watch(now_ns);
-        }
-        if self.hung {
-            return -1;
-        }
-        let Some(forwarded) = self.in_flight.values().find_map(|work| work.forwarded_ns) else {
-            self.watch_due_ns = None;
-            return -1;
-        };
-        let start = forwarded.max(self.last_progress_ns);
-        let mut due = start.saturating_add(GPU_HANG_TIMEOUT_NS);
-        if now_ns >= due {
-            let asked = self.watch_due_ns.is_some_and(|asked| now_ns <= asked.saturating_add(WATCHDOG_STALL_SLACK_NS));
-            if asked {
-                self.hung = true;
-                self.watch_due_ns = None;
-                return 0;
-            }
-            self.last_progress_ns = now_ns;
-            due = now_ns.saturating_add(GPU_HANG_TIMEOUT_NS);
-        }
-        self.watch_due_ns = Some(due);
-        i64::try_from(due - now_ns).unwrap_or(i64::MAX)
-    }
-
-    /// The restart's bound (slice 7 Task 3, ruling T1), at host monotonic
-    /// time `now_ns`: the ns until the restart must have served, or
-    /// `RESTART_TIMED_OUT` once `RESTART_SERVE_TIMEOUT_NS` has passed since
-    /// the reset with no replacement executor ready. The device is then
-    /// down, as at the restart limit: the renderer stays unavailable, a
-    /// waiting create re-executes and answers `ENODEV`, and the device
-    /// stays down until the embedder restarts it. Reported once.
-    ///
-    /// As for a hang, only a call that comes when the watchdog asked for
-    /// it, within `WATCHDOG_STALL_SLACK_NS`, may declare it: a later one
-    /// means the host was stalled (a frozen or throttled tab cannot start
-    /// a worker either), so the bound starts again from `now_ns`.
-    fn restart_watch(&mut self, now_ns: u64) -> i64 {
-        let mut due = self.restart_since_ns.saturating_add(RESTART_SERVE_TIMEOUT_NS);
-        if now_ns >= due {
-            let asked = self.watch_due_ns.is_some_and(|asked| now_ns <= asked.saturating_add(WATCHDOG_STALL_SLACK_NS));
-            if asked {
-                self.restarting = false;
-                self.watch_due_ns = None;
-                // Every create waiting for the restart re-executes and
-                // meets the missing renderer.
-                crate::wakeup::push_kgpu_outbox_changed();
-                return RESTART_TIMED_OUT;
-            }
-            self.restart_since_ns = now_ns;
-            due = now_ns.saturating_add(RESTART_SERVE_TIMEOUT_NS);
-        }
-        self.watch_due_ns = Some(due);
-        i64::try_from(due - now_ns).unwrap_or(i64::MAX)
-    }
-
-    /// The oldest forwarded submission the watchdog is watching, as
+    /// The oldest forwarded submission the watchdog watches, as
     /// (context, seqno), for its diagnostic.
     fn oldest_forwarded(&self) -> Option<(u32, u64)> {
         self.in_flight
@@ -504,7 +416,6 @@ impl KgpuDevice {
         // The restart is over, with or without a renderer: a create the
         // host is retrying re-executes and meets the answer.
         if core::mem::replace(&mut self.restarting, false) {
-            self.watch_due_ns = None;
             crate::wakeup::push_kgpu_outbox_changed();
         }
         if self.replay_pending {
@@ -598,7 +509,11 @@ impl KgpuDevice {
     /// machine whose CRTC is dark (a GL-only program) pays no executor
     /// call, doorbell or kernel entry per frame.
     fn note_clock(&mut self) {
-        if self.replay_pending || !display_attached() {
+        if self.replay_pending {
+            self.arm_vblanks();
+            return;
+        }
+        if !display_attached() {
             return;
         }
         let want = crate::dri::kms::crtc_active() || crate::dri::kms::flip_pending();
@@ -947,10 +862,9 @@ impl KgpuDevice {
     ///
     /// A device that a reset has already detached keeps the restart state
     /// that reset decided: a scheduled restart now waits for a backing, and
-    /// a device kept down stays down until the embedder restarts it. The
-    /// kernel cannot see whether the host had begun that restart, so the
-    /// next reset is taken as the end of this handoff in either case. If
-    /// the host had not, one failed start goes uncounted.
+    /// a device kept down stays down until the embedder restarts it. A worker
+    /// that was starting for the ended backing is stopped, which is no fault
+    /// (`backing_ended`).
     ///
     /// Returns whether the executor was detached, so the caller applies
     /// retirements.
@@ -963,18 +877,17 @@ impl KgpuDevice {
             if !self.replay_pending {
                 self.detach_executor(groups, now_ns);
                 self.restarting = true;
+                self.backing_handoff = true;
                 detached = true;
             }
-            // Also when no executor served this backing yet: the host may
-            // be starting one, which it now stops. Its end is not a fault.
-            self.backing_handoff = self.restarting;
             self.awaiting_backing = self.restarting;
+            self.backing_ended(detached);
         }
         self.backing = current;
         if current.is_some() && self.awaiting_backing {
             self.awaiting_backing = false;
             self.restart_since_ns = now_ns;
-            self.watch_due_ns = None;
+            self.backing_appeared();
         }
         detached
     }
@@ -998,8 +911,6 @@ impl KgpuDevice {
         // tells it again.
         self.clock_on = false;
         with_shared(|shared| shared.down = true);
-        self.hung = false;
-        self.watch_due_ns = None;
         for id in self.contexts.ids() {
             if let Some(context) = self.contexts.get_mut(id) {
                 context.lost = true;
@@ -1022,6 +933,7 @@ impl KgpuDevice {
         // waits for the restart, or meets the missing renderer if the
         // device stays down.
         crate::wakeup::push_kgpu_outbox_changed();
+        self.detached();
     }
 
     /// Decode and check a completion batch without applying any of it.
@@ -1100,7 +1012,7 @@ impl KgpuDevice {
             }
         }
         if progressed {
-            self.last_progress_ns = self.last_progress_ns.max(u64::try_from(now_ns).unwrap_or(0));
+            self.note_progress(self.last_progress_ns.max(u64::try_from(now_ns).unwrap_or(0)));
         }
         // The context may be gone (destroyed, or its process exited); its
         // pins still had to be released above.
@@ -1908,7 +1820,7 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 }
 
 /// Whether this is a kgpu display machine (ruling G1,
-/// `kernel_kgpu_set_display`): GPU BOs are kgpu BOs; without one a GPU BO
+/// `kernel_kgpu_attach`): GPU BOs are kgpu BOs; without one a GPU BO
 /// is `ENODEV`.
 pub fn display_attached() -> bool {
     with_shared(|shared| shared.display)
@@ -2333,11 +2245,18 @@ impl ProcessTable {
         let now_us = u64::try_from(now).unwrap_or(0) / 1000;
         for (applied, age_us) in vblanks {
             let (sec, usec) = crate::dri::vblank_time_elapsed(now_us, u32::try_from(age_us).unwrap_or(u32::MAX));
-            crate::dri::retire_kgpu_vblank(host, applied, sec, usec, |visit| self.for_each_process_mut(visit));
+            crate::dri::retire_kgpu_vblank(host, Some(applied), sec, usec, |visit| self.for_each_process_mut(visit));
         }
         // A retirement may have dropped a BO's last reference, and a latch
         // may have noted display records.
         self.kgpu_apply_bo_events();
+        if crate::dri::take_vblank_wake() {
+            crate::wakeup::push_device_readable();
+        }
+        if result == Err(Errno::EINVAL) {
+            // The worker's word can no longer be trusted.
+            self.kgpu_parts().0.stop_faulted();
+        }
         self.kgpu_kick_if_filled(&*host, was_empty);
         result
     }
@@ -2349,51 +2268,101 @@ impl ProcessTable {
         self.kgpu_parts().0.drain_outbox_at(out, reading)
     }
 
-    /// The GPU hang watchdog at host monotonic time `now_ns`
-    /// (`KgpuDevice::watchdog`): -1 idle, 0 hung, `RESTART_TIMED_OUT` when
-    /// a restart did not serve in time, else ns until it would be. A hang
-    /// is written to the kernel log once, naming the submission, and so is
-    /// a restart that timed out.
-    pub fn kgpu_watchdog(&mut self, host: &mut dyn HostIO, now_ns: u64) -> i64 {
-        let device = self.kgpu_parts().0;
-        let oldest = device.oldest_forwarded();
-        let answer = device.watchdog(now_ns);
-        if answer == RESTART_TIMED_OUT {
-            crate::kmsg::klog(
+    /// The device's next deadline, in host monotonic ns.
+    pub fn kgpu_deadline(&mut self) -> Option<u64> {
+        self.kgpu_parts().0.next_deadline()
+    }
+
+    /// Do what time has made due for the device: start its worker, give up on a
+    /// restart, find a hang, and give the display of a device that is down its
+    /// vblank. What takes the device down is written to the kernel log.
+    pub fn kgpu_expire(&mut self, host: &mut dyn HostIO, now_ns: u64) {
+        match self.kgpu_parts().0.expire(now_ns) {
+            None => {}
+            Some(Overdue::Restart) => { crate::kmsg::klog(
                 host,
                 crate::kmsg::KlogSite::HostCapabilityUnavailable,
                 format_args!(
                     "kgpu: the device restart did not serve within {} s of the reset; the device is down until it is restarted",
                     RESTART_SERVE_TIMEOUT_NS / 1_000_000_000
                 ),
-            );
-        } else if answer == 0 {
-            let (context, seqno) = oldest.unwrap_or((0, 0));
-            crate::kmsg::klog(
+            ); }
+            Some(Overdue::Hang { context, seqno }) => { crate::kmsg::klog(
                 host,
                 crate::kmsg::KlogSite::HostCapabilityUnavailable,
                 format_args!(
                     "kgpu: GPU hang: context {context} seqno {seqno} made no progress for {} s; resetting the device",
-                    GPU_HANG_TIMEOUT_NS / 1_000_000_000
+                    (GPU_HANG_TIMEOUT_NS + GPU_HANG_GRACE_NS) / 1_000_000_000
                 ),
-            );
+            ); }
         }
-        answer
+        if self.kgpu_parts().0.vblank_is_due(now_ns) {
+            let (sec, usec) = crate::dri::vblank_time_elapsed(now_ns / 1000, 0);
+            crate::dri::retire_kgpu_vblank(host, None, sec, usec, |visit| self.for_each_process_mut(visit));
+            // The commit it completed may have noted records.
+            self.kgpu_apply_bo_events();
+            if crate::dri::take_vblank_wake() {
+                crate::wakeup::push_timer_expired();
+            }
+        }
+        self.kgpu_kick_for_orders(host);
     }
 
-    /// The host's GPU worker is proven gone: lose and release everything
-    /// (`KgpuDevice::reset`). Contexts of processes retired since the last
-    /// entry are removed after the reset has detached them, so they send
-    /// nothing: no executor knows them now.
-    ///
-    /// Retirement queues nothing for detached contexts, so the outbox stays
-    /// empty and there is nothing to kick.
-    ///
-    /// Returns the restart delay in ms, or -1 to stay down (ruling G6), at
-    /// host monotonic time `now_ns`; the host obeys it.
-    pub fn kgpu_reset(&mut self, now_ns: u64) -> i32 {
-        self.kgpu_follow_backing(now_ns);
+    /// What the host can run for this display machine
+    /// (`KgpuDevice::attach`). The host says it once, before any process can
+    /// make a GPU BO or a GL context.
+    pub fn kgpu_attach(&mut self, runs: bool, renders: bool) {
+        with_shared(|shared| shared.display = true);
         let (device, groups) = self.kgpu_parts();
+        device.attach(groups, runs, renders);
+    }
+
+    /// The host's word on a GPU worker (`KgpuDevice::worker_event`).
+    pub fn kgpu_worker_event(&mut self, host: &mut dyn HostIO, generation: u32, ready: bool, now_ns: u64) {
+        self.kgpu_follow_backing(host, now_ns);
+        let (device, groups) = self.kgpu_parts();
+        let was_empty = device.queue.is_empty();
+        device.worker_event(groups, generation, ready, now_ns);
+        // Contexts of processes that retired since the last entry are detached
+        // by now, so their destroys send nothing.
+        self.kgpu_apply_retirements();
+        self.kgpu_kick_if_filled(host, was_empty);
+    }
+
+    /// The embedder restarts the device (`KgpuDevice::restart`).
+    pub fn kgpu_restart(&mut self, host: &dyn HostIO, now_ns: u64) -> bool {
+        let coming = self.kgpu_parts().0.restart(now_ns);
+        self.kgpu_kick_for_orders(host);
+        coming
+    }
+
+    /// `KgpuDevice::is_worker`.
+    pub fn kgpu_is_worker(&mut self, generation: u32) -> bool {
+        self.kgpu_parts().0.is_worker(generation)
+    }
+
+    pub fn kgpu_state(&mut self) -> wasm_posix_shared::kgpu_host::GpuWorkerState {
+        self.kgpu_parts().0.state()
+    }
+
+    pub fn kgpu_backing(&mut self) -> Option<u64> {
+        self.kgpu_parts().0.backing()
+    }
+
+    /// The host must hear of an order even where it drains no wake records,
+    /// such as after a call that parked.
+    fn kgpu_kick_for_orders(&mut self, host: &dyn HostIO) {
+        if self.kgpu_parts().0.take_ordered() {
+            host.kgpu_kick();
+        }
+    }
+
+    /// A reset and its restart decision alone, without a worker.
+    #[cfg(test)]
+    pub fn kgpu_reset(&mut self, now_ns: u64) -> i32 {
+        let (device, groups) = self.kgpu_parts();
+        let current = groups.gpu_storage_resource();
+        device.follow_backing(groups, current, now_ns);
         let delay = device.reset(groups, now_ns);
         self.kgpu_apply_retirements();
         delay
@@ -2402,12 +2371,13 @@ impl ProcessTable {
     /// Tell the GPU device which backing the ledger names for it now
     /// (`KgpuDevice::follow_backing`). Called wherever a group's backing is
     /// created or dropped.
-    pub fn kgpu_follow_backing(&mut self, now_ns: u64) {
+    pub fn kgpu_follow_backing(&mut self, host: &dyn HostIO, now_ns: u64) {
         let (device, groups) = self.kgpu_parts();
         let current = groups.gpu_storage_resource();
         if device.follow_backing(groups, current, now_ns) {
             self.kgpu_apply_retirements();
         }
+        self.kgpu_kick_for_orders(host);
     }
 
     /// Run the memory-group lifetime pass, then let the GPU device follow a
@@ -2415,7 +2385,7 @@ impl ProcessTable {
     pub fn settle_memory_group_lifetimes(&mut self, host: &mut dyn HostIO) {
         self.memory_groups().settle_lifetimes(host);
         let now = crate::wait_park::now_ns(host).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
-        self.kgpu_follow_backing(now);
+        self.kgpu_follow_backing(host, now);
     }
 
     /// Apply the BO changes, then the display records, noted since the
@@ -2452,17 +2422,15 @@ impl ProcessTable {
         self.kgpu_kick_if_filled(host, was_empty);
     }
 
-    /// A GPU worker's executor is running (`KgpuDevice::executor_ready`).
-    /// Kicks the host if that queued the device state for a replacement
-    /// executor.
+    /// The test's worker serves: as `kgpu_worker_event`, without a worker.
+    #[cfg(test)]
     pub fn kgpu_executor_ready(&mut self, host: &dyn HostIO) {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_parts().0.executor_ready();
         self.kgpu_kick_if_filled(host, was_empty);
     }
 
-    /// Whether the host can render (`KgpuDevice::set_renderer_available`).
-    /// Kicks as `kgpu_executor_ready` does, which a renderer implies.
+    #[cfg(test)]
     pub fn kgpu_set_renderer(&mut self, host: &dyn HostIO, available: bool) {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_parts().0.set_renderer_available(available);
@@ -2479,7 +2447,13 @@ impl ProcessTable {
     /// on the empty-to-non-empty edge: until a drain empties the outbox, the
     /// host already owes it a drain.
     fn kgpu_kick_if_filled(&mut self, host: &dyn HostIO, was_empty: bool) {
-        if was_empty && !self.kgpu_parts().0.queue.is_empty() {
+        let (device, groups) = self.kgpu_parts();
+        let filled = was_empty && !device.queue.is_empty();
+        if filled {
+            let now = device.completion_time(Err(Errno::EIO));
+            device.start_for_work(groups, u64::try_from(now).unwrap_or(0));
+        }
+        if self.kgpu_parts().0.take_ordered() || filled {
             host.kgpu_kick();
         }
     }
@@ -2506,13 +2480,6 @@ impl ProcessTable {
     /// Whether this is a kgpu display machine (ruling G1).
     pub fn kgpu_display_attached(&self) -> bool {
         display_attached()
-    }
-
-    /// Make this a kgpu display machine, or not (ruling G1). The host sets
-    /// it once at init (`kernel_kgpu_set_display`), before any process can
-    /// make a GPU BO or a GL context.
-    pub fn kgpu_set_display(&mut self, attached: bool) {
-        with_shared(|shared| shared.display = attached);
     }
 
     /// Destroy the contexts of retired processes, and apply the BO changes
@@ -2617,6 +2584,11 @@ mod tests {
         // `display_tests.rs` uses `bo_tests`'s helpers too.
         mod display_tests {
             include!("display_tests.rs");
+
+            mod lifecycle_tests {
+                use super::*;
+                include!("lifecycle_tests.rs");
+            }
         }
     }
 
@@ -2695,7 +2667,7 @@ mod tests {
             .memory_groups()
             .create_storage(group, 1, &mut host)
             .unwrap();
-        table.kgpu_follow_backing(0);
+        table.kgpu_follow_backing(&host, 0);
         let record = admit(&mut table, &mut host, group, pid);
         table.kgpu_parts().0.set_renderer_available(true);
         let mut f = Fixture {
@@ -3932,15 +3904,15 @@ mod tests {
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         // No group has the GPU, so there is no restart to bound yet.
         let (device, groups) = f.table.kgpu_parts();
-        assert_eq!(device.watchdog(100 * SECOND), -1);
+        assert_eq!(device.next_deadline(), None);
         // The host reports the old executor gone. Nothing restarts.
         assert_eq!(device.reset(groups, 2 * SECOND), RESTART_AWAITS_BACKING);
-        assert_eq!(device.watchdog(100 * SECOND), -1);
+        assert_eq!(device.next_deadline(), None);
 
         // A group with the GPU gets its backing: the restart's bound starts
         // then, and the new executor ends the restart.
         assert!(!device.follow_backing(groups, backing, 200 * SECOND));
-        assert!(device.watchdog(200 * SECOND) > 0);
+        assert_eq!(device.next_deadline(), Some(200 * SECOND + RESTART_SERVE_TIMEOUT_NS));
         f.table.kgpu_set_renderer(&f.host, true);
         f.create();
         f.drain();
@@ -3971,9 +3943,9 @@ mod tests {
         device.follow_backing(groups, backing, 0);
         assert_eq!(device.reset(groups, SECOND), RESTART_DELAY_MS);
         assert!(!device.follow_backing(groups, None, 2 * SECOND), "already detached");
-        assert_eq!(device.watchdog(50 * SECOND), -1);
+        assert_eq!(device.next_deadline(), None);
         assert!(!device.follow_backing(groups, backing, 3 * SECOND));
-        assert!(device.watchdog(3 * SECOND) > 0);
+        assert_eq!(device.next_deadline(), Some(3 * SECOND + RESTART_SERVE_TIMEOUT_NS));
         // The fault was counted; the backing's coming and going was not.
         f.table.kgpu_set_renderer(&f.host, true);
         let (device, groups) = f.table.kgpu_parts();
@@ -3984,88 +3956,6 @@ mod tests {
         assert!(!device.follow_backing(groups, None, 7 * SECOND));
         assert!(!device.follow_backing(groups, backing, 8 * SECOND));
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
-    }
-
-    #[test]
-    fn groups_that_end_before_their_executor_serves_are_not_faults() {
-        // Programs that exit within milliseconds end their group while its
-        // executor is still starting, and the next group can have its
-        // backing before the host reports that executor gone. This was
-        // counted as a fault, so the fourth such program in a minute kept
-        // the device down.
-        let mut f = grouped();
-        let (device, groups) = f.table.kgpu_parts();
-        let backing = groups.gpu_storage_resource();
-        device.follow_backing(groups, backing, 0);
-        for at in 1..=2 * RESTART_LIMIT as u64 {
-            device.follow_backing(groups, None, at * SECOND);
-            device.follow_backing(groups, Some(at), at * SECOND);
-            assert_eq!(device.reset(groups, at * SECOND), 0, "group {at}");
-        }
-        // The next executor does fail: that is a fault, the first one.
-        for at in 0..RESTART_LIMIT as u64 {
-            assert_eq!(device.reset(groups, 20 * SECOND + at), RESTART_DELAY_MS);
-        }
-        assert_eq!(device.reset(groups, 21 * SECOND), -1);
-        // The end of a group does not bring back a device kept down.
-        device.follow_backing(groups, None, 22 * SECOND);
-        device.follow_backing(groups, backing, 22 * SECOND);
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
-    }
-
-    #[test]
-    fn a_restart_that_does_not_serve_in_time_takes_the_device_down() {
-        // Slice 7 Task 3 ruling T1: the create's wait for a restart is
-        // bounded. The host asks the kernel's watchdog while a restart is
-        // outstanding; a restart that has not served
-        // `RESTART_SERVE_TIMEOUT_NS` after the reset declares the device
-        // down (once), and every create still waiting learns it has no
-        // renderer. The host obeys: it stops the restart it started.
-        let mut f = grouped();
-        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
-        f.table.kgpu_settle(&f.host);
-        wake_events();
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
-        // Asked at once, it names the time left; asked early, again.
-        let left = f.table.kgpu_watchdog(&mut f.host, 1);
-        assert_eq!(left, i64::try_from(RESTART_SERVE_TIMEOUT_NS - 1).unwrap());
-        let half = RESTART_SERVE_TIMEOUT_NS / 2;
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, half), i64::try_from(RESTART_SERVE_TIMEOUT_NS - half).unwrap());
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN), "still waiting");
-        assert_eq!(wake_events(), 0, "nothing decided yet");
-        // At the bound: down, said once, and the waiter re-executes.
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS), RESTART_TIMED_OUT);
-        assert!(wake_events() != 0, "the parked create re-executes");
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS + 1), -1);
-        // The embedder's restart brings it back, with the device state.
-        f.table.kgpu_set_renderer(&f.host, true);
-        let context = f.create();
-        assert!(records(&f.drain()).contains(&(SubmissionKind::ContextCreate, context, 0)));
-    }
-
-    #[test]
-    fn a_host_stall_restarts_the_restart_timeout() {
-        // As the hang watchdog (Task 6 review I1): a call well past the
-        // time the kernel asked for says the host was stalled (a frozen or
-        // throttled tab), not that the restart failed, so the bound starts
-        // again from that call.
-        let mut f = grouped();
-        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
-        assert!(f.table.kgpu_watchdog(&mut f.host, 0) > 0);
-        let late = RESTART_SERVE_TIMEOUT_NS + WATCHDOG_STALL_SLACK_NS + 1;
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, late), i64::try_from(RESTART_SERVE_TIMEOUT_NS).unwrap());
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, late + RESTART_SERVE_TIMEOUT_NS), RESTART_TIMED_OUT);
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
-        // A restart that serves in time ends the watch: the hang watchdog
-        // answers again (nothing forwarded: idle).
-        let mut f = grouped();
-        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
-        assert!(f.table.kgpu_watchdog(&mut f.host, 0) > 0);
-        f.table.kgpu_set_renderer(&f.host, true);
-        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS), -1);
-        f.create();
     }
 
     #[test]

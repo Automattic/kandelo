@@ -362,6 +362,10 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_memory_group_task_action":
       return REQUIRED_POINTER_0;
     case "kernel_memory_group_snapshot":
+    // Rust copies the drained records into, or decodes the completion batch
+    // out of, the lent bytes before returning and keeps no pointer.
+    case "kernel_kgpu_drain":
+    case "kernel_kgpu_complete":
       return REQUIRED_POINTER_1;
     case "kernel_memory_group_task_receipt":
       return REQUIRED_POINTER_2;
@@ -385,10 +389,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    // Rust copies the drained records into, or decodes the completion batch
-    // out of, the lent bytes before returning and keeps no pointer.
-    case "kernel_kgpu_drain":
-    case "kernel_kgpu_complete":
     case "kernel_rootfs_stat_mode":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
