@@ -76,7 +76,7 @@ afterAll(() => {
   if (buildRoot) rmSync(buildRoot, { recursive: true, force: true });
 });
 
-async function run(fixture: Fixture, args: string[] = []) {
+async function run(fixture: Fixture, args: string[] = [], env?: string[]) {
   const programPath = programs.get(fixture)!;
   // argv[0] names the program in the guest so proc-demo can exec itself.
   const guestPath = `/usr/bin/${fixture}`;
@@ -84,6 +84,7 @@ async function run(fixture: Fixture, args: string[] = []) {
     programPath,
     argv: [guestPath, ...args],
     execPrograms: new Map([[guestPath, programPath]]),
+    env,
     timeout: 30_000,
     useDefaultRootfs: false,
   });
@@ -127,5 +128,19 @@ describe.skipIf(!canBuild)("Rust std programs on Kandelo", () => {
     expect(result.exitCode, dump).toBe(134);
     expect(result.stderr, dump).toContain("deliberate panic");
     expect(result.stderr, dump).not.toContain("Unimplemented import");
+  }, 60_000);
+
+  // The SDK optimizes this release build after linking, because it cannot
+  // fork. That must not take calls out of its backtraces: std prints only
+  // the frames between two marker functions.
+  it("keeps every call in an optimized program's short panic backtrace", async () => {
+    const module = new WebAssembly.Module(readFileSync(programs.get("std-hello")!));
+    expect(WebAssembly.Module.imports(module).map((i) => i.name)).not.toContain("kernel_fork");
+    const { result, dump } = await run("std-hello", ["panic"], ["RUST_BACKTRACE=1"]);
+    expect(result.exitCode, dump).toBe(134);
+    expect(result.stderr, dump).toMatch(
+      /: kandelo_std_hello::fail\n(?:\s+at .*\n)?\s+\d+: kandelo_std_hello::main\n/,
+    );
+    expect(result.stderr, dump).not.toContain(": _start");
   }, 60_000);
 });

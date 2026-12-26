@@ -40,7 +40,10 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
   # The compilers launch the linker and doctests with posix_spawn only, so
   # they carry no fork call to instrument (sdk/rust/std-kandelo.patch,
   # "Process spawning"). rust-llvm likewise has no fork fallback.
-  export CARGO_ENCODED_RUSTFLAGS=--cfg=kandelo_spawn_only
+  #
+  # Optimize the linked compilers for size. They are compiled at opt-level 1,
+  # which would optimize them for little else, and they are large downloads.
+  export CARGO_ENCODED_RUSTFLAGS=$'--cfg=kandelo_spawn_only\x1f-Clink-arg=-Os'
   kandelo_package_rust_build_env "$repo" "$src" "$work" "$here/patches"
   export CFG_VERSION='1.97.0-nightly (ca9a134e0 2026-04-26)'
   export CFG_RELEASE=1.97.0-nightly CFG_RELEASE_CHANNEL=nightly
