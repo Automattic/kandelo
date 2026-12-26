@@ -135,7 +135,6 @@ impl crate::process::HostIO for ClockHost {
     fn host_close(&mut self, _: i64) -> Result<(), wasm_posix_shared::Errno> { Ok(()) }
     fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> { unimplemented!() }
     fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, wasm_posix_shared::Errno> { unimplemented!() }
-    fn host_seek(&mut self, _: i64, _: i64, _: u32) -> Result<i64, wasm_posix_shared::Errno> { unimplemented!() }
     fn host_fstat(&mut self, _: i64) -> Result<wasm_posix_shared::WasmStat, wasm_posix_shared::Errno> { unimplemented!() }
     fn host_readdir(&mut self, _: i64, _: &mut [u8]) -> Result<Option<(u64, u32, usize)>, wasm_posix_shared::Errno> { unimplemented!() }
     fn host_ftruncate(&mut self, _: i64, _: i64) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }

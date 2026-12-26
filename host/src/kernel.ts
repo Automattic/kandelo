@@ -17,7 +17,6 @@ import { MemoryGroupProtocolFault } from "./memory-group-protocol";
  *   env.host_append_position(handle: i64, written) -> i64
  *   env.host_pread(handle: i64, buf_ptr, buf_len, offset_lo, offset_hi) -> i32
  *   env.host_pwrite(handle: i64, buf_ptr, buf_len, offset_lo, offset_hi) -> i32
- *   env.host_seek(handle: i64, offset_lo, offset_hi, whence) -> i64
  *   env.host_fstat(handle: i64, stat_ptr) -> i32
  *   env.host_statfs(path_ptr, path_len, statfs_ptr) -> i32
  *   env.host_fstatfs(handle, statfs_ptr) -> i32
@@ -26,7 +25,6 @@ import { MemoryGroupProtocolFault } from "./memory-group-protocol";
  */
 
 import type {
-  AppendOutcome,
   HostFileOffset,
   KernelConfig,
   PlatformIO,
@@ -35,11 +33,9 @@ import type {
   GuestTcpPeer,
   NetworkAddress,
 } from "./types";
-import { checkedHostFileOffset } from "./file-offset";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import type { RootfsResolution } from "./vfs/rootfs-lazy-archives";
-import { isHostAppendContractError } from "./append-contract";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { KmsRegistry } from "./dri/kms-registry";
@@ -154,7 +150,6 @@ const intrinsicApply = Reflect.apply;
 const intrinsicBigInt = BigInt;
 const intrinsicNumber = Number;
 const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const INTRINSIC_NUMBER_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 const intrinsicWeakMapGet = WeakMap.prototype.get;
 const intrinsicWeakMapSet = WeakMap.prototype.set;
 const intrinsicArrayBufferIsView = ArrayBuffer.isView;
@@ -1747,26 +1742,8 @@ export class WasmPosixKernel {
         host_write: (handle: bigint, bufPtr: KernelPointer, bufLen: number): number => {
           return this.#hostWrite(handle, bufPtr, bufLen);
         },
-        host_append: (
-          handle: bigint,
-          bufPtr: KernelPointer,
-          bufLen: number,
-          limitLo: number,
-          limitHi: number,
-        ): number => {
-          return this.#hostAppend(
-            handle,
-            bufPtr,
-            bufLen,
-            limitLo,
-            limitHi,
-          );
-        },
-        host_append_position: (
-          handle: bigint,
-          written: number,
-        ): bigint => {
-          return this.#hostAppendPosition(handle, written);
+        host_append: (handle: bigint, bufPtr: KernelPointer, bufLen: number): number => {
+          return this.#hostWriteAt(handle, bufPtr, bufLen, "append");
         },
         host_pread: (
           handle: bigint,
@@ -2093,9 +2070,6 @@ export class WasmPosixKernel {
             offsetLo,
             offsetHi,
           );
-        },
-        host_seek: (handle: bigint, offsetLo: number, offsetHi: number, whence: number): bigint => {
-          return this.#hostSeek(handle, offsetLo, offsetHi, whence);
         },
         host_fstat: (handle: bigint, statPtr: KernelPointer): number => {
           try {
@@ -3339,7 +3313,7 @@ export class WasmPosixKernel {
       // Host handle 0 is the stdin a process has when the host supplied
       // none. Host-supplied stdin is a kernel pipe installed at spawn
       // (kernel_install_host_stdin_pipe), so reads of it never reach here.
-      if (h === 0) return 0; // EOF
+      return h === 0 ? 0 : -9; // EOF or EBADF
     }
 
     try {
@@ -3382,122 +3356,15 @@ export class WasmPosixKernel {
   }
 
   /**
-   * Append to a regular backing in one backend operation. Rust owns the live
-   * O_APPEND bit and chooses this import per write; no persistent host flag is
-   * changed when F_SETFL toggles.
-   */
-  #appendOutcomeLatch: {
-    readonly handle: bigint;
-    readonly written: number;
-    readonly end: bigint;
-  } | null = null;
-
-  #hostAppend(
-    handle: bigint,
-    bufPtr: KernelPointer,
-    bufLen: number,
-    limitLo: number,
-    limitHi: number,
-  ): number {
-    // WHY: a failed append attempt must invalidate any abandoned result from
-    // an earlier call before Rust can ask for a position.
-    this.#appendOutcomeLatch = null;
-    const h = intrinsicNumber(handle);
-    let data: Uint8Array;
-    try {
-      data = this.#readKernelBytes(bufPtr, bufLen);
-    } catch (error) {
-      return negErrno(error);
-    }
-
-    const encodedLimit = signedI64FromWords(limitLo, limitHi);
-    if (encodedLimit < -1n) {
-      throw new Error("kernel append limit is not -1 or a file position");
-    }
-    const limit: HostFileOffset | null = encodedLimit === -1n
-      ? null
-      : encodedLimit <= intrinsicBigInt(INTRINSIC_NUMBER_MAX_SAFE_INTEGER)
-        ? intrinsicNumber(encodedLimit)
-        : encodedLimit;
-
-    let outcome: AppendOutcome;
-    try {
-      outcome = this.io.append(
-        h,
-        data,
-        typedArrayByteLength(data),
-        limit,
-      );
-    } catch (error) {
-      if (isHostAppendContractError(error)) throw error;
-      return negErrno(error);
-    }
-
-    // Backend contract violations are not ordinary I/O failures: the backing
-    // may already have mutated. Throwing through the active Wasm export lets
-    // the kernel entry gate poison this generation instead of returning EIO
-    // and continuing with an unknowable cursor.
-    const written = outcome.written;
-    if (
-      !intrinsicNumberIsSafeInteger(written)
-      || written < 0
-      || written > typedArrayByteLength(data)
-    ) {
-      throw new Error("backend returned an invalid append byte count");
-    }
-    const checkedEnd = checkedHostFileOffset(outcome.end);
-    const end = intrinsicBigInt(checkedEnd);
-    if (end < intrinsicBigInt(written)) {
-      throw new Error("backend returned an append end before its written bytes");
-    }
-    if (encodedLimit >= 0n) {
-      const start = end - intrinsicBigInt(written);
-      if (start >= encodedLimit) {
-        if (written !== 0) {
-          throw new Error(
-            "backend mutated an append that began at its size limit",
-          );
-        }
-      } else if (end > encodedLimit) {
-        throw new Error("backend append exceeded its exclusive size limit");
-      }
-    }
-
-    this.#appendOutcomeLatch = { handle, written, end };
-    return written;
-  }
-
-  /**
-   * Consume the exact end paired with the immediately preceding append.
-   *
-   * A scalar one-shot latch avoids adding another host-to-kernel memory write
-   * while still binding the result to the handle and byte count Rust saw.
-   */
-  #hostAppendPosition(handle: bigint, written: number): bigint {
-    const outcome = this.#appendOutcomeLatch;
-    this.#appendOutcomeLatch = null;
-    if (
-      outcome === null
-      || outcome.handle !== handle
-      || !intrinsicNumberIsSafeInteger(written)
-      || written < 0
-      || outcome.written !== written
-    ) {
-      throw new Error("missing or mismatched append outcome");
-    }
-    return outcome.end;
-  }
-
-  /**
    * Read one allocation-proved source and issue one scalar write. Positioned
-   * writes bypass stream-only stdout/shared-pipe behavior and preserve the
+   * writes and appends bypass stream-only stdout/shared-pipe behavior and preserve the
    * open file description's current offset.
    */
   #hostWriteAt(
     handle: bigint,
     bufPtr: KernelPointer,
     bufLen: number,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset | "append" | null,
   ): number {
     const h = Number(handle);
     let data: Uint8Array;
@@ -3535,11 +3402,14 @@ export class WasmPosixKernel {
         }
         return bufLen;
       }
+      return -9; // EBADF: the kernel owns the position of every file
     }
 
     try {
       const dataLength = typedArrayByteLength(data);
-      const written = this.io.write(h, data, offset, dataLength);
+      const written = offset === "append"
+        ? this.io.append(h, data, dataLength)
+        : this.io.write(h, data, offset, dataLength);
       return Number.isSafeInteger(written)
         && written >= 0
         && written <= dataLength
@@ -3547,33 +3417,6 @@ export class WasmPosixKernel {
         : -5;
     } catch (e) {
       return negErrno(e);
-    }
-  }
-
-  /**
-   * host_seek(handle: i64, offset_lo, offset_hi, whence) -> i64
-   *
-   * Combines the low and high 32-bit parts into a 64-bit offset.
-   */
-  #hostSeek(
-    handle: bigint,
-    offsetLo: number,
-    offsetHi: number,
-    whence: number,
-  ): bigint {
-    const h = Number(handle);
-    const offset = signedI64FromWords(offsetLo, offsetHi);
-
-    try {
-      const result = checkedHostFileOffset(this.io.seek(h, offset, whence));
-      const exactResult = BigInt(result);
-      // WHY: negative i64 values on this import encode errno for Rust. A
-      // backend seek result is a file position, so accepting one would let a
-      // malformed backend forge an errno (and i64::MIN cannot be negated in
-      // Rust). Collapse the broken backend contract to EIO.
-      return exactResult < 0n ? -5n : exactResult;
-    } catch (e) {
-      return BigInt(negErrno(e));
     }
   }
 

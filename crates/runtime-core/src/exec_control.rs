@@ -827,7 +827,6 @@ pub(crate) mod tests {
             fn host_close(h: i64) -> Result<(), Errno>;
             fn host_read(h: i64, b: &mut [u8]) -> Result<usize, Errno>;
             fn host_write(h: i64, b: &[u8]) -> Result<usize, Errno>;
-            fn host_seek(h: i64, o: i64, w: u32) -> Result<i64, Errno>;
             fn host_fstat(h: i64) -> Result<WasmStat, Errno>;
             fn host_readdir(h: i64, b: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno>;
             fn host_clock_gettime(c: u32) -> Result<(i64, i64), Errno>;

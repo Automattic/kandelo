@@ -332,8 +332,6 @@ export interface NodeKernelHostOptions {
     mountPoint: string;
     hostPath: string;
     readonly?: boolean;
-    /** Caller guarantees that no external native writer can race this mount. */
-    exclusiveNativeWriters?: boolean;
     /** Native files also keep the guest's permission bits. */
     nativePermissions?: boolean;
     /** Virtual owner for existing host-backed mount entries. Defaults to root. */

@@ -99,10 +99,6 @@ function createMockBackend(
       calls.push(`write:${h}`);
       return 0;
     },
-    seek: (h, off, w) => {
-      calls.push(`seek:${h}`);
-      return 0;
-    },
     fstat: (h) => {
       calls.push(`fstat:${h}`);
       return { ...dummyStat };
@@ -486,7 +482,7 @@ describe("VirtualPlatformIO handle mapping", () => {
     expect(backend.calls.filter((c) => c.startsWith("open:"))).toHaveLength(2);
   });
 
-  it("delegates read/write/seek to the correct backend via handle", () => {
+  it("delegates read/write to the correct backend via handle", () => {
     const root = createMockBackend();
     const tmp = createMockBackend();
     const vfs = new VirtualPlatformIO(
@@ -501,8 +497,8 @@ describe("VirtualPlatformIO handle mapping", () => {
     const hTmp = vfs.open("/tmp/file", 0, 0);
 
     const buf = new Uint8Array(8);
-    vfs.read(hRoot, buf, null, 8);
-    vfs.write(hTmp, buf, null, 8);
+    vfs.read(hRoot, buf, 0, 8);
+    vfs.write(hTmp, buf, 0, 8);
 
     expect(root.calls).toContain("read:1");
     expect(tmp.calls).toContain("write:1");
@@ -521,7 +517,7 @@ describe("VirtualPlatformIO handle mapping", () => {
     const h = vfs.open("/file", 0, 0);
     vfs.close(h);
 
-    expect(() => vfs.read(h, new Uint8Array(4), null, 4)).toThrow("EBADF");
+    expect(() => vfs.read(h, new Uint8Array(4), 0, 4)).toThrow("EBADF");
   });
 });
 
@@ -694,7 +690,7 @@ describe("Nested mounts over separate backends", () => {
       O_TRUNC = 0x0200;
     const hMem = vfs.open("/tmp/memfile.txt", O_CREAT | O_RDWR | O_TRUNC, 0o644);
     const memData = new TextEncoder().encode("memory data");
-    vfs.write(hMem, memData, null, memData.length);
+    vfs.write(hMem, memData, 0, memData.length);
     vfs.close(hMem);
 
     // Write a file to / (host-backed)
@@ -703,14 +699,14 @@ describe("Nested mounts over separate backends", () => {
     // Read back from host via VFS
     const hHost = vfs.open("/hostfile.txt", 0, 0);
     const buf = new Uint8Array(64);
-    const n = vfs.read(hHost, buf, null, 64);
+    const n = vfs.read(hHost, buf, 0, 64);
     expect(new TextDecoder().decode(buf.subarray(0, n))).toBe("host data");
     vfs.close(hHost);
 
     // Read back from memory via VFS
     const hMem2 = vfs.open("/tmp/memfile.txt", 0, 0);
     const buf2 = new Uint8Array(64);
-    const n2 = vfs.read(hMem2, buf2, null, 64);
+    const n2 = vfs.read(hMem2, buf2, 0, 64);
     expect(new TextDecoder().decode(buf2.subarray(0, n2))).toBe("memory data");
     vfs.close(hMem2);
   });

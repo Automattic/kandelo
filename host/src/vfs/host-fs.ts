@@ -7,29 +7,13 @@
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
-import {
-  HostAppendContractError,
-  isHostAppendContractError,
-} from "../append-contract";
 import type {
-  AppendOutcome,
   HostFileOffset,
   PathconfValue,
   StatResult,
   StatfsResult,
 } from "../types";
-import {
-  advanceHostFilePosition,
-  checkedHostFilePosition,
-  checkedSeekPosition,
-  hostFileOffsetFromBigInt,
-  hostFilePositionForNodeRead,
-  hostFilePositionToSafeNumber,
-} from "../file-offset";
-import {
-  NativePositionedWriteHandles,
-  openNativeBackingFile,
-} from "../native-positioned-write";
+import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
 import {
   descriptorAccess,
   NativeMetadataOverlay,
@@ -42,7 +26,6 @@ import { backendPathconf } from "../pathconf";
 import {
   DIRENT_TYPES,
   OPEN_FLAGS,
-  SEEK_WHENCE,
 } from "../generated/abi";
 import { NodeTimeProvider } from "./time";
 import {
@@ -55,22 +38,17 @@ import {
 import { VirtualPlatformIO } from "./vfs";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 
-const MAX_SIGNED_I64 = (1n << 63n) - 1n;
-const intrinsicBigInt = BigInt;
-const intrinsicNumber = Number;
-const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const intrinsicApply = Reflect.apply;
-const intrinsicWeakSetAdd = WeakSet.prototype.add;
-const intrinsicWeakSetHas = WeakSet.prototype.has;
-const exclusiveNativeWriterHostFileSystems = new WeakSet<object>();
+/**
+ * The native mode of a file the guest creates. The guest's own mode lives in
+ * the metadata overlay, and the host must be able to open the file again.
+ */
+const NATIVE_FILE_MODE = 0o600;
 /** Directories one mount remembers having walked; reaching it starts afresh. */
 const WALKED_DIRECTORY_LIMIT = 4096;
 
 interface HostFileSystemOptions {
   uid?: number;
   gid?: number;
-  /** The caller owns every native writer for this directory's lifetime. */
-  exclusiveNativeWriters?: boolean;
   /**
    * Native files also keep the guest's permission bits, because the native
    * directory outlives this mount: the CI image's /usr/local becomes the
@@ -87,26 +65,6 @@ interface HostFileSystemOptions {
  */
 function joinNative(directory: string, names: string): string {
   return directory.endsWith(nodePath.sep) ? directory + names : directory + nodePath.sep + names;
-}
-
-function makeHostFsError(code: string, message: string): Error & { code: string } {
-  const error = new Error(`${code}: ${message}`) as Error & { code: string };
-  error.code = code;
-  return error;
-}
-
-/**
- * Construct the backing for a freshly created, lifecycle-owned Node session
- * directory. This factory is intentionally not re-exported from the public VFS
- * entry point; the internal fresh-session resolver is its sole production
- * caller.
- */
-export function createSessionOwnedHostFileSystem(
-  rootPath: string,
-): HostFileSystem {
-  const backend = new HostFileSystem(rootPath);
-  intrinsicApply(intrinsicWeakSetAdd, exclusiveNativeWriterHostFileSystems, [backend]);
-  return backend;
 }
 
 /**
@@ -169,8 +127,11 @@ function nativeStatfs(path: string): StatfsResult {
 export class HostFileSystem implements FileSystemBackend {
   private rootPath: string;
   private guestMountPoint: string;
-  private fdPositions = new Map<number, HostFileOffset>();
-  private readonly positionedWrites = new NativePositionedWriteHandles();
+  /**
+   * For each file open for writing, a second descriptor that appends, or the
+   * path to open one from.
+   */
+  private readonly appenders = new Map<number, { fd: number } | { path: string }>();
   private dirHandles = new Map<number, fs.Dir>();
   private nextDirHandle = 1;
   private metadata: NativeMetadataOverlay;
@@ -197,9 +158,6 @@ export class HostFileSystem implements FileSystemBackend {
       options.uid ?? 0,
       options.gid ?? 0,
     );
-    if (options.exclusiveNativeWriters === true) {
-      intrinsicApply(intrinsicWeakSetAdd, exclusiveNativeWriterHostFileSystems, [this]);
-    }
     this.nativePermissions = options.nativePermissions === true;
   }
 
@@ -473,237 +431,82 @@ export class HostFileSystem implements FileSystemBackend {
       ((flags & OPEN_FLAGS.O_CREAT) !== 0 &&
         (flags & OPEN_FLAGS.O_EXCL) !== 0);
     const nativePath = this.safePath(path, !noFollowFinal);
-    const truncate = (flags & OPEN_FLAGS.O_TRUNC) !== 0;
-    const nativeFlags = translateOpenFlags(flags);
-    const { fd, created } = openNativeBackingFile(
-      nativePath,
-      truncate ? nativeFlags & ~fs.constants.O_TRUNC : nativeFlags,
-      flags,
-      mode,
-    );
+    // Only an exclusive open tells that this call made the file.
+    const created = (flags & OPEN_FLAGS.O_CREAT) !== 0 && (flags & OPEN_FLAGS.O_EXCL) !== 0;
+    // WHY a second descriptor appends: the kernel decides for each write, and
+    // on Linux a positioned write through an `O_APPEND` descriptor appends.
+    const fd = fs.openSync(nativePath, translateOpenFlags(flags & ~OPEN_FLAGS.O_APPEND), NATIVE_FILE_MODE);
     try {
-      if (created) {
-        this.chmodEntry(
-          fs.fstatSync(fd, { bigint: true }),
-          mode,
-          descriptorAccess(fd),
-          true,
-        );
+      if ((flags & OPEN_FLAGS.O_ACCMODE) !== OPEN_FLAGS.O_RDONLY) {
+        this.appenders.set(fd, { path: nativePath });
+        if ((flags & OPEN_FLAGS.O_APPEND) !== 0) this.appender(fd);
       }
-      this.fdPositions.set(fd, 0);
-      this.positionedWrites.register(fd, flags, nativePath);
-      if (!created && truncate) {
-        const truncateHandle = this.positionedWrites.forTruncate(
-          fd,
-          flags,
-          nativePath,
-        );
-        const before = fs.fstatSync(fd, { bigint: true });
-        const commit = before.size === 0n
-          ? null
-          : this.metadata.prepareNativeContentChange(before);
-        fs.ftruncateSync(truncateHandle, 0);
-        commit?.();
-      }
+      if (!created) return fd;
+      // The process's umask may have taken the owner's own access away.
+      fs.fchmodSync(fd, NATIVE_FILE_MODE);
+      this.chmodEntry(fs.fstatSync(fd, { bigint: true }), mode, descriptorAccess(fd), true);
       return fd;
     } catch (error) {
-      this.fdPositions.delete(fd);
-      try {
-        this.positionedWrites.close(fd);
-      } catch {
-        // Preserve the route-establishment failure.
-      }
+      this.close(fd);
       throw error;
     }
   }
 
   close(handle: number): number {
-    try {
-      this.positionedWrites.close(handle);
-    } finally {
-      this.fdPositions.delete(handle);
-    }
+    const appender = this.appenders.get(handle);
+    this.appenders.delete(handle);
+    if (appender !== undefined && "fd" in appender) fs.closeSync(appender.fd);
+    fs.closeSync(handle);
     return 0;
   }
 
-  read(
-    handle: number,
-    buffer: Uint8Array,
-    offset: HostFileOffset | null,
-    length: number,
-  ): number {
-    const pos = hostFilePositionForNodeRead(
-      offset ?? this.fdPositions.get(handle) ?? 0,
-      length,
-    );
-    const bytesRead = fs.readSync(handle, buffer, 0, length, pos);
-    if (offset === null) {
-      this.fdPositions.set(
-        handle,
-        advanceHostFilePosition(pos, bytesRead),
-      );
-    }
-    return bytesRead;
-  }
-
-  write(
-    handle: number,
-    buffer: Uint8Array,
-    offset: HostFileOffset | null,
-    length: number,
-  ): number {
-    const pos = offset ?? this.fdPositions.get(handle) ?? 0;
-    // Node's synchronous write API cannot represent a bigint position.
-    const nativePos = hostFilePositionToSafeNumber(pos);
-    const writeHandle = this.positionedWrites.forWrite(
-      handle,
-      offset !== null,
-    );
-    const bytesWritten = fs.writeSync(
-      writeHandle,
-      buffer,
-      0,
-      length,
-      nativePos,
-    );
-    if (bytesWritten > 0) {
-      this.metadata.noteNativeContentChange(
-        fs.fstatSync(handle, { bigint: true }),
-      );
-    }
-    if (offset === null) {
-      this.fdPositions.set(
-        handle,
-        advanceHostFilePosition(pos, bytesWritten),
-      );
-    }
-    return bytesWritten;
-  }
-
-  append(
-    handle: number,
-    buffer: Uint8Array,
-    length: number,
-    limit: HostFileOffset | null,
-  ): AppendOutcome {
-    if (
-      !intrinsicApply(
-        intrinsicWeakSetHas,
-        exclusiveNativeWriterHostFileSystems,
-        [this],
-      )
-    ) {
-      // A later fstat cannot identify where this append ended if an unrelated
-      // native writer may run before or after it. Do not fabricate an exact
-      // outcome even when no file-size limit is active.
-      throw makeHostFsError(
-        "EOPNOTSUPP",
-        "exact append outcomes require exclusive native-writer ownership",
-      );
-    }
-    const appendHandle = this.positionedWrites.forAppend(handle);
-    if (
-      !intrinsicNumberIsSafeInteger(length)
-      || length < 0
-      || length > buffer.byteLength
-    ) {
-      throw makeHostFsError("EINVAL", "invalid append length");
-    }
-    const before = fs.fstatSync(appendHandle, { bigint: true });
-    const start = before.size;
-    const startOffset = hostFileOffsetFromBigInt(start);
-    const exactLimit = limit === null
-      ? null
-      : intrinsicBigInt(checkedHostFilePosition(limit));
-    if (exactLimit !== null && start >= exactLimit) {
-      this.fdPositions.set(handle, startOffset);
-      return { written: 0, end: startOffset };
-    }
-
-    const offsetCapacity = MAX_SIGNED_I64 - start;
-    if (offsetCapacity < 0n) {
-      throw makeHostFsError("EOVERFLOW", "append start is outside signed i64");
-    }
-    const limitedCapacity = exactLimit === null
-      ? offsetCapacity
-      : exactLimit - start < offsetCapacity
-        ? exactLimit - start
-        : offsetCapacity;
-    const writableLength = limitedCapacity < intrinsicBigInt(length)
-      ? intrinsicNumber(limitedCapacity)
-      : length;
-    if (length > 0 && writableLength === 0 && exactLimit === null) {
-      throw makeHostFsError("EOVERFLOW", "append end would exceed signed i64");
-    }
-    const bytesWritten = writableLength === 0
-      ? 0
-      : fs.writeSync(
-        appendHandle,
-        buffer,
-        0,
-        writableLength,
-        null,
-      );
-    if (
-      !intrinsicNumberIsSafeInteger(bytesWritten)
-      || bytesWritten < 0
-      || bytesWritten > writableLength
-    ) {
-      throw new HostAppendContractError(
-        "native append returned an invalid byte count",
-      );
-    }
+  /** The descriptor that appends to the file open as `handle`, if there can be one. */
+  private appender(handle: number): number | null {
+    const known = this.appenders.get(handle);
+    if (known === undefined) return null;
+    if ("fd" in known) return known.fd;
+    // Linux opens the file itself again. Elsewhere only its name can be, and
+    // that may be another file by now.
+    const path = process.platform === "linux" ? `/proc/self/fd/${handle}` : known.path;
+    let fd: number;
     try {
-      const exactEnd = start + intrinsicBigInt(bytesWritten);
-      const stat = fs.fstatSync(handle, { bigint: true });
-      if (stat.size !== exactEnd) {
-        throw new HostAppendContractError(
-          "session-owned append observed an unexpected native file size",
-        );
-      }
-      if (bytesWritten > 0) {
-        this.metadata.noteNativeContentChange(stat);
-      }
-      const end = hostFileOffsetFromBigInt(exactEnd);
-      this.fdPositions.set(handle, end);
-      return { written: bytesWritten, end };
-    } catch (error) {
-      if (isHostAppendContractError(error)) throw error;
-      // The native write already returned success. Any failure to verify and
-      // publish its exact end must poison the kernel generation rather than
-      // masquerade as an ordinary retryable filesystem errno.
-      throw new HostAppendContractError(
-        "session-owned append could not verify its post-write outcome",
-      );
+      fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+    } catch {
+      return null;
     }
+    const [opened, named] = [handle, fd].map((each) => fs.fstatSync(each, { bigint: true }));
+    if (opened!.dev !== named!.dev || opened!.ino !== named!.ino) {
+      fs.closeSync(fd);
+      return null;
+    }
+    this.appenders.set(handle, { fd });
+    return fd;
   }
 
-  seek(
-    handle: number,
-    offset: HostFileOffset,
-    whence: number,
-  ): HostFileOffset {
-    let newPos: HostFileOffset;
-    switch (whence) {
-      case SEEK_WHENCE.SEEK_SET:
-        newPos = checkedSeekPosition(0, offset);
-        break;
-      case SEEK_WHENCE.SEEK_CUR:
-        newPos = checkedSeekPosition(this.fdPositions.get(handle) ?? 0, offset);
-        break;
-      case SEEK_WHENCE.SEEK_END:
-        newPos = checkedSeekPosition(
-          hostFileOffsetFromBigInt(
-            fs.fstatSync(handle, { bigint: true }).size,
-          ),
-          offset,
-        );
-        break;
-      default:
-        throw makeHostFsError("EINVAL", `invalid whence value: ${whence}`);
+  append(handle: number, buffer: Uint8Array, length: number): number {
+    const fd = this.appender(handle);
+    // A file renamed or removed before its first append has no name to open.
+    // Write at the end it has now.
+    const written = fd === null
+      ? fs.writeSync(handle, buffer, 0, length, fs.fstatSync(handle).size)
+      : fs.writeSync(fd, buffer, 0, length, null);
+    if (written > 0) {
+      this.metadata.noteNativeContentChange(fs.fstatSync(handle, { bigint: true }));
     }
-    this.fdPositions.set(handle, newPos);
-    return newPos;
+    return written;
+  }
+
+  read(handle: number, buffer: Uint8Array, offset: HostFileOffset, length: number): number {
+    return fs.readSync(handle, buffer, 0, length, hostFilePositionForNodeRead(offset, length));
+  }
+
+  write(handle: number, buffer: Uint8Array, offset: HostFileOffset, length: number): number {
+    // Node's synchronous write API cannot represent a bigint position.
+    const written = fs.writeSync(handle, buffer, 0, length, hostFilePositionToSafeNumber(offset));
+    if (written > 0) {
+      this.metadata.noteNativeContentChange(fs.fstatSync(handle, { bigint: true }));
+    }
+    return written;
   }
 
   fstat(handle: number): StatResult {

@@ -121,7 +121,6 @@ export class FixedTreeBackend implements FileSystemBackend {
   read(): number { this.#unsupported("read"); }
   write(): number { this.#unsupported("write"); }
   append(): never { this.#unsupported("append"); }
-  seek(): never { this.#unsupported("seek"); }
   fpathconf(): never { this.#unsupported("fpathconf"); }
   ftruncate(): void { this.#unsupported("ftruncate"); }
   fsync(): void { this.#unsupported("fsync"); }

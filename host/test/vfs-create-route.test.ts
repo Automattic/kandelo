@@ -10,7 +10,7 @@ import { ST_NOSUID } from "../src/vfs/types";
 // constants.
 import { OPEN_FLAGS } from "../src/generated/abi";
 
-const { O_CREAT, O_RDWR } = OPEN_FLAGS;
+const { O_CREAT, O_EXCL, O_RDWR } = OPEN_FLAGS;
 
 const roots: string[] = [];
 
@@ -44,7 +44,7 @@ describe("VirtualPlatformIO create-route metadata", () => {
       new NodeTimeProvider(),
     );
 
-    const fd = io.open("/created", O_CREAT | O_RDWR, 0o6755);
+    const fd = io.open("/created", O_CREAT | O_EXCL | O_RDWR, 0o6755);
     try {
       expect(statfs).toHaveBeenCalledWith("/");
       expect(io.stat("/created").mode & 0o7777).toBe(0o6755);

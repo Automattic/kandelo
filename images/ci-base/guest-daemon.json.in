@@ -9,13 +9,13 @@
     "TMPDIR": "/run/kandelo"
   },
   "mounts": [
-    { "path": "/__w", "exclusiveNativeWriters": true },
+    { "path": "/__w" },
     { "path": "/__e", "readonly": true },
-    { "path": "/__t", "exclusiveNativeWriters": true },
-    { "path": "/github", "exclusiveNativeWriters": true },
-    { "path": "/tmp", "exclusiveNativeWriters": true },
-    { "path": "/var/tmp", "exclusiveNativeWriters": true },
-    { "path": "/usr/local", "seedFromImage": true, "exclusiveNativeWriters": true, "nativePermissions": true }
+    { "path": "/__t" },
+    { "path": "/github" },
+    { "path": "/tmp" },
+    { "path": "/var/tmp" },
+    { "path": "/usr/local", "seedFromImage": true, "nativePermissions": true }
   ],
   "sdkToolDelegation": {
     "driver": "/opt/kandelo/bin/kandelo-cc",

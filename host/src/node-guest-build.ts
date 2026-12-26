@@ -16,7 +16,7 @@ import type { SdkToolDecision } from "./sdk-tool-delegation";
 
 /** What to run, checked and written by `xtask guest-build` (tools/xtask/src/guest_build.rs). */
 export interface GuestBuildPlan {
-  mounts: { mountPoint: string; hostPath: string; readonly: boolean; exclusiveNativeWriters?: boolean }[];
+  mounts: { mountPoint: string; hostPath: string; readonly: boolean }[];
   argv: string[];
   cwd: string;
   env: string[];

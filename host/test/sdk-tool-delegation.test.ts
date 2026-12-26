@@ -162,7 +162,7 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
     rootfsImage: shell!,
     // Files a native tool creates take the mount's owner; the build user
     // owns the workspace, as it owns what it creates in the guest.
-    extraMounts: [{ mountPoint: "/work", hostPath: workspace, exclusiveNativeWriters: true, uid: 1000, gid: 1000 }],
+    extraMounts: [{ mountPoint: "/work", hostPath: workspace, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     ...(delegate && {
@@ -612,8 +612,8 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
       mkdirSync(prefix, { recursive: true });
       const machine = await boot(work, side !== "off", side === "image" ? {} : {
         extraMounts: [
-          { mountPoint: "/work", hostPath: work, exclusiveNativeWriters: true, uid: 1000, gid: 1000 },
-          { mountPoint: "/usr/local", hostPath: prefix, exclusiveNativeWriters: true, uid: 1000, gid: 1000 },
+          { mountPoint: "/work", hostPath: work, uid: 1000, gid: 1000 },
+          { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000 },
         ],
       });
       try {

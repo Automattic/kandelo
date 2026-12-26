@@ -29,8 +29,6 @@ struct Mount {
     mount_point: String,
     host_path: String,
     readonly: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exclusive_native_writers: Option<bool>,
 }
 
 /// `GuestBuildPlan` in host/src/node-guest-build.ts.
@@ -144,15 +142,10 @@ fn plan(args: &[String]) -> Result<Plan, String> {
         return Err("an absolute guest program must follow --".into());
     }
 
-    // WHY exclusive: the workspace is the caller's private copy, and the caller
-    // waits for the run, so no host process writes it meanwhile. Without that
-    // the host filesystem refuses O_APPEND writes, because it could not report
-    // where one ended, and every build log would fail.
     let mut mounts = vec![Mount {
         mount_point: WORKSPACE.into(),
         host_path: workspace.clone(),
         readonly: false,
-        exclusive_native_writers: Some(true),
     }];
     for (guest, host) in inputs {
         check_input_path(guest)?;
@@ -166,7 +159,6 @@ fn plan(args: &[String]) -> Result<Plan, String> {
             mount_point: guest.into(),
             host_path: absolute("--input's host directory", host)?,
             readonly: true,
-            exclusive_native_writers: None,
         });
     }
     Ok(Plan {
@@ -268,13 +260,12 @@ mod tests {
         assert_eq!((plan.kernel.as_str(), plan.image.as_str(), plan.timeout_ms), ("/k", "/i", 1000));
         assert_eq!((plan.log.as_deref(), plan.sdk_driver.as_deref()), (Some("/l"), Some("/d/cc")));
         assert_eq!(plan.argv, ["/bin/sh", "-c", "make -- -j2"]);
-        let mount = |guest: &str, host: &str, readonly, exclusive_native_writers| Mount {
+        let mount = |guest: &str, host: &str, readonly| Mount {
             mount_point: guest.into(),
             host_path: host.into(),
             readonly,
-            exclusive_native_writers,
         };
-        assert_eq!(plan.mounts, [mount("/build", "/w", false, Some(true)), mount("/deps/zlib", "/z", true, None)]);
+        assert_eq!(plan.mounts, [mount("/build", "/w", false), mount("/deps/zlib", "/z", true)]);
         assert_eq!(
             plan.env,
             [

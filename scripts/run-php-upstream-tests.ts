@@ -1040,7 +1040,6 @@ class NodePhpRunner implements PhpRunner {
           hostPath: this.sourceRoot,
           // Each runner owns its copy and writes generated sections between
           // guest invocations. No other native writer can race guest appends.
-          exclusiveNativeWriters: this.ownsSourceRoot,
           // The source tree is the PHPT workspace. Present it as owned by the
           // guest account selected for this run so non-root FPM/CLI coverage
           // exercises normal POSIX permission checks instead of a root-owned

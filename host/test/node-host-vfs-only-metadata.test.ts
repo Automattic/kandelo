@@ -12,7 +12,6 @@ import type { BigIntStats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  createSessionOwnedHostFileSystem,
   HostFileSystem,
   NodePlatformIO,
 } from "../src/vfs/host-fs";
@@ -47,7 +46,7 @@ const HOST_SCRATCH_MOUNT_SPEC: MountSpec[] = [
 
 const O_RDWR = 0o2;
 const O_CREAT = 0o100;
-const O_TRUNC = 0o1000;
+const O_EXCL = 0o200;
 const MODE_MASK = 0o7777;
 const PERMISSION_MASK = 0o777;
 const UID_GID_UNCHANGED = 0xffffffff;
@@ -56,15 +55,8 @@ interface MetadataBackend {
   stat(path: string): StatResult;
   open(path: string, flags: number, mode: number): number;
   close(handle: number): number;
-  read(handle: number, buffer: Uint8Array, offset: number | null, length: number): number;
-  write(handle: number, buffer: Uint8Array, offset: number | null, length: number): number;
-  append(
-    handle: number,
-    buffer: Uint8Array,
-    length: number,
-    limit: number | null,
-  ): { written: number; end: number | bigint };
-  seek(handle: number, offset: number, whence: number): number;
+  read(handle: number, buffer: Uint8Array, offset: number, length: number): number;
+  write(handle: number, buffer: Uint8Array, offset: number, length: number): number;
   fstat(handle: number): StatResult;
   chmod(path: string, mode: number): void;
   chown(path: string, uid: number, gid: number): void;
@@ -83,7 +75,6 @@ interface BackendCase {
   backend: MetadataBackend;
   vfsPath(name: string): string;
   nativePath(name: string): string;
-  appendSupported: boolean;
 }
 
 const tempRoots: string[] = [];
@@ -139,10 +130,9 @@ const backendFactories: Array<[string, () => BackendCase]> = [
       const root = makeTempRoot("wasm-posix-host-fs-vfs-only-");
       return {
         root,
-        backend: createSessionOwnedHostFileSystem(root),
+        backend: new HostFileSystem(root),
         vfsPath: (name) => `/${name}`,
         nativePath: (name) => join(root, name),
-        appendSupported: true,
       };
     },
   ],
@@ -155,34 +145,12 @@ const backendFactories: Array<[string, () => BackendCase]> = [
         backend: new NodePlatformIO() as MetadataBackend,
         vfsPath: (name) => join(root, name),
         nativePath: (name) => join(root, name),
-        appendSupported: false,
       };
     },
   ],
 ];
 
 describe.each(backendFactories)("%s", (_name, makeCase) => {
-  it("keeps O_RDONLY | O_TRUNC truncation and descriptor access coherent", () => {
-    const c = makeCase();
-    const path = c.vfsPath("read-only-truncate");
-    const native = c.nativePath("read-only-truncate");
-    writeFileSync(native, "truncate through the selected inode");
-    c.backend.chmod(path, 0o6755);
-
-    const fd = c.backend.open(path, O_TRUNC, 0);
-    try {
-      expect(c.backend.stat(path)).toMatchObject({ size: 0 });
-      expect(c.backend.fstat(fd)).toMatchObject({ size: 0 });
-      expect(c.backend.stat(path).mode & MODE_MASK).toBe(0o755);
-      expect(c.backend.fstat(fd).mode & MODE_MASK).toBe(0o755);
-      expect(() =>
-        c.backend.write(fd, new Uint8Array([0x78]), null, 1)
-      ).toThrow();
-    } finally {
-      c.backend.close(fd);
-    }
-  });
-
   it("returns exact bigint identity with checked numeric size and times", () => {
     const c = makeCase();
     const native = c.nativePath("exact-stat");
@@ -201,29 +169,6 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
       const handleStat = c.backend.fstat(fd);
       expect(handleStat.dev).toBe(pathStat.dev);
       expect(handleStat.ino).toBe(pathStat.ino);
-    } finally {
-      c.backend.close(fd);
-    }
-  });
-
-  it("rejects negative seek targets without changing the file offset", () => {
-    const c = makeCase();
-    const native = c.nativePath("seek-file");
-    writeFileSync(native, "abcdef");
-
-    const fd = c.backend.open(c.vfsPath("seek-file"), O_RDWR, 0);
-    try {
-      expect(c.backend.seek(fd, 2, 0 /* SEEK_SET */)).toBe(2);
-      expect(() => c.backend.seek(fd, -1, 0 /* SEEK_SET */)).toThrow(/EINVAL/);
-      expect(() => c.backend.seek(fd, -5, 1 /* SEEK_CUR */)).toThrow(/EINVAL/);
-      expect(() => c.backend.seek(fd, -7, 2 /* SEEK_END */)).toThrow(/EINVAL/);
-      expect(() => c.backend.seek(fd, Number.MAX_SAFE_INTEGER, 1 /* SEEK_CUR */))
-        .toThrow(/EOVERFLOW/);
-      expect(c.backend.seek(fd, 0, 1 /* SEEK_CUR */)).toBe(2);
-
-      const buf = new Uint8Array(1);
-      expect(c.backend.read(fd, buf, null, 1)).toBe(1);
-      expect(new TextDecoder().decode(buf)).toBe("c");
     } finally {
       c.backend.close(fd);
     }
@@ -333,25 +278,7 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
 
     try {
       arm();
-      expect(c.backend.write(fd, byte, null, 1)).toBe(1);
-      expectMode(0o755);
-
-      arm();
       expect(c.backend.write(fd, byte, 0, 1)).toBe(1);
-      expectMode(0o755);
-
-      arm();
-      if (c.appendSupported) {
-        expect(c.backend.append(fd, byte, 1, null).written).toBe(1);
-        expectMode(0o755);
-      } else {
-        expect(() => c.backend.append(fd, byte, 1, null)).toThrow(/EOPNOTSUPP/);
-        expectMode(0o6755);
-      }
-
-      arm();
-      const truncateFd = c.backend.open(path, O_RDWR | O_TRUNC, 0);
-      c.backend.close(truncateFd);
       expectMode(0o755);
 
       expect(c.backend.write(fd, byte, 0, 1)).toBe(1);
@@ -380,13 +307,7 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
       expectMode(0o600);
 
       arm();
-      expect(c.backend.write(fd, byte, null, 0)).toBe(0);
       expect(c.backend.write(fd, byte, 0, 0)).toBe(0);
-      if (c.appendSupported) {
-        expect(c.backend.append(fd, byte, 0, null).written).toBe(0);
-      } else {
-        expect(() => c.backend.append(fd, byte, 0, null)).toThrow(/EOPNOTSUPP/);
-      }
       expectMode(0o6755);
 
       const unchangedSize = c.backend.fstat(fd).size;
@@ -396,13 +317,9 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
         c.backend.ftruncate(fd, 0);
         arm();
       }
-      const emptyTruncateFd = c.backend.open(path, O_RDWR | O_TRUNC, 0);
-      c.backend.close(emptyTruncateFd);
-      expectMode(0o6755);
-
       const readOnlyFd = c.backend.open(path, 0, 0);
       try {
-        expect(() => c.backend.write(readOnlyFd, byte, null, 1)).toThrow();
+        expect(() => c.backend.write(readOnlyFd, byte, 0, 1)).toThrow();
         expect(() => c.backend.ftruncate(readOnlyFd, 0)).toThrow();
       } finally {
         c.backend.close(readOnlyFd);
@@ -442,34 +359,18 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
 
     try {
       arm();
-      expect(c.backend.write(fd, bytes, null, 1)).toBe(1);
-      expectMode(0o755);
-
-      arm();
       expect(c.backend.write(fd, bytes, 0, 1)).toBe(1);
       expectMode(0o755);
-
-      if (c.appendSupported) {
-        arm();
-        const limit = c.backend.fstat(fd).size + 1;
-        expect(c.backend.append(fd, bytes, bytes.length, limit).written).toBe(1);
-        expectMode(0o755);
-      }
 
       arm();
       const readOnlyFd = c.backend.open(path, 0, 0);
       try {
-        expectFailure(() => c.backend.write(readOnlyFd, bytes, null, 1));
         expectFailure(() => c.backend.write(readOnlyFd, bytes, 0, 1));
-        expectFailure(() => c.backend.append(readOnlyFd, bytes, 1, null));
         expectFailure(() => c.backend.ftruncate(readOnlyFd, 0));
       } finally {
         c.backend.close(readOnlyFd);
       }
 
-      expectFailure(() =>
-        c.backend.open(c.vfsPath("missing-truncate"), O_RDWR | O_TRUNC, 0)
-      );
       expectFailure(() =>
         c.backend.chown(c.vfsPath("missing-chown"), 1000, 2000)
       );
@@ -485,7 +386,7 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
   it("uses a private native create mode and records the requested guest mode", () => {
     const c = makeCase();
     const fd = withUmask(0, () =>
-      c.backend.open(c.vfsPath("created-file"), O_RDWR | O_CREAT | O_TRUNC, 0o751),
+      c.backend.open(c.vfsPath("created-file"), O_RDWR | O_CREAT | O_EXCL, 0o751),
     );
     try {
       expect(c.backend.fstat(fd).mode & MODE_MASK).toBe(0o751);
