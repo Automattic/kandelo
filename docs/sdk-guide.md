@@ -900,8 +900,18 @@ could make fork analysis unsound, so builds whose objects feed fork
 instrumentation should not use precompiled headers until the plugin handles
 them. The `clang` package disables LLVM's default PCH for this reason.
 
-**Links.** clang runs Binaryen's `wasm-opt` after wasm-ld when it finds it
-and an optimization level is set. Binaryen inlines and merges functions,
+**Links.** The SDK optimizes every program that cannot fork with Binaryen's
+`wasm-opt` after wasm-ld, unless the build asks for no optimization. The
+level is the link command's `-O` option. A command that only links and names
+no level gets `-Os`, since many build systems pass `-O2` just to compiles.
+A program is left as linked if its link names `-O0` or `-g`, if it holds
+DWARF and the link names no level, or if one command compiles and links it
+without a level, which means `-O0` to a C compiler. In a package build `-g`
+and DWARF do not count, because installing a package discards its DWARF.
+`rustc` passes its
+`opt-level`, or `-O0` for a build that keeps source lines.
+
+Binaryen inlines and merges functions,
 which would move call sites to other functions and make per-function facts
 describe the wrong code. So the SDK holds that step back and inspects the
 linked module:
@@ -915,7 +925,15 @@ linked module:
   optimizations asks for them before
   ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 - Any other module loses the section and then gets the `wasm-opt` command
-  clang scheduled, plus `--skip-pass=constraint-analysis`.
+  clang scheduled, plus `--skip-pass=constraint-analysis`. Inside Kandelo,
+  that includes a program that loads plugins and cannot fork, before the link
+  prepares it for them.
+
+At `-Os` and `-Oz` the SDK also stops Binaryen from inlining a large function
+into its only caller (`--one-caller-inline-max-function-size=20`), which
+saves almost nothing unpacked and makes downloads larger. A link with
+`-Wl,--keep-section=name`, which the Rust SDK passes, keeps its function names
+and gets no Binaryen inlining at all, so that backtraces show every call.
 
 That run, and the one the instrumenter makes when asked for `--resume
 replay`, skip Binaryen's `constraint-analysis` pass, which

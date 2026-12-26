@@ -480,7 +480,9 @@ traces show only the enclosing function.
 Build through the normal `wasm32posix-cargo` wrapper. The SDK's rustc, the
 same program on the build machine and inside Kandelo, prepares each linked
 program once, when it links: it retains function names and prepares
-available DWARF source lines. Ordinary guest Cargo builds capture backtraces
+available DWARF source lines. It also optimizes a program that cannot fork
+with Binaryen at the build's `opt-level`, unless the build keeps source
+lines, and takes no calls out of its backtraces. Ordinary guest Cargo builds capture backtraces
 across a persistent reboot and a source edit on all four hosts. Release builds still need debug information for
 user source lines, for example:
 
