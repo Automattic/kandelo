@@ -15,10 +15,14 @@ export const root = resolve(here, "../..");
 export type EngineName = "node" | "chromium" | "firefox" | "webkit";
 
 export interface Engine {
-  boot(image: string): Promise<void>;
+  /** `gpu` starts every program in the memory group that has the GPU. A
+   * browser then needs kandelo_gpu_executor32.wasm beside the images. */
+  boot(image: string, gpu?: boolean): Promise<void>;
   run(argv: string[]): Promise<TimedRun>;
   hold(path: string): Promise<void>;
   stats(): Promise<any>;
+  /** Guest memory of the group that `gpu` started, in bytes. */
+  groupMemory(): Promise<number>;
   errors(): Promise<string>;
   /** Physical memory of every process of the engine, in bytes. */
   footprint(): Promise<number>;
@@ -61,10 +65,11 @@ async function nodeEngine(): Promise<Engine> {
     child.send({ id: next, name, args });
   });
   return {
-    boot: (image) => call("boot", image),
+    boot: (image, gpu = false) => call("boot", image, gpu),
     run: (argv) => call("run", argv),
     hold: (path) => call("hold", path),
     stats: () => call("stats"),
+    groupMemory: () => call("groupMemory"),
     errors: () => call("errors"),
     footprint: async () => footprintOf([child.pid!]),
     close: async () => { child.kill("SIGKILL"); },
@@ -117,10 +122,11 @@ async function browserEngine(name: "chromium" | "firefox" | "webkit", images: st
   const call = (method: string, ...args: unknown[]) =>
     page.evaluate(([method, args]: any) => (window as any).bench[method](...args), [method, args]);
   return {
-    boot: (image) => call("boot", `/${image.slice(images.length + 1)}`),
+    boot: (image, gpu = false) => call("boot", `/${image.slice(images.length + 1)}`, gpu),
     run: (argv) => call("run", argv),
     hold: (path) => call("hold", path),
     stats: () => call("stats"),
+    groupMemory: () => call("groupMemory"),
     errors: () => call("errors"),
     footprint: async () => footprintOf(own()),
     close: async () => { await browser.close(); await running.close(); server.close(); },

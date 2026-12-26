@@ -1,9 +1,10 @@
-/* libscene: the library half of the shared GL driver test. In the
- * static build it is part of the program.
- * WHY C: the test uses EGL and GLES as their C users do. */
+/* libscene: the library half of the shared GL driver test. Without the
+ * shared driver it is part of the program, the static half of the
+ * measurements. WHY C: the test uses EGL and GLES as their C users do. */
 #include "scene.h"
 
 #include <EGL/eglext.h>
+#include <time.h>
 #include <unistd.h>
 
 const char *scene_open(struct scene *scene) {
@@ -70,3 +71,28 @@ void *scene_address_of_clear(void) { return (void *)glClear; }
 void *scene_proc(const char *name) { return (void *)eglGetProcAddress(name); }
 void scene_make_error(void) { glEnable(GL_TRIANGLES); }
 pid_t scene_fork(void) { return fork(); }
+
+static double now(void) {
+  struct timespec time;
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return time.tv_sec * 1e9 + time.tv_nsec;
+}
+
+double scene_time_get_error(int count) {
+  double start = now();
+  for (int i = 0; i < count; i++) glGetError();
+  return (now() - start) / count;
+}
+
+double scene_time_uniform(GLint location, int count) {
+  double start = now();
+  for (int i = 0; i < count; i++) glUniform4f(location, i, 0, 0, 1);
+  return (now() - start) / count;
+}
+
+double scene_time_draw(int count) {
+  double start = now();
+  for (int i = 0; i < count; i++) glDrawArrays(GL_TRIANGLES, 0, 3);
+  glFinish();
+  return (now() - start) / count;
+}

@@ -29,5 +29,9 @@ void *scene_proc(const char *name);
 void scene_make_error(void);
 /* fork, called with the library's frame on the stack. */
 pid_t scene_fork(void);
+/* Nanoseconds for each of `count` calls made by the library. */
+double scene_time_get_error(int count);
+double scene_time_uniform(GLint location, int count);
+double scene_time_draw(int count);
 
 #endif
