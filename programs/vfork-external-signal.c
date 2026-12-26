@@ -1,16 +1,19 @@
 /*
- * A fatal signal delivered while a vfork child is computing cannot use the
- * child's syscall channel as an exact quiescence fence.
+ * A vfork child is killed while it computes and makes no system call.
  *
- * The child deliberately enters a no-syscall loop after publishing its PID to
- * a sibling parent pthread. The sibling sends SIGKILL. Kandelo must contain
- * the complete shared address space instead of resuming the parked caller
- * after a forced Worker termination whose completion is not an exact fence.
+ * The child publishes its PID to a sibling pthread of the parent, then
+ * computes for ever in memory it shares with the parent. The sibling sends
+ * SIGKILL. The parent may go on only once the child has provably stopped.
+ * Where an engine gives no such proof, Kandelo ends the parent too. Where the
+ * child leaves its loop by itself and says so, the parent goes on and checks
+ * here that the child no longer writes.
  */
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int child_ready[2];
@@ -50,7 +53,7 @@ static void *kill_compute_borrower(void *argument) {
     if (kill(pid, SIGKILL) != 0) _exit(91);
     MARKER("KILLER_SENT_SIGKILL\n");
 
-    // The host should terminate this sibling while containing the parent.
+    // This thread ends with its process, however that ends.
     for (;;) pause();
 }
 
@@ -73,11 +76,19 @@ int main(void) {
         MARKER("CHILD_COMPUTE_LOOP\n");
         write_all(child_ready[1], &self, sizeof(self));
 
-        // No syscall boundary follows this point. Forced Worker termination
-        // alone must not authorize the parent to touch the shared bytes.
+        // No system call follows. That the host ended the Worker is not
+        // proof that this loop has stopped.
         for (;;) compute_sink++;
     }
 
-    MARKER("UNSAFE_PARENT_RESUMED\n");
-    return 4;
+    MARKER("PARENT_RESUMED\n");
+    unsigned computed = compute_sink;
+    int status;
+    if (waitpid(pid, &status, 0) != pid) return 4;
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) return 5;
+    // A loop that still ran would add thousands in this many system calls.
+    for (int call = 0; call < 1000; call++) sched_yield();
+    if (compute_sink != computed) return 6;
+    MARKER("CHILD_HAS_STOPPED\n");
+    return 0;
 }
