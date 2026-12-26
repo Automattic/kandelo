@@ -23,9 +23,6 @@ host/wasm/
 /local-binaries/
 /.ci-test-binary-cache/
 
-# Legacy PR-build overlay files are local state, never source.
-binaries.lock.pr
-
 # Dependencies
 node_modules/
 /.direnv/
@@ -166,9 +163,6 @@ packages/registry/mariadb/test/test-data/
 # Benchmark results and built wasm
 benchmarks/results/
 benchmarks/wasm/
-
-# Phase C: per-package PR overlay (CI-generated; merged over package.toml at parse time).
-packages/registry/*/package.pr.toml
 
 # Durable advisory-lock inode used to serialize generated package-index
 # replacement across cooperating xtask processes. It is intentionally retained

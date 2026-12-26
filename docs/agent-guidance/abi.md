@@ -97,10 +97,9 @@ git diff abi/snapshot.json
 bash scripts/check-abi-version.sh
 ```
 
-If `ABI_VERSION` changes, expect package-release consequences: existing package
-archives for the prior ABI do not satisfy the new ABI, package indexes resolve
-through `binaries-abi-v{abi}`, and ABI-bound VFS images/packages need
-rebuilding or republishing through the normal package flow.
+If `ABI_VERSION` changes, every package cache key changes with it: packages and
+VFS images built for the prior ABI do not satisfy the new one and are rebuilt
+from source through the normal package flow.
 
 Do not add compatibility shims for stale ABI artifacts unless the compatibility
 boundary is explicit, documented, and intentionally supported. Legacy Asyncify

@@ -5,13 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-MATCHER = ".github/actions/detect-change-scope/package-build-input-matches.py"
 SELF_PATHS = {
     ".github/workflows/targeted-pr-checks.yml",
     "scripts/ci-pr-checks.py",
@@ -42,7 +40,6 @@ CHECK_NAMES = {
     "package-inputs": "Validate package TOML",
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
-    "scope": "Test shared CI change-scope rules",
     "sdk": "Test SDK configure defaults",
     "sdk-sandbox-linux": "Test the SDK delegation sandbox on Linux",
     "sdk-sandbox-macos": "Test the SDK delegation sandbox on macOS",
@@ -95,13 +92,29 @@ def changed_paths(base, head):
     return common, [os.fsdecode(path) for path in paths.split(b"\0") if path]
 
 
+def declared_package_inputs():
+    """The files and directories that package recipes list as build inputs."""
+    inputs = set()
+    for build_toml in sorted((ROOT / "packages/registry").glob("*/build.toml")):
+        try:
+            values = tomllib.loads(build_toml.read_text()).get("inputs", [])
+        except tomllib.TOMLDecodeError as exc:
+            raise SystemExit(f"{build_toml}: invalid TOML: {exc}") from exc
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise SystemExit(f"{build_toml}: inputs must be an array of strings")
+        inputs.update(value.rstrip("/") for value in values if value)
+    return inputs
+
+
+def path_is_under(path, parents):
+    return any(path == parent or path.startswith(f"{parent}/") for parent in parents)
+
+
 def select(paths):
     tasks = set()
     matched_paths = {}
     unmatched = []
-    registry = ROOT / "packages/registry"
-    matcher = runpy.run_path(str(ROOT / MATCHER))
-    package_inputs = matcher["load_declared_inputs"](registry)
+    package_inputs = declared_package_inputs()
     for path in paths:
         selected = set()
         if path in SELF_PATHS:
@@ -115,8 +128,6 @@ def select(paths):
         if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
                 and (ROOT / path).is_file()):
             selected.add(("workflow", path))
-        if path.startswith(".github/actions/detect-change-scope/"):
-            selected.add(("scope", ""))
         if path.startswith(("host/", "web-libs/kandelo-session/")):
             selected.add(("host", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
@@ -150,7 +161,7 @@ def select(paths):
             selected.add(("rust", "xtask"))
         if path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}:
             selected.add(("rust", ""))
-        if path.startswith("packages/registry/") or matcher["matches_declared_input"](path, package_inputs):
+        if path.startswith("packages/registry/") or path_is_under(path, package_inputs):
             # Parse the current manifests in selection. Shell syntax checks run
             # only on changed recipes, without building the package graph.
             selected.add(("package-inputs", ""))
