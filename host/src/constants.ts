@@ -2299,27 +2299,25 @@ export function describeWasmForkArtifactContractFailures(
 export function readWasmFunctionImports(
   programBytes: ProgramBytes,
 ): readonly WasmFunctionImportType[] {
+  // Imports of one type share one signature: a GTK library has thousands of
+  // function imports and a few dozen types.
+  const frozen = new Map<WasmFunctionSignature, WasmFunctionSignature>();
+  const freeze = (signature: WasmFunctionSignature): WasmFunctionSignature => {
+    let copy = frozen.get(signature);
+    if (!copy) {
+      copy = Object.freeze({
+        params: Object.freeze([...signature.params]),
+        results: Object.freeze([...signature.results]),
+        paramTypes: Object.freeze(signature.paramTypes.map((type) => Object.freeze({ ...type }))),
+        resultTypes: Object.freeze(signature.resultTypes.map((type) => Object.freeze({ ...type }))),
+      });
+      frozen.set(signature, copy);
+    }
+    return copy;
+  };
   return Object.freeze(
-    readWasmForkArtifactFacts(programBytes, false).functionImportEntries.map(
-      (entry) =>
-        Object.freeze({
-          ...entry,
-          signature: Object.freeze({
-            params: Object.freeze([...entry.signature.params]),
-            results: Object.freeze([...entry.signature.results]),
-            paramTypes: Object.freeze(
-              entry.signature.paramTypes.map((type) =>
-                Object.freeze({ ...type })
-              ),
-            ),
-            resultTypes: Object.freeze(
-              entry.signature.resultTypes.map((type) =>
-                Object.freeze({ ...type })
-              ),
-            ),
-          }),
-        }),
-    ),
+    readWasmForkArtifactFacts(programBytes, false).functionImportEntries.map((entry) =>
+      Object.freeze({ ...entry, signature: freeze(entry.signature) })),
   );
 }
 

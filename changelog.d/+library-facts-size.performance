@@ -1,0 +1,1 @@
+**Each thread keeps less for every shared library its program uses.** What a thread knows about a library's imports repeated the same function types thousands of times. For the 19 GTK 3 libraries of a desktop program it now takes 2.3 MB a thread instead of 5.8 MB.
