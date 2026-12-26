@@ -476,8 +476,44 @@ under other names, so `-lEGL -lGLESv2` against the package adds one library.
 
 **Static stays the default for programs.** The driver has about 1,800
 functions, well below the size at which sharing makes a program start faster
-or measurably saves memory. What sharing saves is file size, once several
-programs use the driver.
+or measurably saves memory. What sharing saves is file size, from the second
+program on:
+
+| Bytes | Ordinary | Memory-group variant |
+|---|---:|---:|
+| Shared driver | 2,020,220 | 2,237,088 |
+| Test program linked shared | 136,345 | 170,868 |
+| The same program linked static | 1,346,528 | 1,534,817 |
+
+An image carries both builds of a GL program and of the driver. The driver
+therefore adds 4.3 MB, or about 1 MB compressed, and this program takes 2.6 MB
+less when it is linked shared.
+
+| Median, static / shared | Node | Chromium | Firefox | WebKit |
+|---|---:|---:|---:|---:|
+| First start on a machine, ms | 101 / 155 | 59 / 102 | 112 / 154 | 119 / 189 |
+| Later starts, ms | 21 / 31 | 19 / 32 | 29 / 39 | 40 / 61 |
+| Later start to a first frame, ms | 190 / 168 | 85 / 81 | 56 / 60 | 63 / 74 |
+| `glGetError`, ns | 134 / 109 | 128 / 107 | 104 / 121 | 140 / 117 |
+| `glUniform4f`, ns | 360 / 287 | 326 / 293 | 249 / 278 | 360 / 320 |
+| `glDrawArrays`, µs | 14.0 / 12.6 | 23.4 / 23.4 | 16.8 / 18.6 | 12.3 / 12.7 |
+| Memory with four programs, MiB | 610 / 606 | 524 / 532 | 737 / 742 | 585 / 619 |
+
+These are five rounds with `benchmarks/shared-libraries/measure-gl.ts` on an
+Apple M5 Max that other work kept busy (load average 13 to 30), on 2026-12-25.
+The shared start loads two libraries, the driver and a small one that draws.
+Node draws on the tests' WebGL 2 double. The later starts differ in every
+engine, though the ranges touch in WebKit. The frame times overlap, and so do
+WebKit's call times. A call into the shared driver is therefore not
+consistently dearer or cheaper.
+
+The memory is what the whole engine holds, machine included, while four
+different programs that drew one frame stay open. It is the least of 20
+readings, because engines keep garbage for long. The ranges overlap in every
+engine, by far more than the medians differ, so sharing neither saves nor
+costs a measurable amount here. The one exact number is guest memory: 10.39 MiB
+for each program linked shared and 10.14 MiB for each linked static. A program
+that uses much more of the driver was not measured.
 
 #### Plugin modules and the programs that load them
 

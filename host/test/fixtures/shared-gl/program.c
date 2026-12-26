@@ -1,6 +1,12 @@
 /* The program half of the shared GL driver test. It and libscene both call
  * EGL and GLES, so every check here fails if they have a driver each.
- * It prints `shared-gl passed` at the end.
+ *
+ *   program          the checks; prints `shared-gl passed`
+ *   program main     ends at main, after printing `ready 0`
+ *   program frame    prints `ready 0` after a first frame
+ *   program hold     does the same and keeps running
+ *   program call N   GL call costs in ns: get-error, uniform and draw, from
+ *                    the program and from the library
  *
  * WHY C: the test uses EGL and GLES as their C users do. */
 #include "scene.h"
@@ -8,8 +14,10 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char *who = "program";
@@ -85,21 +93,66 @@ static void fork_with_a_context(pid_t (*forker)(void), const struct scene *paren
   frame();
 }
 
-int main(void) {
+static double now(void) {
+  struct timespec time;
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return time.tv_sec * 1e9 + time.tv_nsec;
+}
+
+static void time_calls(int count) {
+  GLint program = 0;
+  /* scene_draw left its program in use. The first rounds let the engine
+   * compile the code it runs. */
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  GLint color = glGetUniformLocation(program, "u_color");
+  for (int round = 0; round < 6; round++) {
+    double start = now();
+    for (int i = 0; i < count; i++) glGetError();
+    double get_error = (now() - start) / count;
+    start = now();
+    for (int i = 0; i < count; i++) glUniform4f(color, i, 0, 0, 1);
+    double uniform = (now() - start) / count;
+    int draws = count / 1000;
+    start = now();
+    for (int i = 0; i < draws; i++) glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    double draw = (now() - start) / draws;
+    printf("call %.2f %.2f %.1f %.2f %.2f %.1f\n", get_error, uniform, draw, scene_time_get_error(count),
+           scene_time_uniform(color, count), scene_time_draw(draws));
+    fflush(stdout);
+  }
+}
+
+int main(int argc, char **argv) {
+  const char *mode = argc > 1 ? argv[1] : "check";
   struct scene scene;
-  pthread_t id;
+  if (!strcmp(mode, "main")) {
+    printf("ready 0\n");
+    return 0;
+  }
   run(scene_open(&scene));
   const uint8_t *triangle = frame();
-  printf("triangle %d %d %d %d\n", triangle[0], triangle[1], triangle[2], triangle[3]);
-  fflush(stdout);
-  one_driver(&scene);
-  fork_with_a_context(fork, &scene, "child of the program");
-  fork_with_a_context(scene_fork, &scene, "child of the library");
-  check(pthread_create(&id, NULL, thread, &scene) == 0 && pthread_join(id, NULL) == 0, "the thread");
-  one_driver(&scene);
-  frame();
-  run(scene_close(&scene));
-  check(eglTerminate(scene.display), "eglTerminate");
-  printf("shared-gl passed\n");
+  if (!strcmp(mode, "frame")) {
+    printf("ready 0\n");
+  } else if (!strcmp(mode, "hold")) {
+    printf("ready 0\n");
+    fflush(stdout);
+    pause();
+  } else if (!strcmp(mode, "call")) {
+    time_calls(atoi(argv[2]));
+  } else {
+    pthread_t id;
+    printf("triangle %d %d %d %d\n", triangle[0], triangle[1], triangle[2], triangle[3]);
+    fflush(stdout);
+    one_driver(&scene);
+    fork_with_a_context(fork, &scene, "child of the program");
+    fork_with_a_context(scene_fork, &scene, "child of the library");
+    check(pthread_create(&id, NULL, thread, &scene) == 0 && pthread_join(id, NULL) == 0, "the thread");
+    one_driver(&scene);
+    frame();
+    run(scene_close(&scene));
+    check(eglTerminate(scene.display), "eglTerminate");
+    printf("shared-gl passed\n");
+  }
   return 0;
 }

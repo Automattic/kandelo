@@ -25,3 +25,25 @@ node benchmarks/shared-libraries/summarize.mjs .scratch/results/round1
 ```
 
 Memory is macOS `phys_footprint`, so that part runs only on macOS.
+
+## The GL driver
+
+`measure-gl.ts` compares the GL driver shared and static, with the program
+and library of `host/test/fixtures/shared-gl`: start time, time to a first
+frame, the cost of a GL call, and memory. It builds what it needs and uses the page
+built above. Node has no WebGL 2, so its frame and draw times are those of the
+tests' double.
+
+```sh
+scripts/dev-shell.sh bash -c '
+  export KANDELO_SHLIB_BENCH_DIST=$PWD/.scratch/bench-dist
+  cd host && npm run build
+  npx tsx ../benchmarks/shared-libraries/measure-gl.ts chromium \
+    ../.scratch/gl-bench 5
+  npx tsx ../benchmarks/shared-libraries/measure-gl.ts chromium \
+    ../.scratch/gl-bench 5 memory'
+```
+
+`memory` records the least and the most over 80 seconds with four programs
+running. Compare the least: in WebKit the most is about 2 GB, with either
+driver and already with one idle program, until the engine collects it.
