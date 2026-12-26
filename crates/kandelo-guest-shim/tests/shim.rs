@@ -344,6 +344,11 @@ fn fake_daemon_process() {
         .unwrap()
         .write_all(format!("{}\n", std::process::id()).as_bytes())
         .unwrap();
+    std::fs::write(
+        dir.join("preload"),
+        std::env::var("LD_PRELOAD").unwrap_or_default(),
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
@@ -411,8 +416,10 @@ fn a_stale_socket_starts_a_new_daemon() {
         .output()
         .unwrap();
     let starts = daemon_starts(&dir);
+    let preload = std::fs::read_to_string(dir.join("preload")).unwrap();
     stop_daemons(&dir);
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(preload, "/opt/kandelo/lib/libjemalloc.so.2");
     assert_eq!(output.stdout, b"again\n");
     assert_eq!(second.stdout, b"reused\n");
     assert_eq!(starts.len(), 1);

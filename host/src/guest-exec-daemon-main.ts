@@ -108,7 +108,9 @@ async function main(): Promise<void> {
   const daemon = new GuestExecDaemon({ uid: config.uid, gid: config.gid, log });
   const delegation = config.sdkToolDelegation;
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(config.image)),
+    // Read the image as the guest needs it. Loading it would keep three
+    // copies in memory for as long as the machine runs.
+    rootfsImageFile: config.image,
     enableTcpNetwork: true,
     maxWorkers: config.maxWorkers,
     extraMounts: mounts.map((mount) => ({
