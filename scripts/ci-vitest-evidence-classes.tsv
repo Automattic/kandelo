@@ -427,10 +427,8 @@ host/test/nosuid-exec.test.ts	source-only
 host/test/offline-listener-isolation.test.ts	prepared-product
 host/test/old-gl-refusal.test.ts	prepared-product
 host/test/opcache-prewarm.test.ts	prepared-product
-host/test/opfs-channel.test.ts	source-only
 host/test/opfs-file-reference.test.ts	source-only
 host/test/opfs-image-reader.test.ts	source-only
-host/test/opfs-readdir-atomicity.test.ts	source-only
 host/test/optional-demo-vfs.test.ts	source-only
 host/test/ordinary-process-exit.test.ts	prepared-product
 host/test/orphan-reparent.test.ts	prepared-product
@@ -644,7 +642,6 @@ host/test/syslog-client.test.ts	prepared-product
 host/test/syslog-end-to-end.test.ts	prepared-product
 host/test/sysv-ipc.test.ts	prepared-product
 host/test/sysv-shm-departed-peer.test.ts	prepared-product
-host/test/tar.test.ts	source-only
 host/test/tcp-backend.test.ts	source-only
 host/test/tcp-peer-closed.test.ts	prepared-product
 host/test/teardown-reclaim.test.ts	prepared-product

@@ -820,8 +820,7 @@ size are zero-filled or discarded instead of raising Linux `SIGBUS`, and
 writers outside Kandelo's direct file syscall paths do not invalidate
 cached pages.
 
-**Files:** `host/src/kernel-worker.ts`, `host/src/vfs/opfs-worker.ts`,
-`host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
+**Files:** `host/src/kernel-worker.ts`, `host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
 ### Re-evaluate the Linux-specificity of the VT keyboard input path

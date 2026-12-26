@@ -16,8 +16,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { NativePositionedWriteHandles } from "../src/native-positioned-write";
 import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import type { HostFileOffset } from "../src/types";
-import { OPFS_CHANNEL_SIZE } from "../src/vfs/opfs-channel";
-import { OpfsFileSystem } from "../src/vfs/opfs";
 import type { FileSystemBackend } from "../src/vfs/types";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
 
@@ -381,33 +379,3 @@ describe.each([
     }
   });
 });
-
-describe("number-only VFS backends", () => {
-  // A backend that takes JS numbers where the guest speaks 64-bit offsets has
-  // to refuse an offset it cannot represent rather than narrow it. OPFS is
-  // the remaining number-only backend.
-  it.each([
-    [
-      "OpfsFileSystem",
-      () => {
-        const io = OpfsFileSystem.create(
-          new SharedArrayBuffer(OPFS_CHANNEL_SIZE),
-        );
-        // Unsafe offsets are rejected before OPFS tries to use the channel.
-        return { io, handle: 7 };
-      },
-    ],
-  ] as const)("%s reports EOVERFLOW instead of narrowing bigint", (_name, makeCase) => {
-    const { io, handle } = makeCase();
-    const byte = new Uint8Array(1);
-
-    expect(() => io.read(handle, byte, TWO_TO_53, 1)).toThrow(/EOVERFLOW/);
-    expect(() => io.write(handle, byte, TWO_TO_53, 1)).toThrow(/EOVERFLOW/);
-    expect(() => io.seek(handle, TWO_TO_53, SEEK_SET)).toThrow(/EOVERFLOW/);
-    expect(() => io.read(handle, byte, MAX_I64, 1)).toThrow(/EOVERFLOW/);
-    expect(() => io.seek(handle, MIN_I64, SEEK_SET)).toThrow(/EOVERFLOW/);
-    expect(() => io.read(handle, byte, MAX_I64 + 1n, 1)).toThrow(/EOVERFLOW/);
-    expect(() => io.write(handle, byte, MIN_I64, 1)).toThrow(/EINVAL/);
-  });
-});
-

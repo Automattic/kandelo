@@ -48,7 +48,6 @@ inputs = [
   "host/src/kgpu/protocol.ts",
   "host/src/kgpu/records.ts",
   "images/vfs/lib/image-helpers.ts",
-  "host/src/vfs/tar.ts",
   "host/src/vfs/types.ts",
   "images/vfs/lib/zip.ts",
   "host/src/networking/byte-range-fetch.ts",

@@ -7,7 +7,6 @@ import { expect, test } from "../playwright-test";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(testDirectory, "../../..");
-const proxyWorkerPath = resolve(repoRoot, "host/src/vfs/opfs-worker.ts");
 const clientWorkerPath = resolve(testDirectory, "fixtures/opfs-overlay-prototype-client-worker.ts");
 const wasmPath = resolve(repoRoot, "target/wasm32-unknown-unknown/release/overlay_prototype.wasm");
 
@@ -40,12 +39,11 @@ test("Rust overlay survives OPFS worker restart without copying sparse gaps", as
     });
     try {
       const page = context.pages()[0] ?? (await context.newPage());
-      const proxyWorkerUrl = new URL(`/@fs/${proxyWorkerPath}`, baseURL).href;
       const clientWorkerUrl = new URL(`/@fs/${clientWorkerPath}`, baseURL).href;
       const wasmUrl = new URL(`/@fs/${wasmPath}`, baseURL).href;
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-      const result = await page.evaluate(async ({ proxyWorkerUrl, clientWorkerUrl, wasmUrl }) => {
-        const path = `/kandelo-rust-overlay-${crypto.randomUUID()}`;
+      const result = await page.evaluate(async ({ clientWorkerUrl, wasmUrl }) => {
+        const name = `kandelo-rust-overlay-${crypto.randomUUID()}`;
         const receive = <T>(worker: Worker, expectedType: string): Promise<T> =>
           new Promise((resolveResult, reject) => {
             const timeout = setTimeout(() => reject(new Error(`timed out waiting for ${expectedType}`)), 30000);
@@ -64,19 +62,13 @@ test("Rust overlay survives OPFS worker restart without copying sparse gaps", as
             }, { once: true });
           });
         const runPhase = async <T>(mode: "write" | "verify", expectedType: string): Promise<T> => {
-          const buffer = new SharedArrayBuffer(4 * 1024 * 1024);
-          const proxy = new Worker(proxyWorkerUrl, { type: "module" });
           const client = new Worker(clientWorkerUrl, { type: "module" });
           try {
-            const ready = receive<{ type: "ready" }>(proxy, "ready");
-            proxy.postMessage({ type: "init", buffer });
-            await ready;
             const pending = receive<T>(client, expectedType);
-            client.postMessage({ buffer, path, mode, wasmUrl });
+            client.postMessage({ name, mode, wasmUrl });
             return await pending;
           } finally {
             client.terminate();
-            proxy.terminate();
           }
         };
         const written = await runPhase<{ baseBefore: number[]; journalBytes: number }>("write", "written");
@@ -90,7 +82,7 @@ test("Rust overlay survives OPFS worker restart without copying sparse gaps", as
           wrongBaseStatus: number;
         }>("verify", "result");
         return { written, verified };
-      }, { proxyWorkerUrl, clientWorkerUrl, wasmUrl });
+      }, { clientWorkerUrl, wasmUrl });
       expect(result.written.baseBefore).toEqual([76, 77, 78, 79, 80, 81, 82, 83]);
       expect(result.written.journalBytes).toBeLessThan(20_000);
       expect(result.verified).toEqual({
