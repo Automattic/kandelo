@@ -719,6 +719,59 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
     expect(apply(1, 10, 3)).toBe(7);  // sub
   });
 
+  describe("a function that another library defines", () => {
+    /** `libuser.so`, whose `ask` adds what `answer` and a host function
+     * return, and the names of the imports that went through JavaScript. */
+    const load = (answer: string, importModule: string, bound: boolean) => {
+      const provider = buildDylinkWat(`(module (func (export "answer") ${answer}))`, "direct-import-provider");
+      const user = buildDylinkWat(`(module
+        (import "${importModule}" "answer" (func $answer (result i32)))
+        (import "env" "host_service" (func $host (result i32)))
+        (func (export "ask") (result i32) (i32.add (call $answer) (call $host))))`,
+        "direct-import-user",
+      );
+      const host = () => 100;
+      const routed: string[] = [];
+      const options: LoadSharedLibraryOptions = {
+        memory: new WebAssembly.Memory({ initial: 4, maximum: 100, shared: true }),
+        table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
+        stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
+        heapPointer: { value: 65536 * 2 },
+        globalSymbols: new Map<string, Function | WebAssembly.Global>([["host_service", host]]),
+        got: new Map(),
+        loadedLibraries: new Map(),
+        routeFunctionImport: (imported, implementation) => {
+          routed.push(imported.name);
+          return (...args: unknown[]) => implementation(...args);
+        },
+      };
+      const { exports } = loadSharedLibrarySync("libprovider.so", provider, options);
+      // What libc chose, as programs of loader versions 2 and 3 pass it.
+      const functions = new Map([["env", new Map<string, Function>([["host_service", host]])]]);
+      functions.set(importModule, (functions.get(importModule) ?? new Map()).set("answer", exports.answer as Function));
+      const library = loadSharedLibrarySync("libuser.so", user, bound ? {
+        ...options,
+        guestModuleBindings: () => ({ functions, localFunctions: new Map(), globals: new Map(), providers: new Set() }),
+      } : options);
+      return { result: (library.exports.ask as () => number)(), routed };
+    };
+
+    it.each([
+      ["the host resolved", "env", false],
+      ["libc resolved", "env", true],
+      ["libc resolved in a provided module", "napi", true],
+    ] as const)("is called without a JavaScript wrapper when %s it", (_how, importModule, bound) => {
+      // Only a host function can throw a JavaScript error that needs handling.
+      expect(load("(result i32) i32.const 42", importModule, bound)).toEqual({ result: 142, routed: ["host_service"] });
+    });
+
+    it.each([false, true])("may have another type than the library expects (bound by libc: %s)", (bound) => {
+      const { result, routed } = load("nop", "env", bound);
+      expect(result).toBe(100);
+      expect(routed).toContain("answer");
+    });
+  });
+
   it("resolves cross-library symbols through globalSymbols", async () => {
     // First library provides a function
     const providerBytes = buildSharedLib(
