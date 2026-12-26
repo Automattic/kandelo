@@ -3,6 +3,8 @@ inputs = [
   "packages/registry/clang/build-clang.sh",
   "packages/registry/clang/patches/0003-wasm-only-lld-driver.patch",
   "packages/registry/clang/patches/0004-wasm-path-statvfs.patch",
+  "packages/registry/clang/patches/0005-kandelo-spawn.patch",
+  "packages/registry/clang/patches/0006-wasm-nm-dynamic.patch",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
   "sdk/activate.sh",
