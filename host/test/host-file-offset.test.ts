@@ -6,6 +6,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -13,9 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { NativePositionedWriteHandles } from "../src/native-positioned-write";
-import { NodePlatformIO } from "../src/platform/node";
+import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import type { HostFileOffset } from "../src/types";
-import { HostFileSystem } from "../src/vfs/host-fs";
 import { OPFS_CHANNEL_SIZE } from "../src/vfs/opfs-channel";
 import { OpfsFileSystem } from "../src/vfs/opfs";
 import type { FileSystemBackend } from "../src/vfs/types";
@@ -324,9 +324,9 @@ describe.each([
   });
 
   it("closes the Linux companion together with the primary descriptor", () => {
-    const { io, path } = makeCase();
+    const { io, path, nativePath } = makeCase();
     const handle = io.open(path, O_RDWR | O_APPEND, 0);
-    const target = fstatSync(handle, { bigint: true });
+    const target = statSync(nativePath, { bigint: true });
     let closed = false;
     try {
       expect(linuxOpenFileDescriptionCount(target)).toBe(

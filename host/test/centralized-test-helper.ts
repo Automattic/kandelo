@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth, WASM_PAGE_SIZE } from "../src/constants";
 import {

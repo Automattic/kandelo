@@ -46,7 +46,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { NodePlatformIO } from "./platform/node";
+import { NodePlatformIO } from "./vfs/host-fs";
 import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
 import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";

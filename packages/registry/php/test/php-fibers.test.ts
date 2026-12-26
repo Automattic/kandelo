@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { EXTENSION_REQUEST_STACK_FAULT_V1 } from "../../../../host/src/generated/abi";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { NodePlatformIO } from "../../../../host/src/platform/node";
+import { NodePlatformIO } from "../../../../host/src/vfs/host-fs";
 import { ensureDirRecursive, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import {
   makeHostScratchTempRoot,

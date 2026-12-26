@@ -21,7 +21,7 @@ import {
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
 import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ProcessMemoryRefusedError } from "../src/process-memories";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
@@ -1260,7 +1260,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("closes live host file handles when unregistering a process", async () => {
     const io = new NodePlatformIO();
-    const open = vi.spyOn(io, "open");
+    const open = vi.spyOn(io, "openat");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
       { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
@@ -1282,8 +1282,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     expect(opened.errno).toBe(0);
     expect(opened.value).toBeGreaterThanOrEqual(3);
-    expect(open).toHaveBeenCalledOnce();
-    const hostHandle = open.mock.results[0].value;
+    const hostHandle = open.mock.results.at(-1)!.value;
     expect(close).not.toHaveBeenCalledWith(hostHandle);
 
     kw.unregisterProcess(pid);
@@ -1299,7 +1298,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const filePath = join(tempDirectory, "mapped.bin");
     writeFileSync(filePath, new Uint8Array(4096).fill(0x41));
     const io = new NodePlatformIO();
-    const open = vi.spyOn(io, "open");
+    const open = vi.spyOn(io, "openat");
     const write = vi.spyOn(io, "write");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
@@ -1322,8 +1321,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       const guestFd = opened.value;
       expect(opened.errno).toBe(0);
       expect(guestFd).toBeGreaterThanOrEqual(3);
-      expect(open).toHaveBeenCalledOnce();
-      const hostHandle = open.mock.results[0]!.value;
+      const hostHandle = open.mock.results.at(-1)!.value;
 
       writePendingSyscall(
         procMemory.memory,

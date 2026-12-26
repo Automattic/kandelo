@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 
 /** A module with one empty function, exported as `name`. */
 function moduleExporting(name: string): ArrayBuffer {
