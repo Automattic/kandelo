@@ -385,7 +385,7 @@ export type MouseInjectMessage = { type: "mouse_inject" } & (
 
 /**
  * Main-thread → kernel-worker evdev injection. The main thread's
- * `BrowserInputSource` translates DOM events to evdev records and
+ * `BrowserInputSource` translates pointer events to evdev records and
  * forwards them here; the worker calls
  * `CentralizedKernelWorker.injectInputEvent` which routes the record
  * through the kernel's fan-out (`kernel_input_event` → `push_event`)
@@ -409,6 +409,12 @@ export interface InputEventInjectMessage {
 export interface InputEventBatchInjectMessage {
   type: "input_event_batch_inject";
   records: InputEvent[];
+}
+
+/** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+export interface InputReportMessage {
+  type: "input_report";
+  records: Uint8Array;
 }
 
 /**
@@ -557,6 +563,7 @@ export type MainToKernelMessage =
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage
+  | InputReportMessage
   | SetInputCanvasDimsMessage
   | AudioDrainMessage
   | { type: "pcm_output_failed" }

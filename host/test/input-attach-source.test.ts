@@ -76,6 +76,11 @@ describe("NodeKernelHost.attachInputSource", () => {
     expect(batches).toEqual([
       { type: "input_event_batch_inject", records: [relX, relY, syn] },
     ]);
+    // Keyboard events cross as they are.
+    const report = startSpy.mock.calls[0]?.[1];
+    const records = new Uint8Array([1, 2, 3]);
+    report!(records);
+    expect(sent.at(-1)).toEqual({ type: "input_report", records });
     // The per-record channel is unused by the batched path.
     expect(sent.filter((m) => m.type === "input_event_inject")).toEqual([]);
   });

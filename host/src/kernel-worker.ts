@@ -28121,6 +28121,20 @@ export class CentralizedKernelWorker {
     );
   }
 
+  /** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+  reportInput(records: Uint8Array): void {
+    this.#runOrDeferKernelEntry("keyboard report and wake", (entry) => {
+      this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(records, 0, 0, records.byteLength);
+        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_input_report",
+          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+        if (result !== 0) console.warn(`[kernel-worker] kernel_input_report returned ${result}`);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.scheduleWakeBlockedRetries(entry);
+    });
+  }
+
   /** Offers by sequence number, and waits for a selection by ticket, that the
    *  kernel has not ended yet. */
   readonly #clipboardOffers = new Map<number, (result: ClipboardOfferResult) => void>();

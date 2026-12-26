@@ -1,23 +1,19 @@
-// Framebuffer pane — paints whatever process is bound to /dev/fb0, forwards
-// focused keyboard input as Linux input keycodes encoded in MEDIUMRAW, forwards
+// Framebuffer pane — paints whatever process is bound to /dev/fb0 and forwards
 // pointer-lock mouse input to /dev/input/mice. PCM output is machine-level.
 //
 // Painting: host.attachFramebuffer(canvas) returns a FramebufferHandle; the
 // host owns the requestAnimationFrame loop and BGRA→RGBA swizzle (see
 // host/src/framebuffer/canvas-renderer.ts).
 //
-// Input: DOM keydown/keyup → Linux input keycode byte. Press-encoding is
-// standard Linux MEDIUMRAW (bit 7 clear for press, set for release). Released
-// on blur to keep the held set in sync.
-//
-// Focus management: canvas is tabindex=0 + click-to-focus. While focused and
-// bound, the framebuffer process receives keyboard events; click another pane
-// or press Ctrl+Shift+Esc to move focus back to the UI.
+// Keys: the canvas is tabindex=0 + click-to-focus. While it is focused, the
+// machine's input source (live-setup.ts) reports its keys to the kernel, which
+// passes them to the keyboard device and to the terminal of the program that
+// owns the framebuffer. Click another pane or press Ctrl+Shift+Esc to move
+// focus back to the UI.
 
 import * as React from "react";
 import { useDemoExchange, useKernelHost, usePresentation, useStatus } from "../kernel-host/react";
 import {
-  attachLinuxMediumRawKeyboard,
   attachPointerLockMouse,
   type PointerLockMouseHandle,
 } from "../../../../../host/src/framebuffer/browser-controls";
@@ -26,14 +22,13 @@ import {
   stopDeviceOwner,
   waitForProcessExit,
 } from "../../../../../web-libs/kandelo-session/src/device-owner";
+import { isKeyboardReleaseChord } from "../../../../../host/src/input/demo-surface-gate";
 import { useFittedCanvasStyle } from "./canvasFit";
 import { useDockActions } from "./DockActions";
 import { useExchangeDrop } from "../app/exchange-drop";
 import { ExchangeDropOverlay, ExchangePickControl } from "../app/ExchangeToasts";
 import {
   createTouchKeySender,
-  KEY_ENTER,
-  KEY_SPACE,
   TOUCH_TAP_SLOP_PX,
   TouchControls,
   useCoarsePointer,
@@ -71,7 +66,7 @@ export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onD
   const touchSenderRef = React.useRef<TouchKeySender | null>(null);
   if (touchSenderRef.current === null) {
     touchSenderRef.current = createTouchKeySender({
-      sendInput: (bytes) => handleRef.current?.sendInput(bytes),
+      sendKey: (code, down) => handleRef.current?.sendKey(code, down),
     });
   }
   const touchSender = touchSenderRef.current;
@@ -129,34 +124,24 @@ export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onD
     };
   }, [status]);
 
-  // Keyboard input → Linux MEDIUMRAW bytes via the framebuffer handle. The
-  // helper captures the focused canvas's key stream and leaves interpretation
-  // to the framebuffer process.
   React.useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (status !== "running") return;
-    const keyboard = attachLinuxMediumRawKeyboard(
-      canvas,
-      {
-        sendInput: (bytes) => handleRef.current?.sendInput(bytes),
-      },
-      {
-        getEnabled: () => handleRef.current?.getBoundPid() !== null,
-        onReleaseCapture: () => canvas.blur(),
-        releaseDelayMs: 16,
-      },
-    );
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isKeyboardReleaseChord(e)) canvas.blur();
+    };
     const onBlur = () => {
       mouseRef.current?.releaseCapture();
       setFocused(false);
     };
     const onFocus = () => setFocused(true);
 
+    canvas.addEventListener("keydown", onKeyDown);
     canvas.addEventListener("blur", onBlur);
     canvas.addEventListener("focus", onFocus);
     return () => {
-      keyboard.close();
+      canvas.removeEventListener("keydown", onKeyDown);
       canvas.removeEventListener("blur", onBlur);
       canvas.removeEventListener("focus", onFocus);
     };
@@ -259,8 +244,8 @@ export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onD
       Math.abs(e.clientX - start.x) > TOUCH_TAP_SLOP_PX ||
       Math.abs(e.clientY - start.y) > TOUCH_TAP_SLOP_PX;
     if (!moved) {
-      touchSender.tap(KEY_ENTER);
-      touchSender.tap(KEY_SPACE);
+      touchSender.tap("Enter");
+      touchSender.tap("Space");
     }
   };
   const onCanvasPointerCancel = () => {

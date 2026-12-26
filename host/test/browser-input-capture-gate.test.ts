@@ -29,7 +29,7 @@ class FakeTarget implements EventTarget {
 
 describe("BrowserInputSource — shouldCapture gate", () => {
   let target: FakeTarget;
-  let recorded: InputEvent[];
+  let recorded: Array<InputEvent | Uint8Array>;
   let src: BrowserInputSource;
 
   beforeEach(() => {
@@ -48,7 +48,7 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("when shouldCapture returns false, keydown does not preventDefault and emits nothing", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev));
+    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).not.toHaveBeenCalled();
@@ -57,7 +57,7 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("when shouldCapture returns false, wheel does not preventDefault and emits nothing", () => {
     src = new BrowserInputSource(target, { wheel: true, shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev));
+    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("wheel", { deltaY: 120, deltaX: 0, deltaMode: 0, preventDefault });
     expect(preventDefault).not.toHaveBeenCalled();
@@ -66,14 +66,14 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("when shouldCapture returns false, pointer motion emits nothing", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev));
+    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
     target.fire("pointermove", { clientX: 10, clientY: 10 });
     expect(recorded).toEqual([]);
   });
 
   it("when shouldCapture returns true, keydown behaves normally (preventDefault + emit)", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => true });
-    src.start((ev) => recorded.push(ev));
+    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(1);
@@ -82,7 +82,7 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("defaults to capturing when no shouldCapture is supplied (unchanged behavior)", () => {
     src = new BrowserInputSource(target);
-    src.start((ev) => recorded.push(ev));
+    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(1);

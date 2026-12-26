@@ -47,6 +47,7 @@
 #include <sys/stat.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/kd.h>
 
 #include "libretro.h"
 
@@ -272,8 +273,8 @@ static void dsp_open(double sample_rate)
 }
 
 /* Where keys come from. Started from a terminal, the emulator reads the
- * terminal: Kandelo's framebuffer view writes each key to it as a Linux
- * MEDIUMRAW byte, as a console in raw keyboard mode would deliver it.
+ * terminal, after asking it for key codes instead of characters (KDSKBMODE,
+ * as on a Linux console).
  * Started any other way (a Kandelo exchange handler runs it for a dropped
  * ROM, with stdin on /dev/null), there is no terminal to read, so it reads
  * the machine's keyboard device instead, as a Linux kiosk program would.
@@ -313,6 +314,7 @@ static void key_event(unsigned kc, bool pressed)
 /* Raw, non-blocking input so keys arrive immediately and reads never block
  * the emulation loop. */
 static struct termios g_saved_termios;
+static int g_saved_kbmode;
 static bool g_termios_saved = false;
 
 static void input_open(void)
@@ -326,6 +328,9 @@ static void input_open(void)
         t.c_cc[VMIN]  = 0;
         t.c_cc[VTIME] = 0;
         tcsetattr(STDIN_FILENO, TCSANOW, &t);
+        if (ioctl(STDIN_FILENO, KDGKBMODE, &g_saved_kbmode) < 0
+            || ioctl(STDIN_FILENO, KDSKBMODE, K_MEDIUMRAW) < 0)
+            fprintf(stderr, "[retro] keyboard: %s\n", strerror(errno));
     } else {
         int fd = open(KEYBOARD_DEVICE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
@@ -1152,7 +1157,10 @@ int main(int argc, char **argv)
     sram_flush();
     fprintf(stderr, "[retro] quit\n");
     unlink(PID_PATH);
-    if (g_termios_saved) tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_termios);
+    if (g_termios_saved) {
+        (void)ioctl(STDIN_FILENO, KDSKBMODE, g_saved_kbmode);
+        tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_termios);
+    }
     retro_unload_game();
     retro_deinit();
     free(rom);
