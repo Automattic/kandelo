@@ -72,6 +72,8 @@ describe("a report of a compiled library", () => {
     module: new WebAssembly.Module(content),
     bytes: new SharedArrayBuffer(content.byteLength),
     encodedFacts: new SharedArrayBuffer(0),
+    ptrWidth: 4,
+    loaderMetadata: undefined,
     templateId: new Uint8Array(createHash("sha256").update(content).digest()),
   });
 
