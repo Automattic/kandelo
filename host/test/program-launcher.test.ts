@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PreparedExecLaunchPlan } from "../src/exec-target";
 import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { MockWorkerHandle } from "../src/worker-adapter";
-import { CHILD, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
+import { CHILD, FIRST, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -178,56 +177,41 @@ describe("vfork", () => {
 });
 
 describe("exec", () => {
-  const plan = async (h: Awaited<ReturnType<typeof programRuntimeFixture>>) => await h.exec() as PreparedExecLaunchPlan;
-
   it("replaces the image after the kernel committed it", async () => {
     const h = await programRuntimeFixture();
     const replace = vi.spyOn(ForkExternrefProcessOwner.prototype, "replaceGeneration");
-    const { startAfterCommit } = await plan(h);
-    expect(h.log).toEqual([`active? ${PARENT}`, `publish ${PARENT}`]);
-    expect(replace).not.toHaveBeenCalled();
-    h.log.length = 0;
-    const started = startAfterCommit();
-    // On the commit's own turn: nothing of the old image may be heard first.
-    expect(h.log.slice(0, 2)).toEqual([`transition ${PARENT}`, `retire ${PARENT}`]);
-    expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
+    const exec = h.exec();
     h.quiesce(h.parent);
-    expect(await started).toBe(0);
+    expect(await exec).toBe(0);
+    // The old image shares its memory's last state while it still can, and
+    // nothing of it is heard after the commit.
+    expect(h.log).toEqual([`publish ${PARENT}`, `commit ${PARENT}`, `transition ${PARENT}`, `retire ${PARENT}`,
+      `register ${PARENT}`, `start? ${PARENT}`, "worker", `handed over ${PARENT}`, `active? ${PARENT}`]);
+    expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
     const next = h.runtime.images.get(PARENT)!;
     expect(next).not.toBe(h.parent);
     expect(next.externrefGeneration).toBe(replace.mock.results[0].value);
-    expect(h.log.slice(2, 6)).toEqual(
-      [`register ${PARENT}`, `start? ${PARENT}`, "worker", `handed over ${PARENT}`]);
     expect(h.messages.at(-1)).toEqual({ type: "proc_event", kind: "exec", pid: PARENT });
     expect(h.memories.live.memories).toBe(1);
   });
 
-  it("leaves the old image alone when the kernel does not commit", async () => {
-    const h = await programRuntimeFixture();
-    const { onCommitFailure, startAfterCommit } = await plan(h);
-    expect(h.memories.live.memories).toBe(2);
-    await onCommitFailure(-7);
-    expect(h.memories.live.memories).toBe(1);
-    expect(h.runtime.images.get(PARENT)).toBe(h.parent);
-    await expect(startAfterCommit()).rejects.toThrow("already consumed");
-  });
-
-  it.each([["ended", { lives: false }], ["execs on another thread", { handoff: true }]])(
-    "is refused when the process %s meanwhile", async (_name, answer) => {
+  it.each([["the kernel does not commit it", { commit: 7 }, 7], ["the process ended meanwhile", { lives: false }, 3]])(
+    "leaves the old image alone when %s", async (_name, answer, errno) => {
       const h = await programRuntimeFixture();
       Object.assign(h.answers, answer);
-      expect(await h.exec()).toBe(-3);
+      expect(await h.exec()).toBe(errno);
       expect(h.memories.live.memories).toBe(1);
-      expect(h.log).not.toContain(`publish ${PARENT}`);
+      expect(h.runtime.images.get(PARENT)).toBe(h.parent);
+      expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(false);
+      expect(h.workers).toEqual([]);
     });
 
   it("starts nothing when a signal ended the process with the commit", async () => {
     const h = await programRuntimeFixture();
-    const { startAfterCommit } = await plan(h);
     h.answers.exitSignal = 15;
-    const started = startAfterCommit();
+    const exec = h.exec();
     h.quiesce(h.parent);
-    expect(await started).toBe(0);
+    expect(await exec).toBe(0);
     expect(h.exits).toEqual([[PARENT, 143]]);
     expect(h.workers).toEqual([]);
     expect(h.memories.live.memories).toBe(0);
@@ -236,16 +220,36 @@ describe("exec", () => {
   it("ends the process when the new image cannot be started", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
-    const { startAfterCommit } = await plan(h);
     h.answers.start = "stale";
-    const started = startAfterCommit();
+    const exec = h.exec();
     h.quiesce(h.parent);
-    expect(await started).toBe(0);
+    expect(await exec).toBe(0);
     await vi.waitFor(() => expect(h.exits).toEqual([[PARENT, 139]]));
     expect(h.workers).toEqual([]);
     expect(h.messages).toContainEqual(expect.objectContaining({
       type: "host_diagnostic", pid: PARENT, source: "exec post-commit transition",
     }));
+  });
+});
+
+describe("the first program of a process", () => {
+  it("runs once the kernel found and committed it", async () => {
+    const h = await programRuntimeFixture();
+    expect(await h.first()).toMatchObject({ requestId: 9, result: FIRST });
+    expect(h.runtime.images.get(FIRST)).toBeDefined();
+    expect(h.memories.live.memories).toBe(2);
+  });
+
+  it.each([
+    ["ENOENT: /bin/first (errno 2)", 2, "", "find"],
+    ["PreparedExecTargetError: the program is not runnable: ABI 49, expected 50 (errno 8)", 8, "ABI 49, expected 50", "find"],
+    ["PreparedExecTargetError: the kernel could not start the program (errno 13)", 13, "", "commit"],
+  ] as const)("tells the embedder %s", async (error, errno, reason, stage) => {
+    const h = await programRuntimeFixture();
+    expect(await h.first(errno, reason, stage)).toMatchObject({ requestId: 9, error });
+    expect(h.log).toContain(`remove ${FIRST}`);
+    expect(h.workers).toEqual([]);
+    expect(h.memories.live.memories).toBe(1);
   });
 });
 

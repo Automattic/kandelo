@@ -6,7 +6,6 @@ import {
   MAX_REPORTABLE_TRANSFER_BYTES,
 } from "./generated/abi";
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
-import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
@@ -41,13 +40,9 @@ export interface ExecRequestArguments {
 }
 
 export interface PreparedExecKernel {
-  /** Find and read the program a request asks for: its target, or a negated
-   * errno. `-EAGAIN` means that bytes are still arriving. */
-  execRequestResolve(pid: number, request: number): number;
   execRequestArguments(pid: number, request: number): ExecRequestArguments;
   /** Why the program cannot run, or "" when the errno says it all. */
   execRequestRefusal(pid: number, request: number): string;
-  execRequestEnd(pid: number, request: number): number;
   execTargetSize(ownerPid: number, target: number): bigint;
   /** Copy the bytes the kernel holds of a target it has read completely. */
   execTargetRead(
@@ -96,33 +91,10 @@ export function spawnFailureMessage(error: unknown, programPath?: string): strin
   return `${error.name}: ${error.message} (errno ${error.errno})`;
 }
 
-function targetError(cause: unknown, fallback: string): PreparedExecTargetError {
-  if (cause instanceof PreparedExecTargetError) return cause;
-  return new PreparedExecTargetError(
-    cause instanceof Error ? `${fallback}: ${cause.message}` : fallback,
-    EIO,
-  );
-}
-
 function errnoFromNegativeResult(result: number | bigint): number {
   const errno = typeof result === "bigint" ? -result : -result;
   if (errno > 0 && errno <= 4095) return Number(errno);
   return EIO;
-}
-
-/** Give up a target before its commit. Only pre-entry contention is retried:
- * a cancellation the kernel ran has consumed the token, whatever it says. */
-async function cancelPreparedTarget(
-  kernel: PreparedExecKernel,
-  ownerPid: number,
-  target: number,
-): Promise<void> {
-  try {
-    await retryKernelEntryResult(() => kernel.execTargetCancel(ownerPid, target));
-  } catch {
-    // The caller reports what failed before. The kernel entry/fatal boundary
-    // owns any exception raised while trying to release its retained target.
-  }
 }
 
 /** Wait until bytes that the kernel said are not here may have arrived.
@@ -150,31 +122,6 @@ async function untilArrived(kernel: PreparedExecKernel, attempt: () => number): 
     if (errno !== 0) return -errno;
     if (!onTheWay) idleMs += performance.now() - started;
   }
-}
-
-/** Have the kernel find the program `request` asks for. A request that finds
- * none has ended when this throws. */
-export async function resolveExecRequest(
-  kernel: PreparedExecKernel,
-  pid: number,
-  request: number,
-): Promise<number> {
-  const target = await untilArrived(kernel, () => kernel.execRequestResolve(pid, request));
-  if (target > 0) return target;
-  let refusal = "";
-  try {
-    refusal = await retryKernelEntryResult(() => kernel.execRequestRefusal(pid, request));
-    await retryKernelEntryResult(() => kernel.execRequestEnd(pid, request));
-  } catch {
-    // The errno is what the caller acts on. The kernel entry boundary owns
-    // any failure of these two calls.
-  }
-  throw new PreparedExecTargetError(
-    refusal === ""
-      ? "the kernel could not prepare the exec target"
-      : `prepared exec target is not runnable: ${refusal}`,
-    errnoFromNegativeResult(target),
-  );
 }
 
 /** Copy a target the kernel has read out of kernel memory. */
@@ -265,9 +212,7 @@ export interface GroupedExecReservation {
 
 export interface PreparedExecBackend {
   readonly reservation: GroupedExecReservation;
-  readonly rollback: (outcome: "uncommitted" | "rejected" | "uncertain") => void | Promise<void>;
-  /** Synchronous publication before startAfterCommit, without yielding. */
-  readonly committed: () => void;
+  readonly rollback: () => void | Promise<void>;
 }
 
 /** A program that the kernel found, ready to run. */
@@ -291,33 +236,16 @@ export interface PreparedExecLaunchRequest extends PreparedProgram {
   readonly memoryGroup?: number;
 }
 
-/** Host work that becomes legal only after the shared launcher commits. */
-export interface PreparedExecLaunchPlan {
-  /** Release replacement resources when the kernel rejects the commit. */
-  readonly onCommitFailure: (result?: number) => void | Promise<void>;
-  /** Retire the old image and start the replacement without another commit. */
-  readonly startAfterCommit: () => Promise<number>;
-}
-
-export type ExecLaunchCallback = (
-  request: PreparedExecLaunchRequest,
-) => Promise<number | PreparedExecLaunchPlan>;
-
-export interface PreparedExecLaunchOptions {
+export interface ProgramPreparation {
   readonly kernel: PreparedExecKernel;
   readonly pid: number;
-  /** The kernel's request for the program to launch. The launch ends it. */
+  /** The kernel's request for the program. */
   readonly request: number;
   readonly limits: ProcessMemoryLimits;
-  readonly commitTarget: (
-    target: number,
-    expectedSize: number,
-    markTargetConsumed: () => void,
-  ) => number;
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
   /** Have the libraries the target was linked against compiled for its launch. */
-  readonly prepareLibraries?: (
+  readonly prepareLibraries: (
     module: WebAssembly.Module, bytes: ProgramBytes, grouped: boolean,
   ) => Promise<void>;
   /** The one shared copy of the compiled image for every Worker that runs
@@ -325,19 +253,9 @@ export interface PreparedExecLaunchOptions {
   readonly shareProgramImage: (bytes: ProgramBytes) => SharedArrayBuffer;
   /** That shared copy, if an earlier launch of the same content made one that
    * is still in use. The bytes then need not be copied out of the kernel. */
-  readonly sharedImageOf?: (
+  readonly sharedImageOf: (
     identity: KernelExecContentIdentity, byteLength: number,
   ) => SharedArrayBuffer | undefined;
-  /** Only the shared launcher sees the retained token. Backend preparation
-   * returns an opaque context, never commit/target authority to callbacks. */
-  readonly prepareBackend?: (target: number) => PreparedExecBackend | Promise<PreparedExecBackend>;
-  /** Bind a descriptor-backed SDK implementation before final admission.
-   * Return the exact bytes the kernel bound, or null when no variant exists. */
-  readonly prepareImage?: (target: number, bytes: ArrayBuffer) => Promise<Uint8Array<ArrayBuffer> | null>;
-  /** Ask the kernel which backend the retained target runs on: 0 for
-   * ordinary, a group id, or a negated errno. Omitted where no memory group
-   * can apply. */
-  readonly decideBackend?: (target: number) => number;
 }
 
 export type CompileWasmModule = (
@@ -345,14 +263,9 @@ export type CompileWasmModule = (
   identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
-/** Compile what `target` holds, and read what its program gets. The kernel
- * judged these exact bytes; `bytes` are they, if the host has them. */
+/** Compile what `target` holds, and read what its program gets. */
 export async function prepareProgram(
-  options: Pick<PreparedExecLaunchOptions, "kernel" | "pid" | "request" | "limits" | "compileModule"
-    | "prepareLibraries" | "shareProgramImage" | "sharedImageOf">,
-  target: number,
-  grouped: boolean,
-  bytes?: ProgramBytes,
+  options: ProgramPreparation, target: number, grouped: boolean,
 ): Promise<PreparedProgram> {
   const { kernel, pid } = options;
   const { name, argv, envp } = await retryKernelEntryResult(() => kernel.execRequestArguments(pid, options.request));
@@ -367,11 +280,12 @@ export async function prepareProgram(
   // The kernel can attest their verified archive extent or identify a file
   // version it has seen before.
   const identity = await retryKernelEntryResult(() => kernel.execTargetContentIdentity?.(pid, target));
-  if (bytes === undefined && identity !== undefined && options.sharedImageOf) {
+  let shared: SharedArrayBuffer | undefined;
+  if (identity !== undefined) {
     const size = await retryKernelEntryResult(() => kernel.execTargetSize(pid, target));
-    bytes = options.sharedImageOf(identity, Number(size));
+    shared = options.sharedImageOf(identity, Number(size));
   }
-  const programBytes = bytes ?? (await copyPreparedExecTarget(kernel, pid, target)).buffer;
+  const programBytes = shared ?? (await copyPreparedExecTarget(kernel, pid, target)).buffer;
   let targetModule: WebAssembly.Module;
   try {
     targetModule = await options.compileModule(programBytes, identity);
@@ -379,128 +293,9 @@ export async function prepareProgram(
     if (!(cause instanceof WebAssembly.CompileError)) throw cause;
     throw new PreparedExecTargetError("prepared exec target failed WebAssembly compilation", ENOEXEC);
   }
-  await options.prepareLibraries?.(targetModule, programBytes, grouped);
+  await options.prepareLibraries(targetModule, programBytes, grouped);
   return {
     diagnosticPath: name, argv, envp, targetBytes: options.shareProgramImage(programBytes), targetModule,
     ...(layout ? { layout } : {}),
   };
-}
-
-export async function launchPreparedExecTarget(
-  options: PreparedExecLaunchOptions,
-  callback: ExecLaunchCallback,
-): Promise<number> {
-  // Every kernel call here rejects a busy gate without running. The launch has
-  // yielded, so another process's entry may hold the gate; that contention is
-  // waited out on a later turn rather than reported as an exec failure.
-  const { kernel, pid } = options;
-  let target = await resolveExecRequest(kernel, pid, options.request);
-  let targetLive = true;
-  let backend: PreparedExecBackend | undefined;
-  let backendSettled = false;
-  const rollbackBackend = async (outcome: "uncommitted" | "rejected" | "uncertain"): Promise<void> => {
-    if (!backend || backendSettled) return;
-    backendSettled = true;
-    await backend.rollback(outcome);
-  };
-  try {
-    let targetBytes: ArrayBuffer | undefined;
-    if (options.prepareImage) {
-      const source = (await copyPreparedExecTarget(kernel, pid, target)).buffer;
-      const boundImage = await options.prepareImage(target, source);
-      targetBytes = source;
-      if (boundImage) {
-        targetBytes = boundImage.buffer;
-        // The kernel judges the bytes it will run, which are now the image's.
-        targetLive = false;
-        target = await resolveExecRequest(kernel, pid, options.request);
-        targetLive = true;
-      }
-    }
-    // The kernel decides the backend from the exact bytes it admitted: a
-    // group the process asked for, a group it inherits and has a build for,
-    // or ordinary. The host only follows the answer.
-    let memoryGroup = 0;
-    if (options.decideBackend) {
-      memoryGroup = await retryKernelEntryResult(() => options.decideBackend!(target));
-      if (memoryGroup < 0) {
-        throw new PreparedExecTargetError(
-          "the kernel refused this program for its memory group",
-          errnoFromNegativeResult(memoryGroup),
-        );
-      }
-    }
-    const grouped = memoryGroup > 0 || (!options.decideBackend && options.prepareBackend !== undefined);
-    if (options.prepareBackend && grouped) {
-      backend = await retryKernelEntryResult(() => options.prepareBackend!(target));
-    }
-    const program = await prepareProgram(options, target, grouped, targetBytes);
-    const request: PreparedExecLaunchRequest = {
-      ...program,
-      pid,
-      ...(backend ? { groupedExec: backend.reservation } : {}),
-      ...(memoryGroup > 0 ? { memoryGroup } : {}),
-    };
-    const decision = await callback(request);
-    if (typeof decision === "number") {
-      await rollbackBackend("uncommitted");
-      targetLive = false;
-      await retryKernelEntryResult(() => kernel.execTargetCancel(pid, target));
-      return decision < 0 ? decision : -EIO;
-    }
-
-    // The opaque token never entered the async callback. The shared launcher
-    // alone owns this no-yield commit edge and invokes the postcommit action
-    // immediately after Rust consumes the token.
-    let commitResult: number;
-    for (;;) {
-      try {
-        commitResult = options.commitTarget(
-          target,
-          program.targetBytes.byteLength,
-          () => {
-            // The production wrapper calls this immediately before the raw
-            // commit/cancel export. A throw before that edge leaves the token
-            // cancellable; a host-import throw after it has uncertain/consumed
-            // Rust ownership and must never retry the token.
-            targetLive = false;
-          },
-        );
-        // Every numeric kernel result has settled the exact token, including a
-        // rejected commit. Test doubles may omit the marker because they cannot
-        // throw from inside Rust after taking the target.
-        targetLive = false;
-        break;
-      } catch (cause) {
-        if (targetLive && cause instanceof KernelReentrantEntryError) {
-          // Retry only a refusal before consuming the token. Keep a successful
-          // commit and start below on one stack; awaiting a generic retry
-          // promise after commit would expose a half-installed replacement.
-          await new Promise<void>(resolve => setTimeout(resolve, 0));
-          continue;
-        }
-        try { await rollbackBackend(targetLive ? "uncommitted" : "uncertain"); }
-        finally { await decision.onCommitFailure(); }
-        throw cause;
-      }
-    }
-    if (commitResult < 0) {
-      try { await rollbackBackend("rejected"); }
-      finally { await decision.onCommitFailure(commitResult); }
-      return commitResult;
-    }
-    // This stays on the commit stack: no await may expose a committed image
-    // before its host owner starts the exact replacement transition.
-    backendSettled = true;
-    backend?.committed();
-    return await decision.startAfterCommit();
-  } catch (cause) {
-    await rollbackBackend("uncommitted");
-    if (targetLive) {
-      targetLive = false;
-      await cancelPreparedTarget(kernel, pid, target);
-      throw targetError(cause, "prepared exec launch failed");
-    }
-    throw cause;
-  }
 }

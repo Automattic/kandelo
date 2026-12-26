@@ -1573,13 +1573,11 @@ wasm_reject_exports() {
 wasm_require_target_aware_exec_authority() {
     local path="${1:-}"
     wasm_require_exports "$path" \
-        kernel_exec_request_begin \
-        kernel_exec_request_resolve \
         kernel_exec_target_size \
         kernel_exec_target_read \
         kernel_exec_target_cancel \
-        kernel_exec_commit \
-        kernel_initial_exec_commit \
+        kernel_launch_exec \
+        kernel_launch_first \
         kernel_launch_spawn &&
         wasm_reject_exports "$path" \
             kernel_exec_prepare \

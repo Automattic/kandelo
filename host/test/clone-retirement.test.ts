@@ -128,7 +128,7 @@ async function actualCloneRetirementControl(
     },
     releaseViews: () => true,
     forget: pid => { processes.delete(pid); },
-    onEnded() {}, onDetached() {}, onShutdownProgress() {}, observations,
+    onEnded() {}, onDetached() {}, onShutdownProgress() {}, launch() {}, observations,
     reportDiagnostic({ message }) { throw Error(message); },
   });
   const threads = new ThreadWorkers<any>({

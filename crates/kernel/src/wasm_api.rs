@@ -4862,22 +4862,6 @@ pub extern "C" fn kernel_memory_group_launch_target(pid: u32) -> i64 {
     }
 }
 
-/// Which backend the retained target `token` of `owner_pid` runs on: 0 for
-/// ordinary, a group id for that group, or a negated errno (`ENOEXEC` when
-/// the process asked for a group and the target has no grouped build,
-/// `EBUSY` for a sealed group, `EAGAIN` for a full one). The commit decides
-/// again, so a host cannot commit a backend the kernel did not choose.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_target_backend(owner_pid: u32, token: u32) -> i32 {
-    use runtime_core::memgroup::Backend;
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.exec_target_backend(owner_pid, token) {
-        Ok(Backend::Ordinary) => 0,
-        Ok(Backend::Grouped(group)) => group.as_raw() as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Bind the SDK-prepared grouped build `image` to the retained target, for
 /// the group the launch decision names. The host supplies no group.
 #[unsafe(no_mangle)]
@@ -5898,69 +5882,13 @@ pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) 
     }
 }
 
-/// Read and check what `execve` or `execveat` asks for (`exec_request`).
-/// `path`, `argv` and `envp` are addresses in the caller's memory; `execve`
-/// passes `AT_FDCWD` and no flags. Returns a token for the checked copy, which
-/// `kernel_exec_request_end` releases, or a negated errno.
+/// The thread whose call made one exec request, or a negated errno.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_begin(
-    pid: u32,
-    caller_tid: u32,
-    dirfd: i32,
-    path: u64,
-    argv: u64,
-    envp: u64,
-    flags: u32,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    if !proc.is_live_explicit_tid(caller_tid) {
-        return -(Errno::ESRCH as i32);
-    }
-    let arguments = crate::exec_request::ExecArguments { dirfd, path, argv, envp, flags };
-    match crate::exec_request::ExecRequest::read(proc, &mut WasmHostIO, caller_tid, arguments) {
-        Ok(request) => proc.exec_requests.insert(request) as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Ask for the first program of a process the host made. It gets the arguments
-/// and environment the process has. Returns a token as
-/// `kernel_exec_request_begin` does.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_first(pid: u32, path_ptr: usize, path_len: usize) -> i32 {
-    let path = match checked_exec_path(path_ptr, path_len) {
-        Ok(path) => path,
-        Err(error) => return -(error as i32),
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    let owner = crate::exec_request::process_owner(proc, pid);
-    match crate::exec_request::ExecRequest::first_program(proc, owner, path) {
-        Ok(request) => proc.exec_requests.insert(request) as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Find and read the program one request asks for
-/// (`ProcessTable::resolve_exec_request`). Returns its retained target.
-/// `-EAGAIN` means that bytes are still arriving; the host waits and calls
-/// again. After any other error the request says why if the errno does not,
-/// and the host ends it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_resolve(pid: u32, token: u32, expected_abi: u32) -> i32 {
-    // The program image is read from the file as mappings last published it;
-    // see `fence_channel_storage`.
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.resolve_exec_request(&mut WasmHostIO, pid, token, expected_abi) {
-        Ok(target) => target as i32,
+pub extern "C" fn kernel_exec_request_caller(pid: u32, token: u32) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let request = table.get(pid).ok_or(Errno::ESRCH).and_then(|proc| proc.exec_requests.get(token));
+    match request.and_then(|request| request.caller()) {
+        Ok(tid) => tid as i32,
         Err(error) => -(error as i32),
     }
 }
@@ -6008,17 +5936,6 @@ pub extern "C" fn kernel_exec_request_read(
             crate::complete_copy::copy_complete_bytes(entry, out_ptr, out_len)
         },
         Ok(None) => -(Errno::EINVAL as i32),
-        Err(error) => -(error as i32),
-    }
-}
-
-/// End an exec request that starts no program, and give up its files. A
-/// committed or cancelled target has already ended its request.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_end(pid: u32, token: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.end_exec_request(&mut WasmHostIO, pid, token) {
-        Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
@@ -6245,33 +6162,6 @@ pub extern "C" fn kernel_exec_target_cancel(owner_pid: u32, target: u32) -> i32 
     };
     let mut host = WasmHostIO;
     match crate::exec_target::cancel(proc, advisory_locks, &mut host, owner_pid, target) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_commit(pid: u32, caller_tid: u32, target: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match lifecycle::run(
-        table,
-        &mut WasmHostIO,
-        LifecycleRequest::Exec {
-            pid,
-            tid: caller_tid,
-            target,
-        },
-    ) {
-        Ok(LifecycleCompletion::Exec) => 0,
-        Ok(_) => unreachable!("exec lifecycle completion"),
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_initial_exec_commit(pid: u32, target: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.commit_initial_target(&mut WasmHostIO, pid, target) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }

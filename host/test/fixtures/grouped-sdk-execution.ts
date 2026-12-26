@@ -19,8 +19,9 @@ import { launchGroupedForkWorker } from '../../src/grouped-fork-launch';
 import { GroupMemoryStorageRefusal, GroupMemoryTransport, type PreparedGroupReplica, type GroupReplicaLaunch } from '../../src/group-memory-transport';
 import { GroupMemoryResources, GroupMemoryResourceError } from '../../src/group-memory-resources';
 import { launchGroupedThreadWorker } from '../../src/grouped-thread-launch';
-import { prepareGroupedExecWorker } from '../../src/grouped-exec-launch';
+import { startGroupedExecWorker } from '../../src/grouped-exec-launch';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 
 // Invoke only inside a disposable kernel Worker. Results contain copied
 // output/scalars, never a kernel/process Memory or a view of its backing.
@@ -297,11 +298,9 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           probeTimer = undefined; void advanceExecThreads().catch(reject);
         }, 0);
       };
-      const callbacks: CentralizedKernelCallbacks = {
-        onChildLaunchRolledBack: pid => { rolledBackPids.push(pid); },
-        onGroupedExec: options.execSuccess ? async request => {
+      const launches = kernelLaunches(() => kernel, options.execSuccess ? async request => {
           if (!request.groupedExec || !rootHandle || !processWorker || !generation) throw Error('Missing exact exec predecessor');
-          const previousImport = importWorker, previousExec = currentExecWorker, previousRoot = rootHandle, probe = execThreadProbe;
+          const previousImport = importWorker, previousExec = currentExecWorker, previousRoot = rootHandle, previousGeneration = generation, probe = execThreadProbe;
           const previousThreads = [...threads.values()].filter(thread => thread.pid === request.pid && !retiredThreads.has(thread.tid));
           const signal = () => {
             const stopped = previousThreads.filter(thread => thread.quiescent).length;
@@ -334,9 +333,9 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             };
             const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
           } });
-          return prepareGroupedExecWorker({ libraries: [], kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
-            previousImage: rootHandle,
-            previousGeneration: generation, terminationProvesQuiescence: options.joinOnExit,
+          return { start: () => startGroupedExecWorker({ libraries: [], kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
+            previousImage: previousRoot,
+            previousGeneration, terminationProvesQuiescence: options.joinOnExit,
             onCommitted: () => {
               execHandoff = true;
               if (options.execSignal === 'commit') void retryKernelEntryResult(signal).catch(reject);
@@ -423,7 +422,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               if (code !== 0) reject(Error(`Exec Worker exit ${code}`));
               else { rootJoined = nativeJoined(worker); maybeComplete(); }
             },
-          });
+          }) };
         } : options.execPrecommitFailure ? async request => {
           if (!request.groupedExec) throw Error('Grouped exec lost opaque preparation');
           execPreparations.push({ layout: request.groupedExec.layout, ...await memoryEvidence() });
@@ -476,7 +475,10 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, 0);
           }
           return -13; // deliberate embedding refusal after real physical preparation
-        } : undefined,
+        } : async () => -ERRNO.EOPNOTSUPP);
+      const callbacks: CentralizedKernelCallbacks = {
+        onChildLaunchRolledBack: pid => { rolledBackPids.push(pid); },
+        onLaunch: launches.onLaunch,
         onThreadExit: (pid, tid, _channelOffset) => {
           const thread = threads.get(tid);
           if (!thread || thread.pid !== pid) return false;

@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -128,13 +129,14 @@ async function execute() {
     // and its out-fence stay pending (slice 5 Task 7 review M6).
     ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } }
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
-  const kernel = new CentralizedKernelWorker({
+  const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
     // The programs that fork resume on demand, as SDK programs do by default.
     forkResumeServiceWorker: createNodeForkResumeServiceWorker,
   }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
-    onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
+    onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     onGpuDeviceState: state => deviceStates.push({ ...state, ms: Math.round(performance.now()) }),
   });
@@ -174,13 +176,9 @@ async function execute() {
     let done = false;
     const exited = new Promise<number>(resolve => exits.set(pid, code => { done = true; resolve(code); }));
     await join(pid);
-    const launched = await kernel.launchInitialPath(pid, program, [program.slice(program.lastIndexOf('/') + 1), ...args], [],
-      async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-        await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, { maximumPages: 2048, threads: 8 },
-          kernel.takeCommittedExecSecureExec(pid), true);
-        return 0;
-      } }));
-    if (launched !== 0) throw Error('path commit ' + launched);
+    const found = await launches.first(pid, program, [program.slice(program.lastIndexOf('/') + 1), ...args]);
+    await session.launch(pid, found.memoryGroup!, found.targetBytes, found.targetModule, found.argv, found.envp,
+      { maximumPages: 2048, threads: 8 }, found.secureExec, true);
     return { pid, exited, done: () => done, out: () => stdout.get(pid) ?? '' };
   };
   const within = <T>(promise: Promise<T>, ms: number, what: string) => Promise.race([promise,

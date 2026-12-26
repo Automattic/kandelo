@@ -1224,9 +1224,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.memoryGroupLaunchTarget::kernel-export-direct-use::(read as CallableFunction)(pid)",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetBackend::kernel-export-direct-use::(decide as CallableFunction)(ownerPid, target)",
-  ),
   // Enumeration of Rust's ledger by scalar group id.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.listMemoryGroups::kernel-export-direct-use::(next as CallableFunction)(after)",
@@ -1269,6 +1266,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processSecureExecWithinKernelEntry::kernel-export-direct-use::query(pid)",
   ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareGroupedExecBackend::kernel-export-direct-use::callerOf(pid, request)",
+  ),
   // The spawn request's path and blob are caller-address-space values the
   // kernel reads from the caller's memory itself; nothing is staged.
   reviewedScalarKernelExportCall(
@@ -1276,13 +1276,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::begin( pid, callerTid, dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.execRequestResolve::kernel-export-direct-use::resolve(pid, request, abi)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.execRequestEnd::kernel-export-direct-use::end(pid, request)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",
@@ -1319,19 +1313,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::cancel(pid, target)",
-    // Reviewed scalar-only uses: cancel a stale/interrupted caller, and
-    // cancel a target whose retained byte length changed. Neither carries
-    // a kernel pointer, scratch lease, or reservation authority.
-    2,
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::commit(pid, callerTid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::size(pid, target)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.notifyParentOfChildStateTransition::kernel-export-direct-use::hasNoCldStop(parentPid)",
