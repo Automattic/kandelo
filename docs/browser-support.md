@@ -5017,12 +5017,12 @@ rejects an over-budget live set.
 No JavaScript API frees a `WebAssembly.Memory`. When a process exits or
 execs, Kandelo drops every reference to its memory at an exact retirement
 fence, but the engine releases the backing only when its garbage collector
-runs, and nothing can request that or learn promptly that it happened. A
-build that starts and ends hundreds of processes a second therefore leaves
-retired but uncollected memories behind, and each still holds resident
-pages, address space or, on WebKit, reservation pool. Kandelo compensates
-in three ways. All three depend on timing, which is a platform shortcoming,
-not a guarantee: no engine promises when it collects.
+runs. A page can't ask it to run or learn promptly that it did; a program
+on Node can ask. A build that starts and ends hundreds of processes a second
+therefore leaves retired but uncollected memories behind, and each still
+holds resident pages, address space or, on WebKit, reservation pool. Kandelo
+compensates in four ways. All but the second depend on timing, which is a
+platform shortcoming, not a guarantee: no engine promises when it collects.
 
 - **A turnover pace.** Each retired memory counts against new process
   memory for 50 ms, and new process memory waits while 16 retired memories
@@ -5032,6 +5032,12 @@ not a guarantee: no engine promises when it collects.
   `make -j18` workload of about 9,000 short processes peaked at 3.4–3.8 GiB
   of RSS with the pace and 4.6–5.6 GiB without it; the waits added up to
   3–5% of the jobs' time, none longer than 50 ms.
+- **Running V8's collector, on Node.** The kernel worker runs it each time
+  the processes that ended since the last run had used 256 MiB. The pressure
+  below doesn't grow with a process's size, so V8 kept about 16 ended
+  processes: 20 runs of `ruby` in turn took a Kandelo machine from 1.7 to
+  6.6 GB, and it now stays at 2 GB. A run takes about 9 ms there. Browsers
+  have no such function, and Kandelo does not use Bun's.
 - **Collection pressure.** After a retirement, the kernel worker allocates
   one 4 MiB `ArrayBuffer`, coalesced across bursts, which leads V8 and
   SpiderMonkey to collect sooner. Without it the same Node workload was
@@ -5068,8 +5074,9 @@ Ownership never depends on collection: every generation gets a fresh memory
 that is never reused, and timing decides only when a waiting allocation
 proceeds. FinalizationRegistry observations end a refusal wait early when
 they arrive, but nothing waits for them. Measurements:
-[process-memory retirement admission](measurements/2026-12-14-process-memory-retirement-admission.md)
-and [retirement RSS](measurements/2026-07-28-process-memory-retirement-rss.md).
+[process-memory retirement admission](measurements/2026-12-14-process-memory-retirement-admission.md),
+[retirement RSS](measurements/2026-07-28-process-memory-retirement-rss.md)
+and [running the collector](measurements/2026-12-25-process-memory-collection.md).
 
 ### JavaScriptCore garbage collection and blocked workers
 

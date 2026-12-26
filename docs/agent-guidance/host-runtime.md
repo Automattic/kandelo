@@ -61,7 +61,8 @@ ask what it costs on the engine that charges it, and check whether the
 ceiling can even be reached.
 
 Garbage-collection timing is a platform boundary here, not a mechanism to
-lean on. No JavaScript API frees a `WebAssembly.Memory`, so the allocator's
+lean on. No JavaScript API frees a `WebAssembly.Memory`. On Node the kernel
+worker also runs V8's collector by the bytes retired. The allocator's
 retirement pace, its collection-pressure hook and its refusal retry all
 compensate with timers and deadlines. Keep ownership and correctness
 independent of collection; let timing decide only when a waiting allocation

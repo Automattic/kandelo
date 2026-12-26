@@ -6,6 +6,7 @@ import {
   copyArrayBufferInChunks,
   copyIntoZeroedArrayBuffer,
   copyProcessAddressSpace,
+  COLLECTION_RETIRED_BYTES,
   createProcessMemoryRetirementPressureHook,
   ProcessMemoryAllocator,
   ProcessMemoryCapacityError,
@@ -762,6 +763,39 @@ describe("ProcessMemoryAllocator", () => {
       expect(() =>
         createProcessMemoryRetirementPressureHook(-1)
       ).toThrow("invalid process memory retirement pressure");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("collects each time enough memory has been retired, once per burst", () => {
+    vi.useFakeTimers();
+    try {
+      const notice = {
+        retirementId: 1,
+        retirementMode: "quiescent" as const,
+        ptrWidth: 4 as const,
+        maximumPages: 16384,
+        byteLength: COLLECTION_RETIRED_BYTES / 2,
+        trackedTargets: 0,
+      };
+      const collect = vi.fn();
+      const retire = createProcessMemoryRetirementPressureHook(1, collect);
+      retire(notice);
+      vi.runAllTimers();
+      expect(collect).not.toHaveBeenCalled();
+      retire(notice);
+      retire(notice);
+      retire(notice);
+      vi.runAllTimers();
+      expect(collect).toHaveBeenCalledTimes(1);
+      retire(notice);
+      vi.runAllTimers();
+      expect(collect).toHaveBeenCalledTimes(1);
+
+      const disabled = createProcessMemoryRetirementPressureHook(0, collect);
+      disabled({ ...notice, byteLength: COLLECTION_RETIRED_BYTES });
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
