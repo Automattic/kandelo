@@ -93,7 +93,7 @@ scope.onmessage = async ({ data }) => {
     source.reset();
     output.close();
     output = undefined;
-    reader = await OpfsImageReader.open(data.file, undefined, undefined, true);
+    reader = await OpfsImageReader.open(data.file);
     let startupRead = 0;
     const binding = { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 };
     restored = KandeloImageFs.createFromPositionedImage(moduleBytes, reader.length, (offset, destination) => {

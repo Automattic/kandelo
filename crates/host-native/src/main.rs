@@ -56,7 +56,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <hex>] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -136,6 +136,8 @@ struct Startup {
     memory_pages: u32,
     /// Guest path and directory of this machine.
     mounts: Vec<(String, PathBuf)>,
+    /// The SHA-256 digest the image must have, as little-endian words.
+    image_sha256: Option<[u32; 8]>,
     /// What this host's user does while the guest runs, in order.
     user: VecDeque<user::Action>,
 }
@@ -147,6 +149,7 @@ impl Default for Startup {
             env: Vec::new(),
             memory_pages: process_memory::DEFAULT_MAX_PAGES,
             mounts: Vec::new(),
+            image_sha256: None,
             user: VecDeque::new(),
         }
     }
@@ -163,6 +166,7 @@ impl Startup {
         let mut memory_pages = process_memory::DEFAULT_MAX_PAGES;
         let mut user = VecDeque::new();
         let mut mounts = Vec::new();
+        let mut image_sha256 = None;
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -183,6 +187,16 @@ impl Startup {
                         "expected --env KEY=VALUE"
                     );
                     env.push(entry.as_bytes().to_vec());
+                }
+                Some("--image-sha256") => {
+                    let digest = args.next().transpose()?.context("missing --image-sha256 value")?;
+                    ensure!(digest.len() == 64 && digest.is_ascii(), "expected a SHA-256 digest");
+                    let mut words = [0; 8];
+                    for (word, hex) in words.iter_mut().zip(digest.as_bytes().chunks_exact(8)) {
+                        let hex = std::str::from_utf8(hex)?;
+                        *word = u32::from_str_radix(hex, 16)?.swap_bytes();
+                    }
+                    image_sha256 = Some(words);
                 }
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
@@ -219,7 +233,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages, mounts, user })
+        Ok(Self { argv, env, memory_pages, mounts, image_sha256, user })
     }
 }
 
@@ -611,7 +625,7 @@ struct GuestExit {
 }
 
 fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) -> Result<GuestExit> {
-    Machine::boot(kernel_path, image, startup.memory_pages, &startup.mounts)?.run(guest_path, startup)
+    Machine::boot(kernel_path, image, &startup)?.run(guest_path, startup)
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.

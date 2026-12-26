@@ -9,7 +9,7 @@ import { expect, test, type BrowserContext, type Page } from "../playwright-test
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../../host/src/networking/browser-mitm-ca-env";
-import type { OpfsImageIntegrity } from "../../../host/src/vfs/opfs-image-reader";
+import type { ImageIntegrity } from "../../../host/src/vfs/image-integrity";
 import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const testDirectory = fileURLToPath(new URL(".", import.meta.url));
@@ -321,7 +321,7 @@ async function verifyMetadataQuotaRecovery(page: Page, baseURL: string, scenario
     const recovered = await boot(scenario.budget, true);
     const snapshotFile = await directory.getFileHandle(`${name}.snapshot`, { create: true });
     let state: string;
-    let integrity: OpfsImageIntegrity;
+    let integrity: ImageIntegrity;
     try {
       const { exit } = await recovered.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", scenario.verifyMode]);
       const status = await exit;
@@ -470,7 +470,7 @@ test("browser exports and reboots a physical >4 GiB OPFS image", async ({ playwr
             }
             const first = new BrowserKernel();
             const snapshotFile = await directory.getFileHandle(`${name}.snapshot`, { create: true });
-            let integrity: OpfsImageIntegrity;
+            let integrity: ImageIntegrity;
             try {
               await first.initFromOpfsImage({
                 kernelWasm,
@@ -903,7 +903,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         }
         const reopened = await bootPersistent();
         const snapshotFile = await directory.getFileHandle(`${name}.snapshot`, { create: true });
-        let snapshotIntegrity: OpfsImageIntegrity;
+        let snapshotIntegrity: ImageIntegrity;
         try {
           snapshotIntegrity = await reopened.exportRootfsImageToFile(snapshotFile);
           if (snapshotIntegrity.length >= 64 * 1024 * 1024) {
@@ -946,7 +946,7 @@ test("browser streams a composed resizable snapshot to OPFS and reboots without 
         }
         const baseImage = new BrowserKernel();
         const repeatedFile = await directory.getFileHandle(`${name}.snapshot-again`, { create: true });
-        let repeatedIntegrity: OpfsImageIntegrity;
+        let repeatedIntegrity: ImageIntegrity;
         try {
           await baseImage.initFromOpfsImage({ kernelWasm, vfsImageFile: snapshotFile, integrity: snapshotIntegrity });
           repeatedIntegrity = await baseImage.exportRootfsImageToFile(repeatedFile);

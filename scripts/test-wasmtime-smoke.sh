@@ -106,6 +106,16 @@ echo "Wasmtime guest read a key press and a click from the input devices"
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest
 echo "Wasmtime guest flipped a display at its refresh rate"
+digest="$(shasum -a 256 "$work/rootfs.kandelo-disk" | cut -d ' ' -f 1)"
+other="$(printf x | shasum -a 256 | cut -d ' ' -f 1)"
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --image-sha256 "$digest" -- terminate-guest || status=$?
+if [ "$status" -ne 143 ] || "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+    --image-sha256 "$other" -- terminate-guest 2> "$work/stderr" || ! grep -q 'the image is damaged' "$work/stderr"; then
+    echo "Wasmtime did not check the image's digest correctly (status $status)" >&2
+    exit 1
+fi
+echo "Wasmtime kernel checked the image's digest"
 mkdir "$work/shared"
 echo host > "$work/shared/from-host"
 echo outside > "$work/probe-outside"

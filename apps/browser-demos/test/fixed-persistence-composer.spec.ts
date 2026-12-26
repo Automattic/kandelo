@@ -11,7 +11,7 @@ import { browserProfileLaunchOptions } from "../playwright-storage";
 import { routeCurrentImageModules } from "./support/current-image-module";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
-import type { OpfsImageIntegrity } from "../../../host/src/vfs/opfs-image-reader";
+import type { ImageIntegrity } from "../../../host/src/vfs/image-integrity";
 import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
@@ -771,7 +771,7 @@ for (const scenario of [
         } finally {
           await kernel.destroy();
         }
-        let snapshotIntegrity: OpfsImageIntegrity | undefined;
+        let snapshotIntegrity: ImageIntegrity | undefined;
         if (memoryProfile === "constrained") {
           const snapshotKernel = new BrowserKernel({ memoryProfile });
           try {
