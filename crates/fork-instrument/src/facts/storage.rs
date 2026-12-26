@@ -500,8 +500,9 @@ impl FactsStore {
                 need(3)?;
                 ensure!(state.current.is_none(), "F inside a function");
                 let name = self.atom(fields[1])?;
-                let binding_name = self.atom(super::bind::module_name(fields[1]))?;
-                self.execute("INSERT INTO definition(chunk,ordinal,name,binding_name,module,nparams) VALUES(?,?,?,?,?,?)", params![state.chunk,state.ordinal,name,binding_name,state.module,number(fields[2])?])?;
+                let linked = fields.get(6).copied();
+                let binding_name = self.atom(linked.unwrap_or(super::bind::module_name(fields[1])))?;
+                self.execute("INSERT INTO definition(chunk,ordinal,name,binding_name,module,nparams,renamed) VALUES(?,?,?,?,?,?,?)", params![state.chunk,state.ordinal,name,binding_name,state.module,number(fields[2])?,linked.is_some()])?;
                 state.current = Some((self.db.last_insert_rowid(), name));
             }
             "D" => {
@@ -697,16 +698,17 @@ impl FactsStore {
                             .iter()
                             .any(|&(_, m, a, r)| m == fields[3] && a == parameter && r == fields[1])
                     }
-                    name => {
-                        let name = self.atom(name)?;
+                    text => {
+                        let name = self.atom(text)?;
                         self.execute(
                             "INSERT OR IGNORE INTO registered VALUES(?,?)",
                             params![registry, name],
                         )?;
                         if let Some((definition, caller)) = state.current {
+                            let linked = fields.get(3).copied().unwrap_or(super::bind::module_name(text));
                             self.execute(
                                 "INSERT OR IGNORE INTO registered_by VALUES(?,?,?,?)",
-                                params![registry, caller, name, definition],
+                                params![registry, caller, self.atom(linked)?, definition],
                             )?;
                         }
                         false
