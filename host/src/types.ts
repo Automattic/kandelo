@@ -152,7 +152,7 @@ export type PathconfValue = number | null;
  */
 export type HostFileOffset = number | bigint;
 
-/** What [`PlatformIO.lstatComponents`] found. */
+/** What [`HostFiles.lstatComponents`] found. */
 export interface ComponentWalk {
   stats: StatResult[];
   /** The error looking up the name after the last of `stats` failed with. */
@@ -167,14 +167,12 @@ export interface MountRootAttributes {
   gid: number;
 }
 
-export interface PlatformIO {
-  /**
-   * Resolve and materialize deferred backing for a path before a synchronous
-   * open/read consumer enters the filesystem. Implementations without lazy
-   * backing may omit this hook.
-   */
-  preparePath?(path: string): Promise<boolean>;
-  open(path: string, flags: number, mode: number): number;
+/**
+ * Host directories the kernel can mount. A host without any implements none of
+ * this, and the kernel never asks, because no path reaches a mount that does
+ * not exist.
+ */
+export interface HostFiles {
   close(handle: number): number;
   read(
     handle: number,
@@ -192,23 +190,8 @@ export interface PlatformIO {
   append(handle: number, buffer: Uint8Array, length: number): number;
   fstat(handle: number): StatResult;
   /** Filesystem identity and set-ID policy bound to this exact open handle. */
-  fstatfs?(handle: number): StatfsResult;
+  fstatfs(handle: number): StatfsResult;
   fpathconf(handle: number, name: number): PathconfValue;
-
-  /**
-   * Metadata for a guest path, for this host's OWN bookkeeping only.
-   *
-   * This is NOT part of the kernel contract and backs no `env.host_*` import.
-   * The kernel never asks this host to resolve a path; its sole caller is the
-   * shared-mmap backing lookup in `kernel-worker.ts`, which needs a file's
-   * identity to find the mapping it already created for that file.
-   *
-   * It is the last path-shaped method on this interface, and it survives only
-   * because the mmap-coherence machinery that needs it is keyed by path rather
-   * than by descriptor. Reworking that is a change to the worker's mapping
-   * model, not to the host filesystem contract.
-   */
-  stat(path: string): StatResult;
 
   // Directory-relative operations.
   //
@@ -218,11 +201,6 @@ export interface PlatformIO {
   // method here ever receives a guest path, a mount prefix, a `..`, or a
   // symlink chain, and `name` is always a single component (`"."` naming the
   // directory itself).
-  //
-  // This whole group is an OPTIONAL capability: "expose a real host
-  // directory". A host with no host-backed mount implements none of it, and
-  // the kernel never calls it, because no path can reach a mount that does not
-  // exist.
 
   /**
    * Directory handles naming each mount's root, published to the kernel at
@@ -239,7 +217,7 @@ export interface PlatformIO {
   /** `AT_SYMLINK_NOFOLLOW` describes a symlink rather than its target. */
   fstatat(dirHandle: number, name: string, flags: number): StatResult;
   /**
-   * Optional: `fstatat(..., AT_SYMLINK_NOFOLLOW)` of each plain name in
+   * `fstatat(..., AT_SYMLINK_NOFOLLOW)` of each plain name in
    * turn, each in the directory the name before it named, for a run of
    * names the kernel's path walk is about to look up one by one. Stops after
    * a non-directory or at the first failure (`stopped`), so it follows no
@@ -247,7 +225,7 @@ export interface PlatformIO {
    * new directory handle for the directory holding the last name looked up,
    * or -1 when that is `dirHandle`.
    */
-  lstatComponents?(dirHandle: number, names: readonly string[]): ComponentWalk;
+  lstatComponents(dirHandle: number, names: readonly string[]): ComponentWalk;
   mkdirat(dirHandle: number, name: string, mode: number): void;
   /** `AT_REMOVEDIR` selects `rmdir(2)` semantics. */
   unlinkat(dirHandle: number, name: string, flags: number): void;
@@ -295,8 +273,9 @@ export interface PlatformIO {
   fsync(handle: number): void;
   /** {@link fchmodat} for an open handle. */
   fchmod(handle: number, mode: number): boolean;
+}
 
-  // Time
+export interface PlatformIO extends Partial<HostFiles> {
   readonly workerRealtimeClock?: RealtimeClockBinding;
   clockGettime(clockId: number): { sec: number; nsec: number };
 

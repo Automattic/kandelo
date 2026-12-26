@@ -17,14 +17,6 @@ const reservationSettlementAllowances = [
   },
   {
     owner:
-      "CentralizedKernelWorker.#readKernelOwnedPath",
-    why:
-      "The large canonical-path catch records a branded reservation or copy "
-      + "trap, then its finally revokes the lease and skips cancellation "
-      + "because Rust settlement is unknown before throwing one fatal wrapper.",
-  },
-  {
-    owner:
       "CentralizedKernelWorker.#replaceProcessMetadataWithinKernelEntry",
     why:
       "The metadata transaction catch records a branded stage or commit trap "

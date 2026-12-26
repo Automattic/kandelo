@@ -28,6 +28,7 @@ const SOURCE = String.raw`
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -92,10 +93,30 @@ static int metadata(void) {
     return 0;
 }
 
+/* A path tells the host only through the kernel which mapped file it names. */
+static int mapped(void) {
+    chdir("/work");
+    int fd = open("mapped", O_RDWR | O_CREAT, 0600);
+    char fill[64];
+    memset(fill, 'a', sizeof fill);
+    write(fd, fill, sizeof fill);
+    symlink("../work/mapped", "the-link");
+    char *map = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) { perror("mmap"); return 1; }
+    close(fd);
+    map[5] = 'B';
+    map[50] = 'C';
+    if (truncate("the-link", 16)) { perror("the-link"); return 1; }
+    map[6] = 'D';
+    munmap(map, 4096);
+    return 0;
+}
+
 static int position(int fd) { return (int)lseek(fd, 0, SEEK_CUR); }
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "metadata") == 0) return metadata();
+    if (argc > 1 && strcmp(argv[1], "mapped") == 0) return mapped();
     if (argc > 1) {
         int log = open("/work/shared", O_WRONLY | O_APPEND);
         for (int i = 0; i < 2000; i++) {
@@ -229,6 +250,12 @@ describe.skipIf(!ready)("a host file", () => {
       "made again 644 0:0",
     ]);
     expect(mode("meta")).toBe(0o600);
+  }, 60_000);
+
+  it("keeps the length a path gave it while it is mapped", async () => {
+    const { read, work } = await run(["mapped"]);
+    works.push(work);
+    expect(read("mapped")).toBe("aaaaaBDaaaaaaaaa");
   }, 60_000);
 
   it("lets a guest and a host program append to one file at the same time", async () => {

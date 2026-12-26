@@ -135,3 +135,19 @@ fn a_file_opened_for_reading_is_truncated_through_a_second_handle() {
         [Call::Open(O_RDONLY), Call::Open(O_WRONLY | O_NOFOLLOW), Call::Close(8), Call::Close(7)],
     );
 }
+
+#[test]
+fn two_mounts_are_two_file_systems() {
+    let mut roots = 0i64.to_le_bytes().to_vec();
+    roots.extend_from_slice(b"/\0");
+    roots.extend_from_slice(&9i64.to_le_bytes());
+    roots.extend_from_slice(b"/other\0");
+    crate::rootfs::set_foreign_mount_roots(&roots);
+    // No host call is scripted: the kernel answers.
+    let mut host = ScriptedHost::new(&[]);
+    assert_eq!(rename(&mut host, b"/file", b"/other/file"), Err(Errno::EXDEV));
+    assert_eq!(link(&mut host, b"/other/file", b"/file"), Err(Errno::EXDEV));
+    // On one mount the host is asked.
+    let mut host = ScriptedHost::new(&[]);
+    assert_ne!(link(&mut host, b"/other/file", b"/other/alias"), Err(Errno::EXDEV));
+}

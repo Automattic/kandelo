@@ -4,6 +4,7 @@
 //! and may spawn other programs of their image (`machine`). Reaching any
 //! unimplemented import fails the run.
 
+mod directories;
 mod forks;
 mod machine;
 mod programs;
@@ -21,7 +22,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::mem::offset_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,7 +56,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -133,6 +134,8 @@ struct Startup {
     env: Vec<Vec<u8>>,
     /// What all programs of the machine may have together.
     memory_pages: u32,
+    /// Guest path and directory of this machine.
+    mounts: Vec<(String, PathBuf)>,
     /// What this host's user does while the guest runs, in order.
     user: VecDeque<user::Action>,
 }
@@ -143,6 +146,7 @@ impl Default for Startup {
             argv: Vec::new(),
             env: Vec::new(),
             memory_pages: process_memory::DEFAULT_MAX_PAGES,
+            mounts: Vec::new(),
             user: VecDeque::new(),
         }
     }
@@ -158,6 +162,7 @@ impl Startup {
         let mut env = Vec::new();
         let mut memory_pages = process_memory::DEFAULT_MAX_PAGES;
         let mut user = VecDeque::new();
+        let mut mounts = Vec::new();
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -178,6 +183,14 @@ impl Startup {
                         "expected --env KEY=VALUE"
                     );
                     env.push(entry.as_bytes().to_vec());
+                }
+                Some("--mount") => {
+                    let entry = args.next().transpose()?.context("missing --mount value")?;
+                    let (path, directory) = entry
+                        .split_once('=')
+                        .filter(|(path, _)| path.len() > 1 && path.starts_with('/'))
+                        .context("expected --mount /GUEST/PATH=DIRECTORY")?;
+                    mounts.push((path.to_owned(), PathBuf::from(directory)));
                 }
                 _ => bail!(USAGE),
             }
@@ -206,7 +219,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages, user })
+        Ok(Self { argv, env, memory_pages, mounts, user })
     }
 }
 
@@ -269,6 +282,7 @@ struct KernelHost {
     /// The file behind `PROGRAM_HANDLE`.
     program: Vec<u8>,
     image: Vec<u8>,
+    directories: directories::Directories,
     clock_start: Instant,
     /// By process and thread.
     task_cpu: BTreeMap<(u32, u32), TaskCpu>,
@@ -365,6 +379,7 @@ fn link_kernel(
         },
     )?;
     link_program_file(&mut linker)?;
+    directories::link(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",
@@ -517,14 +532,15 @@ fn link_kernel(
 }
 
 /// Let the kernel read the program this runner starts, which is a file here
-/// and in no file system of the guest.
+/// and in no file system of the guest. Every other handle is one of
+/// `directories`.
 fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
     linker.func_wrap(
         "env",
         "host_fstat",
         |caller: Caller<'_, KernelHost>, handle: i64, out: u32| -> i32 {
             if handle != PROGRAM_HANDLE {
-                return -(Errno::EBADF as i32);
+                return directories::fstat(&caller, handle, out);
             }
             let host = caller.data();
             let mut stat = [0u8; size_of::<WasmStat>()];
@@ -549,7 +565,7 @@ fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
          hi: i32|
          -> i32 {
             if handle != PROGRAM_HANDLE {
-                return -(Errno::EBADF as i32);
+                return directories::pread(&caller, handle, out, len, lo, hi);
             }
             let host = caller.data();
             let start = (i64::from(hi) << 32 | i64::from(lo)) as usize;
@@ -561,13 +577,16 @@ fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
             }
         },
     )?;
-    linker.func_wrap("env", "host_close", |handle: i64| -> i32 {
-        if handle == PROGRAM_HANDLE {
-            0
-        } else {
-            -(Errno::EBADF as i32)
-        }
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_close",
+        |mut caller: Caller<'_, KernelHost>, handle: i64| -> i32 {
+            if handle == PROGRAM_HANDLE {
+                return 0;
+            }
+            directories::close(&mut caller, handle)
+        },
+    )?;
     Ok(())
 }
 
@@ -592,7 +611,7 @@ struct GuestExit {
 }
 
 fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) -> Result<GuestExit> {
-    Machine::boot(kernel_path, image, startup.memory_pages)?.run(guest_path, startup)
+    Machine::boot(kernel_path, image, startup.memory_pages, &startup.mounts)?.run(guest_path, startup)
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.

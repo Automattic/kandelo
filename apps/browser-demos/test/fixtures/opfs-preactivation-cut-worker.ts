@@ -5,7 +5,6 @@ import { configureRootfsOverlayFromImage } from "../../../../host/src/process-li
 import { compactOverlayGeneration, enableBestOverlayGeneration, type OverlayGenerationFiles } from "../../../../host/src/vfs/overlay-generation-selection";
 import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 
 installBrowserSetImmediatePolyfill();
 
@@ -16,7 +15,7 @@ self.onmessage = async ({ data }: MessageEvent<{
   try {
     const worker = new CentralizedKernelWorker(
       { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
-      new VirtualPlatformIO([], new BrowserTimeProvider()),
+      new BrowserTimeProvider(),
     );
     const release = await acquireBrowserPersistenceJournalLease(name);
     let result;

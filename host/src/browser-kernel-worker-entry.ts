@@ -34,11 +34,9 @@ import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
 import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
-import {
-  VirtualPlatformIO,
-} from "./vfs/vfs";
 import { createClosedLazyAssetFetcherFromOwnedAssets } from "./vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
+import type { PlatformIO } from "./types";
 import * as rootImage from "./vfs/root-image-facts";
 import { DEFAULT_MOUNT_SPEC } from "./vfs/default-mounts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -54,7 +52,6 @@ import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGener
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
 import { restoreBrowserKernelInitMounts } from "./browser-kernel-vfs-init";
-import type { MountConfig } from "./vfs/types";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
 import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
 import { KernelScratchError } from "./kernel-scratch";
@@ -96,7 +93,7 @@ let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
 let workerAdapter: SupervisedWorkerAdapter;
-let io: VirtualPlatformIO;
+let io: PlatformIO;
 const vfsChangeSubscriptions = new Map<string, () => void>();
 let processMemories: ProcessMemories;
 let processForkCopy: ForkAddressSpaceCopy | undefined;
@@ -399,7 +396,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // the browser is none: a scratch mount outside the kernel's prefixes is
   // refused there. An imported image's seals are verified by the kernel when
   // it loads the image.
-  const specMounts = await restoreBrowserKernelInitMounts(
+  await restoreBrowserKernelInitMounts(
     msg.vfsImage,
     msg.rootfsMountSpec,
   );
@@ -428,11 +425,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     rootfsLazyFetcher = (url, init) =>
       init === undefined ? globalThis.fetch(url) : globalThis.fetch(url, init);
   }
-  const mounts: MountConfig[] = [...specMounts];
-  // The host mounts are exactly the sibling filesystems the kernel's rootfs
-  // must not claim. Mirrors the Node entry.
-  const rootfsForeignPrefixes = mounts.map((m) => m.mountPoint);
-  io = new VirtualPlatformIO(mounts, new BrowserTimeProvider());
+  io = new BrowserTimeProvider();
 
   // Create TLS-MITM network backend. Programs do real TLS handshakes via
   // their compiled-in OpenSSL; the backend terminates TLS locally, makes
@@ -548,7 +541,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         persistentImageBinding: msg.rootfsPersistentImageBinding,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
-      foreignPrefixes: rootfsForeignPrefixes,
+      foreignPrefixes: [],
       nosuid: rootImage.nosuid(),
       lazyFetcher: rootfsLazyFetcher,
       resolvedStore,

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { WPK_FORK_EXPORT_MODULE_TABLE_BASELINE } from "../src/generated/abi";
 
 const root = join(__dirname, "../..");

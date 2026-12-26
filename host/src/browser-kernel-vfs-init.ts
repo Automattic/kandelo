@@ -1,4 +1,4 @@
-import type { MountConfig } from "./vfs/types";
+import type { HostMount } from "./vfs/host-directories";
 import {
   DEFAULT_MOUNT_SPEC,
   resolveForBrowser,
@@ -17,7 +17,7 @@ import {
 export function restoreBrowserKernelInitMounts(
   vfsImage: Uint8Array,
   rootfsMountSpec: readonly MountSpec[] = DEFAULT_MOUNT_SPEC,
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   // WHY: keep one callable boundary shared by production worker init and its
   // browser test, so a fixture cannot pass while the worker bypasses it.
   return resolveForBrowser([...rootfsMountSpec], vfsImage);

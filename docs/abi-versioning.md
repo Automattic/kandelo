@@ -4825,3 +4825,11 @@ when it is not. `host_utimensat` always gets two explicit times.
 on a mounted directory itself.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 105
+
+The kernel refuses `rename` and `link` between two mounts with `EXDEV` before
+it asks the host. `kernel_get_cwd`, `kernel_get_fd_path` and
+`kernel_get_dirfd_path` are gone: no host resolves a guest path.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

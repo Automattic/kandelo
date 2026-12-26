@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { BrowserTimeProvider, NodeTimeProvider } from "../src/vfs/time";
 
 function asNanoseconds(value: { sec: number; nsec: number }): bigint {

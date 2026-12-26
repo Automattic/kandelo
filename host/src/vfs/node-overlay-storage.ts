@@ -1,23 +1,38 @@
 import * as fs from "node:fs";
 import { basename, join } from "node:path";
 import type { StorageCloseLedger } from "../storage-close-ledger";
-import { translateOpenFlags } from "./host-fs";
+import { translateOpenFlags } from "./host-directories";
 import { OverlayStorageFile, type OverlayStorageBackend } from "./overlay-storage";
 
-// 2026-11-28: These files are private byte backing for a kernel-owned volume.
-// Guests never see them.
-const backing: OverlayStorageBackend = {
-  open: (path, flags, mode) => fs.openSync(path, translateOpenFlags(flags), mode),
-  close(handle) {
-    fs.closeSync(handle);
-    return 0;
-  },
-  read: (handle, bytes, position, length) => fs.readSync(handle, bytes, 0, length, position),
-  write: (handle, bytes, position, length) => fs.writeSync(handle, bytes, 0, length, position),
-  fstat: handle => fs.fstatSync(handle),
-  ftruncate: (handle, length) => fs.ftruncateSync(handle, length),
-  fsync: handle => fs.fsyncSync(handle),
-};
+/**
+ * Files of one native directory, by name, as backing for storage the kernel
+ * owns. Guests never see them.
+ */
+export function nodeStorage(directory: string): OverlayStorageBackend & { flushDirectory(): void } {
+  return {
+    open(name, flags, mode) {
+      if (name === "" || name === "." || name === ".." || name !== basename(name) || name.includes("\0")) {
+        throw Object.assign(new Error("Persistent backing storage requires one file name"), { code: "EINVAL" });
+      }
+      return fs.openSync(join(directory, name), translateOpenFlags(flags), mode);
+    },
+    close(handle) {
+      fs.closeSync(handle);
+      return 0;
+    },
+    read: (handle, bytes, position, length) => fs.readSync(handle, bytes, 0, length, position),
+    write: (handle, bytes, position, length) => fs.writeSync(handle, bytes, 0, length, position),
+    fstat: handle => fs.fstatSync(handle),
+    ftruncate: (handle, length) => fs.ftruncateSync(handle, length),
+    fsync: handle => fs.fsyncSync(handle),
+    /** Flush the directory's own entries, on Linux or macOS. */
+    flushDirectory() {
+      const handle = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(handle); }
+      finally { fs.closeSync(handle); }
+    },
+  };
+}
 
 export function openNodeOverlayStorage(
   directory: string,
@@ -25,9 +40,5 @@ export function openNodeOverlayStorage(
   create: boolean,
   ledger?: StorageCloseLedger,
 ): OverlayStorageFile {
-  if (name === "" || name === "." || name === ".." || name !== basename(name) || name.includes("\0")) {
-    throw Object.assign(new Error("Persistent backing storage requires one file name"), { code: "EINVAL" });
-  }
-  const path = join(fs.realpathSync(directory), name);
-  return OverlayStorageFile.open(backing, path, create, true, ledger);
+  return OverlayStorageFile.open(nodeStorage(directory), name, create, true, ledger);
 }

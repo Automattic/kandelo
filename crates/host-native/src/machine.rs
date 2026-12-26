@@ -5,7 +5,7 @@
 //! make, as `host/src/program-launcher.ts` does for JavaScript.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -83,7 +83,10 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn boot(kernel_path: &Path, image: &[u8], memory_pages: u32) -> Result<Self> {
+    /// `mounts`: guest paths and the directories of this machine they show.
+    pub fn boot(
+        kernel_path: &Path, image: &[u8], memory_pages: u32, mounts: &[(String, PathBuf)],
+    ) -> Result<Self> {
         let mut config = Config::new();
         config
             .wasm_threads(true)
@@ -106,6 +109,7 @@ impl Machine {
                 guests: BTreeMap::new(),
                 program: Vec::new(),
                 image: image.to_vec(),
+                directories: Default::default(),
                 clock_start: Instant::now(),
                 task_cpu: BTreeMap::new(),
             },
@@ -115,10 +119,30 @@ impl Machine {
         let length = image.len() as u64;
         let halves = (length as u32, (length >> 32) as u32);
         check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
-        check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
         let scratch: u32 =
             call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
         ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+        let mut prefixes = Vec::new();
+        let mut roots = Vec::new();
+        for (path, directory) in mounts {
+            let handle = store.data_mut().directories.mount(directory)?;
+            roots.extend(handle.to_le_bytes());
+            for list in [&mut prefixes, &mut roots] {
+                list.extend(path.as_bytes());
+                list.push(0);
+            }
+        }
+        // The paths first: the kernel must not serve them itself.
+        for (name, list) in [
+            ("kernel_rootfs_set_foreign_prefixes", prefixes),
+            ("kernel_rootfs_set_foreign_mount_roots", roots),
+        ] {
+            ensure!(list.len() <= MIN_CHANNEL_SIZE, "too many mounts");
+            write(&memory, scratch.into(), &list)?;
+            let count = check(name, call(&mut store, &kernel, name, (scratch, list.len() as u32))?)?;
+            ensure!(count as usize == mounts.len(), "{name} took {count} mounts");
+        }
+        check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.

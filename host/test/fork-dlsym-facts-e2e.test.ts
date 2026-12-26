@@ -19,7 +19,7 @@ import {
   runCentralizedProgram,
 } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { tryResolveBinary } from "../src/binary-resolver";
 
 const REPO_ROOT = join(__dirname, "../..");

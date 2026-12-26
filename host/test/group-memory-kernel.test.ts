@@ -6,16 +6,14 @@ import { allocateKernelScratchRegion } from '../src/kernel-scratch';
 import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, MEMORY_GROUP_PROTOCOL as P, ERRNO, THREAD_SLOT_LAUNCH_RECORD_BYTES } from '../src/generated/abi';
 import { decodeMemoryGroupReceipt, encodeMemoryGroupReceipt, encodeGroupMemoryLayout, type MemoryGroupTaskReceipt } from '../src/memory-group-protocol';
 import { resolveBinary } from '../src/binary-resolver';
-import { VirtualPlatformIO } from '../src/vfs/vfs';
 import { NodeTimeProvider } from '../src/vfs/time';
-import { FixedTreeBackend } from './support/fixed-tree-backend';
 import { MEMORY_GROUP_CONTROL, MEMORY_GROUP_REPLICA_REQUEST, MEMORY_GROUP_REPLICA_ACK, MEMORY_GROUP_ROOT_HEADER_BYTES, MEMORY_GROUP_WAIT_HEADER } from '../src/generated/program-extensions';
 import { CH_STATUS, CH_SYSCALL, CH_REQUEST_FLAGS, CH_RETURN, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE } from '../src/generated/abi';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupCompletionRequest } from '../src/group-memory-transport';
 import { encodeMemoryGroupCreate } from '../src/memory-group-launch';
 
 it('uses the real Rust kernel for storage preparation, exposure and exact pinned retirement', async () => {
-  const io = new VirtualPlatformIO([{ mountPoint: '/', backend: new FixedTreeBackend({ '/': { mode: 0o040755, ino: 1 } }) }], new NodeTimeProvider());
+  const io = new NodeTimeProvider();
   const kernel = new WasmPosixKernel({ maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, io);
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
   const access = getWasmPosixKernelRuntimeAccess(kernel);

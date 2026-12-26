@@ -1,9 +1,6 @@
 import {
-  chmodSync,
-  fchmodSync,
   lstatSync,
   lutimesSync,
-  utimesSync,
   type BigIntStats,
 } from "node:fs";
 import { join } from "node:path";
@@ -86,7 +83,7 @@ export function nativeEntryInode(directory: string, name: string): bigint {
  * layer. A guest `chmod` or `chown` still overrides what this reports.
  */
 // `typeof process` rather than a bare `process.platform`: if a browser bundle
-// ever reaches this module (it sits under `vfs/host-fs`, which the `vfs`
+// ever reaches this module (it sits under `vfs/host-directories`, which the `vfs`
 // barrel re-exports), `process` is not defined there and a top-level read
 // would throw `ReferenceError` during module evaluation, killing the worker
 // before the kernel boots. `false` is also the honest answer there: a browser
@@ -104,26 +101,6 @@ export function synthesizePosixMode(nativeMode: number): number {
   else if (type === S_IFLNK) perms = 0o777;
   else perms = writable ? 0o666 : 0o444;
   return type | perms;
-}
-
-/** Native access to an entry, for recording a status change on it. */
-export interface NativeStatusAccess {
-  /** Set the entry's native permission bits. */
-  chmod(nativeMode: number): void;
-}
-
-/** Native access to the entry at `nativePath`, following a final symlink. */
-export function pathAccess(nativePath: string): NativeStatusAccess {
-  return {
-    chmod: nativeMode => chmodSync(nativePath, nativeMode),
-  };
-}
-
-/** Native access to the entry open as `fd`. */
-export function descriptorAccess(fd: number): NativeStatusAccess {
-  return {
-    chmod: nativeMode => fchmodSync(fd, nativeMode),
-  };
 }
 
 /**
@@ -144,7 +121,7 @@ export function descriptorAccess(fd: number): NativeStatusAccess {
  * unprivileged chmod can clear S_ISGID), a Windows host, or a chmod the host
  * refuses.
  */
-export function stampNativeStatusChange(s: BigIntStats, native: NativeStatusAccess): boolean {
+export function stampNativeStatusChange(s: BigIntStats, chmod: (nativeMode: number) => void): boolean {
   const nativeMode = checkedNumber(s.mode, "st_mode");
   if (
     SYNTHESIZE_POSIX_MODE ||
@@ -154,7 +131,7 @@ export function stampNativeStatusChange(s: BigIntStats, native: NativeStatusAcce
     return false;
   }
   try {
-    native.chmod(nativeMode & 0o7777);
+    chmod(nativeMode & 0o7777);
     return true;
   } catch {
     return false;
@@ -183,14 +160,13 @@ export function nativeStat(s: BigIntStats): StatResult {
   };
 }
 
-/** Set both times of the entry at `nativePath`, as exactly as Node can. */
+/** Set both times of the entry at `nativePath` itself, as exactly as Node can. */
 export function setNativeTimes(
   nativePath: string,
   atimeSec: number,
   atimeNsec: number,
   mtimeSec: number,
   mtimeNsec: number,
-  noFollow: boolean,
 ): void {
   // Node reads a negative number as the present time. The string form takes
   // explicit seconds with either sign.
@@ -198,6 +174,5 @@ export function setNativeTimes(
     const time = seconds + Math.floor(nanoseconds / 1_000_000) / 1000;
     return time < 0 ? String(time) : time;
   };
-  const setTimes = noFollow ? lutimesSync : utimesSync;
-  setTimes(nativePath, native(atimeSec, atimeNsec), native(mtimeSec, mtimeNsec));
+  lutimesSync(nativePath, native(atimeSec, atimeNsec), native(mtimeSec, mtimeNsec));
 }

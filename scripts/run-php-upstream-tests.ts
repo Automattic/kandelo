@@ -968,8 +968,8 @@ class NodePhpRunner implements PhpRunner {
     for (const [name, srcPath] of this.sharedExtensionPaths) {
       const destPath = join(destDir, `${name}.so`);
       // Binary resolver outputs are commonly symlinks into the content cache.
-      // A copied symlink would point outside this host-backed mount and be
-      // rejected by HostFileSystem's sandbox, so materialize the file bytes.
+      // A copied symlink would point outside this host-backed mount, where
+      // the guest finds nothing, so materialize the file bytes.
       copyFileSync(srcPath, destPath);
       chmodSync(destPath, 0o755);
     }

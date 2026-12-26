@@ -216,7 +216,6 @@ describe("kernel authority boundary", () => {
       "inspectThreadTransportStateForLifecycleTest",
       "probeMqueueNotificationCapacityForTest",
       "processQuiescentEpochForTest",
-      "readKernelOwnedPathForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",
       "replaceTcpScratchForScratchBoundaryTest",

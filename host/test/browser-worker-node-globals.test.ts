@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
  * `platform/native-metadata.ts` computed `process.platform === "win32"` into a
  * module-scope `const`. That module is reachable from the browser worker's
  * value-import graph — `browser-kernel-worker-entry` -> `process-lifecycle` ->
- * `vfs/index` -> `vfs/host-fs` -> here — so importing it in a worker threw
+ * `vfs/index` -> the host file system adapter -> here — so importing it in a worker threw
  * `ReferenceError: process is not defined` while the module was still being
  * evaluated. The kernel never finished initialising, and every browser test
  * that boots a machine timed out: 103 of 184 fast Playwright specs failed, 88

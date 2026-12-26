@@ -14,7 +14,8 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { PositionedImageTarget } from "../../images/vfs/lib/positioned-image-targets";
 import { resolveBinary } from "../src/binary-resolver";
 import { ERRNO } from "../src/generated/abi";
-import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
+import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { DESKTOP_MEMORY_PROFILE } from "../src/runtime-memory-profile";
@@ -66,7 +67,7 @@ async function temporary(operation: (directory: string, filesystem: KandeloImage
   const owned: OverlayStorageFile[] = [];
   try {
     await operation(directory, filesystem, name => {
-      const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${name}`);
+      const target = OverlayStorageFile.open(nodeStorage(directory), `${name}`);
       owned.push(target);
       return target;
     });
@@ -530,11 +531,11 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       const target = open("target.kifs");
       const targetLog = open("target.redo");
       const selector = open("selector");
-      const backend = new HostFileSystem(directory);
+      const backend = nodeStorage(directory);
       const select = () => {
         // The real owner still supplies its authority format. This fixture
         // records the selection before either live handle switches.
-        if (process.platform === "linux" || process.platform === "darwin") backend.flushRootDirectory();
+        if (process.platform === "linux" || process.platform === "darwin") backend.flushDirectory();
         selector.writeAllAt(0, targetIdentity);
         selector.flush();
       };
