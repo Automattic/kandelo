@@ -1,4 +1,5 @@
 import { Session as InspectorSession } from "node:inspector";
+import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
@@ -511,6 +512,8 @@ async function handleInit(msg: InitMessage) {
   }
   await kernelWorker.init(msg.kernelWasmBytes,
     msg.experimentalResizablePersistencePath !== undefined);
+  // The start message, which outlives this, would keep the compiled file.
+  releaseBytes(msg.kernelWasmBytes);
   processMemories = programs.openMemories({
     maxTotalBytes: msg.config.maxProcessMemoryBytes,
     pressCollector: processMemoryRetirementPressureHook,
