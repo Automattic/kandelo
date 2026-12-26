@@ -542,8 +542,10 @@ echo "==> Building __main_void wrapper..."
 # 7. Build setjmp runtime (requires -fwasm-exceptions for __builtin_wasm_throw)
 # ---------------------------------------------------------------
 echo "==> Building setjmp runtime..."
+# Default visibility, as in config.mak: libraries call these, and use the
+# program's.
 "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
-    -fwasm-exceptions -matomics -mbulk-memory \
+    -fwasm-exceptions -matomics -mbulk-memory -fvisibility=default \
     -I"$SYSROOT/include" \
     -c "src/setjmp/$SETJMP_DIR/rt.c" \
     -o "$SYSROOT/lib/wasm_setjmp_rt.o"
@@ -554,7 +556,7 @@ echo "==> Building setjmp runtime..."
 # ---------------------------------------------------------------
 echo "==> Building sigsetjmp helpers..."
 "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
-    -matomics -mbulk-memory \
+    -matomics -mbulk-memory -fvisibility=default \
     -I"$SYSROOT/include" \
     -c "src/signal/$SIGSETJMP_DIR/sigsetjmp.c" \
     -o "$SYSROOT/lib/sigsetjmp_helpers.o"
