@@ -11,7 +11,7 @@ use wasm_posix_program_abi::program_extensions::{
     syscall_submit_v2 as syscall_submit2,
     fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
-    continuation_library_v1 as continuation_library,
+    continuation_library_v1 as continuation_library, resume_map_v1 as resume_map,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -40,6 +40,7 @@ pub const IMPLEMENTED: &[&str] = &[
     continuation_resume2::MODULE,
     continuation_resume3::MODULE,
     continuation_library::MODULE,
+    resume_map::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -401,6 +402,8 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(continuation_resume3::function)
         } else if import.module == continuation_library::MODULE {
             Some(continuation_library::function)
+        } else if import.module == resume_map::MODULE {
+            Some(resume_map::function)
         } else {
             None
         };
@@ -769,6 +772,22 @@ mod tests {
         assert!(declares_fork_resume(&facts));
         // A host without the extension refuses the program before it runs.
         assert!(!describe_failures(&facts, &[]).is_empty());
+
+        // The same for the layout of its map, for which it declares one name.
+        let declared = |name: &str, params: &str| {
+            let import = format!(r#"(import "{}" "{name}" (func {params}))"#, resume_map::MODULE);
+            let bytes = wat::parse_str(format!("(module {import} {accepted} (memory 1))")).unwrap();
+            read_artifact_facts(&bytes).unwrap()
+        };
+        let facts = declared(resume_map::DECLARATION, "");
+        assert!(describe_failures(&facts, IMPLEMENTED).is_empty());
+        assert!(!describe_failures(&facts, &[module]).is_empty());
+        for refused in [
+            declared(resume_map::DECLARATION, "(param i32)"),
+            declared("__kandelo_resume_map_v2", ""),
+        ] {
+            assert!(!describe_failures(&refused, IMPLEMENTED).is_empty());
+        }
 
         let replay = format!(
             r#"(import "env" "{}" (func (param i32) (result i32)))"#,

@@ -12,8 +12,9 @@
 //! Each wrapper's operand stack below the next construct (its carryovers)
 //! is rebuilt by copying the shipped body's landing restore code, which
 //! pushes the carryovers from the dedicated locals the activation keeps them
-//! in. The resume map records where that code starts.
+//! in. `landing.rs` finds where that code starts.
 use crate::{
+    landing::Walk,
     map::{Activation, Field, Slot, width},
     module::Imports,
     program::Program,
@@ -189,16 +190,13 @@ pub(crate) fn continuation<'p, 'a>(
             .context("resume map offset is not an instruction boundary")
     };
 
-    let &[restore, start, end] = activation
+    let &end = activation
         .calls
         .get(call as usize)
         .context("call ordinal is outside the activation")?;
-    let restore = index_of(restore)?;
-    let call_at = index_of(end)?.checked_sub(1).context("empty call range")?;
-    ensure!(
-        restore <= call_at && offsets[call_at] >= start as usize,
-        "resume map call range is malformed"
-    );
+    let call_at = index_of(end)?
+        .checked_sub(1)
+        .context("resume map call ends at the start of its function")?;
     let callee_type = match &ops[call_at] {
         Operator::Call { function_index } => *program
             .functions
@@ -213,39 +211,24 @@ pub(crate) fn continuation<'p, 'a>(
         (Operator::Call { function_index }, Some(dispatcher)) if *function_index == dispatcher.enter
     );
     let callee_operand = usize::from(!matches!(ops[call_at], Operator::Call { .. }));
-    let mut regions = BTreeMap::new();
-    for &[restore, enter] in &activation.regions {
-        regions.insert(index_of(enter)?, index_of(restore)?);
-    }
 
-    // Validate up to the call, recording the operand and control heights
-    // before each instruction.
+    // Walk up to the call, recording the operand height before each
+    // instruction.
     let mut heights = Vec::with_capacity(call_at + 1);
-    let mut controls = Vec::with_capacity(call_at + 1);
-    let mut openers: Vec<usize> = Vec::new();
+    let mut walk = Walk::new(validator);
     for (index, op) in ops[..call_at].iter().enumerate() {
-        heights.push(validator.operand_stack_height() as usize);
-        controls.push(validator.control_stack_height() as usize);
-        validator.op(base + offsets[index], op)?;
-        match op {
-            Operator::Block { .. }
-            | Operator::Loop { .. }
-            | Operator::If { .. }
-            | Operator::TryTable { .. }
-            | Operator::Try { .. } => openers.push(index),
-            Operator::End => {
-                openers.pop();
-            }
-            _ => {}
-        }
+        walk.arrive(index);
+        heights.push(walk.validator.operand_stack_height() as usize);
+        walk.pass(index, base + offsets[index], op)?;
     }
-    heights.push(validator.operand_stack_height() as usize);
-    controls.push(validator.control_stack_height() as usize);
-    let control = validator.control_stack_height() as usize;
-    ensure!(control == openers.len() + 1, "control stack mismatch");
+    walk.arrive(call_at);
+    heights.push(walk.validator.operand_stack_height() as usize);
+    let control = walk.validator.control_stack_height() as usize;
+    ensure!(control == walk.levels().len(), "control stack mismatch");
     let mut frames = Vec::with_capacity(control);
     for level in 0..control {
-        let frame = validator
+        let frame = walk
+            .validator
             .get_control_frame(control - 1 - level)
             .context("missing control frame")?;
         ensure!(!frame.unreachable, "resume call site is unreachable");
@@ -262,7 +245,7 @@ pub(crate) fn continuation<'p, 'a>(
             kind,
             block_type: frame.block_type,
             height: frame.height,
-            opener: if level == 0 { 0 } else { openers[level - 1] },
+            opener: walk.levels()[level].opener,
             arm_end: usize::MAX,
             construct_end: usize::MAX,
         });
@@ -301,7 +284,8 @@ pub(crate) fn continuation<'p, 'a>(
         .context("call arguments missing")?;
     // The continuation supplies the call's results instead of making the
     // call, so it skips the argument code where that has no effect.
-    let args = Dead::find(&ops, &heights, restore, call_at, below_args);
+    let call_landing = walk.call_landing(&ops, call_at);
+    let args = Dead::find(&ops, &heights, call_landing, call_at, below_args);
     let mut peeler = Peeler {
         program,
         imports,
@@ -344,35 +328,21 @@ pub(crate) fn continuation<'p, 'a>(
         if level > 0 {
             peeler.open_wrapper(level)?;
         }
-        let height = peeler.frames[level].height;
         if level + 1 < control {
-            let opener = peeler.frames[level + 1].opener;
-            let inner_height = peeler.frames[level + 1].height;
-            match regions.get(&opener) {
-                Some(&restore) => {
-                    ensure!(
-                        controls[restore] == level + 1 && heights[restore] == height,
-                        "region landing does not start on an empty operand stack"
-                    );
-                    // The copied construct starts inside its arm, so its
-                    // parameters and condition are not needed.
-                    let dead = Dead::find(&peeler.ops, &heights, restore, opener, inner_height);
-                    peeler.translate_live(restore, &dead, level)?;
-                    for _ in inner_height..heights[dead.from] {
-                        peeler.out.push(Instruction::Drop);
-                    }
+            if walk.has_operands_below(level) {
+                let landing = walk.levels()[level].landing;
+                let opener = peeler.frames[level + 1].opener;
+                let inner_height = peeler.frames[level + 1].height;
+                // The copied construct starts inside its arm, so its
+                // parameters and condition are not needed.
+                let dead = Dead::find(&peeler.ops, &heights, landing, opener, inner_height);
+                peeler.translate_live(landing, &dead, level)?;
+                for _ in inner_height..heights[dead.from] {
+                    peeler.out.push(Instruction::Drop);
                 }
-                None => ensure!(
-                    inner_height == height,
-                    "construct has operand carryovers but no landing"
-                ),
             }
         } else {
-            ensure!(
-                controls[restore] == control && heights[restore] == height,
-                "call landing does not start on an empty operand stack"
-            );
-            peeler.translate_live(restore, &args, level)?;
+            peeler.translate_live(call_landing, &args, level)?;
             for _ in below_args..heights[args.from] {
                 peeler.out.push(Instruction::Drop);
             }

@@ -7,6 +7,7 @@ use wasm_posix_shared::program_extensions::{
     fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
     continuation_library_v1 as continuation_library, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
+    resume_map_v1 as resume_map,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -96,6 +97,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("CONTINUATION_LIBRARY_MODULE", continuation_library::MODULE),
         ("CONTINUATION_LIBRARY_ACTIVATION", continuation_library::ACTIVATION),
         ("CONTINUATION_LIBRARY_KIND", continuation_library::KIND),
+        ("RESUME_MAP_MODULE", resume_map::MODULE),
+        ("RESUME_MAP_DECLARATION", resume_map::DECLARATION),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -140,6 +143,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("CONTINUATION_RESUME2_FUNCTIONS", continuation_resume2::FUNCTIONS),
         ("CONTINUATION_RESUME3_FUNCTIONS", continuation_resume3::FUNCTIONS),
         ("CONTINUATION_LIBRARY_FUNCTIONS", continuation_library::FUNCTIONS),
+        ("RESUME_MAP_FUNCTIONS", resume_map::FUNCTIONS),
     ] {
         ts.push_str(&format!("export const {constant} = [\n"));
         for (name, params, results) in functions {
@@ -395,7 +399,7 @@ fn outputs() -> Vec<(&'static str, String)> {
                     "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
                 },{
                     "name":abi::WPK_FORK_RESUME_MAP_SECTION,
-                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
+                    "version":abi::WPK_FORK_RESUME_MAP_VERSION_6,
                 },{
                     "name":abi::WPK_FORK_CAPABILITIES_SECTION,
                     "flags":abi::WPK_FORK_CAP_ON_DEMAND_RESUME,
@@ -431,12 +435,25 @@ fn outputs() -> Vec<(&'static str, String)> {
                     "version":abi::WPK_FORK_RESUME_HEADER_VERSION,
                 },{
                     "name":abi::WPK_FORK_RESUME_MAP_SECTION,
-                    "version":abi::WPK_FORK_RESUME_MAP_VERSION,
+                    "version":abi::WPK_FORK_RESUME_MAP_VERSION_6,
                 }],
                 "memory64":false,
             })
         }));
     }
+    // The newer layout of the map which the interfaces above require.
+    extensions.extend(resume_map::FUNCTIONS.iter().map(|(name, _, _)| {
+        serde_json::json!({
+            "module":resume_map::MODULE,"name":name,"kind":"function",
+            "status":"declaration only; never called",
+            "params":[],"results":[],
+            "required_sections":[{
+                "name":wasm_posix_shared::abi::WPK_FORK_RESUME_MAP_SECTION,
+                "version":wasm_posix_shared::abi::WPK_FORK_RESUME_MAP_VERSION,
+            }],
+            "memory64":false,
+        })
+    }));
     // A side module's imports of the program's guest-local continuations. The
     // program exports each under the same name; the host defines the ID.
     extensions.extend(continuation_library::GLOBALS.iter().map(|(name, mutable)| {

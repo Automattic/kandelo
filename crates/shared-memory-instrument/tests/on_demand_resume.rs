@@ -13,8 +13,9 @@ use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
 const DIGEST: [u8; 32] = [0x42; 32];
 
-/// A fork site inside a loop, a frame with stack-pointer scratch, and loads
-/// and stores in the frames that resume.
+/// A fork site inside a loop, a frame with stack-pointer scratch, loads and
+/// stores in the frames that resume, and operands kept across a call and an
+/// `if` that forks: from memory, and with a second fork in the `if`.
 fn source() -> String {
     format!(
         r#"(module
@@ -36,7 +37,19 @@ fn source() -> String {
     (i32.wrap_i64 (i64.load offset=8 (local.get $fp)))
     i32.add
     (global.set $sp (i32.add (local.get $fp) (i32.const 32))))
+  (func $carries (param $x i32) (result i32)
+    (i32.load (i32.add (local.get $x) (i32.const 64)))
+    (i64.load (i32.const 72))
+    (i32.load16_u (local.get $x))
+    (if (param i32) (result i32) (i32.load (i32.const 80))
+      (then (call $inner (i32.load (i32.const 84))) i32.add)
+      (else (call $fork) i32.add (call $fork) i32.add))
+    i64.extend_i32_u
+    i64.add
+    i32.wrap_i64
+    i32.add)
   (func (export "run") (result i32) (local $i i32) (local $acc i32)
+    (local.set $acc (call $carries (i32.const 16)))
     (block $done
       (loop $again
         (local.set $acc
@@ -183,6 +196,18 @@ fn translated_on_demand_programs_still_resume() {
     let source = stamp(instrument(&wat::parse_str(source()).unwrap()));
     let (output, _) = translate(&source, &helpers(directory.path()), &"42".repeat(32)).unwrap();
     still_resumes(&output);
+}
+
+/// The output declares a map of the newest version only if the source does.
+#[test]
+fn an_older_resume_map_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut source = stamp(instrument(&wat::parse_str(source()).unwrap()));
+    let magic = abi::WPK_FORK_RESUME_MAP_MAGIC;
+    let map = source.windows(4).position(|bytes| *bytes == magic).unwrap();
+    source[map + 4..map + 6].copy_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION_6.to_le_bytes());
+    let error = translate(&source, &helpers(directory.path()), &"42".repeat(32)).unwrap_err();
+    assert!(format!("{error:#}").contains("older resume map"), "{error:#}");
 }
 
 #[test]

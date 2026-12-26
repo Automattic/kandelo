@@ -85,15 +85,14 @@ workerScope.onmessage = (event) => {
       continuation: sideContinuation,
       invokeFork: finishBorrowedFork,
     });
-    // kandelo.fork-tables.v1 is served once per Worker coordinator.
-    const forkTables = runtime.coordinator.forkTablesImports();
+    const extensionImports = runtime.extensionImports();
     const mainInstance = new WebAssembly.Instance(mainModule, {
-      ...forkTables,
+      ...extensionImports,
       env: { memory, ...mainEnv },
       kernel: { kernel_fork: finishBorrowedFork },
     });
     const sideInstance = new WebAssembly.Instance(sideModule, {
-      ...forkTables,
+      ...extensionImports,
       env: { memory, ...sideEnv },
     });
     runtime.registerActivation(0, mainInstance, false);

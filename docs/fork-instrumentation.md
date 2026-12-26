@@ -2263,8 +2263,21 @@ of CPython's. It also adds three
 memory accessors (load i32, load i64 and copy), which the resume map names.
 Generated code reaches program memory only through them and the bodies it
 copies, never with loads or stores of its own. The resume map
-names exact offsets in the instrumented code, so the mode runs no
-post-optimizer and refuses any `--post-optimize` level other than `none`.
+names where each call that can fork ends in the instrumented code, so the mode
+runs no post-optimizer and refuses any `--post-optimize` level other than
+`none`.
+
+The code that puts a frame's operands back on the stack is the instrumenter's
+own, and the generator copies it. The map does not say where it starts,
+because the generator can tell: the instrumenter keeps no value on the operand
+stack across such a call, so the code starts at the last instruction before
+the call that finds none of the enclosing construct's operands there
+(`crates/fork-resume/src/landing.rs`). The instrumenter applies the same rule
+to its finished output and fails the build where it does not find the place
+the instrumenter wrote. Shared-memory translation keeps the rule true, because
+it turns each access into a call that takes and returns the same values.
+A module whose map is written this way imports
+[`kandelo.resume-map.v1`](program-extensions.md#resume-map-version-1).
 A library that never reaches fork is still instrumented, because a fork
 copies its state; its header and map are present and list no activations.
 
