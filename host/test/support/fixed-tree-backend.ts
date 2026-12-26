@@ -30,7 +30,7 @@ export class FixedTreeBackend implements FileSystemBackend {
   readonly #handles = new Map<number, string>();
   readonly #entries: Map<string, FixedEntry>;
 
-  constructor(entries: Record<string, FixedEntry>) {
+  constructor(entries: Record<string, FixedEntry>, private readonly dev = 1) {
     this.#entries = new Map(Object.entries(entries));
     if (!this.#entries.has("/")) {
       this.#entries.set("/", { mode: 0o040755, ino: 1 });
@@ -50,7 +50,7 @@ export class FixedTreeBackend implements FileSystemBackend {
   #statOf(path: string): StatResult {
     const entry = this.#entry(path);
     return {
-      dev: 1,
+      dev: this.dev,
       ino: entry.ino,
       mode: entry.mode,
       nlink: 1,
@@ -124,8 +124,7 @@ export class FixedTreeBackend implements FileSystemBackend {
   fpathconf(): never { this.#unsupported("fpathconf"); }
   ftruncate(): void { this.#unsupported("ftruncate"); }
   fsync(): void { this.#unsupported("fsync"); }
-  fchmod(): void { this.#unsupported("fchmod"); }
-  fchown(): void { this.#unsupported("fchown"); }
+  fchmod(): never { this.#unsupported("fchmod"); }
   pathconf(): never { this.#unsupported("pathconf"); }
   mkdir(): void { this.#unsupported("mkdir"); }
   rmdir(): void { this.#unsupported("rmdir"); }
@@ -134,9 +133,7 @@ export class FixedTreeBackend implements FileSystemBackend {
   link(): void { this.#unsupported("link"); }
   symlink(): void { this.#unsupported("symlink"); }
   readlink(): string { this.#unsupported("readlink"); }
-  chmod(): void { this.#unsupported("chmod"); }
-  chown(): void { this.#unsupported("chown"); }
-  lchown(): void { this.#unsupported("lchown"); }
+  chmod(): never { this.#unsupported("chmod"); }
   utimensat(): void { this.#unsupported("utimensat"); }
   opendir(): number { this.#unsupported("opendir"); }
   readdir(): DirEntry | null { this.#unsupported("readdir"); }

@@ -4,6 +4,7 @@ import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostFileKey } from "../src/types";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { ST_NOSUID } from "../src/vfs/types";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
@@ -26,8 +27,6 @@ function createSetIdFileSystem(): HostFileSystem {
   const fd = fs.open("/bin/tool", OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_RDWR, 0o755);
   fs.write(fd, new Uint8Array([0, 97, 115, 109]), 0, 4);
   fs.close(fd);
-  fs.chown("/bin/tool", 0, 42);
-  fs.chmod("/bin/tool", 0o6755);
   return fs;
 }
 
@@ -50,7 +49,6 @@ describe("set-ID mount policy", () => {
       new NodeTimeProvider(),
     );
 
-    expect(vfs.stat("/bin/tool").mode & 0o6000).toBe(0o6000);
     expect(vfs.statfs("/bin/tool").flags & ST_NOSUID).toBe(0);
     expect(vfs.getMountNosuid("/bin/tool")).toBe(false);
   });
@@ -65,7 +63,6 @@ describe("set-ID mount policy", () => {
       new NodeTimeProvider(),
     );
 
-    expect(vfs.stat("/bin/tool").mode & 0o6000).toBe(0o6000);
     expect(vfs.statfs("/bin/tool").flags & ST_NOSUID).toBe(ST_NOSUID);
     expect(vfs.getMountNosuid("/bin/tool")).toBe(true);
   });
@@ -103,23 +100,13 @@ describe("set-ID mount policy", () => {
     );
     const handle = vfs.open("/bin/tool", OPEN_FLAGS.O_RDONLY, 0);
     const before = vfs.fstat(handle);
-    const identity = vfs.fileHandleIdentity(
-      handle,
-      BigInt(before.dev),
-      BigInt(before.ino),
-    );
 
     backend.rename("/bin/tool", "/bin/renamed");
     backend.unlink("/bin/renamed");
 
     try {
       const after = vfs.fstat(handle);
-      expect(after.ino).toBe(before.ino);
-      expect(vfs.fileHandleIdentity(
-        handle,
-        BigInt(after.dev),
-        BigInt(after.ino),
-      )).toBe(identity);
+      expect(hostFileKey(after)).toBe(hostFileKey(before));
       expect(vfs.read(handle, new Uint8Array(4), 0, 4)).toBe(4);
     } finally {
       vfs.close(handle);

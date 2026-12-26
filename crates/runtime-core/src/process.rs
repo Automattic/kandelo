@@ -273,28 +273,19 @@ pub trait HostIO {
     ) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
-    /// Change the mode of an entry named by one component of a directory
-    /// handle.
+    /// Record that a guest gave an entry, named by one component of a
+    /// directory handle, the mode `mode`.
+    ///
+    /// The host's own file keeps its mode unless the mount asks for guest
+    /// modes on it. Either way the file's change time should become the
+    /// present, taken from the clock that stamps the file's other times.
+    /// Returns whether it did; the kernel stamps the change itself otherwise.
     ///
     /// This is not reducible to `host_openat` followed by `host_fchmod`:
     /// opening a file to change its mode fails with `EACCES` on a file the
     /// caller owns but cannot read — which `chmod(2)` must still permit — and
     /// blocks indefinitely on a FIFO with no writer.
-    fn host_fchmodat(&mut self, _dir: i64, _name: &[u8], _mode: u32) -> Result<(), Errno> {
-        Err(Errno::ENOSYS)
-    }
-    /// Change ownership of an entry named by one component of a directory
-    /// handle. `AT_SYMLINK_NOFOLLOW` in `flags` gives `lchown(2)`, which is
-    /// why `host_fchown` on an opened handle does not cover the family: a
-    /// symlink cannot be opened without following it.
-    fn host_fchownat(
-        &mut self,
-        _dir: i64,
-        _name: &[u8],
-        _uid: u32,
-        _gid: u32,
-        _flags: u32,
-    ) -> Result<(), Errno> {
+    fn host_fchmodat(&mut self, _dir: i64, _name: &[u8], _mode: u32) -> Result<bool, Errno> {
         Err(Errno::ENOSYS)
     }
     /// Read and consume the next directory entry.
@@ -319,8 +310,8 @@ pub trait HostIO {
     }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
-    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno>;
-    fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno>;
+    /// [`host_fchmodat`](Self::host_fchmodat) for an open handle.
+    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno>;
     fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno>;
     /// Arm/disarm a POSIX timer on the host.
     /// `timer_id` is the per-process timer slot index.
@@ -337,10 +328,7 @@ pub trait HostIO {
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno>;
     /// Set timestamps on an entry named by one component of a directory handle.
     /// `AT_SYMLINK_NOFOLLOW` in `flags` stamps a symlink itself rather than its
-    /// target.
-    /// Set timestamps on an entry named by one component of a directory handle.
-    /// `AT_SYMLINK_NOFOLLOW` in `flags` stamps a symlink itself rather than its
-    /// target.
+    /// target. Both times are given; the host stores them as exactly as it can.
     #[allow(clippy::too_many_arguments)]
     fn host_utimensat(
         &mut self,
@@ -3168,11 +3156,8 @@ pub mod test_host {
         fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
         fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
             Ok(())
@@ -3364,11 +3349,8 @@ pub mod test_host {
         fn host_fsync(&mut self, h: i64) -> Result<(), Errno> {
             NoopHost.host_fsync(h)
         }
-        fn host_fchmod(&mut self, h: i64, m: u32) -> Result<(), Errno> {
+        fn host_fchmod(&mut self, h: i64, m: u32) -> Result<bool, Errno> {
             NoopHost.host_fchmod(h, m)
-        }
-        fn host_fchown(&mut self, h: i64, u: u32, g: u32) -> Result<(), Errno> {
-            NoopHost.host_fchown(h, u, g)
         }
         fn host_set_alarm(&mut self, s: u32) -> Result<(), Errno> {
             NoopHost.host_set_alarm(s)

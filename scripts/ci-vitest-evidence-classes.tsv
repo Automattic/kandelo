@@ -254,8 +254,8 @@ host/test/host-adapter-manifest.test.ts	source-only
 host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
+host/test/host-file-guest.test.ts	prepared-product
 host/test/host-file-offset.test.ts	source-only
-host/test/host-file-position-guest.test.ts	prepared-product
 host/test/host-fs-change-time.test.ts	source-only
 host/test/host-fs-native-permissions.test.ts	source-only
 host/test/host-mount-at-tmp.test.ts	prepared-product
@@ -407,7 +407,6 @@ host/test/network-hostname.test.ts	source-only
 host/test/network-readiness-generation.test.ts	source-only
 host/test/node-compat-builtin-exports.test.ts	prepared-product
 host/test/node-host-mounts.test.ts	prepared-product
-host/test/node-host-vfs-only-metadata.test.ts	source-only
 host/test/node-kernel-fatal.test.ts	prepared-product
 host/test/node-kernel-host-diagnostic.test.ts	prepared-product
 host/test/node-kernel-init-refused-image.test.ts	prepared-product

@@ -3329,7 +3329,7 @@ pub fn open_prepared_exec_target(
     prepare_exec_description(proc, &resolved, |proc| {
         let handle = crate::hostdir::open(host, &resolved, open_flags, 0)?;
         let result = (|| {
-            let stat = host.host_fstat(handle)?;
+            let stat = crate::hostdir::fstat(host, handle)?;
             check_prepared_exec_stat(proc, &stat)?;
             let statfs = host_fstatfs_or_default(host, handle)?;
             Ok((handle, stat, statfs))
@@ -3932,13 +3932,12 @@ pub fn sys_open(
 fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, oflags: u32, mode: u32, missing: bool) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |proc, description| {
         let (handle, created) = crate::hostdir::open_or_create(host, &resolved, oflags, mode, missing)?;
-        if created {
-            if let Err(error) = crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid()) {
-                let _ = host.host_close(handle);
-                return Err(error);
-            }
-        }
-        let stat = match host.host_fstat(handle) {
+        let stat = if created {
+            crate::hostdir::fstat_created(host, handle, mode, proc.effective_uid(), proc.effective_gid())
+        } else {
+            crate::hostdir::fstat(host, handle)
+        };
+        let stat = match stat {
             Ok(stat) => stat,
             Err(error) => { let _ = host.host_close(handle); return Err(error); }
         };
@@ -4564,7 +4563,7 @@ fn sys_close_impl(
         && matches!(file_type, FileType::Regular | FileType::Directory)
         && host_handle >= 0
     {
-        file_id = host.host_fstat(host_handle).ok().and_then(|stat| {
+        file_id = crate::hostdir::fstat(host, host_handle).ok().and_then(|stat| {
             (stat.st_ino != 0).then_some(FileId::Host {
                 dev: stat.st_dev,
                 ino: stat.st_ino,
@@ -6135,6 +6134,7 @@ pub fn sys_write(
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
     let status_flags = ofd.status_flags();
+    let file_id = ofd.file_id;
 
     // Zero-length write: POSIX returns 0 without writing
     if buf.is_empty() {
@@ -6463,16 +6463,17 @@ pub fn sys_write(
                     buf.len()
                 } else {
                     let caller_tid = current_tid_for_process(proc);
-                    let size = host.host_fstat(host_handle)?.st_size;
+                    let size = crate::hostdir::fstat(host, host_handle)?.st_size;
                     fsize_limited_write_len(proc, caller_tid, size, buf.len())?
                 };
                 let written = host.host_append(host_handle, &buf[..length])?;
                 if written > length {
                     return Err(Errno::EIO);
                 }
+                crate::hostdir::wrote(file_id, written);
                 // The bytes are written, so a failure here must not report
                 // that they were not.
-                if let Some(end) = host.host_fstat(host_handle).ok().and_then(|stat| i64::try_from(stat.st_size).ok()) {
+                if let Some(end) = crate::hostdir::fstat(host, host_handle).ok().and_then(|stat| i64::try_from(stat.st_size).ok()) {
                     proc.ofd_table
                         .get_mut(ofd_idx)
                         .ok_or(Errno::EBADF)?
@@ -6520,6 +6521,7 @@ pub fn sys_write(
                 // is one positioned host operation and never synchronizes a
                 // persistent backend flag or relies on its mutable cursor.
                 let n = host.host_pwrite(host_handle, &buf[..writable_len], start)?;
+                crate::hostdir::wrote(file_id, n);
                 let new_offset = checked_host_cursor_advance(start, writable_len, n)?;
                 proc.ofd_table
                     .get_mut(ofd_idx)
@@ -6903,7 +6905,7 @@ pub fn sys_lseek(
             }
             pos
         }
-        SEEK_END => i64::try_from(host.host_fstat(ofd.host_handle)?.st_size)
+        SEEK_END => i64::try_from(crate::hostdir::fstat(host, ofd.host_handle)?.st_size)
             .map_err(|_| Errno::EOVERFLOW)?
             .checked_add(offset)
             .ok_or(Errno::EOVERFLOW)?,
@@ -7136,7 +7138,7 @@ fn write_operation_plan(
         })?
     } else {
         if status_flags & O_APPEND != 0 {
-            host.host_fstat(host_handle)?.st_size
+            crate::hostdir::fstat(host, host_handle)?.st_size
         } else {
             u64::try_from(current_offset).map_err(|_| Errno::EINVAL)?
         }
@@ -7460,6 +7462,7 @@ pub fn sys_pwrite(
 
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
+    let file_id = ofd.file_id;
     let caller_tid = current_tid_for_process(proc);
     let writable_len = write_operation_budget(proc, host, caller_tid, fd, Some(offset), buf.len())?;
 
@@ -7500,6 +7503,7 @@ pub fn sys_pwrite(
     // WHY: the host owns the backing cursor. Only a true positioned call can
     // guarantee that this operation neither observes nor mutates it.
     let written = host.host_pwrite(host_handle, &buf[..writable_len], offset)?;
+    crate::hostdir::wrote(file_id, written);
     if written > writable_len {
         return Err(Errno::EIO);
     }
@@ -8093,7 +8097,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         }
         // Other char devices — delegate to host. VFS is the source of truth
         // for ownership; host_fstat already returns the real uid/gid.
-        host.host_fstat(ofd.host_handle)
+        crate::hostdir::fstat(host, ofd.host_handle)
     } else if ofd.file_type == FileType::PtySlave && ofd.path == b"/dev/tty" {
         match_pty_stat(b"/dev/tty").ok_or(Errno::EIO)
     } else if ofd.file_type == FileType::PtySlave {
@@ -8206,7 +8210,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
     } else {
         // VFS is the source of truth for ownership: host_fstat already returns
         // the file's real uid/gid, so just propagate.
-        host.host_fstat(ofd.host_handle)
+        crate::hostdir::fstat(host, ofd.host_handle)
     }
 }
 
@@ -8223,7 +8227,7 @@ fn exe_backing_fstat(host: &mut dyn HostIO, host_handle: i64) -> Result<WasmStat
     } else if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         crate::tmpfs::fstat(host_handle)
     } else if host_handle >= 0 {
-        host.host_fstat(host_handle)
+        crate::hostdir::fstat(host, host_handle)
     } else {
         Err(Errno::EBADF)
     }
@@ -8518,11 +8522,11 @@ fn reopen_host_file(
         Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::ENOSYS) => return Err(Errno::EOPNOTSUPP),
         Err(error) => return Err(error),
     };
-    let opened = host.host_fstat(handle).and_then(|stat| {
+    let opened = crate::hostdir::fstat(host, handle).and_then(|stat| {
         if held.st_ino == 0 || (stat.st_dev, stat.st_ino) != (held.st_dev, held.st_ino) {
             return Err(Errno::EOPNOTSUPP);
         }
-        if truncates(oflags) { host.host_ftruncate(handle, 0) } else { Ok(()) }
+        if truncates(oflags) { crate::hostdir::ftruncate(host, handle, 0) } else { Ok(()) }
     });
     if let Err(error) = opened {
         let _ = host.host_close(handle);
@@ -8587,7 +8591,7 @@ fn truncate_file(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), 
             crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
         });
     }
-    host.host_ftruncate(handle, length)
+    crate::hostdir::ftruncate(host, handle, length)
 }
 
 fn truncate_memfd(host_handle: i64, length: usize) -> Result<(), Errno> {
@@ -8789,7 +8793,7 @@ fn advisory_file_id(
             // Host EAGAIN is not a lock conflict. In particular, it must not
             // enter the host's F_SETLKW parking path. Treat a transiently
             // unavailable identity as an unavailable locking resource.
-            let stat = host.host_fstat(ofd.host_handle).map_err(|err| {
+            let stat = crate::hostdir::fstat(host, ofd.host_handle).map_err(|err| {
                 if err == Errno::EAGAIN {
                     Errno::ENOLCK
                 } else {
@@ -8908,7 +8912,7 @@ fn advisory_lock_request(
         value if value == SEEK_END as i32 => {
             let size = match file_type {
                 FileType::Regular if host_handle >= 0 => {
-                    host.host_fstat(host_handle)
+                    crate::hostdir::fstat(host, host_handle)
                         .map_err(|err| {
                             // Reserve EAGAIN from a blocking lock request for an
                             // actual manager conflict; setup failures complete.
@@ -9506,8 +9510,7 @@ pub fn sys_mkdir(
     ensure_host_mutable_namespace_path(&resolved)?;
     let effective_mode = mode & !proc.umask;
     check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode)?;
-    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())
+    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// unlink on a tmpfs path. Unlinking a published exchange output withdraws
@@ -9664,10 +9667,8 @@ fn make_fifo(
     let effective_mode = mode & !proc.umask;
     let flags = O_CREAT | O_EXCL | O_WRONLY;
     let handle = crate::hostdir::open(host, &resolved.path, flags, effective_mode)?;
-    if let Err(error) = crate::hostdir::chown(host, 
-        &resolved.path,
-        proc.effective_uid(),
-        proc.effective_gid(),
+    if let Err(error) = crate::hostdir::fstat_created(
+        host, handle, effective_mode, proc.effective_uid(), proc.effective_gid(),
     ) {
         let _ = host.host_close(handle);
         let _ = crate::hostdir::unlink(host, &resolved.path);
@@ -12010,9 +12011,10 @@ pub fn sys_utimensat(
                         &live_path, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
                     );
                 }
-                crate::hostdir::utimensat(
-                    host, &live_path, atime_sec, atime_nsec, mtime_sec, mtime_nsec, 0,
-                )?;
+                let now = realtime_timestamp(host)?;
+                let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+                let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+                crate::hostdir::set_times(host, &live_path, accessed, modified, 0)?;
                 let refreshed = fs_stat(host, &live_path)?;
                 return update_fifo_metadata(pipe_idx, |metadata| {
                     metadata.st_atime_sec = refreshed.st_atime_sec;
@@ -12057,11 +12059,13 @@ pub fn sys_utimensat(
     if !check_utimens_permissions(proc, &st, times)? {
         return Ok(());
     }
+    let now = realtime_timestamp(host)?;
+    let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+    let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
     if crate::tmpfs::claims_path(&resolved) || crate::rootfs::claims_path(&resolved) {
-        let now = realtime_timestamp(host)?;
         let (now_sec, now_nsec) = now;
-        let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
-        let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+        let (a_sec, a_nsec) = accessed;
+        let (m_sec, m_nsec) = modified;
         if crate::rootfs::claims_path(&resolved) {
             return crate::rootfs::utimensat(
                 &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -12071,7 +12075,7 @@ pub fn sys_utimensat(
             &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
         );
     }
-    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags & AT_SYMLINK_NOFOLLOW)
+    crate::hostdir::set_times(host, &resolved, accessed, modified, flags & AT_SYMLINK_NOFOLLOW)
 }
 
 /// `madvise()` advice values Kandelo's `<sys/mman.h>` defines: the five
@@ -16361,8 +16365,11 @@ pub fn sys_bind(
                         Err(Errno::EEXIST) => return Err(Errno::EADDRINUSE),
                         Err(e) => return Err(e),
                     };
-                    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())?;
+                    let made = crate::hostdir::fstat_created(
+                        host, h, socket_mode, proc.effective_uid(), proc.effective_gid(),
+                    );
                     let _ = host.host_close(h);
+                    made?;
                 }
             }
 
@@ -18578,8 +18585,7 @@ pub fn sys_mkdirat(
     ensure_host_mutable_namespace_path(&resolved)?;
     let effective_mode = mode & !proc.umask;
     check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode)?;
-    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())
+    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// renameat -- rename relative to directory fds.
@@ -21939,7 +21945,7 @@ pub fn sys_ftruncate(
             u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
         })?
     } else {
-        host.host_fstat(host_handle)?.st_size
+        crate::hostdir::fstat(host, host_handle)?.st_size
     };
 
     // RLIMIT_FSIZE forbids an operation that would grow a file beyond the
@@ -21958,7 +21964,7 @@ pub fn sys_ftruncate(
         return truncate_memfd(host_handle, usize::try_from(length).map_err(|_| Errno::EFBIG)?);
     }
 
-    host.host_ftruncate(host_handle, length)
+    crate::hostdir::ftruncate(host, host_handle, length)
 }
 
 /// fallocate -- ensure space is allocated for a file region.
@@ -22148,9 +22154,9 @@ pub fn sys_fchmod(
                 tmpfs_stamp_now(host)?;
                 return crate::rootfs::chmod(&ofd.path, mode);
             }
-            let st = host.host_fstat(ofd.host_handle)?;
+            let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             check_owner_or_root(proc, &st)?;
-            host.host_fchmod(ofd.host_handle, mode)
+            crate::hostdir::fchmod(host, ofd.host_handle, mode)
         }
         FileType::PtySlave => {
             if ofd.path == b"/dev/tty" {
@@ -22246,9 +22252,9 @@ pub fn sys_fchown(
                 tmpfs_stamp_now(host)?;
                 return crate::rootfs::chown(&ofd.path, uid, gid, true);
             }
-            let st = host.host_fstat(ofd.host_handle)?;
+            let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
-            host.host_fchown(ofd.host_handle, uid, gid)
+            crate::hostdir::fchown(host, ofd.host_handle, uid, gid)
         }
         FileType::PtySlave => {
             if ofd.path == b"/dev/tty" {
@@ -25686,26 +25692,11 @@ pub(crate) mod tests {
                 self.host_readlink(&path, buf)
             }
 
-            fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
+            fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<bool, Errno> {
                 let path = mock_at(dir, name);
-                self.host_chmod(&path, mode)
+                self.host_chmod(&path, mode).map(|()| true)
             }
 
-            fn host_fchownat(
-                &mut self,
-                dir: i64,
-                name: &[u8],
-                uid: u32,
-                gid: u32,
-                flags: u32,
-            ) -> Result<(), Errno> {
-                let path = mock_at(dir, name);
-                if flags & wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
-                    self.host_lchown(&path, uid, gid)
-                } else {
-                    self.host_chown(&path, uid, gid)
-                }
-            }
 
             #[allow(clippy::too_many_arguments)]
             fn host_utimensat(
@@ -25799,9 +25790,6 @@ pub(crate) mod tests {
         net_listen_calls: Vec<(i32, u16, [u8; 4])>,
         getaddrinfo_bytes: Option<Vec<u8>>,
         getaddrinfo_reported: usize,
-        chown_calls: Vec<(Vec<u8>, u32, u32)>,
-        lchown_calls: Vec<(Vec<u8>, u32, u32)>,
-        fchown_calls: Vec<(i64, u32, u32)>,
         pub(crate) closed_handles: Vec<i64>,
         closed_dir_handles: Vec<i64>,
         fstat_error: Option<Errno>,
@@ -25937,9 +25925,6 @@ pub(crate) mod tests {
                 net_listen_calls: Vec::new(),
                 getaddrinfo_bytes: None,
                 getaddrinfo_reported: 0,
-                chown_calls: Vec::new(),
-                lchown_calls: Vec::new(),
-                fchown_calls: Vec::new(),
                 closed_handles: Vec::new(),
                 closed_dir_handles: Vec::new(),
                 fstat_error: None,
@@ -26048,11 +26033,7 @@ pub(crate) mod tests {
             if let Some(&owner) = self.file_owners.get(path) {
                 self.handle_owners.insert(handle, owner);
             }
-            if !self.path_inodes.contains_key(path) {
-                let inode = self.next_inode;
-                self.next_inode += 1;
-                self.path_inodes.insert(path.to_vec(), inode);
-            }
+            self.inode_of(path);
             self.handle_paths.insert(handle, path.to_vec());
             self.handle_statfs.insert(
                 handle,
@@ -26078,6 +26059,16 @@ pub(crate) mod tests {
             }
             Ok(handle)
         }
+        /// The file `path` names: every path has one of its own.
+        fn inode_of(&mut self, path: &[u8]) -> u64 {
+            if let Some(&inode) = self.path_inodes.get(path) {
+                return inode;
+            }
+            let inode = self.next_inode;
+            self.next_inode += 1;
+            self.path_inodes.insert(path.to_vec(), inode);
+            inode
+        }
         fn host_stat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
             if self.missing_paths.contains(path) {
                 return Err(Errno::ENOENT);
@@ -26091,8 +26082,8 @@ pub(crate) mod tests {
             let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) =
                 self.file_times.get(path).copied().unwrap_or((0, 0, 0, 0));
             Ok(WasmStat {
-                st_dev: 0,
-                st_ino: 1,
+                st_dev: 1,
+                st_ino: self.inode_of(path),
                 st_mode: mode,
                 st_nlink: 1,
                 st_uid: uid,
@@ -26126,8 +26117,8 @@ pub(crate) mod tests {
             let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) =
                 self.file_times.get(path).copied().unwrap_or((0, 0, 0, 0));
             Ok(WasmStat {
-                st_dev: 0,
-                st_ino: 2,
+                st_dev: 1,
+                st_ino: self.inode_of(path),
                 st_mode: mode,
                 st_nlink: 1,
                 st_uid: uid,
@@ -26176,6 +26167,7 @@ pub(crate) mod tests {
             self.file_owners.remove(path);
             self.file_times.remove(path);
             self.symlink_targets.remove(path);
+            self.path_inodes.remove(path);
             self.missing_paths.insert(path.to_vec());
             Ok(())
         }
@@ -26228,6 +26220,19 @@ pub(crate) mod tests {
             if !self.file_modes.contains_key(newpath) {
                 self.file_modes.insert(newpath.to_vec(), old_mode);
             }
+            self.inode_of(oldpath);
+            let moved_inodes: Vec<_> = self
+                .path_inodes
+                .iter()
+                .filter_map(|(path, inode)| {
+                    crate::fifo::rebase_path(path, oldpath, newpath)
+                        .map(|rebased| (path.clone(), rebased, *inode))
+                })
+                .collect();
+            for (from, to, inode) in moved_inodes {
+                self.path_inodes.remove(&from);
+                self.path_inodes.insert(to, inode);
+            }
             self.missing_paths.insert(oldpath.to_vec());
             self.missing_paths.remove(newpath);
             for handle_path in self.handle_paths.values_mut() {
@@ -26253,6 +26258,8 @@ pub(crate) mod tests {
             if let Some(times) = self.file_times.get(oldpath).copied() {
                 self.file_times.insert(newpath.to_vec(), times);
             }
+            let inode = self.inode_of(oldpath);
+            self.path_inodes.insert(newpath.to_vec(), inode);
             self.missing_paths.remove(newpath);
             Ok(())
         }
@@ -26278,24 +26285,6 @@ pub(crate) mod tests {
                 .unwrap_or(S_IFREG | 0o644);
             self.file_modes
                 .insert(path.to_vec(), (old & S_IFMT) | (mode & 0o7777));
-            Ok(())
-        }
-        fn host_chown(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-            // Mirror the host VFS: chown updates owner state. A subsequent
-            // host_stat(path) must return the new uid/gid. Tests rely on this
-            // to verify sys_chown propagates through to the host VFS.
-            self.chown_calls.push((path.to_vec(), uid, gid));
-            self.file_owners.insert(path.to_vec(), (uid, gid));
-            for (handle, handle_path) in &self.handle_paths {
-                if handle_path.as_slice() == path {
-                    self.handle_owners.insert(*handle, (uid, gid));
-                }
-            }
-            Ok(())
-        }
-        fn host_lchown(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-            self.lchown_calls.push((path.to_vec(), uid, gid));
-            self.file_owners.insert(path.to_vec(), (uid, gid));
             Ok(())
         }
         /// Record that this double issued `handle` as a directory, for tests
@@ -26620,21 +26609,10 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
 
-        fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno> {
-            // Mirror the host VFS: fchown updates the owner state visible via
-            // both host_fstat(handle) and host_stat(path) for the underlying
-            // inode. The mock open() captures handle->path indirectly through
-            // file_owners; without a reverse map we update the per-handle
-            // overlay so host_fstat returns the new owner. Tests that also
-            // care about host_stat(path) after fchown can use sys_chown.
-            self.fchown_calls.push((handle, uid, gid));
-            self.handle_owners.insert(handle, (uid, gid));
-            Ok(())
-        }
 
         fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
             Ok(())
@@ -30718,6 +30696,11 @@ pub(crate) mod tests {
         assert_eq!(st.st_gid, 4343);
     }
 
+    fn owner(proc: &mut Process, host: &mut MockHostIO, path: &[u8]) -> (u32, u32) {
+        let stat = sys_lstat(proc, host, path).unwrap();
+        (stat.st_uid, stat.st_gid)
+    }
+
     /// sys_chown must propagate uid/gid into the host VFS so that a subsequent
     /// sys_stat returns the freshly written values. The asymmetric (uid != gid,
     /// neither equal to the caller's effective UID) pair catches any
@@ -30731,8 +30714,8 @@ pub(crate) mod tests {
         host.set_file_with_owner(b"/foo", 0, 0, 0o644, b"hi");
         sys_chown(&mut proc, &mut host, b"/foo", 1000, 2000).unwrap();
         let st = sys_stat(&mut proc, &mut host, b"/foo").unwrap();
-        assert_eq!(st.st_uid, 1000, "sys_chown uid did not reach host VFS");
-        assert_eq!(st.st_gid, 2000, "sys_chown gid did not reach host VFS");
+        assert_eq!(st.st_uid, 1000, "sys_chown uid was lost");
+        assert_eq!(st.st_gid, 2000, "sys_chown gid was lost");
     }
 
     #[test]
@@ -30820,45 +30803,24 @@ pub(crate) mod tests {
             sys_chown(&mut proc, &mut host, b"/owned", 1001, CHOWN_ID_UNCHANGED,),
             Err(Errno::EPERM),
         );
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/owned".to_vec(), 1000, 1000),
-                (b"/owned".to_vec(), 1000, 2000),
-            ],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/owned"), (1000, 2000));
     }
 
     #[test]
-    fn test_sys_chown_preserves_sentinels_and_delegates_same_ids() {
+    fn test_sys_chown_preserves_sentinels() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/owned", 1000, 2000, 0o644, b"hi");
 
-        sys_chown(&mut proc, &mut host, b"/owned", CHOWN_ID_UNCHANGED, 3000).unwrap();
-        sys_chown(&mut proc, &mut host, b"/owned", 4000, CHOWN_ID_UNCHANGED).unwrap();
-        // An explicit request for the current IDs is not the (-1, -1)
-        // sentinel case: it must still reach the backend for ctime, set-ID,
-        // and filesystem error semantics.
-        sys_chown(&mut proc, &mut host, b"/owned", 4000, 3000).unwrap();
-        sys_chown(
-            &mut proc,
-            &mut host,
-            b"/owned",
-            CHOWN_ID_UNCHANGED,
-            CHOWN_ID_UNCHANGED,
-        )
-        .unwrap();
-
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/owned".to_vec(), 1000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-            ],
-        );
+        for (uid, gid, expected) in [
+            (CHOWN_ID_UNCHANGED, 3000, (1000, 3000)),
+            (4000, CHOWN_ID_UNCHANGED, (4000, 3000)),
+            (4000, 3000, (4000, 3000)),
+            (CHOWN_ID_UNCHANGED, CHOWN_ID_UNCHANGED, (4000, 3000)),
+        ] {
+            sys_chown(&mut proc, &mut host, b"/owned", uid, gid).unwrap();
+            assert_eq!(owner(&mut proc, &mut host, b"/owned"), expected);
+        }
     }
 
     #[test]
@@ -30876,7 +30838,7 @@ pub(crate) mod tests {
             CHOWN_ID_UNCHANGED,
         )
         .unwrap();
-        assert_eq!(host.chown_calls, vec![(b"/owned".to_vec(), 1000, 2000)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/owned"), (1000, 2000));
 
         set_test_credentials(&mut proc, 1000, 2000, 0, 0, &[]);
         assert_eq!(
@@ -30925,8 +30887,6 @@ pub(crate) mod tests {
         let target = sys_stat(&mut proc, &mut host, b"/link").unwrap();
         assert_eq!((link.st_uid, link.st_gid), (50, 60));
         assert_eq!((target.st_uid, target.st_gid), (10, 20));
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 50, 60)],);
-        assert!(host.chown_calls.is_empty());
     }
 
     #[test]
@@ -30942,11 +30902,11 @@ pub(crate) mod tests {
             sys_chown(&mut proc, &mut host, b"/dangling", 1, 2),
             Err(Errno::ENOENT),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/dangling".to_vec(), 90, 100)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/dangling"), (90, 100));
     }
 
     #[test]
-    fn test_sys_lchown_sentinels_use_link_owner_and_still_delegate() {
+    fn test_sys_lchown_sentinels_use_link_owner() {
         let mut proc = Process::new(1);
         set_test_credentials(&mut proc, 123, 123, 0, 0, &[]);
         let mut host = MockHostIO::new();
@@ -30962,7 +30922,8 @@ pub(crate) mod tests {
             CHOWN_ID_UNCHANGED,
         )
         .unwrap();
-        assert_eq!(host.lchown_calls, vec![(b"/owned-link".to_vec(), 123, 456)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/owned-link"), (123, 456));
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (999, 888));
         assert_eq!(
             sys_lchown(
                 &mut proc,
@@ -30989,11 +30950,8 @@ pub(crate) mod tests {
             sys_lchown(&mut proc, &mut host, b"/link", CHOWN_ID_UNCHANGED, 5000,),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 1000, 2000)],);
-        assert_eq!(
-            host.file_owners.get(b"/target".as_slice()),
-            Some(&(9999, 9999))
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/link"), (1000, 2000));
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (9999, 9999));
     }
 
     /// sys_fchown must propagate uid/gid into the host VFS via the open file
@@ -31006,8 +30964,8 @@ pub(crate) mod tests {
         let fd = sys_open(&mut proc, &mut host, b"/bar", O_RDONLY, 0o644).unwrap();
         sys_fchown(&mut proc, &mut host, fd, 3000, 4000).unwrap();
         let st = sys_fstat(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(st.st_uid, 3000, "sys_fchown uid did not reach host VFS");
-        assert_eq!(st.st_gid, 4000, "sys_fchown gid did not reach host VFS");
+        assert_eq!(st.st_uid, 3000, "sys_fchown uid was lost");
+        assert_eq!(st.st_gid, 4000, "sys_fchown gid was lost");
     }
 
     #[test]
@@ -31029,15 +30987,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let handle = proc
-            .ofd_table
-            .get(proc.fd_table.get(fd).unwrap().ofd_ref.0)
-            .unwrap()
-            .host_handle;
-        assert_eq!(
-            host.fchown_calls,
-            vec![(handle, 10, 30), (handle, 40, 30), (handle, 40, 30)],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/fd-owned"), (40, 30));
         assert_eq!(
             sys_fchown(
                 &mut proc,
@@ -31064,7 +31014,7 @@ pub(crate) mod tests {
             sys_fchown(&mut proc, &mut host, fd, CHOWN_ID_UNCHANGED, 5000,),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.fchown_calls.len(), 2);
+        assert_eq!(owner(&mut proc, &mut host, b"/fd-group"), (1000, 2000));
     }
 
     /// sys_fchownat with AT_FDCWD shares its propagation path with sys_chown
@@ -31079,8 +31029,8 @@ pub(crate) mod tests {
         host.set_file_with_owner(b"/baz", 0, 0, 0o644, b"hi");
         sys_fchownat(&mut proc, &mut host, AT_FDCWD, b"/baz", 5000, 6000, 0).unwrap();
         let st = sys_stat(&mut proc, &mut host, b"/baz").unwrap();
-        assert_eq!(st.st_uid, 5000, "sys_fchownat uid did not reach host VFS");
-        assert_eq!(st.st_gid, 6000, "sys_fchownat gid did not reach host VFS");
+        assert_eq!(st.st_uid, 5000, "sys_fchownat uid was lost");
+        assert_eq!(st.st_gid, 6000, "sys_fchownat gid was lost");
     }
 
     #[test]
@@ -31111,13 +31061,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/at-owned".to_vec(), 70, 90),
-                (b"/at-owned".to_vec(), 100, 90),
-            ],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/at-owned"), (100, 90));
     }
 
     #[test]
@@ -31142,8 +31086,8 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        assert_eq!(host.chown_calls, vec![(b"/target".to_vec(), 5, 6)]);
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 7, 8)]);
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (5, 6));
+        assert_eq!(owner(&mut proc, &mut host, b"/link"), (7, 8));
         assert_eq!(
             sys_fchownat(&mut proc, &mut host, AT_FDCWD, b"/link", 9, 10, 0x200),
             Err(Errno::EINVAL),
@@ -31195,11 +31139,8 @@ pub(crate) mod tests {
             ),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/dir/link".to_vec(), 1000, 2000)],);
-        assert_eq!(
-            host.chown_calls,
-            vec![(b"/dir/target".to_vec(), 1000, 3000)],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/dir/link"), (1000, 2000));
+        assert_eq!(owner(&mut proc, &mut host, b"/dir/target"), (1000, 3000));
     }
 
     #[test]
@@ -45416,7 +45357,6 @@ pub(crate) mod tests {
         last_rename_old: Vec<u8>,
         last_rename_new: Vec<u8>,
         last_chmod_path: Vec<u8>,
-        last_chown_path: Vec<u8>,
         last_link_old: Vec<u8>,
         last_link_new: Vec<u8>,
         last_symlink_target: Vec<u8>,
@@ -45430,9 +45370,6 @@ pub(crate) mod tests {
     impl TrackingHostIO {
         /// This double never implemented `lchown`; the old trait default
         /// was `ENOSYS`, and keeping that preserves what its tests assert.
-        fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
-        }
 
         fn new() -> Self {
             TrackingHostIO {
@@ -45447,7 +45384,6 @@ pub(crate) mod tests {
                 last_rename_old: Vec::new(),
                 last_rename_new: Vec::new(),
                 last_chmod_path: Vec::new(),
-                last_chown_path: Vec::new(),
                 last_link_old: Vec::new(),
                 last_link_new: Vec::new(),
                 last_symlink_target: Vec::new(),
@@ -45561,10 +45497,6 @@ pub(crate) mod tests {
             self.last_chmod_path = path.to_vec();
             Ok(())
         }
-        fn host_chown(&mut self, path: &[u8], _uid: u32, _gid: u32) -> Result<(), Errno> {
-            self.last_chown_path = path.to_vec();
-            Ok(())
-        }
         fn host_opendir(&mut self, _path: &[u8]) -> Result<i64, Errno> {
             Ok(mock_next_dir_handle())
         }
@@ -45645,11 +45577,8 @@ impl HostIO for TrackingHostIO {
         fn host_fsync(&mut self, _handle: i64) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
         fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
             Ok(())
@@ -45870,7 +45799,8 @@ impl HostIO for TrackingHostIO {
         let dirfd = open_dir_fd(&mut proc, &mut host, b"/var/dir");
         let result = sys_fchownat(&mut proc, &mut host, dirfd, b"file", 1000, 1000, 0);
         assert!(result.is_ok());
-        assert_eq!(host.last_chown_path, b"/var/dir/file");
+        // The owner is the kernel's; the host only stamps the change.
+        assert_eq!(host.last_chmod_path, b"/var/dir/file");
     }
 
     #[test]
@@ -46704,9 +46634,6 @@ impl HostIO for TrackingHostIO {
         impl NetMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -46739,9 +46666,6 @@ impl HostIO for TrackingHostIO {
                 Ok(0)
             }
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
@@ -46791,11 +46715,8 @@ impl HostIO for NetMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -52921,9 +52842,6 @@ impl HostIO for NetMock {
         impl SymlinkMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -52989,9 +52907,6 @@ impl HostIO for NetMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -53039,11 +52954,8 @@ impl HostIO for SymlinkMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -53124,9 +53036,6 @@ impl HostIO for SymlinkMock {
         impl LoopMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -53194,9 +53103,6 @@ impl HostIO for SymlinkMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -53244,11 +53150,8 @@ impl HostIO for LoopMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -53328,9 +53231,6 @@ impl HostIO for LoopMock {
         impl RelSymlinkMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -53396,9 +53296,6 @@ impl HostIO for LoopMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -53446,11 +53343,8 @@ impl HostIO for RelSymlinkMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())

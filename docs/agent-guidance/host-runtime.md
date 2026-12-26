@@ -258,7 +258,7 @@ What this means when you touch host code:
   `closedir`. A host must issue distinct handles for distinct directories (the
   kernel's walk holds several at once), keep directory ids disjoint from file
   ids (one `close` serves both), and answer `fstat`, `fstatfs`, `fpathconf`,
-  `fchmod`, `fchown`, and `fsync` on a directory handle as well as a file one.
+  `fchmod`, and `fsync` on a directory handle as well as a file one.
 - **The whole family is optional.** It is reachable only under a mount whose
   root handle the host published through
   `kernel_rootfs_set_foreign_mount_roots`. A host with no host-backed mount

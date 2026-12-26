@@ -5,7 +5,7 @@ import { translateOpenFlags } from "./host-fs";
 import { OverlayStorageFile, type OverlayStorageBackend } from "./overlay-storage";
 
 // 2026-11-28: These files are private byte backing for a kernel-owned volume.
-// They have no guest metadata overlay to update after a write.
+// Guests never see them.
 const backing: OverlayStorageBackend = {
   open: (path, flags, mode) => fs.openSync(path, translateOpenFlags(flags), mode),
   close(handle) {

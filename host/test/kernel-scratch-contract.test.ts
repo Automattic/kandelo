@@ -1423,6 +1423,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel.ts::WasmPosixKernel.fchmod::kernel-export-direct-use::fn(fd, mode)",
   ),
   reviewedScalarKernelExportCall(
+    "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
+  ),
+  reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.fchown::kernel-export-direct-use::fn(fd, uid, gid)",
   ),
   reviewedScalarKernelExportCall(

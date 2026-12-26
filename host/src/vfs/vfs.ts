@@ -1,6 +1,7 @@
 import type {
   ComponentWalk,
   HostFileOffset,
+  MountRootAttributes,
   NetworkIO,
   PathconfValue,
   PlatformIO,
@@ -37,13 +38,12 @@ export function assertVfsWatchPrefix(prefix: string): void {
 interface MountEntry {
   prefix: string;
   backend: FileSystemBackend;
-  backendId: number;
   nosuid: boolean;
+  attributes?: MountRootAttributes;
 }
 
 interface HandleInfo {
   backend: FileSystemBackend;
-  backendId: number;
   localHandle: number;
   statfs?: StatfsResult;
 }
@@ -67,7 +67,6 @@ interface HandleInfo {
  */
 interface DirHandleInfo {
   backend: FileSystemBackend;
-  backendId: number;
   /** Mount-relative canonical path of this directory. */
   path: string;
   nosuid: boolean;
@@ -83,21 +82,6 @@ interface DirHandleInfo {
 function joinComponent(dirPath: string, name: string): string {
   if (name === "." || name === "") return dirPath;
   return dirPath === "/" ? "/" + name : dirPath + "/" + name;
-}
-
-const MAX_U64 = (1n << 64n) - 1n;
-
-function exactUnsignedIdentity(value: number | bigint, field: string): bigint {
-  if (typeof value === "bigint") {
-    if (value >= 0n && value <= MAX_U64) return value;
-  } else if (Number.isSafeInteger(value) && value >= 0) {
-    return BigInt(value);
-  }
-  const error = new Error(
-    `EOVERFLOW: ${field} is not exactly representable as an unsigned 64-bit value`,
-  ) as Error & { code: string };
-  error.code = "EOVERFLOW";
-  throw error;
 }
 
 function normalizeMountPoint(mp: string): string {
@@ -125,31 +109,16 @@ export class VirtualPlatformIO implements PlatformIO {
    * a machine opened a hundred directories.
    */
   private nextHandle = 100;
-  private readonly qualifiedDeviceIds = new Map<
-    FileSystemBackend,
-    Map<bigint, bigint>
-  >();
-  private nextQualifiedDeviceId = 1n;
   network?: NetworkIO;
 
   constructor(mounts: MountConfig[], time: TimeProvider) {
-    // Scope inode numbers to the backend object that owns them. Assigning the
-    // id per backend (rather than per mount point) keeps aliases intact when
-    // one backend is deliberately exposed at more than one mount point.
-    const backendIds = new Map<FileSystemBackend, number>();
-    let nextBackendId = 1;
     this.mounts = mounts
       .map((m) => {
-        let backendId = backendIds.get(m.backend);
-        if (backendId === undefined) {
-          backendId = nextBackendId++;
-          backendIds.set(m.backend, backendId);
-        }
         return {
           prefix: normalizeMountPoint(m.mountPoint),
           backend: m.backend,
-          backendId,
           nosuid: m.nosuid === true,
+          attributes: m.rootAttributes,
         };
       })
       .sort((a, b) => b.prefix.length - a.prefix.length);
@@ -172,7 +141,6 @@ export class VirtualPlatformIO implements PlatformIO {
 
   private resolve(path: string): {
     backend: FileSystemBackend;
-    backendId: number;
     nosuid: boolean;
     relativePath: string;
   } {
@@ -180,7 +148,6 @@ export class VirtualPlatformIO implements PlatformIO {
       if (m.prefix === "/") {
         return {
           backend: m.backend,
-          backendId: m.backendId,
           nosuid: m.nosuid,
           relativePath: path,
         };
@@ -190,7 +157,6 @@ export class VirtualPlatformIO implements PlatformIO {
         if (!rel.startsWith("/")) rel = "/" + rel;
         return {
           backend: m.backend,
-          backendId: m.backendId,
           nosuid: m.nosuid,
           relativePath: rel,
         };
@@ -223,46 +189,6 @@ export class VirtualPlatformIO implements PlatformIO {
     return info;
   }
 
-  /**
-   * Turn a backend-local device number into a machine-visible device number.
-   * The backend object, not its mount point, owns the namespace: alias mounts
-   * therefore agree, while distinct backend instances can never collide.
-   */
-  private qualifyStat(backend: FileSystemBackend, stat: StatResult): StatResult {
-    const localDevice = exactUnsignedIdentity(stat.dev, "st_dev");
-    const inode = exactUnsignedIdentity(stat.ino, "st_ino");
-    let devices = this.qualifiedDeviceIds.get(backend);
-    if (devices === undefined) {
-      devices = new Map();
-      this.qualifiedDeviceIds.set(backend, devices);
-    }
-    let device = devices.get(localDevice);
-    if (device === undefined) {
-      if (this.nextQualifiedDeviceId > MAX_U64) {
-        const error = new Error(
-          "EOVERFLOW: exhausted virtual filesystem device identities",
-        ) as Error & { code: string };
-        error.code = "EOVERFLOW";
-        throw error;
-      }
-      device = this.nextQualifiedDeviceId++;
-      devices.set(localDevice, device);
-    }
-    return { ...stat, dev: device, ino: inode };
-  }
-
-  fileIdentity(path: string, dev: bigint, ino: bigint): string | null {
-    if (ino <= 0n || dev < 0n) return null;
-    const { backendId } = this.resolve(path);
-    return `vfs:${backendId}:${dev}:${ino}`;
-  }
-
-  fileHandleIdentity(handle: number, dev: bigint, ino: bigint): string | null {
-    if (ino <= 0n || dev < 0n) return null;
-    const { backendId } = this.getFileHandle(handle);
-    return `vfs:${backendId}:${dev}:${ino}`;
-  }
-
   // --- File handle operations ---
 
   async preparePath(path: string): Promise<boolean> {
@@ -289,7 +215,7 @@ export class VirtualPlatformIO implements PlatformIO {
   }
 
   open(path: string, flags: number, mode: number): number {
-    const { backend, backendId, relativePath, nosuid } = this.resolve(path);
+    const { backend, relativePath, nosuid } = this.resolve(path);
     // O_CREAT may name a missing final component. Its already-resolved backend
     // and existing parent provide the filesystem metadata; the open below
     // remains the sole authority for validating and creating the final path.
@@ -307,7 +233,6 @@ export class VirtualPlatformIO implements PlatformIO {
     const globalHandle = this.nextHandle++;
     this.fileHandles.set(globalHandle, {
       backend,
-      backendId,
       localHandle,
       statfs,
     });
@@ -369,10 +294,10 @@ export class VirtualPlatformIO implements PlatformIO {
   fstat(handle: number): StatResult {
     const dir = this.dirHandles.get(handle);
     if (dir) {
-      return this.qualifyStat(dir.backend, dir.backend.stat(dir.path));
+      return dir.backend.stat(dir.path);
     }
     const info = this.getFileHandle(handle);
-    return this.qualifyStat(info.backend, info.backend.fstat(info.localHandle));
+    return info.backend.fstat(info.localHandle);
   }
 
   fstatfs(handle: number): StatfsResult {
@@ -413,24 +338,11 @@ export class VirtualPlatformIO implements PlatformIO {
     info.backend.fsync(info.localHandle);
   }
 
-  fchmod(handle: number, mode: number): void {
+  fchmod(handle: number, mode: number): boolean {
     const dir = this.dirHandles.get(handle);
-    if (dir) {
-      dir.backend.chmod(dir.path, mode);
-      return;
-    }
+    if (dir) return dir.backend.chmod(dir.path, mode);
     const info = this.getFileHandle(handle);
-    info.backend.fchmod(info.localHandle, mode);
-  }
-
-  fchown(handle: number, uid: number, gid: number): void {
-    const dir = this.dirHandles.get(handle);
-    if (dir) {
-      dir.backend.chown(dir.path, uid, gid);
-      return;
-    }
-    const info = this.getFileHandle(handle);
-    info.backend.fchown(info.localHandle, uid, gid);
+    return info.backend.fchmod(info.localHandle, mode);
   }
 
   // --- Path-based operations: host-internal, NOT part of the kernel contract
@@ -448,12 +360,12 @@ export class VirtualPlatformIO implements PlatformIO {
 
   stat(path: string): StatResult {
     const { backend, relativePath } = this.resolve(path);
-    return this.qualifyStat(backend, backend.stat(relativePath));
+    return backend.stat(relativePath);
   }
 
   lstat(path: string): StatResult {
     const { backend, relativePath } = this.resolve(path);
-    return this.qualifyStat(backend, backend.lstat(relativePath));
+    return backend.lstat(relativePath);
   }
 
   statfs(path: string): StatfsResult {
@@ -505,19 +417,9 @@ export class VirtualPlatformIO implements PlatformIO {
     return backend.readlink(relativePath);
   }
 
-  chmod(path: string, mode: number): void {
+  chmod(path: string, mode: number): boolean {
     const { backend, relativePath } = this.resolve(path);
-    backend.chmod(relativePath, mode);
-  }
-
-  chown(path: string, uid: number, gid: number): void {
-    const { backend, relativePath } = this.resolve(path);
-    backend.chown(relativePath, uid, gid);
-  }
-
-  lchown(path: string, uid: number, gid: number): void {
-    const { backend, relativePath } = this.resolve(path);
-    backend.lchown(relativePath, uid, gid);
+    return backend.chmod(relativePath, mode);
   }
 
   utimensat(path: string, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number): void {
@@ -543,18 +445,17 @@ export class VirtualPlatformIO implements PlatformIO {
    * must be able to serve it.
    * Withholding the anchor here would make that second case unreachable.
    */
-  foreignMountRoots(): { prefix: string; handle: number }[] {
-    const roots: { prefix: string; handle: number }[] = [];
+  foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[] {
+    const roots: { prefix: string; handle: number; attributes?: MountRootAttributes }[] = [];
     for (const m of this.mounts) {
       const handle = this.nextHandle++;
       this.dirHandles.set(handle, {
         backend: m.backend,
-        backendId: m.backendId,
         path: "/",
         nosuid: m.nosuid,
         iterator: null,
       });
-      roots.push({ prefix: m.prefix, handle });
+      roots.push({ prefix: m.prefix, handle, attributes: m.attributes });
     }
     return roots;
   }
@@ -599,7 +500,6 @@ export class VirtualPlatformIO implements PlatformIO {
       }
       this.dirHandles.set(globalHandle, {
         backend: dir.backend,
-        backendId: dir.backendId,
         path,
         nosuid: dir.nosuid,
         iterator: null,
@@ -613,7 +513,6 @@ export class VirtualPlatformIO implements PlatformIO {
     const localHandle = dir.backend.open(path, flags, mode);
     this.fileHandles.set(globalHandle, {
       backend: dir.backend,
-      backendId: dir.backendId,
       localHandle,
       statfs: this.mountStatfs(dir.backend, statfsPath, dir.nosuid),
     });
@@ -646,7 +545,7 @@ export class VirtualPlatformIO implements PlatformIO {
         if ((stat.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFDIR) break;
       }
     }
-    const stats = chain.stats.map((stat) => this.qualifyStat(dir.backend, stat));
+    const stats = chain.stats;
     let anchor = -1;
     if (stats.length >= 2) {
       let holder = dir.path;
@@ -656,7 +555,6 @@ export class VirtualPlatformIO implements PlatformIO {
       anchor = this.nextHandle++;
       this.dirHandles.set(anchor, {
         backend: dir.backend,
-        backendId: dir.backendId,
         path: holder,
         nosuid: dir.nosuid,
         iterator: null,
@@ -672,7 +570,7 @@ export class VirtualPlatformIO implements PlatformIO {
       (flags & AT_FLAGS.AT_SYMLINK_NOFOLLOW) !== 0
         ? dir.backend.lstat(path)
         : dir.backend.stat(path);
-    return this.qualifyStat(dir.backend, stat);
+    return stat;
   }
 
   mkdirat(dirHandle: number, name: string, mode: number): void {
@@ -736,26 +634,9 @@ export class VirtualPlatformIO implements PlatformIO {
     return dir.backend.readlink(joinComponent(dir.path, name));
   }
 
-  fchmodat(dirHandle: number, name: string, mode: number): void {
+  fchmodat(dirHandle: number, name: string, mode: number): boolean {
     const dir = this.getDirHandle(dirHandle);
-    dir.backend.chmod(joinComponent(dir.path, name), mode);
-  }
-
-  /** `AT_SYMLINK_NOFOLLOW` selects `lchown(2)`. */
-  fchownat(
-    dirHandle: number,
-    name: string,
-    uid: number,
-    gid: number,
-    flags: number,
-  ): void {
-    const dir = this.getDirHandle(dirHandle);
-    const path = joinComponent(dir.path, name);
-    if ((flags & AT_FLAGS.AT_SYMLINK_NOFOLLOW) !== 0) {
-      dir.backend.lchown(path, uid, gid);
-    } else {
-      dir.backend.chown(path, uid, gid);
-    }
+    return dir.backend.chmod(joinComponent(dir.path, name), mode);
   }
 
   utimensatAt(

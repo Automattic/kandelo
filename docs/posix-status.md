@@ -162,7 +162,7 @@ All advisory records are owned by one Rust manager in the machine-wide
 `ProcessTable`; the host has no parallel lock table. Host regular-file identity
 comes from exact `st_dev`/`st_ino` values returned by `fstat` on the live open
 handle, so hard links, rename, and unlink-while-open preserve identity while an
-unlink/recreate does not. VFS device identity is qualified by backend object.
+unlink/recreate does not. The kernel numbers host devices itself.
 A backend that cannot prove an exact stable identity returns `ENOLCK` for locking
 instead of using a pathname hash. Memfd, procfs regular objects, and read-only
 synthetic regular files use tagged in-kernel identities and participate in the
@@ -987,7 +987,7 @@ These features require SharedArrayBuffer (and cross-origin isolation headers in 
 
 | Feature | Node.js | Browser |
 |---------|---------|---------|
-| File I/O | Native `fs` module for data and creation modes; VFS-only post-creation mode/ownership metadata | Kernel-owned filesystems only; saved computers keep their disk in OPFS |
+| File I/O | Native `fs` module for data; the kernel keeps guest modes, owners and times | Kernel-owned filesystems only; saved computers keep their disk in OPFS |
 | `fork()` | `worker_threads` — feasible | Web Workers — feasible but different API |
 | `Atomics.wait()` on main thread | Works | Throws — must use workers |
 | Network sockets | TCP via `net` backend plus in-kernel/virtual UDP; raw external UDP not yet wired behind HostIO | Local virtual TCP/UDP works between browser Kandelo machines; external networking still requires WebSocket/WebRTC/proxy backends because browsers expose no raw sockets |

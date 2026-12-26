@@ -16,9 +16,10 @@ import type {
 import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
 import {
   descriptorAccess,
-  NativeMetadataOverlay,
   nativeEntryInode,
+  nativeStat,
   pathAccess,
+  setNativeTimes,
   stampNativeStatusChange,
   type NativeStatusAccess,
 } from "../platform/native-metadata";
@@ -39,8 +40,8 @@ import { VirtualPlatformIO } from "./vfs";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 
 /**
- * The native mode of a file the guest creates. The guest's own mode lives in
- * the metadata overlay, and the host must be able to open the file again.
+ * The native mode of a file the guest creates. The kernel keeps the guest's
+ * own mode, and the host must be able to open the file again.
  */
 const NATIVE_FILE_MODE = 0o600;
 /** Directories one mount remembers having walked; reaching it starts afresh. */
@@ -134,7 +135,7 @@ export class HostFileSystem implements FileSystemBackend {
   private readonly appenders = new Map<number, { fd: number } | { path: string }>();
   private dirHandles = new Map<number, fs.Dir>();
   private nextDirHandle = 1;
-  private metadata: NativeMetadataOverlay;
+  private readonly owner: { uid: number; gid: number };
   private readonly nativePermissions: boolean;
   /**
    * Directories `safePath` has walked, by mount-relative path, with the
@@ -154,39 +155,26 @@ export class HostFileSystem implements FileSystemBackend {
       ? fs.realpathSync(resolvedRoot)
       : resolvedRoot;
     this.guestMountPoint = this.normalizeGuestMountPoint(guestMountPoint);
-    this.metadata = new NativeMetadataOverlay(
-      options.uid ?? 0,
-      options.gid ?? 0,
-    );
+    this.owner = { uid: options.uid ?? 0, gid: options.gid ?? 0 };
     this.nativePermissions = options.nativePermissions === true;
   }
 
   /**
-   * Record a guest chmod, and with `nativePermissions` write it natively too.
+   * A guest gave an entry this mode. The kernel keeps it; with
+   * `nativePermissions` the native entry gets it too. Returns whether the
+   * entry's native change time is now the time of that change.
    *
-   * WHY: guest permission bits normally live only in the metadata overlay, so
-   * a host mount never changes native modes, and a file the guest creates is
-   * owner-only natively. When the native directory is what the guest leaves
-   * behind, that loses every mode the guest set once the kernel exits. The
-   * owner keeps read and write, and search on directories, so the host can
-   * still open what the guest made; set-id and sticky bits stay guest-only.
+   * WHY: a host mount normally never changes native modes, and a file the
+   * guest creates is owner-only natively. When the native directory is what
+   * the guest leaves behind, that loses every mode the guest set once the
+   * kernel exits. The owner keeps read and write, and search on directories,
+   * so the host can still open what the guest made; set-id and sticky bits
+   * stay guest-only.
    */
-  private chmodEntry(
-    s: fs.BigIntStats,
-    mode: number,
-    native: NativeStatusAccess,
-    created = false,
-  ): void {
-    if (this.nativePermissions) {
-      const directory =
-        (Number(s.mode) & fs.constants.S_IFMT) === fs.constants.S_IFDIR;
-      native.chmod((mode & 0o777) | (directory ? 0o700 : 0o600));
-      this.metadata.chmod(s, mode, native.stat());
-      return;
-    }
-    // A new entry's native ctime is its creation time, the change time of the
-    // mode it was created with.
-    this.metadata.chmod(s, mode, created ? s : stampNativeStatusChange(s, native));
+  private changeMode(s: fs.BigIntStats, mode: number, native: NativeStatusAccess): boolean {
+    if (!this.nativePermissions) return stampNativeStatusChange(s, native);
+    native.chmod((mode & 0o777) | (s.isDirectory() ? 0o700 : 0o600));
+    return true;
   }
 
   /** Flush the host directory that stores persistence files on Linux or macOS. */
@@ -412,15 +400,13 @@ export class HostFileSystem implements FileSystemBackend {
     }
   }
 
+  /**
+   * The real owner on the host is not exposed: guests see the mount's own,
+   * so tools that compare it with their user (git's "dubious ownership"
+   * check) see a match.
+   */
   private toStatResult(s: fs.BigIntStats): StatResult {
-    // Normalize uid/gid to match Process::new's default euid (0).
-    // The real macOS/Linux uid of the user running the kernel is not
-    // exposed to guest programs — guest sees the sandbox as
-    // self-owned, so tools that compare ownership against their own
-    // euid (e.g. git's "dubious ownership" check) see a match.
-    // chmod/chown are virtualized through the same overlay so host-backed
-    // mounts never mutate native permission or ownership bits.
-    return this.metadata.toStatResult(s);
+    return { ...nativeStat(s), ...this.owner };
   }
 
   // ── File handle operations ───────────────────────────────────
@@ -444,7 +430,7 @@ export class HostFileSystem implements FileSystemBackend {
       if (!created) return fd;
       // The process's umask may have taken the owner's own access away.
       fs.fchmodSync(fd, NATIVE_FILE_MODE);
-      this.chmodEntry(fs.fstatSync(fd, { bigint: true }), mode, descriptorAccess(fd), true);
+      if (this.nativePermissions) this.fchmod(fd, mode);
       return fd;
     } catch (error) {
       this.close(fd);
@@ -487,13 +473,9 @@ export class HostFileSystem implements FileSystemBackend {
     const fd = this.appender(handle);
     // A file renamed or removed before its first append has no name to open.
     // Write at the end it has now.
-    const written = fd === null
+    return fd === null
       ? fs.writeSync(handle, buffer, 0, length, fs.fstatSync(handle).size)
       : fs.writeSync(fd, buffer, 0, length, null);
-    if (written > 0) {
-      this.metadata.noteNativeContentChange(fs.fstatSync(handle, { bigint: true }));
-    }
-    return written;
   }
 
   read(handle: number, buffer: Uint8Array, offset: HostFileOffset, length: number): number {
@@ -502,11 +484,7 @@ export class HostFileSystem implements FileSystemBackend {
 
   write(handle: number, buffer: Uint8Array, offset: HostFileOffset, length: number): number {
     // Node's synchronous write API cannot represent a bigint position.
-    const written = fs.writeSync(handle, buffer, 0, length, hostFilePositionToSafeNumber(offset));
-    if (written > 0) {
-      this.metadata.noteNativeContentChange(fs.fstatSync(handle, { bigint: true }));
-    }
-    return written;
+    return fs.writeSync(handle, buffer, 0, length, hostFilePositionToSafeNumber(offset));
   }
 
   fstat(handle: number): StatResult {
@@ -527,29 +505,15 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   ftruncate(handle: number, length: number): void {
-    const before = fs.fstatSync(handle, { bigint: true });
-    const commit = before.size === BigInt(length)
-      ? null
-      : this.metadata.prepareNativeContentChange(before);
     fs.ftruncateSync(handle, length);
-    commit?.();
   }
 
   fsync(handle: number): void {
     fs.fsyncSync(handle);
   }
 
-  fchmod(handle: number, mode: number): void {
-    this.chmodEntry(
-      fs.fstatSync(handle, { bigint: true }),
-      mode,
-      descriptorAccess(handle),
-    );
-  }
-
-  fchown(handle: number, uid: number, gid: number): void {
-    const s = fs.fstatSync(handle, { bigint: true });
-    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, descriptorAccess(handle)));
+  fchmod(handle: number, mode: number): boolean {
+    return this.changeMode(fs.fstatSync(handle, { bigint: true }), mode, descriptorAccess(handle));
   }
 
   // ── Path-based operations ───────────────────────────────────
@@ -608,34 +572,24 @@ export class HostFileSystem implements FileSystemBackend {
   mkdir(path: string, mode: number): void {
     const nativePath = this.safePath(path, false);
     fs.mkdirSync(nativePath, { mode });
-    this.chmodEntry(
-      fs.statSync(nativePath, { bigint: true }),
-      mode,
-      pathAccess(nativePath),
-      true,
-    );
+    if (this.nativePermissions) this.chmod(path, mode);
   }
 
   rmdir(path: string): void {
-    const { path: nativePath, stat } = this.locate(path, false);
+    const nativePath = this.safePath(path, false);
     this.walkedDirectories.clear();
     fs.rmdirSync(nativePath);
-    this.metadata.forget(stat);
   }
 
   unlink(path: string): void {
-    const { path: nativePath, stat } = this.locate(path, false);
-    fs.unlinkSync(nativePath);
-    if (stat.nlink <= 1n) this.metadata.forget(stat);
+    fs.unlinkSync(this.safePath(path, false));
   }
 
   rename(oldPath: string, newPath: string): void {
-    const { path: nativeNewPath, stat: replaced } = this.walk(newPath, false, false);
+    const nativeNewPath = this.safePath(newPath, false);
     const nativeOldPath = this.safePath(oldPath, false);
     this.walkedDirectories.clear();
     fs.renameSync(nativeOldPath, nativeNewPath);
-    if (replaced !== undefined && replaced.nlink <= 1n)
-      this.metadata.forget(replaced);
   }
 
   link(existingPath: string, newPath: string): void {
@@ -656,21 +610,9 @@ export class HostFileSystem implements FileSystemBackend {
     return fs.readlinkSync(this.safePath(path, false), "utf8");
   }
 
-  chmod(path: string, mode: number): void {
+  chmod(path: string, mode: number): boolean {
     const { path: nativePath, stat } = this.locate(path);
-    this.chmodEntry(stat, mode, pathAccess(nativePath));
-  }
-
-  chown(path: string, uid: number, gid: number): void {
-    const { path: nativePath, stat: s } = this.locate(path);
-    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
-  }
-
-  lchown(path: string, uid: number, gid: number): void {
-    const { path: nativePath, stat: s } = this.locate(path, false);
-    // A symlink gets no native stamp (see stampNativeStatusChange), so
-    // pathAccess following it never runs for one.
-    this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
+    return this.changeMode(stat, mode, pathAccess(nativePath));
   }
 
   utimensat(
@@ -681,9 +623,7 @@ export class HostFileSystem implements FileSystemBackend {
     mtimeNsec: number,
     noFollow = false,
   ): void {
-    this.metadata.utimensat(
-      this.safePath(path, !noFollow), atimeSec, atimeNsec, mtimeSec, mtimeNsec, noFollow,
-    );
+    setNativeTimes(this.safePath(path, !noFollow), atimeSec, atimeNsec, mtimeSec, mtimeNsec, noFollow);
   }
 
   // ── Directory iteration ─────────────────────────────────────

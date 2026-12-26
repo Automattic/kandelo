@@ -251,14 +251,6 @@ unsafe extern "C" {
         buf_len: u32,
     ) -> i32;
     fn host_fchmodat(dir: i64, name_ptr: *const u8, name_len: u32, mode: u32) -> i32;
-    fn host_fchownat(
-        dir: i64,
-        name_ptr: *const u8,
-        name_len: u32,
-        uid: u32,
-        gid: u32,
-        flags: u32,
-    ) -> i32;
     fn host_fstatfs(handle: i64, statfs_ptr: *mut u8) -> i32;
     fn host_fpathconf(handle: i64, name: i32, value_ptr: *mut i64) -> i32;
     fn host_readdir(dir_handle: i64, dirent_ptr: *mut u8, name_ptr: *mut u8, name_len: u32) -> i32;
@@ -269,7 +261,6 @@ unsafe extern "C" {
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
-    fn host_fchown(handle: i64, uid: u32, gid: u32) -> i32;
     fn host_set_alarm(seconds: u32) -> i32;
     fn host_set_posix_timer(
         timer_id: i32,
@@ -492,6 +483,16 @@ fn checked_host_i64_result(result: i64) -> Result<i64, Errno> {
     match Errno::from_u32(raw_errno) {
         Some(error) => Err(error),
         None => Err(Errno::EIO),
+    }
+}
+
+/// What `host_fchmod` and `host_fchmodat` return: 0 when the host's file
+/// system recorded the time of the change, 1 when it did not.
+fn status_change_result(result: i32) -> Result<bool, Errno> {
+    match checked_host_i64_result(i64::from(result))? {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Errno::EIO),
     }
 }
 
@@ -834,24 +835,11 @@ impl HostIO for WasmHostIO {
         checked_host_transfer_result(result, buf.len())
     }
 
-    fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
+    fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<bool, Errno> {
         let result = unsafe { host_fchmodat(dir, name.as_ptr(), name.len() as u32, mode) };
-        i32_to_result(result)
+        status_change_result(result)
     }
 
-    fn host_fchownat(
-        &mut self,
-        dir: i64,
-        name: &[u8],
-        uid: u32,
-        gid: u32,
-        flags: u32,
-    ) -> Result<(), Errno> {
-        let result = unsafe {
-            host_fchownat(dir, name.as_ptr(), name.len() as u32, uid, gid, flags)
-        };
-        i32_to_result(result)
-    }
 
     #[allow(clippy::too_many_arguments)]
     fn host_utimensat(
@@ -980,15 +968,11 @@ impl HostIO for WasmHostIO {
         i32_to_result(result)
     }
 
-    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno> {
+    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno> {
         let result = unsafe { host_fchmod(handle, mode) };
-        i32_to_result(result)
+        status_change_result(result)
     }
 
-    fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno> {
-        let result = unsafe { host_fchown(handle, uid, gid) };
-        i32_to_result(result)
-    }
 
     fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno> {
         let result = unsafe { host_set_alarm(seconds) };
@@ -3124,6 +3108,16 @@ pub extern "C" fn kernel_rootfs_set_foreign_mount_roots(
         unsafe { core::slice::from_raw_parts(roots_ptr, roots_len as usize) }
     };
     i32::try_from(crate::rootfs::set_foreign_mount_roots(buf)).unwrap_or(i32::MAX)
+}
+
+/// Give the directory a host mounted, by the root handle it issued, the mode
+/// and owner its mount asks for. Returns 0 or a negative errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_set_mount_root_attributes(handle: i64, mode: u32, uid: u32, gid: u32) -> i32 {
+    match crate::hostdir::set_root_attributes(&mut WasmHostIO, handle, mode, uid, gid) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Publish the wall-clock time the rootfs overlay stamps onto metadata

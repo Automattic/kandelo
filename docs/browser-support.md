@@ -784,12 +784,12 @@ pipe pair.
   WordPress coverage, power-loss recovery is unproven, and valuable data must
   not be entrusted to it.
 - `DeviceFileSystem` — `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx`
-- Regular files with a stable identity can be shared across process memories through the host mapping
-  cache, but updates become visible at syscall boundaries rather than
+- Regular files with a stable identity can be shared across process memories
+  through the host mapping cache, but updates become visible at syscall boundaries rather than
   immediately on direct loads/stores. Cross-process futex waits/wakes remain
   unsupported; see [architecture.md](architecture.md#shared-mapping-coherence).
 - Advisory locking uses `host_fstat` on the live open handle and the same
-  backend-qualified identity. If a filesystem backend cannot provide a stable,
+  identity. If a host cannot provide a stable,
   exact identity, locking fails truthfully with `ENOLCK`; it never falls back
   to hashing the remembered path.
 

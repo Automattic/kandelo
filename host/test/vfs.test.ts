@@ -39,6 +39,7 @@ afterAll(() => {
     rmSync(backendRoots.pop()!, { recursive: true, force: true });
   }
 });
+import { hostFileKey } from "../src/types";
 import { NodeTimeProvider } from "../src/vfs/time";
 import {
   ST_NOSUID,
@@ -116,9 +117,6 @@ function createMockBackend(
     fchmod: (h, m) => {
       calls.push(`fchmod:${h}`);
     },
-    fchown: (h, u, g) => {
-      calls.push(`fchown:${h}`);
-    },
     stat: (p) => {
       calls.push(`stat:${p}`);
       return { ...dummyStat };
@@ -159,12 +157,6 @@ function createMockBackend(
     },
     chmod: (p, m) => {
       calls.push(`chmod:${p}`);
-    },
-    chown: (p, u, g) => {
-      calls.push(`chown:${p}`);
-    },
-    lchown: (p, u, g) => {
-      calls.push(`lchown:${p}`);
     },
     utimensat: (p, aSec, aNsec, mSec, mNsec) => {
       calls.push(`utimensat:${p}`);
@@ -221,23 +213,6 @@ describe("VirtualPlatformIO mount resolution", () => {
     vfs.stat("/tmp/foo");
     expect(tmp.calls).toContain("stat:/foo");
     expect(root.calls).not.toContain("stat:/tmp/foo");
-  });
-
-  it("routes lchown by the final link pathname rather than its target", () => {
-    const root = createMockBackend();
-    const tmp = createMockBackend();
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/tmp", backend: tmp },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    vfs.lchown("/tmp/link-to-root", 123, 456);
-
-    expect(tmp.calls).toContain("lchown:/link-to-root");
-    expect(root.calls).not.toContain("lchown:/tmp/link-to-root");
   });
 
   it("does not route /home/foo to /tmp mount", () => {
@@ -298,167 +273,12 @@ describe("VirtualPlatformIO mount resolution", () => {
   });
 });
 
-describe("VirtualPlatformIO file identity", () => {
-  it("qualifies stat, lstat, and fstat device IDs by backend object", () => {
-    const localDevice = (1n << 60n) + 17n;
-    const root = createMockBackend();
-    const first = createMockBackend({ dev: localDevice, ino: 2n });
-    const second = createMockBackend({ dev: localDevice, ino: 2n });
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/first", backend: first },
-        { mountPoint: "/second", backend: second },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    const firstStat = vfs.stat("/first/file");
-    const secondStat = vfs.stat("/second/file");
-    expect(typeof firstStat.dev).toBe("bigint");
-    expect(firstStat.dev).not.toBe(secondStat.dev);
-    expect(vfs.lstat("/first/file").dev).toBe(firstStat.dev);
-
-    const handle = vfs.open("/first/file", O_RDONLY, 0);
-    expect(vfs.fstat(handle).dev).toBe(firstStat.dev);
-    vfs.close(handle);
-  });
-
-  it("shares qualified device IDs across alias mounts of one backend", () => {
-    const root = createMockBackend();
-    const shared = createMockBackend({
-      dev: (1n << 60n) + 23n,
-      ino: 9n,
-    });
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/one", backend: shared },
-        { mountPoint: "/two", backend: shared },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    expect(vfs.stat("/one/alias").dev).toBe(vfs.stat("/two/alias").dev);
-  });
-
-  it("keeps distinct backend-local devices distinct within one backend", () => {
-    const root = createMockBackend();
-    const shared = createMockBackend();
-    const stat = shared.stat.bind(shared);
-    shared.stat = (path) => ({
-      ...stat(path),
-      dev: path === "/first" ? (1n << 60n) + 31n : (1n << 60n) + 32n,
-    });
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/shared", backend: shared },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    expect(vfs.stat("/shared/first").dev).not.toBe(
-      vfs.stat("/shared/second").dev,
-    );
-  });
-
-  it("rejects imprecise numeric inode identities", () => {
-    const backend = createMockBackend({
-      dev: 1,
-      ino: Number.MAX_SAFE_INTEGER + 1,
-    });
-    const vfs = new VirtualPlatformIO(
-      [{ mountPoint: "/", backend }],
-      new NodeTimeProvider(),
-    );
-
-    expect(() => vfs.stat("/unsafe-inode")).toThrow(/EOVERFLOW: st_ino/);
-  });
-
-  it("qualifies colliding inode numbers by backend", () => {
-    const root = createMockBackend();
-    const first = createMockBackend();
-    const second = createMockBackend();
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/first", backend: first },
-        { mountPoint: "/second", backend: second },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    expect(vfs.fileIdentity("/first/file", 0n, 2n)).not.toBe(
-      vfs.fileIdentity("/second/file", 0n, 2n),
-    );
-  });
-
-  it("uses one namespace when the same backend is mounted twice", () => {
-    const root = createMockBackend();
-    const shared = createMockBackend();
-    const vfs = new VirtualPlatformIO(
-      [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/one", backend: shared },
-        { mountPoint: "/two", backend: shared },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    expect(vfs.fileIdentity("/one/alias", 0n, 7n)).toBe(
-      vfs.fileIdentity("/two/alias", 0n, 7n),
-    );
-  });
-
-  it("rejects a backend that supplies no stable inode", () => {
-    const vfs = new VirtualPlatformIO(
-      [{ mountPoint: "/", backend: createMockBackend() }],
-      new NodeTimeProvider(),
-    );
-
-    expect(vfs.fileIdentity("/file", 0n, 0n)).toBeNull();
-  });
-
-  it("derives identity from live handles after unlink and rename", () => {
-    const backend = hostBackend();
-    const vfs = new VirtualPlatformIO(
-      [{ mountPoint: "/", backend }],
-      new NodeTimeProvider(),
-    );
-
-    const unlinked = vfs.open("/unlinked", O_CREAT | O_RDWR, 0o600);
-    const unlinkedStat = vfs.fstat(unlinked);
-    const unlinkedIdentity = vfs.fileHandleIdentity(
-      unlinked,
-      BigInt(unlinkedStat.dev),
-      BigInt(unlinkedStat.ino),
-    );
-    expect(unlinkedIdentity).not.toBeNull();
-    vfs.unlink("/unlinked");
-    expect(vfs.fileHandleIdentity(
-      unlinked,
-      BigInt(unlinkedStat.dev),
-      BigInt(unlinkedStat.ino),
-    )).toBe(unlinkedIdentity);
-
-    const renamed = vfs.open("/before", O_CREAT | O_RDWR, 0o600);
-    const renamedStat = vfs.fstat(renamed);
-    const renamedIdentity = vfs.fileHandleIdentity(
-      renamed,
-      BigInt(renamedStat.dev),
-      BigInt(renamedStat.ino),
-    );
-    expect(renamedIdentity).not.toBeNull();
-    vfs.rename("/before", "/after");
-    expect(vfs.fileHandleIdentity(
-      renamed,
-      BigInt(renamedStat.dev),
-      BigInt(renamedStat.ino),
-    )).toBe(renamedIdentity);
-
-    vfs.close(unlinked);
-    vfs.close(renamed);
+describe("hostFileKey", () => {
+  it("names a file by exactly what the host reports for it", () => {
+    const dev = (1n << 60n) + 17n;
+    expect(hostFileKey({ dev, ino: 2n })).toBe(hostFileKey({ dev, ino: 2n }));
+    expect(hostFileKey({ dev, ino: 2n })).not.toBe(hostFileKey({ dev: dev + 1n, ino: 2n }));
+    expect(hostFileKey({ dev, ino: 0n })).toBeNull();
   });
 });
 
