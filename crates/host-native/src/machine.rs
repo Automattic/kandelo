@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -13,22 +14,22 @@ use anyhow::{Context, Result, bail, ensure};
 use runtime_core::memory::sync_force;
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-    HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_SPAWN},
+    HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, Syscall, channel::*, flags, process_layout_contract, process_memory,
+    ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
 };
 use wasmtime::{
-    Config, Engine, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
+    Config, Engine, ExternType, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
     WasmResults,
 };
 
 use crate::programs::Programs;
 use crate::tasks::{Event, Launch, Parked, Start, Tasks};
 use crate::{
-    GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
+    forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_raw_request, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
@@ -37,8 +38,7 @@ const LAYOUT_BYTES: u32 = process_layout_contract::RECORD_BYTES;
 
 /// A program that runs, or whose threads have not all left it yet.
 struct Program {
-    /// The number of its memory (`Programs::make_memory`).
-    memory: u64,
+    memory: Memory,
     guest: Guest,
     /// It ran its last instruction, because its process ended or because it
     /// was replaced.
@@ -47,11 +47,18 @@ struct Program {
     next: Option<Box<Prepared>>,
 }
 
+enum Memory {
+    /// Its number (`Programs::make_memory`).
+    Own(u64),
+    /// Its parent's, which waits in `vfork`: the number of that launch.
+    Lent(u64),
+}
+
 /// A program that the kernel launches and has not committed yet.
 struct Prepared {
     program: Program,
     channel: u64,
-    startup: Startup,
+    start: Start,
 }
 
 pub struct Machine {
@@ -66,6 +73,8 @@ pub struct Machine {
     tasks: Tasks,
     /// By process.
     programs: BTreeMap<u32, Program>,
+    /// Where the main thread of each process has its channel.
+    main_channels: BTreeMap<u32, u64>,
     /// By the number the kernel gave each.
     launches: BTreeMap<u64, Prepared>,
     parked: usize,
@@ -126,6 +135,7 @@ impl Machine {
             control,
             tasks: Tasks::new(),
             programs: BTreeMap::new(),
+            main_channels: BTreeMap::new(),
             launches: BTreeMap::new(),
             parked: 0,
         })
@@ -147,6 +157,7 @@ impl Machine {
     pub fn run(&mut self, path: &Path, startup: Startup) -> Result<GuestExit> {
         let bytes = std::fs::read(path)?;
         let module = Module::new(&self.engine, &bytes)?;
+        let forks = forks::Program::read(&bytes)?;
         self.store.data_mut().program = bytes;
         let pid = self.checked("kernel_create_process", ())? as u32;
         // The kernel reads the program and says what memory it needs.
@@ -162,7 +173,7 @@ impl Machine {
             (pid, limits.0, limits.1, self.scratch, LAYOUT_BYTES),
         )?;
         let prepared = self
-            .make_program(module, startup)?
+            .make_program(module, forks, Start::Main(startup))?
             .map_err(|errno| anyhow::anyhow!("no memory for the program (errno {})", errno as u32))?;
         self.start(pid, prepared)?;
         self.serve(pid)
@@ -170,7 +181,7 @@ impl Machine {
 
     /// Make a program's memory, with the layout that is in the scratch.
     fn make_program(
-        &mut self, module: Module, startup: Startup,
+        &mut self, module: Module, forks: Option<Arc<forks::Program>>, start: Start,
     ) -> Result<Result<Prepared, Errno>> {
         let layout = read(&self.memory, self.scratch.into(), LAYOUT_BYTES as usize)?;
         let field = |index: usize| u64_at(&layout, index * 8);
@@ -179,46 +190,135 @@ impl Machine {
             return Ok(Err(Errno::ENOEXEC));
         }
         let kind = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
-        let mut in_use = 0;
-        for program in self.programs.values() {
-            in_use += u32::try_from(program.guest.memory.size())?;
-        }
-        let made = self.control.make_memory(&mut self.store, &self.engine, kind, in_use)?;
-        Ok(made.map(|(number, memory)| Prepared {
+        Ok(self.make_memory(kind)?.map(|(number, memory)| Prepared {
             program: Program {
-                memory: number,
+                memory: Memory::Own(number),
                 guest: Guest {
                     engine: self.engine.clone(),
                     module,
                     submit_module: self.submit_module.clone(),
                     memory,
+                    forks,
                 },
                 over: false,
                 next: None,
             },
             channel: field(3),
-            startup,
+            start,
         }))
     }
 
+    fn make_memory(&mut self, kind: MemoryType) -> Result<Result<(u64, SharedMemory), Errno>> {
+        let mut in_use = 0;
+        for program in self.programs.values() {
+            if let Memory::Own(_) = program.memory {
+                in_use += u32::try_from(program.guest.memory.size())?;
+            }
+        }
+        self.control.make_memory(&mut self.store, &self.engine, kind, in_use)
+    }
+
+    /// Make the child of process `parent` that launch `number` is for. It
+    /// starts where its parent waits, once the kernel lets it.
+    fn fork(&mut self, number: u64, pid: u32, parent: u32, mode: u32) -> Result<Result<Prepared, Errno>> {
+        const LENGTH: u32 = fork_launch_contract::RECORD_BYTES;
+        self.checked("kernel_fork_launch", (number, self.scratch, LENGTH))?;
+        let launch = read(&self.memory, self.scratch.into(), LENGTH as usize)?;
+        let field = |index: usize| u64_at(&launch, index * 8);
+        let mut guest = self.programs[&parent].guest.clone();
+        let mut child = forks::Child {
+            continuation: field(0).try_into()?,
+            in_thread: field(1) != 0,
+            prefix: None,
+        };
+        let (memory, channel) = if mode == fork_contract::MODE_VFORK {
+            let page = |number: u32| field(4) + u64::from(number) * u64::from(process_memory::WASM_PAGE_SIZE);
+            let channel = page(process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE);
+            let save = channel - u64::from(process_memory::FORK_SAVE_BUFFER_SIZE);
+            // The first word there is for its own forks.
+            child.prefix = Some((save + 16).try_into()?);
+            (Memory::Lent(number), channel)
+        } else {
+            let source = guest.memory.clone();
+            let kind = guest.module.imports().find_map(|import| match import.ty() {
+                ExternType::Memory(memory) => memory.maximum(),
+                _ => None,
+            });
+            let maximum = kind.context("a guest without a memory")?.try_into()?;
+            let (number, memory) =
+                match self.make_memory(MemoryType::shared(source.size().try_into()?, maximum))? {
+                    Ok(made) => made,
+                    Err(errno) => return Ok(Err(errno)),
+                };
+            // Its other threads may write meanwhile, as they may in any fork.
+            for page in 0..source.size() as u64 {
+                let at = page * u64::from(process_memory::WASM_PAGE_SIZE);
+                write(&memory, at, &read(&source, at, process_memory::WASM_PAGE_SIZE as usize)?)?;
+            }
+            guest.memory = memory;
+            (Memory::Own(number), self.main_channels[&parent])
+        };
+        // Nothing of its parent's request is left there.
+        write(&guest.memory, channel, &[0; MIN_CHANNEL_SIZE])?;
+        // It has what its parent shares.
+        self.store.data_mut().guests.insert(pid, guest.memory.clone());
+        let length = guest.memory.data_size() as u64;
+        self.checked("kernel_shared_mapping_inherit", (parent, pid, length))?;
+        let program = Program { memory, guest, over: false, next: None };
+        Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
+    }
+
+    /// Nothing uses the memory of `program` any more.
+    fn memory_gone(&mut self, program: &Program) -> Result<()> {
+        match program.memory {
+            Memory::Own(number) => self.control.memory_ended(&mut self.store, number, &program.guest),
+            Memory::Lent(launch) => {
+                let fact = Record { kind: fact::RETURNED, program: launch, a: 1, ..Record::default() };
+                let effects = self.control.tell(&mut self.store, fact)?;
+                self.perform(effects)
+            }
+        }
+    }
+
     /// Run a program that the kernel has committed as process `pid`.
-    fn start(&mut self, pid: u32, Prepared { program, channel, startup }: Prepared) -> Result<()> {
+    fn start(&mut self, pid: u32, Prepared { program, channel, start }: Prepared) -> Result<()> {
         self.checked("kernel_set_main_channel_addr", (pid, channel))?;
+        self.main_channels.insert(pid, channel);
         let host = self.store.data_mut();
         host.guests.insert(pid, program.guest.memory.clone());
         host.task_cpu.insert((pid, pid), TaskCpu::default());
-        self.tasks.start(pid, pid, &program.guest, channel, None, Start::Main(startup))?;
+        self.tasks.start(pid, pid, &program.guest, channel, None, start)?;
         self.programs.insert(pid, program);
         Ok(())
     }
 
     /// Do what the kernel wants for the programs it launches.
     fn launch(&mut self) -> Result<()> {
-        let mut effects = VecDeque::from(self.control.poll(&mut self.store)?);
+        let effects = self.control.poll(&mut self.store)?;
+        self.perform(effects)
+    }
+
+    fn perform(&mut self, effects: Vec<Record>) -> Result<()> {
+        let mut effects = VecDeque::from(effects);
+        // Of the launch that made the last child.
+        let mut parent = 0;
         while let Some(Record { kind, program, task: pid, a, b, c }) = effects.pop_front() {
             let done = |kind, a| Record { kind, program, a, ..Record::default() };
             let fact = match kind {
-                effect::CHILD => continue,
+                effect::CHILD => {
+                    parent = a;
+                    continue;
+                }
+                effect::FORK => {
+                    let errno = match self.fork(program, pid, parent, a)? {
+                        Ok(prepared) => {
+                            self.launches.insert(program, prepared);
+                            0
+                        }
+                        Err(errno) => errno as u32,
+                    };
+                    done(fact::PREPARED, errno)
+                }
                 // Everything is in the image that the kernel has.
                 effect::AWAIT_CONTENT => {
                     Record { b: Errno::EIO as u32, ..done(fact::CONTENT, 1) }
@@ -251,8 +351,11 @@ impl Machine {
                     continue;
                 }
                 effect::DROP => {
-                    if let Some(Prepared { program, .. }) = self.launches.remove(&program) {
-                        self.control.memory_ended(&mut self.store, program.memory, &program.guest)?;
+                    if let Some(Prepared { program, start, .. }) = self.launches.remove(&program) {
+                        if let Start::Forked(_) = start {
+                            self.store.data_mut().guests.remove(&pid);
+                        }
+                        self.memory_gone(&program)?;
                     }
                     continue;
                 }
@@ -281,6 +384,7 @@ impl Machine {
             bytes.extend(read(&self.memory, self.scratch.into(), read_bytes as usize)?);
         }
         let Ok(module) = Module::new(&self.engine, &bytes) else { return Ok(Err(Errno::ENOEXEC)) };
+        let forks = forks::Program::read(&bytes)?;
         let limits = (process_memory::DEFAULT_MAX_PAGES, process_memory::DEFAULT_THREAD_SLOTS);
         let layout: i32 = self.call(
             "kernel_exec_target_layout",
@@ -289,7 +393,7 @@ impl Machine {
         if layout < 0 {
             return Ok(Err(Errno::from_u32(layout.unsigned_abs()).unwrap_or(Errno::EIO)));
         }
-        self.make_program(module, startup)
+        self.make_program(module, forks, Start::Main(startup))
     }
 
     fn startup_entries(&mut self, pid: u32, request: u32, kind: u32) -> Result<Vec<Vec<u8>>> {
@@ -397,13 +501,17 @@ impl Machine {
         if number == SYS_CLONE {
             let returned = self.clone_thread(pid, tid, channel)?;
             answer(&guest, channel, returned, None)?;
-        } else if [SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT].contains(&number) {
+        } else if [SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_VFORK].contains(&number) {
             let argument = |index: usize| u64_at(&request, ARGS_OFFSET + index * ARG_SIZE);
             let wait: i64 = if number == SYS_SPAWN {
                 self.call(
                     "kernel_launch_spawn",
                     (pid, tid, argument(0), argument(1), argument(2), argument(3), argument(4)),
                 )?
+            } else if number == SYS_FORK || number == SYS_VFORK {
+                let vfork = number == SYS_VFORK;
+                let mode = if vfork { fork_contract::MODE_VFORK } else { fork_contract::MODE_FORK };
+                self.call("kernel_launch_fork", (pid, tid, mode, argument(0), argument(1)))?
             } else {
                 let at = number == SYS_EXECVEAT;
                 let list = usize::from(at);
@@ -500,7 +608,7 @@ impl Machine {
             if !self.tasks.any_of(pid) {
                 self.store.data_mut().guests.remove(&pid);
                 let old = self.programs.remove(&pid).context("a program ended twice")?;
-                self.control.memory_ended(&mut self.store, old.memory, &old.guest)?;
+                self.memory_gone(&old)?;
                 if let Some(next) = old.next {
                     // If its process ended meanwhile, `notice_exits` finds out.
                     self.start(pid, *next)?;
@@ -527,7 +635,7 @@ impl Machine {
             let program = self.programs.get_mut(&pid).context("a program is gone")?;
             program.over = true;
             if let Some(next) = program.next.take() {
-                self.control.memory_ended(&mut self.store, next.program.memory, &next.program.guest)?;
+                self.memory_gone(&next.program)?;
             }
             self.tasks.tear_down(pid)?;
         }

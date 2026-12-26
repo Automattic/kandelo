@@ -1454,24 +1454,19 @@ context as well as the buffer:
   `wpk_fork_rewind_begin` around the pthread function, using
   a dynamically mapped root chunk. `channelOffset - FORK_BUF_SIZE` now stores
   only the active root address used by the kernel-worker fork handoff.
-- `handleFork` passes one `ForkLaunchRequest` through the host `onFork`
-  callback. Its discriminated continuation context always carries the exact
-  linked-frame anchor. For pthread forks it additionally carries `fnPtr`,
-  `argPtr`, and the caller's slot range. Node and browser hosts copy that
-  authority into the child init message rather than deriving an address from
-  the child channel layout.
-- The same context carries the caller's exact dynamic pthread slot range
-  (`slotStart`, `slotLen`). After the kernel clones the child process state,
-  the host calls `kernel_reserve_host_region_at(childPid, slotStart, slotLen)`
-  so the child retains only the calling thread's copied TLS/fork-save/channel
-  pages.
+- The kernel reads that address when the thread asks to fork and tells the
+  host (`kernel_fork_launch`), with the start routine and argument it has kept
+  since `clone`. The hosts copy both into the child init message rather than
+  deriving an address from the child channel layout.
+- The kernel keeps the calling thread's slot in the child's address space, so
+  the child retains only that thread's copied TLS/fork-save/channel pages.
 - A fork child created from a pthread enters the saved pthread function from the
   indirect-function table instead of `_start`, then starts REWIND from the
   thread's copied buffer. `_start` is not in that call chain and cannot reach
   the saved fork site.
 - That pthread entry function, argument, and buffer remain the child's
   continuation root until `exec` replaces the process image. If the child
-  forks again first, the host propagates the same root and buffer to the
+  forks again first, the kernel propagates the same root and buffer to the
   grandchild; launching the grandchild at `_start` or rewinding the main-thread
   buffer would replay a call chain that was never saved.
 
@@ -1724,10 +1719,9 @@ parsing semantics are unchanged.
 After sealing a vfork capture, the process Worker sums the aligned
 `fixed_prefix_size` values for exactly the active activations. The reference
 transaction separately reports the page-rounded scratch-capacity high-water
-observed while the same generated codecs encoded the graph. Host-intercepted
-`SYS_VFORK` carries those values in arguments 0 and 1. The centralized host
+observed while the same generated codecs encoded the graph. `SYS_VFORK` carries those values in arguments 0 and 1. The kernel
 accepts at most one control slot: 61,440 prefix bytes and one 65,536-byte
-scratch page. It returns `EAGAIN` before `kernel_fork_process` when either does
+scratch page. It returns `EAGAIN` before it makes the child when either does
 not fit. This is host transaction metadata, not a new linked-frame field, and
 the admitted storage remains host-reserved rather than a copied child address
 space.

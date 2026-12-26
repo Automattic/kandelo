@@ -131,7 +131,7 @@ function createFileHarness() {
     [4, "/dev/shm/php-cache"],
     [9, "/dev/shm/php-cache"],
   ]);
-  const onFork = vi.fn();
+  const launchFork = vi.fn(() => 1n);
   const processes = new Map(pids.map((pid) => [pid, {
     pid,
     memory: memories.get(pid)!, source: memories.get(pid)!,
@@ -168,7 +168,6 @@ function createFileHarness() {
   );
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble({
     io: io as any,
-    callbacks: { onFork },
   }), {
     processes,
     activeChannels: Array.from(channels.values()),
@@ -195,12 +194,14 @@ function createFileHarness() {
       // reconfigure after this.
       kernelExports: Object.assign(kernelShared.exports, {
         kernel_trace_syscall: () => undefined,
+        kernel_launch_fork: launchFork,
         kernel_syscall_history: () => 0,
         kernel_syscall_history_forget: () => undefined,
       }),
       kernelExportNames: [
         ...SYSV_MIRROR_EXPORT_NAMES,
         "kernel_trace_syscall",
+        "kernel_launch_fork",
         "kernel_syscall_history",
         "kernel_syscall_history_forget",
       ],
@@ -245,7 +246,7 @@ function createFileHarness() {
     map,
     mapResult,
     memories,
-    onFork,
+    launchFork,
     open,
     pids,
     releaseHostFileHandle,
@@ -917,7 +918,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect(() => (h.kw as any).handleFork(channel, [])).toThrow(
       /fork publication failed/,
     );
-    expect(h.onFork).not.toHaveBeenCalled();
+    expect(h.launchFork).not.toHaveBeenCalled();
   });
 
   it("reports handle-retention and initial-read failures without leaking a backing", () => {

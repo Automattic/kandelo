@@ -213,7 +213,6 @@ describe("kernel authority boundary", () => {
       "dispatchUntrackedForkForTaskAuthorityTest",
       "dispatchUntrackedThreadExitForTaskAuthorityTest",
       "drainWakeupEventsForTest",
-      "forkKernelProcessForAdvisoryLockTest",
       "initializeKernelForTest",
       "inspectThreadTransportStateForLifecycleTest",
       "installParkedCloneCompletionForTest",

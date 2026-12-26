@@ -38,28 +38,14 @@ const TEST_FORK_CONTINUATION =
   2 * WASM_PAGE_SIZE + WASM32_CONTINUATION_HEADER_SIZE;
 const UNTRACKED_THREAD_CHANNEL_OFFSET = 2 * WASM_PAGE_SIZE;
 
-function publishMainForkContinuation(
-  memory: WebAssembly.Memory,
-  channelOffset: number,
-): void {
-  writeForkContinuationAnchor(
-    memory,
-    channelOffset - FORK_SAVE_BUFFER_SIZE,
-    4,
-    TEST_FORK_CONTINUATION,
-  );
-}
-
 describe("kernel task-ID authority", () => {
   it("does not substitute the process leader for a pthread missing its TID mapping", () => {
     const parentPid = 77;
-    const onFork = vi.fn();
+    const launchFork = vi.fn();
     const launchSpawn = vi.fn();
-    const kernelForkProcess = vi.fn(() => 100);
     const forkHarness = createTaskAuthorityHarness({
       pid: parentPid,
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
+      kernelExports: { kernel_launch_fork: launchFork },
     });
     const expected =
       `No kernel-validated TID for non-main channel ${UNTRACKED_THREAD_CHANNEL_OFFSET} ` +
@@ -76,8 +62,7 @@ describe("kernel task-ID authority", () => {
           ),
       expected,
     );
-    expect(kernelForkProcess).not.toHaveBeenCalled();
-    expect(onFork).not.toHaveBeenCalled();
+    expect(launchFork).not.toHaveBeenCalled();
 
     const spawnHarness = createTaskAuthorityHarness({
       pid: parentPid,
@@ -149,170 +134,6 @@ describe("kernel task-ID authority", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
-  it("rejects a zero fork result before launching a child Worker", () => {
-    const parentPid = 77;
-    const onFork = vi.fn();
-    const kernelForkProcess = vi.fn(() => 0);
-    const harness = createTaskAuthorityHarness({
-      pid: parentPid,
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
-    });
-    publishMainForkContinuation(
-      harness.processMemory,
-      harness.channel.channelOffset,
-    );
-    const origArgs = [0, 0, 0, 0, 0, 0];
-    writeChannelSyscall(
-      harness.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      origArgs,
-    );
-
-    harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      harness.channel,
-    );
-
-    expect(onFork).not.toHaveBeenCalled();
-    expect(harness.completeChannel).toHaveBeenCalledWith(
-      harness.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      origArgs,
-      undefined,
-      -1,
-      5,
-    );
-  });
-
-  it("uses the PID returned by Rust while fork registration is pending", async () => {
-    const parentPid = 77;
-    const childPid = 347;
-    let finishForkRegistration!: (offsets: number[]) => void;
-    const forkRegistration = new Promise<number[]>((resolve) => {
-      finishForkRegistration = resolve;
-    });
-    const onFork = vi.fn(() => forkRegistration);
-    const kernelForkProcess = vi.fn(() => childPid);
-    const harness = createTaskAuthorityHarness({
-      pid: parentPid,
-      callbacks: { onFork },
-      kernelExports: {
-        kernel_fork_process: kernelForkProcess,
-        kernel_clear_fork_child: vi.fn(() => 0),
-      },
-    });
-    publishMainForkContinuation(
-      harness.processMemory,
-      harness.channel.channelOffset,
-    );
-    const origArgs = [0, 0, 0, 0, 0, 0];
-    writeChannelSyscall(
-      harness.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      origArgs,
-    );
-
-    harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      harness.channel,
-    );
-    await Promise.resolve();
-
-    expect(kernelForkProcess).toHaveBeenCalledOnce();
-    expect(kernelForkProcess).toHaveBeenCalledWith(parentPid, parentPid, 0);
-    expect(onFork).toHaveBeenCalledWith({
-      parentPid,
-      childPid,
-      mode: 0,
-      parentMemory: harness.processMemory,
-      continuation: {
-        kind: "main",
-        forkBufAddr: TEST_FORK_CONTINUATION,
-      },
-    });
-    expect(harness.completeChannel).not.toHaveBeenCalled();
-    expect("allocateTopLevelSpawnPid" in harness.worker).toBe(false);
-
-    finishForkRegistration([WASM_PAGE_SIZE]);
-    await forkRegistration;
-    await drainTaskAuthorityGate();
-    expect(harness.completeChannel).toHaveBeenCalledWith(
-      harness.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      origArgs,
-      undefined,
-      childPid,
-      0,
-    );
-  });
-
-  it.each([false, true])("finishes a failed fork's job only after rollback (retired parent channel: %s)", async retireParent => {
-    const parentPid = 77;
-    const childPid = 347;
-    let parentExited = false;
-    let childPresent = false;
-    let rejectLaunch!: (error: Error) => void;
-    const pendingLaunch = new Promise<number[]>((_resolve, reject) => { rejectLaunch = reject; });
-    const reap = vi.fn(() => 0);
-    const fail = vi.fn();
-    const jobs = new OwnedJobs(vi.fn(), 4096, family => harness.worker.reapOwnedJobExitedProcesses(family), fail);
-    const onFork = vi.fn(() => {
-      jobs.inherit(parentPid, childPid);
-      return pendingLaunch;
-    });
-    const remove = vi.fn(() => { childPresent = false; return 0; });
-    const rolledBack = vi.fn((pid: number) => {
-      expect(pid).toBe(childPid);
-      expect(childPresent).toBe(false);
-      jobs.exited(pid, 127);
-      jobs.detached(pid);
-    });
-    const harness = createTaskAuthorityHarness({
-      pid: parentPid,
-      callbacks: { onFork, onChildLaunchRolledBack: rolledBack },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => { childPresent = true; return childPid; }),
-        kernel_fork_launch_errno: vi.fn(() => ERRNO.ENOMEM),
-        kernel_get_process_state: (pid: number) => pid === parentPid
-          ? parentExited ? PROCESS_STATE_EXITED : PROCESS_STATE_RUNNING
-          : childPresent ? PROCESS_STATE_RUNNING : -3,
-        kernel_get_parent_pid: (pid: number) => pid === parentPid ? 0 : childPresent ? parentPid : -3,
-        kernel_remove_process: remove,
-        kernel_reap_exited_child: reap,
-      },
-    });
-    jobs.create("pending-child", parentPid, 0);
-    publishMainForkContinuation(harness.processMemory, harness.channel.channelOffset);
-    writeChannelSyscall(harness.channel, HOST_INTERCEPTED_SYSCALLS.SYS_FORK, [0, 0, 0, 0, 0, 0]);
-    harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(harness.channel);
-    await vi.waitFor(() => expect(onFork).toHaveBeenCalledOnce());
-
-    // The parent has finished, but its last child still has a real Rust PID
-    // while asynchronous Worker creation is pending.
-    parentExited = true;
-    jobs.exited(parentPid, 0);
-    jobs.detached(parentPid);
-    if (retireParent) harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      completeChannel: harness.completeChannel,
-      isRegisteredChannel: () => false,
-    });
-    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      rejectLaunch(new Error("injected child Worker launch failure"));
-      await vi.waitFor(() => expect(jobs.read("pending-child")).toMatchObject({ terminationObserved: true }));
-      expect(remove).toHaveBeenCalledExactlyOnceWith(childPid);
-      expect(rolledBack).toHaveBeenCalledExactlyOnceWith(childPid);
-      expect(reap).toHaveBeenCalledExactlyOnceWith(0, parentPid);
-      expect(fail).not.toHaveBeenCalled();
-      if (retireParent) expect(harness.completeChannel).not.toHaveBeenCalled();
-      else expect(harness.completeChannel).toHaveBeenCalledWith(
-        harness.channel, HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0, 0, 0, 0, 0, 0], undefined, -1, ERRNO.ENOMEM,
-      );
-    } finally {
-      diagnostic.mockRestore();
-    }
-  });
-
   it("returns the kernel-assigned PID for top-level process creation", () => {
     const createProcess = vi.fn(() => 912);
     const harness = createTaskAuthorityHarness({
@@ -377,12 +198,8 @@ describe("kernel task-ID authority", () => {
         return 912;
       });
       const harness = createTaskAuthorityHarness({
-        callbacks: {
-          onFork: vi.fn(async () => [WASM_PAGE_SIZE]),
-        },
         kernelExports: {
           kernel_create_process_with_stdio: createProcess,
-          kernel_fork_process: vi.fn(() => 347),
         },
       });
       const hostileRegistrationWitness = new Proxy(
@@ -422,15 +239,12 @@ describe("kernel task-ID authority", () => {
     "rejects a cross-generation channel for $name test dispatch",
     async ({ args, invoke }) => {
       const launch = vi.fn();
-      const onFork = vi.fn(async () => [WASM_PAGE_SIZE]);
-      const forkProcess = vi.fn(() => 347);
       const createProcess = vi.fn(() => 912);
       const harness = createTaskAuthorityHarness({
-        callbacks: { onFork },
         kernelExports: {
           kernel_launch_exec: launch,
+          kernel_launch_fork: launch,
           kernel_create_process_with_stdio: createProcess,
-          kernel_fork_process: forkProcess,
         },
       });
       const staleRegistrationWitness = harness.channel;
@@ -456,8 +270,6 @@ describe("kernel task-ID authority", () => {
         )
       ).toThrow(/current process Memory generation/);
       expect(launch).not.toHaveBeenCalled();
-      expect(onFork).not.toHaveBeenCalled();
-      expect(forkProcess).not.toHaveBeenCalled();
       expect(harness.completeChannel).not.toHaveBeenCalled();
       await drainTaskAuthorityGate();
       expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(912);
@@ -495,7 +307,7 @@ describe("kernel task-ID authority", () => {
     const requiredAuthorityExports = [
       "kernel_launch_exec",
       "kernel_launch_first",
-      "kernel_fork_process",
+      "kernel_launch_fork",
       "kernel_launch_spawn",
       "kernel_thread_exit",
     ];

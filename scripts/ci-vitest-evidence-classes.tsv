@@ -166,7 +166,6 @@ host/test/fork-host-import-retirement.test.ts	source-only
 host/test/fork-host-import-runtime.test.ts	source-only
 host/test/fork-imported-globals.test.ts	source-only
 host/test/fork-instrument-coverage.test.ts	prepared-product
-host/test/fork-launch-ownership.test.ts	source-only
 host/test/fork-memory-clone-guest.test.ts	prepared-product
 host/test/fork-module-state.test.ts	source-only
 host/test/fork-native-file-pipeline.test.ts	source-only
@@ -664,7 +663,6 @@ host/test/unprototyped-calls.test.ts	prepared-product
 host/test/utf8proc-smoke.test.ts	prepared-product
 host/test/var-log-image-contract.test.ts	prepared-product
 host/test/vfork-lifecycle-guest.test.ts	prepared-product
-host/test/vfork-lifetime.test.ts	source-only
 host/test/vfork-mechanism-trace.test.ts	source-only
 host/test/vfork-production-mechanism.test.ts	prepared-product
 host/test/vfork-side-module-fixture.test.ts	source-only

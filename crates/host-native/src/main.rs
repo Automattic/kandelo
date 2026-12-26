@@ -4,6 +4,7 @@
 //! and may spawn other programs of their image (`machine`). Reaching any
 //! unimplemented import fails the run.
 
+mod forks;
 mod machine;
 mod programs;
 mod tasks;
@@ -20,6 +21,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::mem::offset_of;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use machine::Machine;
@@ -29,6 +31,7 @@ use wasm_posix_shared::{platform_limits, process_memory};
 use wasm_posix_shared::{
     Errno, ProcessMemoryAccess, Syscall, WasmStat,
     abi::{
+        self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
         WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
@@ -40,9 +43,9 @@ use wasm_posix_shared::{
     mode, syscall_submit,
 };
 use wasmtime::{
-    Caller, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker,
+    AsContextMut, Caller, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker,
     Module, Mutability, Ref, RefType, SharedMemory, Store, Table, TableType, Tag,
-    TagType, Val, ValType,
+    TagType, TypedFunc, Val, ValType,
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
@@ -643,18 +646,13 @@ struct Guest {
     module: Module,
     submit_module: Module,
     memory: SharedMemory,
+    /// What it needs to fork, if it can.
+    forks: Option<Arc<forks::Program>>,
 }
 
 impl Guest {
     fn run(&self, channel: u64, start: Start) -> Result<()> {
-        run_guest(
-            &self.engine,
-            &self.module,
-            &self.submit_module,
-            self.memory.clone(),
-            channel,
-            start,
-        )
+        run_guest(self, channel, start)
     }
 }
 
@@ -663,6 +661,11 @@ struct GuestHost {
     startup: Startup,
     /// Whether the thread left through `kernel_exit`.
     exited: bool,
+    channel: u64,
+    /// The export of the syscall submit module that sends what is in the
+    /// channel.
+    submit: Option<TypedFunc<(i32, i32, i32), i32>>,
+    forks: Option<forks::Forks>,
 }
 
 fn startup_entry(
@@ -691,16 +694,15 @@ fn startup_entry(
     length
 }
 
-fn run_guest(
-    engine: &Engine,
-    module: &Module,
-    submit_module: &Module,
-    memory: SharedMemory,
-    channel: u64,
-    start: Start,
-) -> Result<()> {
+fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
+    let Guest { engine, module, submit_module, memory, forks } = guest;
+    let mut child = None;
     let (startup, thread) = match start {
         Start::Main(startup) => (startup, None),
+        Start::Forked(start) => {
+            child = Some(start);
+            (Startup::default(), None)
+        }
         Start::Thread {
             function,
             argument,
@@ -718,6 +720,9 @@ fn run_guest(
             memory: memory.clone(),
             startup,
             exited: false,
+            channel,
+            submit: None,
+            forks: None,
         },
     );
     let mut linker = Linker::new(engine);
@@ -729,6 +734,10 @@ fn run_guest(
         Val::I32(channel.try_into()?),
     )?;
     linker.define(&mut store, "env", "__channel_base", base)?;
+    if let Some(program) = forks {
+        store.data_mut().forks = Some(forks::Forks::new(program.clone(), channel.try_into()?, base));
+        forks::link(&mut linker)?;
+    }
     linker.func_wrap(
         "kernel",
         "kernel_get_argc",
@@ -803,7 +812,7 @@ fn run_guest(
         syscall_submit_v2::IMPORT,
         submit,
     )?;
-    let submit_request = submit.typed::<(i32, i32, i32), i32>(&store)?;
+    store.data_mut().submit = Some(submit.typed(&store)?);
     linker.func_wrap(
         "kernel",
         "kernel_clone",
@@ -816,17 +825,16 @@ fn run_guest(
               tls: u32,
               child_tid: u32|
               -> wasmtime::Result<i32> {
+            // `__clone` reads its start routine from the data area.
             let memory = caller.data().memory.clone();
-            let request = [flags, stack, parent_tid, tls, child_tid, 0];
-            write_clone(&memory, channel, request, [function, argument])
-                .map_err(wasmtime::Error::from_anyhow)?;
-            submit_request.call(&mut caller, (channel as i32, 0, 0))?;
-            let result =
-                read(&memory, channel, DATA_OFFSET).map_err(wasmtime::Error::from_anyhow)?;
-            Ok(match u32_at(&result, ERRNO_OFFSET) {
-                0 => i64_at(&result, RETURN_OFFSET) as i32,
-                errno => -(errno as i32),
-            })
+            let mut start = [0; 8];
+            start[..4].copy_from_slice(&function.to_le_bytes());
+            start[4..].copy_from_slice(&argument.to_le_bytes());
+            let arguments = [flags, stack, parent_tid, tls, child_tid, 0].map(i64::from);
+            write(&memory, channel + DATA_OFFSET as u64, &start)
+                .and_then(|()| system_call(&mut caller, SYS_CLONE, arguments))
+                .map(|result| result as i32)
+                .map_err(wasmtime::Error::from_anyhow)
         },
     )?;
     if thread.is_some() {
@@ -857,6 +865,19 @@ fn run_guest(
     )?;
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
+    if let Some(forks) = &mut store.data_mut().forks {
+        forks.instance = Some(instance);
+    }
+    if child.is_some() || thread.is_some() {
+        // The memory has everything already, but the tables are new.
+        let fill_tables = instance.get_func(&mut store, abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP);
+        if let Some(fill_tables) = fill_tables {
+            fill_tables.typed::<(), ()>(&store)?.call(&mut store, ())?;
+        }
+    }
+    if let Some(child) = child {
+        return forks::run_child(&mut store, &child);
+    }
     if let Some((function, argument, stack, tls, thread_pointer)) = thread {
         // The shared memory already holds the program's data, which the start
         // function sees. The rest is this thread's own.
@@ -877,11 +898,8 @@ fn run_guest(
             .and_then(|entry| entry.as_func().flatten().copied())
             .context("the thread's start routine is not a function")?;
         let returned = entry.typed::<u32, u32>(&store)?.call(&mut store, argument);
-        return if store.data().exited {
-            Ok(())
-        } else {
-            Ok(returned.map(|_| ())?)
-        };
+        let returned = forks::go_on(&mut store, returned.map(drop).map_err(Into::into));
+        return if store.data().exited { Ok(()) } else { returned };
     }
     // Fork instrumentation moves the module's start function, which copies
     // its data segments into memory, into this export, and the JavaScript
@@ -892,35 +910,41 @@ fn run_guest(
         bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;
     }
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
-    Ok(start.call(&mut store, ())?)
+    let returned = start.call(&mut store, ()).map_err(Into::into);
+    forks::go_on(&mut store, returned)
 }
 
-/// Put a `clone` in the channel, as `kernel_clone` in
-/// host/src/worker-main.ts does.
-fn write_clone(
-    memory: &SharedMemory,
-    channel: u64,
-    arguments: [u32; ARGS_COUNT],
-    start: [u32; 2],
-) -> Result<()> {
-    write(
-        memory,
-        channel + SYSCALL_OFFSET as u64,
-        &SYS_CLONE.to_le_bytes(),
-    )?;
-    write(memory, channel + REQUEST_FLAGS_OFFSET as u64, &[0; 4])?;
+/// Make a system call from the host's side of a guest thread. Returns its
+/// result or a negated errno.
+fn system_call(
+    mut store: impl AsContextMut<Data = GuestHost>, number: u32, arguments: [i64; ARGS_COUNT],
+) -> Result<i64> {
+    let mut store = store.as_context_mut();
+    let (memory, channel) = (store.data().memory.clone(), store.data().channel);
+    write(&memory, channel + SYSCALL_OFFSET as u64, &number.to_le_bytes())?;
+    write(&memory, channel + REQUEST_FLAGS_OFFSET as u64, &[0; 4])?;
     for (index, value) in arguments.into_iter().enumerate() {
-        let slot = channel + (ARGS_OFFSET + index * ARG_SIZE) as u64;
-        write(memory, slot, &u64::from(value).to_le_bytes())?;
+        write(&memory, channel + (ARGS_OFFSET + index * ARG_SIZE) as u64, &value.to_le_bytes())?;
     }
-    for (index, value) in start.into_iter().enumerate() {
-        write(
-            memory,
-            channel + (DATA_OFFSET + index * 4) as u64,
-            &value.to_le_bytes(),
-        )?;
+    let submit = store.data().submit.clone().context("the thread has not started")?;
+    submit.call(&mut store, (channel as i32, 0, 0))?;
+    let result = read(&memory, channel, DATA_OFFSET)?;
+    Ok(match u32_at(&result, ERRNO_OFFSET) {
+        0 => i64_at(&result, RETURN_OFFSET),
+        errno => -i64::from(errno),
+    })
+}
+
+/// The contents of the program's custom section `name`, if it has one.
+fn custom_section<'a>(program: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
+    for payload in wasmparser::Parser::new(0).parse_all(program) {
+        if let wasmparser::Payload::CustomSection(section) = payload?
+            && section.name() == name
+        {
+            return Ok(Some(section.data()));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn link_process_objects(

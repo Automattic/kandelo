@@ -1,5 +1,6 @@
 use super::*;
 use alloc::{vec, vec::Vec};
+use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::program_control::{RECORD_BYTES, drop};
 
 /// For tests in which nothing starts.
@@ -11,6 +12,7 @@ impl LaunchKernel for NoLaunches {
     fn ended(&mut self, _: u32) -> bool { unreachable!() }
     fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { unreachable!() }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { unreachable!() }
+    fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
 }
 
 const PARENT: u32 = 7;
@@ -38,7 +40,7 @@ fn next<T: Copy>(answers: &mut Vec<T>) -> T {
 impl LaunchKernel for Fake {
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
         assert_eq!((order.pid, order.caller_pid, order.caller_tid), (0, PARENT, PARENT + 90));
-        if self.place == Place::Child { next(&mut self.open) } else { Ok((PARENT, REQUEST)) }
+        if self.place.makes_child() { next(&mut self.open) } else { Ok((PARENT, REQUEST)) }
     }
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno> {
         assert_eq!((order.pid, order.request), (if self.place == Place::Child { CHILD } else { PARENT }, REQUEST));
@@ -47,7 +49,7 @@ impl LaunchKernel for Fake {
         Ok(Found { target: TARGET, backend })
     }
     fn ended(&mut self, pid: u32) -> bool {
-        assert_eq!(pid, if self.place == Place::Child { CHILD } else { PARENT });
+        assert_eq!(pid, if self.place.makes_child() { CHILD } else { PARENT });
         self.ended
     }
     fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
@@ -59,6 +61,9 @@ impl LaunchKernel for Fake {
     fn answer(&mut self, _: &Order, result: Result<(), Errno>, runs: bool) -> bool {
         self.answers.push(result);
         self.caller_lives || runs
+    }
+    fn contain(&mut self, _: &Order) -> u32 {
+        if self.caller_lives { PARENT } else { 0 }
     }
 }
 
@@ -285,4 +290,78 @@ fn a_program_that_fails_leaves_the_callers_process_as_it_was() {
     assert_eq!(failed(|kernel| kernel.commit = Err(Errno::EACCES), &[PREPARED]), Err(Errno::EACCES));
     // A signal can end the process meanwhile. Its end is not the launch's.
     assert_eq!(failed(|kernel| kernel.ended = true, &[PREPARED]), Err(Errno::ESRCH));
+}
+
+const FORK: (u32, u32) = (effect::FORK, Mode::Fork as u32);
+const VFORK: (u32, u32) = (effect::FORK, Mode::Vfork as u32);
+
+fn forking(place: Place) -> Machine {
+    let (machine, effects) = Machine::new(|kernel| kernel.place = place);
+    assert_eq!(effects, [MADE, if place == Place::Fork { FORK } else { VFORK }]);
+    machine
+}
+
+#[test]
+fn a_fork_child_goes_on_once_it_stands_where_its_parent_does() {
+    for caller_lives in [true, false] {
+        let mut machine = forking(Place::Fork);
+        machine.kernel.caller_lives = caller_lives;
+        assert!(machine.kernel.answers.is_empty());
+        assert_eq!(machine.tell(&[PREPARED]), [START]);
+        assert_eq!((&machine.kernel.answers[..], machine.kernel.committed), (&[Ok(())][..], 0));
+        assert!(machine.over());
+    }
+}
+
+#[test]
+fn a_fork_child_that_ended_on_the_way_is_its_parents_to_wait_for() {
+    let mut machine = forking(Place::Fork);
+    machine.kernel.ended = true;
+    assert_eq!(machine.tell(&[PREPARED]), [GIVEN_UP]);
+    assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+}
+
+#[test]
+fn a_fork_that_fails_takes_its_child_back() {
+    for place in [Place::Fork, Place::Vfork] {
+        let mut machine = forking(place);
+        assert_eq!(machine.tell(&[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
+        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Err(Errno::ENOMEM)][..], true));
+        let (machine, effects) = Machine::new(|kernel| {
+            kernel.place = place;
+            kernel.open = vec![Err(Errno::EAGAIN)];
+        });
+        assert_eq!((effects, machine.over()), (vec![], true));
+        assert_eq!(machine.kernel.answers, [Err(Errno::EAGAIN)]);
+    }
+}
+
+#[test]
+fn the_caller_of_vfork_waits_until_its_memory_is_back() {
+    let exact = (fact::RETURNED, 1, 0);
+    let mut machine = forking(Place::Vfork);
+    assert_eq!(machine.tell(&[PREPARED]), [START]);
+    assert_eq!((machine.tell(&[PREPARED]), machine.kernel.answers.is_empty()), (vec![], true));
+    assert_eq!(machine.tell(&[exact]), []);
+    assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+    // The child ended before it got there.
+    let mut early = forking(Place::Vfork);
+    assert_eq!(early.tell(&[exact]), []);
+    assert_eq!((&early.kernel.answers[..], early.over()), (&[Ok(())][..], true));
+    // Only a vfork child has something to give back.
+    let mut other = forking(Place::Fork);
+    assert_eq!((other.tell(&[exact]), other.over()), (vec![], false));
+}
+
+#[test]
+fn a_caller_whose_memory_may_still_be_in_use_does_not_go_on() {
+    for (caller_lives, caller) in [(true, PARENT), (false, 0)] {
+        for before in [&[][..], &[PREPARED]] {
+            let mut machine = forking(Place::Vfork);
+            machine.kernel.caller_lives = caller_lives;
+            machine.tell(before);
+            assert_eq!(machine.tell(&[(fact::RETURNED, 0, 0)]), [(effect::CONTAIN, caller)]);
+            assert!(machine.over() && machine.kernel.answers.is_empty());
+        }
+    }
 }

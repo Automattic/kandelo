@@ -172,7 +172,6 @@ function makeHarness(
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    threadForkContexts: new Map(),
     usePolling: true,
   });
   worker.testAuthority.initializeKernelForTest({

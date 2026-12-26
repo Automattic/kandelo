@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+fork-resume = { path = "../fork-resume" }
 runtime-core = { path = "../runtime-core" }
 wasm-posix-shared = { path = "../shared" }
+wasmparser = "0.247"
 wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc"] }

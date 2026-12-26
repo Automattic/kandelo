@@ -167,7 +167,8 @@ kernel_create_process() → assigned_pid | -errno
 kernel_create_process_with_stdio(stdin_kind, stdout_kind, stderr_kind) → assigned_pid | -errno
 kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
-kernel_fork_process(parent_pid, caller_tid, mode) → assigned_child_pid | -errno
+kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
+kernel_fork_launch(program, out_ptr, out_len) → 0 | -errno
 kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
@@ -193,7 +194,6 @@ kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, ou
 kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
 kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
-kernel_take_vfork_slot(pid, out_ptr, out_len) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 kernel_transfer_scratch_begin(minimum_capacity) → reservation_token | -errno
@@ -1768,7 +1768,7 @@ continuations must still own their original request and a live process, and
 cannot publish after terminal admission. Computing workers without a pending
 boundary still require bounded forced retirement; cooperative wake is not
 proof that every worker stopped. Final teardown removes all PID-prefixed
-thread channel, fork-context, and clear-TID metadata.
+thread channel and clear-TID metadata.
 
 ### fork()
 
@@ -1795,13 +1795,18 @@ apply the same policy.
    accepted frame names a module-instance reference-table slot.
 4. Once `_start` returns (top-of-stack), the host sends `SYS_FORK` through the
    channel for the captured ordinary-fork mode.
-5. Kernel's `kernel_fork_process(parent_pid, caller_tid, mode)` validates the caller,
-   allocates the child PID from the global task-ID sequence, and copies process
-   metadata and the fd/OFD tables. The child receives the calling task's blocked
+5. The kernel runs the call from here (`kernel_launch_fork`), as it runs
+   `posix_spawn`: it parks the caller and tells the host what to do. It checks
+   that the caller's channel names a saved stack, publishes what the caller
+   wrote to shared mappings, allocates the child PID from the global task-ID
+   sequence, and copies process metadata and the fd/OFD tables. If a pthread
+   forks, the child keeps that thread's slot and remembers its start routine
+   (`runtime_core::fork_start`). The child receives the calling task's blocked
    signal mask, while inherited stateful descriptors retain references to their
    existing kernel-global backings.
-6. Host copies the parent's linear memory, including continuation mappings, to
-   a new `WebAssembly.Memory` and spawns a child worker. Kernel mmap metadata is
+6. The effect `FORK` has the host copy the parent's linear memory, including
+   continuation mappings, to a new `WebAssembly.Memory` and spawn a child worker.
+   `kernel_fork_launch` says where the saved stack is and where it begins. Kernel mmap metadata is
    inherited with the process state. The worker creates a fresh Wasm instance:
    mutable globals, tables, exception references, and Store-owned references
    are not copied and are not evidence that replay state survived.
@@ -1816,12 +1821,18 @@ apply the same policy.
    The host then calls `setupChannelBase(...)` (which reads the now-correct
    `__tls_base`) and invokes the selected main or pthread resume root.
 8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). A program instrumented with `--resume replay` instead re-enters its own functions: each one's preamble requests and validates the next committed frame and goes to the interrupted call. Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
-9. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
+   In the child, the leaf waits until the kernel lets it go on.
+9. The host reports that the child stands where its parent forked. The kernel
+   answers the parent with the child's pid and lets the child go on (`START`).
+   If the host could not make the child, the kernel removes it and answers with
+   the errno. If the child ended on the way, the parent gets its pid and waits
+   for it as for any other. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
 
 ABI 43 also lets libc call `kernel_fork(VFORK)`, which remains the same exact
 mode through unwind/replay and reaches `SYS_VFORK`, the kernel export, and the
 child Worker initialization record. After admission and kernel child creation,
-that mode branches away from ordinary step 6: the host retains an exact alias
+that mode branches away from ordinary step 6: the kernel lends the child a slot
+of the parent's memory, one at a time (`runtime_core::thread_slots`), and the host retains an exact alias
 to the parent's existing `Shared WebAssembly.Memory` and launches a separate
 child Worker without constructing or copying a child process Memory. The child
 receives its own syscall channel, host-reserved replay workspace, Wasm
@@ -1839,18 +1850,20 @@ channel, because the process anchor still belongs to the parked parent. It
 takes no archive lock, since the parent's reader already pins the snapshot.
 The grandchild adopts that root as a thread fork does. Failed exec preserves
 the marker and returns to the child. Successful exec commit, `_exit()`, and exact
-signal/trap teardown quiesce the borrowing Worker, release its alias and
-workspace, and resume the exact parked caller once. An ambiguous forced Worker
-termination cannot prove that shared-memory access stopped, so the host
-contains the complete address-space owner group rather than resuming the
-parent unsafely. Ordinary fork continues to use only the ordinary mode and the
+signal/trap teardown quiesce the borrowing Worker and release its alias; the
+host reports `RETURNED`, and the kernel takes the slot back and answers the
+parked caller once. An ambiguous forced Worker termination cannot prove that
+shared-memory access stopped. The host reports that too, and the kernel has it
+end child and parent (`CONTAIN`) rather than resuming the parent unsafely. A
+vfork child cannot map `/dev/fb0` (`EAGAIN`), because the display would go on
+reading its parent's memory. Ordinary fork continues to use only the ordinary mode and the
 independent-memory path above.
 
 After vfork capture seals, its process Worker reports two exact workspace
 requirements in host-intercepted syscall arguments: all active activation
 prefixes after alignment and the reference/exception codec scratch high-water.
-The centralized host accepts one four-page control slot and returns `EAGAIN`
-before allocating the kernel child when the 61,440-byte prefix region or
+The kernel lends one four-page control slot and returns `EAGAIN` before it
+makes the child when the 61,440-byte prefix region or
 65,536-byte scratch page would be exceeded. This preflight is connected, but
 the workspace belongs to host-reserved control storage rather than a second
 process address space.
@@ -2339,7 +2352,7 @@ PATH-relative names.
 
 The implementation is regression-guarded by a per-process counter:
 `kernel_get_fork_count(pid)` returns the number of times that pid has
-called `kernel_fork_process`. The vitest harness snapshots this monotonic
+called `fork()`. The vitest harness snapshots this monotonic
 counter after each guest child-creation event, while the parent still exists,
 and asserts every sample is 0. Any non-zero value means the path silently fell
 back to fork. Sampling before parent exit is required because the host reaps a
@@ -3445,10 +3458,10 @@ POSIX `fork()` from a multithreaded process creates a child with exactly one liv
 The dynamic slot rules follow that POSIX shape:
 
 - fork from the main thread copies memory and kernel process state but inherits no dynamic pthread slot reservations;
-- every fork resolves the caller's linked-frame anchor before allocating the
-  child and carries it in a `ForkLaunchRequest`; pthread requests additionally
-  carry `fnPtr`, `argPtr`, and the caller's exact slot range;
-- after `kernel_fork_process` creates the child kernel process, the host calls `kernel_reserve_host_region_at(childPid, slotStart, slotLen)` to retain only the caller's copied pthread slot;
+- the kernel checks the caller's linked-frame anchor before it makes the
+  child, and tells the host the address, and for a pthread its start routine
+  and argument (`kernel_fork_launch`);
+- the child's address space keeps only the caller's copied pthread slot (`runtime_core::fork_start::reserve`);
 - the child worker uses the copied pthread fork-save buffer and enters the saved pthread function before `wpk_fork_rewind_begin` replays to the fork call site;
 - all other parent pthread slots become ordinary copied memory bytes in the child and may be reused later by child `brk`, `mmap`, or new pthread slots.
 
