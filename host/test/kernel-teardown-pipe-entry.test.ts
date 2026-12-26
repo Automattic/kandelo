@@ -204,8 +204,7 @@ function mutableState(harness: EntryHarness) {
 describe("teardown and pipe notifications at the kernel entry gate", () => {
   it("includes an already-exited parked worker in terminal retirement without dispatching Rust", async () => {
     const harness = makeHarness();
-    const state = harness.worker as unknown as { hostReaped: Set<number> };
-    state.hostReaped.add(PID);
+    harness.worker.processes.get(PID)!.ended = 0;
     const completeRaw = vi.fn(() => {
       harness.channelView.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
     });
@@ -301,11 +300,10 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
   it.each(["all", "pid"])("%s teardown wakes an exited process without changing its recorded status", async mode => {
     const harness = makeHarness();
     const state = harness.worker as unknown as {
-      hostReaped: Set<number>;
       processes: Map<number, unknown>;
       activeChannels: TestChannel[];
     };
-    state.hostReaped.add(PID);
+    harness.worker.processes.get(PID)!.ended = 0;
     const exitStatus = vi.fn(() => 0);
     harness.implementations.kernel_get_process_exit_status = exitStatus;
     const woken = await (mode === "all"

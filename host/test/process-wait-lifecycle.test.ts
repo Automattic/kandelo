@@ -59,8 +59,13 @@ import {
   KernelEntryGate,
 } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
+import { reportEnds } from "./support/ended-processes";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+
+/** What ends a process in the kernel of `createWorkerHarness`. */
+const endings = new WeakMap<object, (pid: number, status: number) => void>();
+const endedBy = (worker: object) => endings.get(worker)!;
 
 const SIGCHLD = 17;
 const SIGCONT = 18;
@@ -69,40 +74,28 @@ const SIGUSR1 = 10;
 const SA_RESTART = 0x10000000;
 
 describe("Rust-owned process wait lifecycle", () => {
-  it("keeps the exact exec handoff signal when a parent wait reaps the child", () => {
+  it("tells of an end between two programs once, and also if a parent reaped the process", () => {
     const pid = 42;
     const memory = createSharedMemory();
     const onExit = vi.fn();
-    const getParentPid = vi.fn(() => 7);
-    let exitSignal = SIGTERM;
     const worker = createWorkerHarness({
-      kernel_get_process_exit_signal: () => exitSignal,
-      kernel_get_parent_pid: getParentPid,
-      kernel_drain_wakeup_events: () => {
-        exitSignal = -3;
-        return 0;
-      },
+      kernel_get_process_exit_status: () => -3,
+      kernel_get_process_exit_signal: () => -3,
     });
+    // Its new program is not registered yet.
     worker.processes = new Map([[pid, { channels: [], memory, source: memory }]]);
-    worker.execHandoffPids = new Set([pid]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
+    expect(worker.processExitStatus(pid)).toBeUndefined();
 
-    worker.drainAndProcessWakeupEvents();
-    expect(onExit).not.toHaveBeenCalled();
+    for (let time = 0; time < 2; time++) {
+      endedBy(worker)(pid, 143);
+      worker.drainAndProcessWakeupEvents();
+    }
 
-    expect(worker.finalizeExecHandoffTermination(pid)).toBe(SIGTERM);
-    expect(worker.finalizeExecHandoffTermination(pid)).toBe(SIGTERM);
     expect(onExit).toHaveBeenCalledExactlyOnceWith(pid, 143);
-    expect(getParentPid).not.toHaveBeenCalled();
-
-    worker.finishProcessExecHandoff(pid);
-    expect(worker.finalizeExecHandoffTermination(pid)).toBe(-3);
+    expect(worker.processExitStatus(pid)).toBe(143);
+    expect(worker.workerMayStart(pid, memory)).toBe(143);
   });
-
-
-
-
 
   it.each([
     ["the bounded Rust handoff returns ERANGE", -34],
@@ -117,8 +110,6 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     worker.activeChannels = [channel];
     worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
-    worker.execHandoffPids = new Set();
-    worker.hostReaped = new Set([pid]);
     const alarm = setTimeout(() => {}, 60_000);
     const posixTimeout = setTimeout(() => {}, 60_000);
     worker.alarmTimers = new Map([[pid, alarm]]);
@@ -344,46 +335,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(drain).toHaveBeenCalledTimes(2);
     expect(sendSignalToProcess).toHaveBeenCalledOnce();
   });
-
-  it("finalizes signal death before a stale continue event can notify or reap", () => {
-    const kernelMemory = createSharedMemory();
-    const processMemory = createSharedMemory();
-    const channel = createChannel(42, processMemory);
-    let drained = false;
-    const drain = vi.fn((outPtr: number) => {
-      if (drained) return 0;
-      drained = true;
-      writeWakeEvent(kernelMemory, outPtr, 0, 42, WAKE_PROCESS_CONTINUED);
-      return 1;
-    });
-    let exitSignal = SIGTERM;
-    const onExit = vi.fn();
-    const worker = createWorkerHarness({
-      kernel_drain_wakeup_events: drain,
-      kernel_get_process_state: vi.fn(() => 2),
-      kernel_get_process_exit_signal: vi.fn(() => exitSignal),
-    }, 4, kernelMemory);
-    worker.processes = new Map([[42, {
-      channels: [channel],
-      memory: processMemory, source: processMemory,
-    }]]);
-    worker.hostReaped = new Set();
-    worker.callbacks = { onExit };
-
-    worker.drainAndProcessWakeupEvents();
-
-    expect(worker.hostReaped.has(42)).toBe(true);
-    expect(onExit).toHaveBeenCalledWith(42, 128 + SIGTERM);
-  });
-
-
-
-
-
-
-
-
-
 
   it("retires cancel state with an exact thread channel", () => {
     const memory = createSharedMemory();
@@ -711,10 +662,10 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     worker.processes = new Map([[42, { channels: [first, second], memory, source: memory }]]);
     first.heldResult = { kind: "raw", outputWrites: [], retVal: 1, errVal: 0, materialized: true, relistenRequested: false };
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
 
-    worker.handleProcessTerminated(first);
+    endedBy(worker)(42, 137);
+    worker.drainAndProcessWakeupEvents();
 
     expect(first.heldResult).toBeUndefined();
     for (const retired of [first, second]) {
@@ -740,7 +691,6 @@ describe("Rust-owned process wait lifecycle", () => {
       memory, source: memory,
       borrowedAddressSpace: true,
     }]]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(channel);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
@@ -749,9 +699,9 @@ describe("Rust-owned process wait lifecycle", () => {
       true,
     );
 
-    worker.handleProcessTerminated(channel);
+    endedBy(worker)(42, 137);
+    worker.drainAndProcessWakeupEvents();
 
-    expect(worker.hostReaped.has(42)).toBe(true);
     expect(readCompletion(channel)).toEqual({
       retVal: -1,
       errVal: 4,
@@ -784,7 +734,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_handle_channel: handleChannel,
     });
     worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.hostReaped = new Set([42]);
+    worker.processes.get(42).ended = 0;
     const relistenChannel = observeRelisten(worker);
     const processView = new DataView(memory.buffer, channel.channelOffset);
 
@@ -825,7 +775,7 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_handle_channel: handleChannel,
     });
     worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.hostReaped = new Set([42]);
+    worker.processes.get(42).ended = 0;
     const relistenChannel = observeRelisten(worker);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
       CH_SYSCALL,
@@ -867,7 +817,6 @@ describe("Rust-owned process wait lifecycle", () => {
     worker.channelTids = new Map([
       [`${pid}:${channel.channelOffset}`, tid],
     ]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(channel);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
@@ -909,7 +858,6 @@ describe("Rust-owned process wait lifecycle", () => {
       memory, source: memory,
     }]]);
     worker.channelTids = new Map();
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(threadChannel);
     new DataView(memory.buffer, threadChannel.channelOffset).setUint32(
@@ -956,7 +904,6 @@ describe("Rust-owned process wait lifecycle", () => {
     worker.channelTids = new Map([
       [`${pid}:${channel.channelOffset}`, tid],
     ]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit, onKernelFatal };
     markPending(channel);
     new DataView(memory.buffer, channel.channelOffset).setUint32(
@@ -1001,8 +948,6 @@ describe("Rust-owned process wait lifecycle", () => {
       [pid, { channels: [channel], memory, source: memory }],
       [otherPid, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
     ]);
-    worker.execHandoffPids = new Set([pid]);
-    worker.hostReaped = new Set([pid]);
 
     worker.deactivateProcess(pid);
 
@@ -1021,10 +966,7 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
-      kernel_get_parent_pid: vi.fn(() => 7),
-      kernel_has_sa_nocldwait: vi.fn(() => 0),
     });
-    worker.hostReaped = new Set();
     worker.sharedMappings = new Map([[42, new Map()]]);
     const sendSignalToProcess = vi.fn(() => calls.push("signal"));
     configureBoundaryHooks(worker, { sendSignalToProcess });
@@ -1045,7 +987,6 @@ describe("Rust-owned process wait lifecycle", () => {
       createSharedMemory(),
       ["kernel_mark_process_failed"],
     );
-    worker.hostReaped = new Set();
     worker.sharedMappings = new Map([[42, new Map()]]);
 
     let thrown: unknown;
@@ -1061,7 +1002,6 @@ describe("Rust-owned process wait lifecycle", () => {
       }),
     );
 
-    expect(worker.hostReaped.has(42)).toBe(false);
     expect(worker.sharedMappings.has(42)).toBe(true);
   });
 
@@ -1070,7 +1010,8 @@ describe("Rust-owned process wait lifecycle", () => {
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
     });
-    worker.hostReaped = new Set();
+    const memory = createSharedMemory();
+    worker.processes = new Map([[42, { channels: [createChannel(42, memory)], memory, source: memory }]]);
     worker.sharedMappings = new Map([[42, new Map()]]);
 
     let thrown: unknown;
@@ -1087,20 +1028,15 @@ describe("Rust-owned process wait lifecycle", () => {
     );
 
     expect(markProcessSignaled).toHaveBeenCalledWith(42, HOST_PROCESS_FAILURES.workerLost.cause, 0);
-    expect(worker.hostReaped.has(42)).toBe(false);
     expect(worker.sharedMappings.has(42)).toBe(true);
   });
 
   it("marks a host crash reaped and releases shared state before parent notification", () => {
     const worker = createWorkerHarness({
       kernel_mark_process_failed: vi.fn(() => 0),
-      kernel_get_parent_pid: vi.fn(() => 7),
-      kernel_has_sa_nocldwait: vi.fn(() => 0),
     });
-    worker.hostReaped = new Set();
     worker.sharedMappings = new Map([[42, new Map()]]);
     const sendSignalToProcess = vi.fn(() => {
-      expect(worker.hostReaped.has(42)).toBe(true);
       expect(worker.sharedMappings.has(42)).toBe(false);
     });
     configureBoundaryHooks(worker, { sendSignalToProcess });
@@ -1120,9 +1056,9 @@ describe("Rust-owned process wait lifecycle", () => {
     const memory = createSharedMemory();
     const channel = createChannel(42, memory);
     worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(channel);
+    endedBy(worker)(42, 128 + SIGTERM);
 
     dispatchLifecycleSyscall(
       worker,
@@ -1131,7 +1067,6 @@ describe("Rust-owned process wait lifecycle", () => {
       [0],
     );
 
-    expect(worker.hostReaped.has(42)).toBe(true);
     expect(onExit).toHaveBeenCalledWith(42, 128 + SIGTERM);
     expect(commitProcessExit).not.toHaveBeenCalled();
     expect(readCompletion(channel)).toEqual({ retVal: 0, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
@@ -1147,7 +1082,6 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_get_process_state: vi.fn(() => PROCESS_STATE_EXITED),
     });
     worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(channel);
     let thrown: unknown;
@@ -1169,7 +1103,6 @@ describe("Rust-owned process wait lifecycle", () => {
       }),
     );
 
-    expect(worker.hostReaped.has(pid)).toBe(false);
     expect(onExit).not.toHaveBeenCalled();
     expect(readStatus(channel)).toBe(CHANNEL_STATUS_PENDING);
   });
@@ -1191,9 +1124,9 @@ describe("Rust-owned process wait lifecycle", () => {
       [42, { channels: [normalChannel], memory: normalMemory, source: normalMemory }],
       [43, { channels: [signaledChannel], memory: signaledMemory, source: signaledMemory }],
     ]);
-    worker.hostReaped = new Set();
     worker.callbacks = { onExit };
     markPending(normalChannel);
+    endedBy(worker)(43, 128 + SIGTERM);
 
     dispatchLifecycleSyscall(
       worker,
@@ -1202,8 +1135,6 @@ describe("Rust-owned process wait lifecycle", () => {
       [43, SIGTERM],
     );
 
-    expect(worker.hostReaped.has(42)).toBe(false);
-    expect(worker.hostReaped.has(43)).toBe(true);
     expect(onExit).toHaveBeenCalledOnce();
     expect(onExit).toHaveBeenCalledWith(43, 128 + SIGTERM);
   });
@@ -1220,10 +1151,8 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     const worker = createWorkerHarness({
       kernel_mark_process_failed: vi.fn(() => 0),
-      kernel_get_parent_pid: vi.fn(() => 7),
       kernel_drain_wakeup_events: drainWakeups,
     });
-    worker.hostReaped = new Set();
     worker.sharedMappings = new Map();
     const sendSignalToProcess = vi.fn(() => calls.push("route"));
     configureBoundaryHooks(worker, { sendSignalToProcess });
@@ -1290,12 +1219,9 @@ describe("Rust-owned process wait lifecycle", () => {
         return outCapacity >= 16 ? 2 : -22;
       });
       const worker = createWorkerHarness({
-        kernel_get_parent_pid: vi.fn(() => 7),
-        kernel_has_sa_nocldwait: vi.fn(() => 0),
         kernel_mark_process_failed: vi.fn(() => 0),
         kernel_take_process_timer_cleanup: takeTimerCleanup,
       }, kernelPtrWidth, kernelMemory);
-      worker.hostReaped = new Set();
       worker.sharedMappings = new Map();
       const alarm = setTimeout(() => {}, 60_000);
       const firstTimeout = setTimeout(() => {}, 60_000);
@@ -1383,7 +1309,7 @@ function createWorkerHarness(
   excludedExports: readonly string[] = [],
 ): any {
   const gate = new KernelEntryGate();
-  const implementations = {
+  const implementations: Record<string, unknown> = {
     kernel_dequeue_signal: vi.fn(() => 0),
     kernel_drain_wait_completions: vi.fn(() => 0),
     kernel_drain_wakeup_events: vi.fn(() => 0),
@@ -1392,6 +1318,7 @@ function createWorkerHarness(
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
+    kernel_pick_signal_target_tid: vi.fn(() => 0),
     // EAGAIN asks whether persistent journal pressure caused it. These
     // lifecycle fixtures model no journal, so no compaction is requested.
     kernel_rootfs_take_compaction_request: vi.fn(() => 0),
@@ -1410,6 +1337,7 @@ function createWorkerHarness(
     }),
     ...exports,
   };
+  const { end } = reportEnds(implementations, kernelMemory);
   const rawInstance = createKernelScratchTestInstance(
     kernelPtrWidth,
     kernelMemory,
@@ -1435,6 +1363,7 @@ function createWorkerHarness(
       gate,
     },
   );
+  endings.set(worker, end);
   return worker;
 }
 

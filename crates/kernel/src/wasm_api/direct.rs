@@ -153,15 +153,6 @@ static DOORBELL: AtomicU32 = AtomicU32::new(0);
 /// each of its kernel entries; a direct entry reads it under the same lock.
 static HOST_INTEREST: AtomicU32 = AtomicU32::new(1);
 
-/// Processes a direct syscall ended (a default signal action such as
-/// SIGPIPE). The kernel Worker drains this after the doorbell and runs its
-/// normal termination path for each; the dead process's thread parks in libc
-/// until its Worker is retired. Protected by the kernel lock.
-struct DirectExits(core::cell::UnsafeCell<Vec<u32>>);
-// SAFETY: every access holds the kernel lock.
-unsafe impl Sync for DirectExits {}
-static DIRECT_EXITS: DirectExits = DirectExits(core::cell::UnsafeCell::new(Vec::new()));
-
 /// Set when the current in-thread call reached a host import only the
 /// kernel Worker serves: group storage (`host_group_memory_*`), which a
 /// Worker's kernel instance cannot reach, as when procfs measures a grouped
@@ -220,22 +211,6 @@ pub(crate) fn clear_later(addr: u64, len: u64) {
     }
 }
 
-fn note_direct_exit(pid: u32) {
-    let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
-    if !exits.contains(&pid) {
-        exits.push(pid);
-    }
-    ring_doorbell();
-}
-
-/// Next process ended by a direct syscall, or 0. Kernel Worker only.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_take_exited() -> u32 {
-    let _bkl = Bkl::acquire();
-    let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
-    if exits.is_empty() { 0 } else { exits.remove(0) }
-}
-
 /// Lock owner id of an instance that never attached a thread descriptor:
 /// the kernel Worker's instance. Every other holder is a Worker named by its
 /// owner id (`DirectThread::owner`), which is its lock identity.
@@ -251,8 +226,8 @@ fn valid_owner(owner: u32) -> bool {
 /// Returned by [`kernel_direct_syscall`] when the caller must use the channel.
 pub const DIRECT_FALLBACK: i32 = wasm_posix_shared::direct_entry::FALLBACK;
 /// The process exited during the syscall (a default signal action). The
-/// kernel Worker completes termination (doorbell, `kernel_direct_take_exited`);
-/// libc parks the thread until its Worker is retired.
+/// doorbell has the kernel Worker look, which finds out as for any exit
+/// (`FLAG_ENDED`); libc parks the thread until its Worker is retired.
 pub const DIRECT_EXITED: i32 = wasm_posix_shared::direct_entry::EXITED;
 
 /// Bytes of kernel scratch each direct thread owns: the 72-byte channel
@@ -2789,7 +2764,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     };
     // A default signal action may have ended the process.
     if kernel_get_process_exit_signal(pid) > 0 {
-        note_direct_exit(pid);
+        ring_doorbell();
         s.outcome = Outcome::Exited;
         return;
     }
@@ -2818,7 +2793,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
         }
         // The dequeue applies default actions, which can end the process.
         if kernel_get_process_exit_signal(pid) > 0 {
-            note_direct_exit(pid);
+            ring_doorbell();
             s.outcome = Outcome::Exited;
             return;
         }

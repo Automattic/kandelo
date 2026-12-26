@@ -26,7 +26,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
   it("is not started when it ended while its memory was made, and its end is published", async () => {
     const h = await programRuntimeFixture();
     h.answers.lives = false;
-    if (kind === "fork") h.answers.start = "dead";
+    if (kind === "fork") h.answers.start = 137;
     const launch = h[kind]();
     // The kernel reports the exit of a child that no image runs as yet.
     h.callbacks.onExit!(CHILD, 137);
@@ -39,8 +39,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
 
   it("ends once, by the driver, when it ended before its Worker started", async () => {
     const h = await programRuntimeFixture();
-    h.answers.start = "dead";
-    h.answers.exitSignal = 9;
+    h.answers.start = 137;
     await h[kind]();
     expect(h.exits).toEqual([[CHILD, 137]]);
     expect(h.workers).toEqual([]);
@@ -259,7 +258,7 @@ describe("exec", () => {
     // The old image shares its memory's last state while it still can, and
     // nothing of it is heard after the commit.
     expect(h.log).toEqual([`publish ${PARENT}`, `commit ${PARENT}`, `transition ${PARENT}`, `retire ${PARENT}`,
-      `register ${PARENT}`, `start? ${PARENT}`, "worker", `handed over ${PARENT}`, `active? ${PARENT}`]);
+      `register ${PARENT}`, `start? ${PARENT}`, "worker", `active? ${PARENT}`]);
     expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
     const next = h.runtime.images.get(PARENT)!;
     expect(next).not.toBe(h.parent);
@@ -281,7 +280,7 @@ describe("exec", () => {
 
   it("starts nothing when a signal ended the process with the commit", async () => {
     const h = await programRuntimeFixture();
-    h.answers.exitSignal = 15;
+    h.answers.ended = 143;
     const exec = h.exec();
     h.quiesce(h.parent);
     expect(await exec).toBe(0);
