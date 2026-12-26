@@ -622,6 +622,9 @@ pub enum KlogSite {
     MmapAddressSpaceExhausted,
     /// An `mmap` was refused because the kernel could not grow its own table.
     MmapKernelMemoryExhausted,
+    /// An `mmap` was refused because the host could not grow the process's
+    /// memory.
+    MmapHostMemoryExhausted,
     /// The host reported that it lacks a capability the guest asked for.
     HostCapabilityUnavailable,
     /// A process's first successful `mprotect` that would remove read or
@@ -636,7 +639,7 @@ const _: () = assert!((KlogSite::WasmIndirectCallTrap as u32) < KMSG_EVENT_CALLS
 impl KlogSite {
     /// Every site, for tests that must hold for all of them.
     #[cfg(test)]
-    pub(crate) const ALL: [KlogSite; 10] = [
+    pub(crate) const ALL: [KlogSite; 11] = [
         KlogSite::BootIdentity,
         KlogSite::RootImageMounted,
         KlogSite::DeviceFirstOpen,
@@ -644,6 +647,7 @@ impl KlogSite {
         KlogSite::ProcessKilledBySignal,
         KlogSite::MmapAddressSpaceExhausted,
         KlogSite::MmapKernelMemoryExhausted,
+        KlogSite::MmapHostMemoryExhausted,
         KlogSite::HostCapabilityUnavailable,
         KlogSite::ProtectionNotEnforced,
         KlogSite::WasmIndirectCallTrap,
@@ -664,6 +668,7 @@ impl KlogSite {
             KlogSite::ProcessKilledByFault
             | KlogSite::MmapAddressSpaceExhausted
             | KlogSite::MmapKernelMemoryExhausted
+            | KlogSite::MmapHostMemoryExhausted
             | KlogSite::HostCapabilityUnavailable
             | KlogSite::ProtectionNotEnforced
             | KlogSite::WasmIndirectCallTrap => LOG_WARNING,

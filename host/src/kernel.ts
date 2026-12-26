@@ -2,6 +2,7 @@ import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-r
 import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
+import { fillMemoryBytes } from "./memory-fill";
 import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 /**
@@ -727,6 +728,9 @@ export interface KernelCallbacks {
    * This alone does not enable grouped launch or adapt graphics consumers.
    */
   getProcessAddressSpace?: (pid: number) => ProcessAddressSpace | WebAssembly.Memory | undefined;
+  /** Make a process's memory reach `end`. Returns its size from before, or a
+   * negated errno. */
+  growProcessMemory?: (pid: number, end: number) => number;
   /**
    * The mutation epoch of `pid`'s memory while the process is provably
    * quiescent (every thread parked in a syscall, no vfork child borrowing
@@ -2728,6 +2732,24 @@ export class WasmPosixKernel {
           snapshot_ptr: KernelPointer,
           len: number,
         ): number => this.#compareProcessSnapshot(pid, addr, snapshot_ptr, len),
+        host_proc_grow_memory: (pid: number, end: bigint): bigint => {
+          try {
+            this.callbacks.onProcessMemoryChanged?.(pid);
+            return BigInt(this.callbacks.growProcessMemory?.(pid, Number(end)) ?? -38);
+          } catch { return -12n; }
+        },
+        host_proc_clear_memory: (pid: number, addr: bigint, len: bigint): number =>
+          this.#changeProcessMemory(pid, "host_proc_clear_memory", (memory) => {
+            const range = checkedWasmImportMemoryRange(memory, addr, Number(len), 8, "host_proc_clear_memory range", true);
+            fillMemoryBytes(memory, range.pointer, range.length, 0);
+          }),
+        host_proc_copy_memory: (pid: number, from: bigint, to: bigint, len: bigint): number =>
+          this.#changeProcessMemory(pid, "host_proc_copy_memory", (memory) => {
+            const source = checkedWasmImportMemoryRange(memory, from, Number(len), 8, "host_proc_copy_memory source", true);
+            const target = checkedWasmImportMemoryRange(memory, to, Number(len), 8, "host_proc_copy_memory target", true);
+            new IntrinsicUint8Array(wasmMemoryBuffer(memory))
+              .copyWithin(target.pointer, source.pointer, source.pointer + source.length);
+          }),
         // -1 (never provably quiescent) unless the embedder tracks epochs.
         host_proc_quiescent_epoch: (pid: number): bigint =>
           this.callbacks.getProcessQuiescentEpoch?.(pid) ?? -1n,
@@ -2854,6 +2876,20 @@ export class WasmPosixKernel {
     return explicit
       ? intrinsicApply(explicit, this.callbacks, [pid]) as ProcessAddressSpace | WebAssembly.Memory | undefined
       : this.callbacks.getProcessMemory?.(pid);
+  }
+
+  /** Let `change` write to the memory of an ordinary process. */
+  #changeProcessMemory(pid: number, name: string, change: (memory: WebAssembly.Memory) => void): number {
+    try {
+      this.callbacks.onProcessMemoryChanged?.(pid);
+      const memory = this.#resolveProcessAddressSpace(pid);
+      if (!(memory instanceof IntrinsicWasmMemory)) return -14;
+      change(memory);
+      return 0;
+    } catch (error) {
+      console.error(`${name}: ${String(error)}`);
+      return -14;
+    }
   }
 
   /** Compare a Rust-lent initialized snapshot without copying either side.

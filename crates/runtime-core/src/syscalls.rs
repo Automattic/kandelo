@@ -12328,7 +12328,10 @@ pub fn sys_mremap(
         let extra = aligned_new - aligned_old;
         if old_end == original_end && proc.memory.can_grow_at(old_end, extra) {
             let grown = original.len.checked_add(extra).ok_or(Errno::ENOMEM)?;
+            let new_from =
+                grow_for_mapping(proc, host, old_end, extra, MAP_FIXED).map_err(|_| Errno::ENOMEM)?;
             if proc.memory.extend_mapping(original.addr, original.len, grown) {
+                clear_mapping(proc, host, old_end, extra, new_from);
                 return Ok(old_addr);
             }
             return Err(Errno::EFAULT);
@@ -12338,9 +12341,8 @@ pub fn sys_mremap(
         }
     }
 
-    // Move: map the destination, then drop the old range. The kernel cannot
-    // copy the bytes itself; the host's SYS_MREMAP post-syscall step does,
-    // after this returns and before the process resumes.
+    // Move: map the destination, drop the old range, then copy its bytes,
+    // which stay in the process's memory until something else is mapped there.
     //
     // A moved subrange can add the destination plus a source fragment.
     proc.memory.reserve_mapping_slots(2)?;
@@ -12368,6 +12370,7 @@ pub fn sys_mremap(
         unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
         (moved, sysv_edit)
     } else {
+        let new_from = grow_for_mapping(proc, host, 0, aligned_new, 0).map_err(|_| Errno::ENOMEM)?;
         let moved = proc.memory.mmap_anonymous(
             0, aligned_new, original.prot, original.flags & !MAP_FIXED,
         );
@@ -12375,8 +12378,15 @@ pub fn sys_mremap(
             return Err(Errno::ENOMEM);
         }
         proc.memory.munmap(old_addr, aligned_old)?;
+        clear_mapping(proc, host, moved, aligned_new, new_from);
         (moved, None)
     };
+    if proc.memory.group_virtual_extent().is_none() {
+        let copied = host.proc_copy_memory(
+            proc.pid as i32, old_addr as u64, moved as u64, aligned_old.min(aligned_new) as u64,
+        );
+        debug_assert_eq!(copied, 0, "both ranges are in the process's memory");
+    }
     let delta = old_addr - original.addr;
     proc.memory.preserve_remapped_backing(moved, original, delta);
     commit_sysv_unmap(proc, sysv_edit);
@@ -12847,6 +12857,48 @@ fn record_mmap_refusal(host: &mut dyn HostIO, proc: &Process, len: usize, refusa
                 ),
             );
         }
+        MmapRefusal::HostMemoryExhausted => {
+            klog(
+                host,
+                KlogSite::MmapHostMemoryExhausted,
+                format_args!("process {pid}: mmap of {len} bytes refused: the host could not grow the process's memory"),
+            );
+        }
+    }
+}
+
+/// Make the process's memory reach over a mapping of `len` bytes before the
+/// kernel hands it out. Returns where the pages begin that are new. The pages
+/// of a memory group are the group's.
+fn grow_for_mapping(
+    proc: &Process, host: &mut dyn HostIO, addr: usize, len: usize, flags: u32,
+) -> Result<u64, crate::memory::MmapRefusal> {
+    const NONE_NEW: u64 = u64::MAX;
+    if proc.memory.group_virtual_extent().is_some() {
+        return Ok(NONE_NEW);
+    }
+    let Some(len) = len.checked_add(0xFFFF).map(|len| len & !0xFFFF).filter(|&len| len != 0) else {
+        return Ok(NONE_NEW);
+    };
+    let fixed = flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0;
+    let at = if fixed { Some(addr) } else { proc.memory.placement(addr, len) };
+    // A mapping that goes nowhere is refused by the allocator.
+    let Some(end) = at.and_then(|at| at.checked_add(len)) else { return Ok(NONE_NEW) };
+    if end > proc.memory.layout_metadata().max_addr {
+        return Ok(NONE_NEW);
+    }
+    host.proc_grow_memory(proc.pid as i32, end as u64)
+        .map_err(|_| crate::memory::MmapRefusal::HostMemoryExhausted)
+}
+
+/// Clear the pages of a new mapping up to `new_from`: something else may have
+/// used their addresses before.
+fn clear_mapping(proc: &Process, host: &mut dyn HostIO, addr: usize, len: usize, new_from: u64) {
+    let end = ((addr + len + 0xFFFF) & !0xFFFF) as u64;
+    let end = end.min(new_from);
+    if proc.memory.group_virtual_extent().is_none() && end > addr as u64 {
+        let cleared = host.proc_clear_memory(proc.pid as i32, addr as u64, end - addr as u64);
+        debug_assert_eq!(cleared, 0, "the memory was grown over the mapping");
     }
 }
 
@@ -12857,6 +12909,8 @@ pub(crate) struct DeviceMapAllocation {
     previous: Option<crate::IoBuffer<crate::memory::MappedRegion>>,
     retirement: Option<DeviceUnmapPlan>,
     grouped: Option<crate::IoBox<Option<crate::memory::change::PreparedMemoryChange>>>,
+    /// Where the pages begin that are new and need no clearing.
+    new_from: u64,
 }
 
 impl DeviceMapAllocation {
@@ -12872,7 +12926,7 @@ impl DeviceMapAllocation {
         prot: u32,
         flags: u32,
     ) -> Result<Self, Errno> {
-        Self::reserve(proc, addr, len, prot, flags, 0)?.map_err(|refusal| {
+        Self::reserve(proc, host, addr, len, prot, flags, 0)?.map_err(|refusal| {
             record_mmap_refusal(host, proc, len, refusal);
             Errno::ENOMEM
         })
@@ -12880,13 +12934,14 @@ impl DeviceMapAllocation {
 
     fn prepare_with_binding_slots(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
         flags: u32,
         additional_bindings: usize,
     ) -> Result<Self, Errno> {
-        Self::reserve(proc, addr, len, prot, flags, additional_bindings)?.map_err(|_| Errno::ENOMEM)
+        Self::reserve(proc, host, addr, len, prot, flags, additional_bindings)?.map_err(|_| Errno::ENOMEM)
     }
 
     /// Reserve the range. The outer error is a request the kernel refused
@@ -12894,6 +12949,7 @@ impl DeviceMapAllocation {
     /// refusal, kept apart so a caller can report why.
     fn reserve(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
@@ -12932,8 +12988,12 @@ impl DeviceMapAllocation {
             })?;
             let crate::memory::change::MemoryChangeEffect::Map { addr: mapped, .. } = plan.effect() else { unreachable!() };
             *storage = Some(plan);
-            return Ok(Ok(Self { addr: mapped, len, previous, retirement, grouped: Some(storage) }));
+            return Ok(Ok(Self { addr: mapped, len, previous, retirement, grouped: Some(storage), new_from: u64::MAX }));
         }
+        let new_from = match grow_for_mapping(proc, host, addr, len, flags) {
+            Ok(new_from) => new_from,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let mapped = match proc.memory.try_mmap_anonymous(addr, len, prot, flags | MAP_ANONYMOUS) {
             Ok(mapped) => mapped,
             Err(refusal) => return Ok(Err(refusal)),
@@ -12944,6 +13004,7 @@ impl DeviceMapAllocation {
             previous,
             retirement,
             grouped: None,
+            new_from,
         }))
     }
 
@@ -12965,6 +13026,7 @@ impl DeviceMapAllocation {
         if let Some(retirement) = self.retirement {
             retirement.commit(proc, host);
         }
+        clear_mapping(proc, host, self.addr, self.len, self.new_from);
     }
 }
 
@@ -13223,16 +13285,20 @@ impl crate::memory::SysvMappingIo for SysvVmIo<'_> {
 /// brk -- set/get the program break.
 /// If addr is 0, returns the current break.
 /// Otherwise, sets the break to addr and returns the new break.
-pub fn sys_brk(proc: &mut Process, addr: usize) -> usize {
+pub fn sys_brk(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> usize {
     // brk reports the unchanged break when growth is refused. Grouped changes
     // must enter the physical/PTE transaction owner, never this legacy path.
     if validate_ordinary_memory_mutation(proc).is_err() { return proc.memory.get_brk(); }
     if crate::owned_resource::has_pending_mapping(proc) {return proc.memory.get_brk();}
+    let before = proc.memory.get_brk();
     if addr == 0 {
-        proc.memory.get_brk()
-    } else {
-        proc.memory.set_brk(addr)
+        return before;
     }
+    let after = proc.memory.set_brk(addr);
+    if after > before && host.proc_grow_memory(proc.pid as i32, after as u64).is_err() {
+        return proc.memory.set_brk(before);
+    }
+    after
 }
 
 /// mprotect -- validate a protection change; Wasm cannot enforce it.
@@ -15008,6 +15074,9 @@ pub fn deliver_cross_process_loopback_udp(
     }
     delivered
 }
+
+#[cfg(test)]
+mod mapping_memory_tests;
 
 #[cfg(test)]
 fn cross_process_unix_dgram_connect(
@@ -37156,15 +37225,15 @@ pub(crate) mod tests {
     #[test]
     fn test_brk_query() {
         let mut proc = Process::new(1);
-        let brk = sys_brk(&mut proc, 0);
+        let brk = sys_brk(&mut proc, &mut MockHostIO::new(), 0);
         assert!(brk > 0);
     }
 
     #[test]
     fn test_brk_set() {
         let mut proc = Process::new(1);
-        let initial = sys_brk(&mut proc, 0);
-        let new_brk = sys_brk(&mut proc, initial + 4096);
+        let initial = sys_brk(&mut proc, &mut MockHostIO::new(), 0);
+        let new_brk = sys_brk(&mut proc, &mut MockHostIO::new(), initial + 4096);
         assert_eq!(new_brk, initial + 4096);
     }
 

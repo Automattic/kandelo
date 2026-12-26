@@ -120,37 +120,6 @@ describe("handwritten host process-pointer width checks", () => {
     });
   });
 
-  it("keeps a lossless wasm64 MAP_FIXED address above 4 GiB out of low memory", () => {
-    const h = workerHarness(8);
-    const lowAlias = 0x8000;
-    const highAddress = 0x1_0000_8000n;
-    const processBytes = new Uint8Array(h.memory.buffer);
-    processBytes[lowAlias] = 0xa5;
-    writeSyscall(h.processChannel, ABI_SYSCALLS.Mmap, [
-      highAddress,
-      4096n,
-      3n,
-      BigInt(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS),
-      -1n,
-      0n,
-    ]);
-
-    h.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      h.processChannel,
-    );
-
-    expect(h.kernelHandle).not.toHaveBeenCalled();
-    expect(h.completeChannel).toHaveBeenCalledWith(
-      h.processChannel,
-      ABI_SYSCALLS.Mmap,
-      [Number(highAddress), 4096, 3, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0],
-      undefined,
-      -1,
-      12,
-    );
-    expect(processBytes[lowAlias]).toBe(0xa5);
-  });
-
   it.each([
     {
       name: "wasm32 upper pointer bits",

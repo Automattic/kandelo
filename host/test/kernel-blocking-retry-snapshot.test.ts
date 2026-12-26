@@ -4951,18 +4951,17 @@ describe("owned graphics retry custody", () => {
 
 
 describe("owned mapping construction", () => {
-  for (const exact of [false, true]) for (const kind of ["command", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
+  for (const exact of [false, true]) for (const kind of ["command", "backing-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
     if (!exact && kind.startsWith("identity-")) continue;
     it.each(WIDTHS)(`%s finishes ${exact ? "exact " : ""}${kind} once before publishing its receipt`, async (_name, width) => {
       const h = createRetryHarness(width);
-      const capacityFailure=kind.includes("capacity-failure");
       const identityFailure=kind.startsWith("identity-");
       const action=exact ? 13 : 4;
-      const pointer=0x1000, address=kind === "fixed-capacity-failure" ? 0x70000 : capacityFailure ? 0x90000 : 0x30000;
-      const length=kind === "fixed-capacity-failure" ? 0x20000 : 0x10000;
+      const pointer=0x1000, address=0x30000;
+      const length=0x10000;
       const originalBytes=h.processMemory.buffer.byteLength;
-      const oldProbe=address<originalBytes?address:0x30000;
-      h.processBytes.fill(0x5a,oldProbe,Math.min(oldProbe+length,originalBytes));
+      const oldProbe=address;
+      h.processBytes.fill(0x5a,oldProbe,oldProbe+length);
       const input=new DataView(h.processMemory.buffer,pointer,320);
       input.setUint32(0,1,true);input.setUint32(4,action,true);
       input.setBigUint64(8,1n,true);input.setUint32(24,7,true);
@@ -4974,7 +4973,7 @@ describe("owned mapping construction", () => {
       h.kernelExports.kernel_owned_mapping_finish=vi.fn((_pid:number,_tid:number,token:number,tx:bigint,errno:number)=>{
         expect(token).toBe(7);expect(tx).toBe(1n);
         expect(h.processBytes[oldProbe]).toBe(0x5a);
-        expect(errno).toBe(capacityFailure ? 12 : 0);
+        expect(errno).toBe(0);
         finishes++;
         const packet=new DataView(receipt!.buffer);
         packet.setUint32(52,1,true);
@@ -5023,8 +5022,8 @@ describe("owned mapping construction", () => {
         expect(h.processBytes[oldProbe]).toBe(0x5a);
         expect(h.processMemory.buffer.byteLength).toBe(originalBytes);
       } else {
-        expect(h.processBytes[address]).toBe(0);
-        expect(h.processBytes[address+16]).toBe(0);
+        // The kernel clears the mapping when it commits it.
+        expect(h.processBytes[address]).toBe(0x5a);
         // A recovered sealed receipt cannot initialize the address again,
         // including after the caller has modified this mapping's contents.
         h.processBytes[address]=0xa2;

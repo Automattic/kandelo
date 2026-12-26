@@ -603,7 +603,7 @@ impl OwnedMappingPlan {
         crate::dri::with_registry(|r| r.incref(bo)).ok_or(Errno::ENOMEM)?;
         let hold = DriMappingHold(Some(bo));
         let allocation = DeviceMapAllocation::prepare_with_binding_slots(
-            proc, addr, len, prot, flags, 1,
+            proc, host, addr, len, prot, flags, 1,
         )?;
         Ok(Self::Bo {
             allocation,
