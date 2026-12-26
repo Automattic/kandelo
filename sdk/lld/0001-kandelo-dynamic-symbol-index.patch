@@ -24,6 +24,8 @@
 #   addresses) and are not also Wasm exports. With -shared, no indexed
 #   symbol is an export; only a program on loader v3 can load the result.
 #   Its index also has a row for __wasm_call_ctors, which libc calls.
+# - Writer.cpp: index the libc symbols that a program able to load modules
+#   contains, also without --export-dynamic, so that its modules can use them.
 # - Options.td, Config.h, Driver.cpp, InputFiles.cpp, Writer.cpp: choose how
 #   to link each library that has a shared and a static form.
 #   --kandelo-link-default=shared|static records the library's default in its
@@ -1590,10 +1592,15 @@
  
      StringRef name = sym->getName();
      LLVM_DEBUG(dbgs() << "Export: " << name << "\n");
-@@ -1071,6 +1180,312 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+@@ -1071,6 +1180,324 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
    return s;
  }
  
++static bool isFromLibc(const Symbol *sym) {
++  auto *file = dyn_cast<ObjFile>(sym->getFile());
++  return file && sys::path::filename(file->archiveName) == "libc.a";
++}
++
 +// The lookup object refers to the section start symbol. If GC removed that
 +// reference, leave an ordinary link untouched.
 +void Writer::reserveKandeloDynsym() {
@@ -1619,7 +1626,14 @@
 +  DefinedFunction *cMainWithArgs = nullptr;
 +  bool hasMainName = false;
 +  for (Symbol *sym : symtab->symbols()) {
-+    if (!sym->isLive() || !sym->isExported() || !sym->getFile())
++    if (!sym->isLive() || !sym->getFile())
++      continue;
++    // A program offers modules the libc symbols it contains, also without
++    // --export-dynamic. Elsewhere libc is a shared library, so a module can
++    // call it whatever the program exports.
++    bool offersLibc = executable && ctx.arg.kandeloTableBoundDynsym &&
++                      !sym->isHidden() && isFromLibc(sym);
++    if (!sym->isExported() && !offersLibc)
 +      continue;
 +    auto *function = dyn_cast<DefinedFunction>(sym);
 +    if (!function && !isa<DefinedData>(sym))
@@ -1903,7 +1917,7 @@
  void Writer::createOutputSegments() {
    for (ObjFile *file : ctx.objectFiles) {
      for (InputChunk *segment : file->segments) {
-@@ -1092,6 +1507,16 @@ void Writer::createOutputSegments() {
+@@ -1092,6 +1519,16 @@ void Writer::createOutputSegments() {
      }
    }
  
@@ -1920,7 +1934,7 @@
    // Sort segments by type, placing .bss last. Note that one requirement of
    // this sort is that all eventually-active segments must come first in
    // case `combineActiveOutputSegments` is used. When combined the relative
-@@ -1551,16 +1976,39 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1551,16 +1988,39 @@ void Writer::createApplyDataRelocationsFunction() {
    LLVM_DEBUG(dbgs() << "createApplyDataRelocationsFunction\n");
    // First write the body's contents to a string.
    std::string bodyContent;
@@ -1963,7 +1977,7 @@
        LLVM_DEBUG(dbgs() << "skipping empty __wasm_apply_data_relocs\n");
        return;
      }
-@@ -1569,14 +2017,32 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1569,14 +2029,32 @@ void Writer::createApplyDataRelocationsFunction() {
  
    // __wasm_apply_data_relocs
    // Function that applies relocations to data segment post-instantiation.
@@ -1998,7 +2012,7 @@
  }
  
  void Writer::createApplyTLSRelocationsFunction() {
-@@ -1588,7 +2054,7 @@ void Writer::createApplyTLSRelocationsFunction() {
+@@ -1588,7 +2066,7 @@ void Writer::createApplyTLSRelocationsFunction() {
      for (const OutputSegment *seg : segments)
        if (seg->isTLS())
          for (const InputChunk *inSeg : seg->inputSegments)
@@ -2007,7 +2021,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1642,14 +2108,32 @@ void Writer::createCallCtorsFunction() {
+@@ -1642,14 +2120,32 @@ void Writer::createCallCtorsFunction() {
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
  
@@ -2040,7 +2054,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1811,6 +2295,14 @@ void Writer::run() {
+@@ -1811,6 +2307,14 @@ void Writer::run() {
    log("-- layoutMemory");
    layoutMemory();
  
@@ -2055,7 +2069,7 @@
    if (!ctx.arg.relocatable) {
      // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
      // This has to be done after memory layout is performed.
-@@ -1857,8 +2349,15 @@ void Writer::run() {
+@@ -1857,8 +2361,15 @@ void Writer::run() {
    calculateImports();
    log("-- scanRelocations");
    scanRelocations();
@@ -2071,7 +2085,7 @@
    log("-- createSyntheticInitFunctions");
    createSyntheticInitFunctions();
    log("-- assignIndexes");
-@@ -1866,6 +2365,8 @@ void Writer::run() {
+@@ -1866,6 +2377,8 @@ void Writer::run() {
    log("-- calculateInitFunctions");
    calculateInitFunctions();
  
