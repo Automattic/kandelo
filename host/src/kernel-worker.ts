@@ -346,6 +346,7 @@ import {
   readEffectiveConsumerPosition,
   readProducerPosition,
   validatePcmTransport,
+  type PcmStreamState,
   type PcmTransportDescriptor,
 } from "./audio/pcm-transport";
 
@@ -3066,8 +3067,7 @@ export class CentralizedKernelWorker {
    * syscall doorbell: only a thread that runs guest or kernel code rings it,
    * and such a thread's channel is idle, so its listener is armed. The PCM
    * wake observer needs no bound: in a browser its notify comes from this
-   * same Worker (`BrowserPcmMirror`). Nor do the `PcmDeviceStateWatch`es, for
-   * the reasons given there.
+   * same Worker (`BrowserPcmMirror`).
    */
   readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
     setTimeout: (callback, delayMs) => this.#registerTimeout(callback, delayMs),
@@ -28082,6 +28082,10 @@ export class CentralizedKernelWorker {
             ? this.#readGuestClipboardWithinKernelEntry(entry)
             : { ok: false, reason: "timeout" });
           this.#clipboardWaits.delete(id);
+        } else if (kind === kinds.audioState) {
+          entry.deferObserverEffect(() => {
+            this.#audioStateListener?.(status as PcmStreamState);
+          });
         }
       }
       if (bytes.byteLength < room) return;
@@ -28688,40 +28692,11 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Drain up to `out.byteLength` bytes of PCM audio buffered in
-   * `/dev/dsp` into `out`. Returns the number of bytes copied, always
-   * a multiple of the active frame size (2 bytes mono / 4 bytes
-   * stereo).
-   *
-   * Retained only for compatibility with older hosts. The shared-clock
-   * transport is exclusive, so this pull path returns no data once an
-   * AudioWorklet or Node clock owns the sink.
+   * Say who plays the machine's sound, and return its versioned shared ring.
+   * If the host plays it, this Worker observes the AudioWorklet's cursor.
+   * Otherwise the kernel plays it to nowhere, in real time.
    */
-  drainAudio(out: Uint8Array): number {
-    return this.#kernel.drainAudio(out);
-  }
-
-  /** Sample rate (Hz) the program last configured on `/dev/dsp`. */
-  audioSampleRate(): number {
-    return this.#kernel.audioSampleRate();
-  }
-
-  /** Channel count the program last configured on `/dev/dsp`. */
-  audioChannels(): number {
-    return this.#kernel.audioChannels();
-  }
-
-  /** Bytes buffered in the `/dev/dsp` ring waiting to be drained. */
-  audioPending(): number {
-    return this.#kernel.audioPending();
-  }
-
-  /**
-   * Claim the single physical PCM sink and return its versioned shared ring.
-   * Browser workers observe AudioWorklet cursor updates; Node's clock export
-   * reconciles synchronously and therefore does not need a separate observer.
-   */
-  claimPcmTransport(observeConsumerWake: boolean): PcmTransportDescriptor {
+  claimPcmTransport(hostPlays: boolean): PcmTransportDescriptor {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#pcmTransportDescriptor) return this.#pcmTransportDescriptor;
     if (
@@ -28801,7 +28776,7 @@ export class CentralizedKernelWorker {
       }) as PcmTransportDescriptor;
       validatePcmTransport(candidate);
       descriptor = candidate;
-      claimResult = claimFn(PcmTransportMode.SharedClock);
+      claimResult = claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent);
       return undefined;
     });
 
@@ -28822,60 +28797,16 @@ export class CentralizedKernelWorker {
       );
     }
     this.#pcmTransportDescriptor = descriptor;
-    if (observeConsumerWake) this.startPcmWakeObserver(descriptor);
+    if (hostPlays) this.startPcmWakeObserver(descriptor);
     return descriptor;
   }
 
-  /** Advance Node's paced null sink and wake affected write/poll/drain calls. */
-  pcmClockUpdate(requestedFrames: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (
-      !Number.isSafeInteger(requestedFrames) ||
-      requestedFrames < 0 ||
-      requestedFrames > 0xffff_ffff
-    ) {
-      throw new RangeError(
-        `PCM clock frame budget is invalid: ${requestedFrames}`,
-      );
-    }
-    if (this.#pcmTransportDescriptor === null) {
-      throw new Error("PCM transport has not been claimed");
-    }
+  #audioStateListener: ((state: PcmStreamState) => void) | null = null;
 
-    let consumed: number | null = null;
-    let exportMissing = false;
-    this.#runImmediateKernelEntry("PCM clock update", (entry) => {
-      const clockUpdate = this.#kernelInstanceForEntry(entry).exports
-        .kernel_pcm_clock_update as
-        | ((frames: number) => number)
-        | undefined;
-      if (typeof clockUpdate !== "function") {
-        exportMissing = true;
-        return undefined;
-      }
-      consumed = clockUpdate(requestedFrames) >>> 0;
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      this.scheduleWakeBlockedRetries(entry);
-      return undefined;
-    });
-    if (exportMissing) {
-      throw new Error("kernel_pcm_clock_update export is unavailable");
-    }
-    if (consumed === null) {
-      throw new Error("kernel did not complete the PCM clock update");
-    }
-
-    // kernel_pcm_clock_update advances wakeSeq inside Wasm, but changing an
-    // atomic value does not by itself wake a JS Atomics.waitAsync waiter.
-    // Browser consumption calls Atomics.notify from the AudioWorklet; mirror
-    // that notification for Node so destroy-time orphan drains settle as soon
-    // as the paced null sink reaches their tail instead of sleeping until the
-    // bounded teardown timeout.
-    Atomics.notify(
-      pcmControlWords(this.#pcmTransportDescriptor),
-      PCM_CONTROL.wakeSeq,
-    );
-    return consumed;
+  /** Call `listener` at each change of the sound device's state. It is closed
+   *  until a program opens it. */
+  onAudioState(listener: (state: PcmStreamState) => void): void {
+    this.#audioStateListener = listener;
   }
 
   /** Stop host-side observation before terminating a kernel worker. */

@@ -1788,29 +1788,6 @@ export class BrowserKernel {
     this.sendToKernel({ type: "kms_attach_stats", crtcId, stats });
   }
 
-  /**
-   * Drain up to `maxBytes` of PCM audio buffered in the kernel's
-   * `/dev/dsp` ring. Returns the bytes plus the configured sample
-   * rate / channel count so the caller can build a correctly-sized
-   * `AudioBuffer`. Empty `Uint8Array` if the ring is empty.
-   *
-   * @deprecated BrowserKernel now claims the shared-clock PCM transport for
-   * its machine-level AudioWorklet. This compatibility method returns an
-   * empty buffer while that transport is active.
-   */
-  async drainAudio(maxBytes: number): Promise<{
-    bytes: Uint8Array;
-    sampleRate: number;
-    channels: number;
-  }> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "audio_drain",
-      requestId,
-      maxBytes,
-    }) as Promise<{ bytes: Uint8Array; sampleRate: number; channels: number }>;
-  }
-
   /** Inspect audio cursors without lending the kernel's shared memory. */
   async getAudioTransportSnapshot(): Promise<PcmTransportSnapshot> {
     const requestId = this.nextRequestId++;

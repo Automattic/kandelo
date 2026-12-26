@@ -4314,7 +4314,7 @@ Programs keep ABI 56 and its digest. Rebuild the kernel and host together.
 The kernel runs `memory.atomic.notify` on the PCM transport's `state` word each
 time it changes that word. The transport's layout and field meanings are
 unchanged. Hosts wait on the word instead of polling the transport while no
-audio plays (`host/src/audio/pcm-device-state-watch.ts`), so a kernel without
+audio plays, so a kernel without
 the notify would leave the device silent. Programs keep ABI 56. Rebuild the
 kernel and host together.
 
@@ -4766,5 +4766,16 @@ how far it moved, with a snapshot of its buttons. It makes the events of
 `/dev/input/event1` and the packets of `/dev/input/mice` from them. A record can
 also carry an evdev event of another machine. `kernel_input_event`,
 `kernel_inject_mouse_event` and `kernel_set_input_canvas_dims` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 100
+
+The kernel plays the sound device itself where the host does not:
+`kernel_pcm_claim_transport` takes `PCM_TRANSPORT_SILENT` in place of the retired
+pull mode, and the device's next period counts in `kernel_wait_next_timeout_ns`. Each
+change of the device's state is a device notice of kind `audioState`.
+`kernel_pcm_clock_update`, `kernel_drain_audio`, `kernel_audio_sample_rate`,
+`kernel_audio_channels` and `kernel_audio_pending` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

@@ -188,7 +188,7 @@ kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
 kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | -errno
-kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park deadline or armed timerfd expiry)
+kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd or device deadline)
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
 kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
@@ -6721,8 +6721,8 @@ The mix commits eagerly up to the shortest horizon among running voices, so
 every committed frame holds real data from every running voice and a lone
 voice keeps the latency and stall tolerance it had with an exclusive device.
 The audio clock also advances the mix: each reconcile keeps at least 256
-frames (5.33 ms) mixed ahead, and a clock that takes more (Node's paced sink,
-the legacy pull) first mixes what it takes. A running voice with nothing
+frames (5.33 ms) mixed ahead, and a clock that takes more (the kernel's own,
+where the host plays nothing) first mixes what it takes. A running voice with nothing
 queued when the floor reaches it plays silence for its gap and records one
 underrun episode; the others keep playing, and while it underruns it no
 longer bounds the eager mix. Nothing is mixed past the last frame any voice
@@ -6736,8 +6736,7 @@ queue is latency-sized: four 1024-byte fragments (4096 bytes) by default, and
 `SETFRAGMENT` may select another geometry up to 64 KiB. At the default 48 kHz,
 stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. A
 voice's delay and free space count its mixed-but-unplayed frames, so mixing
-ahead never deepens a program's buffer. Node's sink receives a descriptor for
-this same memory. Browser presentation
+ahead never deepens a program's buffer. Browser presentation
 uses an independent bounded mirror with the same absolute cursors and queue
 capacity, as described below. Browser-engine Float32 render buffers are
 transient.
@@ -6774,7 +6773,8 @@ explicit final close through the ordinary `EINTR` path. `SA_RESTART` restarts
 write and `SYNC`; an interrupted close leaves the descriptor valid for an
 explicit caller retry.
 
-In browsers an `AudioWorkletProcessor` consumes and converts PCM in render
+In browsers an `AudioWorkletProcessor` consumes the device stream, resamples it
+to the page's audio rate, and turns it into Float32 in render
 quanta (normally 128 output frames), advances the shared consumer cursor, and
 emits silence on underrun. The main thread creates/resumes the `AudioContext` and forwards a
 MessagePort to its node. The kernel worker sends an independent 65,664-byte
@@ -6792,12 +6792,11 @@ configuration/generation fences remain mandatory; reset invalidates that cached
 bound. The relay never
 advances playback; the worklet remains its clock. It copies on a 2 ms timer
 only while the device is running or draining, so an idle machine goes quiet.
-The kernel notifies the transport's `state` word when the device changes state;
-the relay waits on that word while nothing plays
-(`host/src/audio/pcm-device-state-watch.ts`). A program that keeps the device
-running without writing, or a sound queued on a page whose audio never started,
+The kernel reports each change of the device's state as a device notice
+(`KIND_AUDIO_STATE`), and the host then relays at once. A program that keeps the
+device running without writing, or a sound queued on a page whose audio never started,
 keeps the timer going. Audio demand reaches the UI as a plain notification from
-the kernel worker, on the first of those state changes. Main is not the audio
+the kernel worker, on the first of those notices. Main is not the audio
 clock and does not drain through a timer. At 48 kHz one render quantum is about 2.7 ms; browser
 device `baseLatency`/`outputLatency` is additional and platform-dependent.
 The browser host's demand-driven preparation leaves the worklet
@@ -6806,7 +6805,7 @@ activity. A user gesture can prime and resume the shared context first, with
 no kernel backing passed to a processor; later demand binds the normal sink
 to that same context. Explicit preparation remains immediate. This preserves
 browser activation separately from transport ownership and does not change
-Node's clocked sink or native PCM semantics. Unused primed contexts can shut
+native PCM semantics. Unused primed contexts can shut
 down without a nonexistent processor acknowledgement; attached processors
 still require exact detach. Module preparation has a bounded close wait,
 terminal late continuations and context quarantine. Neither the module-load
@@ -6850,14 +6849,14 @@ forever and prevent terminal detach messages from being serviced. Settled
 cursors permit playback on the next quantum. This prevents an independently
 reproducible worklet hang class, not proof of the cause of an application
 checkpoint's missing acknowledgement.
-Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
-for headless execution, so callbacks cannot run at CPU speed. Its running tick
-follows the device stream's 256-frame period, preserves fractional-frame drift,
-and stops while the device is closed or stopped, until the kernel reports a
-state change. Each clock update first lets the
-mixer supply the frames it is about to take, then consumes; it does not mix
-again until the next update, so the sink reads exactly the consumed bytes for
-its optional observer after the update returns.
+A host says who plays the sound when it claims the transport. A browser plays it
+(`PCM_TRANSPORT_SHARED_CLOCK`). Node and Wasmtime claim the silent mode
+(`PCM_TRANSPORT_SILENT`): the kernel plays the stream to nowhere in real time, so
+callbacks cannot run at CPU speed. While the device runs or drains, it has a deadline every
+256 frames (`runtime_core::device_deadline`) that joins process timers in
+`kernel_wait_next_timeout_ns`, and it consumes the frames that the time since the
+start has played. A late timer therefore does not change the speed. A device that is
+closed or stopped has no deadline.
 
 `SYNC` and explicit close complete only when the voice's converter has emitted
 every frame it took (with a non-48 kHz stream it holds one input frame for

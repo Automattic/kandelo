@@ -4572,7 +4572,7 @@ fn render_pcm_ts_bindings(out: &mut String) {
         ("PCM_FORMAT_S16_LE", pcm::PCM_FORMAT_S16_LE),
         ("PCM_FORMAT_S16_BE", pcm::PCM_FORMAT_S16_BE),
         ("PCM_TRANSPORT_UNCLAIMED", pcm::PCM_TRANSPORT_UNCLAIMED),
-        ("PCM_TRANSPORT_LEGACY_PULL", pcm::PCM_TRANSPORT_LEGACY_PULL),
+        ("PCM_TRANSPORT_SILENT", pcm::PCM_TRANSPORT_SILENT),
         ("PCM_TRANSPORT_SHARED_CLOCK", pcm::PCM_TRANSPORT_SHARED_CLOCK),
         ("PCM_FLAG_CONFIGURING", pcm::PCM_FLAG_CONFIGURING),
         ("PCM_FLAG_UNDERRUN_ACTIVE", pcm::PCM_FLAG_UNDERRUN_ACTIVE),
@@ -5770,6 +5770,7 @@ fn device_notice_wire() -> Value {
         "kinds": {
             "clipboardOffer": wire::KIND_CLIPBOARD_OFFER,
             "clipboardGuestText": wire::KIND_CLIPBOARD_GUEST_TEXT,
+            "audioState": wire::KIND_AUDIO_STATE,
         },
     })
 }
@@ -7344,7 +7345,7 @@ fn pcm_transport_abi() -> Value {
         ("format_s16_le", pcm::PCM_FORMAT_S16_LE),
         ("format_s16_be", pcm::PCM_FORMAT_S16_BE),
         ("transport_unclaimed", pcm::PCM_TRANSPORT_UNCLAIMED),
-        ("transport_legacy_pull", pcm::PCM_TRANSPORT_LEGACY_PULL),
+        ("transport_silent", pcm::PCM_TRANSPORT_SILENT),
         ("transport_shared_clock", pcm::PCM_TRANSPORT_SHARED_CLOCK),
         ("flag_configuring", pcm::PCM_FLAG_CONFIGURING),
         ("flag_underrun_active", pcm::PCM_FLAG_UNDERRUN_ACTIVE),

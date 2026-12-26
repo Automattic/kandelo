@@ -53,10 +53,6 @@ function signatures(
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },
-    kernel_drain_audio: {
-      parameters: [pointer, i32],
-      result: i32,
-    },
     kernel_drain_wakeup_events: {
       parameters: [pointer, i32, i32],
       result: i32,
@@ -390,10 +386,6 @@ function signatures(
       result: i32,
     },
     kernel_pcm_claim_transport: {
-      parameters: [i32],
-      result: i32,
-    },
-    kernel_pcm_clock_update: {
       parameters: [i32],
       result: i32,
     },

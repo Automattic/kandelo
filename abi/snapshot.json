@@ -1395,6 +1395,7 @@
   ],
   "device_notice_wire": {
     "kinds": {
+      "audioState": 3,
       "clipboardGuestText": 2,
       "clipboardOffer": 1
     },
@@ -2614,7 +2615,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 99,
+      "required_host_adapter_version": 100,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2916,7 +2917,6 @@
       "kernel_launch_spawn",
       "kernel_mark_process_failed",
       "kernel_pcm_claim_transport",
-      "kernel_pcm_clock_update",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
@@ -2981,7 +2981,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 99,
+    "version": 100,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4361,21 +4361,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_audio_channels",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_audio_pending",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_audio_sample_rate",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_background_step",
       "signature": "() -> (i32)"
     },
@@ -4543,11 +4528,6 @@
       "kind": "func",
       "name": "kernel_direct_thread_tls_block",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_drain_audio",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5347,11 +5327,6 @@
     {
       "kind": "func",
       "name": "kernel_pcm_claim_transport",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pcm_clock_update",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -9681,8 +9656,8 @@
     "state_running": 2,
     "state_stopped": 1,
     "total_bytes": 65664,
-    "transport_legacy_pull": 1,
     "transport_shared_clock": 2,
+    "transport_silent": 1,
     "transport_unclaimed": 0,
     "version": 1
   },

@@ -633,7 +633,7 @@ pub mod wakeup_event_wire {
 /// names [`wakeup_event_wire::IDX_DEVICE_NOTICE`].
 pub mod device_notice_wire {
     pub const KIND_OFFSET: usize = 0;
-    /// The number the kernel gave the host when it asked.
+    /// The number the kernel gave the host when it asked for something.
     pub const ID_OFFSET: usize = 4;
     /// `i32`: 0, or a negative errno.
     pub const STATUS_OFFSET: usize = 8;
@@ -644,6 +644,9 @@ pub mod device_notice_wire {
     /// The desktop has a new selection to read, or none came in time
     /// (`kernel_clipboard_await_guest_text`).
     pub const KIND_CLIPBOARD_GUEST_TEXT: u32 = 2;
+    /// The sound device's state changed to `status` (`pcm::PCM_STATE_*`). It
+    /// leaves `PCM_STATE_CLOSED` when a program opens it. `id` is 0.
+    pub const KIND_AUDIO_STATE: u32 = 3;
 }
 
 /// Checked outcome of one DRI cleanup effect the kernel asks the host to
@@ -3339,7 +3342,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 99;
+    pub const HOST_ADAPTER_VERSION: u32 = 100;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3574,7 +3577,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
-        HostAdapterKernelExport::required("kernel_pcm_clock_update"),
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
@@ -5027,7 +5029,9 @@ pub mod pcm {
     pub const PCM_FORMAT_S16_BE: u32 = 3;
 
     pub const PCM_TRANSPORT_UNCLAIMED: u32 = 0;
-    pub const PCM_TRANSPORT_LEGACY_PULL: u32 = 1;
+    /// Nobody hears the device. The kernel plays it to nowhere, in real time.
+    pub const PCM_TRANSPORT_SILENT: u32 = 1;
+    /// The host plays the device and moves the consumer cursor.
     pub const PCM_TRANSPORT_SHARED_CLOCK: u32 = 2;
 
     /// Kernel is publishing a new multi-field stream configuration. Host

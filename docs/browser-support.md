@@ -1109,10 +1109,9 @@ speaker and microphone settings are never changed by the test policy.
 - **Audio demand is a separate signal from audio state.** Every machine gets a
   PCM transport at kernel ready, so the sink's state (`unprepared`,
   `suspended`, `running`, `error`, …) says nothing about whether anything in
-  the machine wants audio. The kernel already publishes demand in the shared
-  control header: a guest `open()` of `/dev/dsp` bumps the monotonic
-  `generation` and leaves `state` non-closed, while the host's transport claim
-  touches neither. `KernelHost.getAudioActivity()` /
+  the machine wants audio. The kernel reports each change of the device's state
+  to the host, and the first one is the demand: the device is closed until a
+  guest opens `/dev/dsp`. `KernelHost.getAudioActivity()` /
   `subscribeAudioActivity()` report that, latched for the machine's lifetime,
   and the browser app shows its audio warning only when demand is set — so a
   shell machine stays silent while a machine that has opened the device still
@@ -1121,8 +1120,7 @@ speaker and microphone settings are never changed by the test policy.
   The current candidate does not attach a worklet to that transport at ready
   when no guest has opened the device. A trusted resume primes and resumes the
   shared audio context synchronously without exposing kernel memory. Native
-  demand then binds the normal worklet to the same already activated context;
-  the existing 500 ms activity sample runs independently of UI subscriptions.
+  demand then binds the normal worklet to the same already activated context.
   Explicit `prepareAudio()` still prepares the sink immediately. Shutdown
   stops automatic demand admission and suspends a primed, unused context
   without inventing a worklet detach acknowledgement. Actual attached
@@ -1153,13 +1151,10 @@ speaker and microphone settings are never changed by the test policy.
 - Capture, duplex, `mmap` and OSS `/dev/mixer` devices are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
   `ENOTSUP`, so browser software does not discover a fake recording device.
 
-Node uses the same transport and state transitions. Its default headless sink
-advances the consumer position from elapsed wall-clock time at the configured
-sample rate and emits consumed bytes to an optional observer; it never drains
-the queue instantaneously or keeps a second PCM copy. Running ticks follow the
-negotiated fragment duration, preserve fractional-frame drift, and use 10 ms
-idle polling. Applications therefore see the same write and SDL callback
-pacing even when no physical Node audio device is attached.
+Node plays the sound to nowhere. The kernel itself advances the consumer
+position with elapsed time, one 256-frame period at a time, so
+applications see the same write and SDL callback pacing even when no physical
+audio device is attached. It never drains the queue at once.
 
 ## Browser Demos
 
@@ -1951,7 +1946,7 @@ It gives queued samples time to play before resetting a stalled stream at
 close. The `sdl-dsp-test` package and host audio integration suite exercise
 the SDL2 and SDL3 `dsp` backends. The suite also runs SDL_mixer 2.8.2's
 unmodified `playwave` example
-against deterministic WAVs and compares the Node sink's consumed PCM exactly.
+against deterministic WAVs and compares the PCM that the kernel plays exactly.
 Browser output remains a manual audible check because the production
 AudioWorklet intentionally exposes transport cursors, not rendered samples.
 
@@ -2081,8 +2076,8 @@ check nonzero audio output from all six games, source controls and streaming,
 pointer tracking, and repeated machine switching in Chromium, Firefox, and
 Playwright WebKit. They require no desktop-control permission. The full native
 Safari repeated-switch follow-up remains incomplete. Audio-only programs can
-disable both graphics and window modules through `conf.lua` and use Node's
-paced headless audio sink; graphical games require an OpenGL ES context that
+disable both graphics and window modules through `conf.lua` and play in real
+time on Node; graphical games require an OpenGL ES context that
 Node does not provide. Older binaries may still be silent. Browser playback
 requires user activation. SDL2 KMSDRM has no system cursor themes; SNKRX keeps the
 default pointer when its optional hand cursor is unavailable. Cursor sizing
