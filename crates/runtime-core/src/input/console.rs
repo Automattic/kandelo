@@ -15,7 +15,7 @@ use wasm_posix_shared::Errno;
 
 use crate::process_table::{ProcessTable, FB0_OWNER};
 
-/// `KDGKBMODE` and `KDSKBMODE` values of `<linux/kd.h>`.
+/// `KDGKBMODE` and `KDSKBMODE` values, from `<sys/kd.h>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(i32)]
 pub enum KeyboardMode {

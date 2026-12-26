@@ -5620,14 +5620,14 @@ a packet's signed byte takes several packets. Locked motion is passed on without
 the edges. Over `/dev/fb0` it is scaled to the framebuffer's pixels, at four
 counts each, which suits Doom's default sensitivity. The queue holds 4096
 packets and drops the oldest. A second process that opens the device gets
-`EBUSY`, unlike on Linux, and `y` points up.
+`EBUSY`, unlike with Linux's `mousedev`, and `y` points up.
 
 **Repeats.** The kernel's event producer (`push_event`) applies the filter of
 Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
 current one is ignored (`input_handle_abs_event`), and a `SYN_REPORT` closing a
 frame with no other event is not delivered (`input_event_dispose` flushes only
-when `num_vals >= 2`). A pointer that has not moved therefore reports nothing,
-as on Linux. Firefox fires a `pointermove` at an unchanged position after a
+when `num_vals >= 2`). A pointer that has not moved therefore reports nothing.
+Firefox fires a `pointermove` at an unchanged position after a
 pointer-lock release; before this filter it reached Sway as motion, and in the
 SFWBar spec the next typed text landed in the window under the stationary
 cursor instead of the newly opened one.
