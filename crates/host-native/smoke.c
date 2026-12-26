@@ -1,3 +1,5 @@
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <kandelo/clipboard.h>
@@ -7,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -82,10 +85,58 @@ static int sound_guest(void)
     return 0;
 }
 
+/* Flips a display 12 times and checks that each flip waited for a vblank. */
+static int flip_guest(void)
+{
+    const struct timespec delay = { .tv_nsec = 1000000 };
+    const __u32 connector = 3;
+    static struct drm_mode_modeinfo modes[64];
+    struct drm_mode_get_connector display = {
+        .connector_id = connector, .count_modes = 64, .modes_ptr = (uintptr_t)modes };
+    int fd = open("/dev/dri/card0", O_RDWR | O_NONBLOCK);
+    if (fd < 0 || ioctl(fd, DRM_IOCTL_SET_MASTER, 0) != 0 ||
+        ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &display) != 0 || display.count_modes == 0)
+        return 1;
+    /* A GPU buffer. An ordinary process gets no dumb one. */
+    __u32 width = modes[0].hdisplay, height = modes[0].vdisplay;
+    __u32 buffer[4] = { width, height, 0x34325258 /* XR24 */, 5 /* scanout, rendering */ };
+    if (ioctl(fd, _IOWR('d', 0xe0, __u32[4]), buffer) != 0)
+        return 2;
+    struct drm_mode_fb_cmd2 fb = { .width = width, .height = height, .pixel_format = 0x34325258,
+        .handles = { buffer[2] }, .pitches = { buffer[3] } };
+    if (ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb) != 0)
+        return 3;
+    struct drm_mode_crtc crtc = { .set_connectors_ptr = (uintptr_t)&connector, .count_connectors = 1,
+        .crtc_id = 1, .fb_id = fb.fb_id, .mode_valid = 1, .mode = modes[0] };
+    if (ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) != 0)
+        return 4;
+    struct drm_event_vblank first, last;
+    for (int flip = 0; flip < 12; flip++) {
+        struct drm_mode_crtc_page_flip request = { .crtc_id = 1, .fb_id = fb.fb_id,
+            .flags = DRM_MODE_PAGE_FLIP_EVENT };
+        if (ioctl(fd, DRM_IOCTL_MODE_PAGE_FLIP, &request) != 0)
+            return 5;
+        while (read(fd, &last, sizeof last) < 0)
+            if (errno != EAGAIN || nanosleep(&delay, 0) != 0)
+                return 6;
+        if (flip == 0)
+            first = last;
+    }
+    /* 11 periods of 60 Hz are 183 ms, by the vblanks' own times. */
+    long elapsed = ((long)last.tv_sec - (long)first.tv_sec) * 1000 + ((long)last.tv_usec - (long)first.tv_usec) / 1000;
+    if (last.sequence - first.sequence < 11 || elapsed < 180 || elapsed > 2000) {
+        dprintf(STDERR_FILENO, "%u vblanks in %ld ms\n", last.sequence - first.sequence, elapsed);
+        return 7;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[0], "input-guest"))
         return input_guest(argv[1]);
+    if (argc == 1 && !strcmp(argv[0], "flip-guest"))
+        return flip_guest();
     if (argc == 1 && !strcmp(argv[0], "sound-guest"))
         return sound_guest();
     if (argc == 1 && !strcmp(argv[0], "clipboard-guest"))

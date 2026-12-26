@@ -19,9 +19,9 @@ export function browserKgpuConfig(executorUrl: string | undefined,
   const createWorker = () => wrapBrowserWorker(new Worker(gpuWorkerUrl, { type: "module" }));
   const shown = displayPort ? { displayPort } : {};
   // Every machine is a kgpu display machine. A deployment that serves no
-  // executor has no GPU worker at all: the device goes down at its first
-  // kick, and the kernel worker's down-mode vblanks keep KMS flips
-  // completing while GL answers ENODEV.
+  // executor has no GPU worker at all: the device is down from the start, and
+  // the kernel's own vblanks keep KMS flips completing while GL answers
+  // ENODEV.
   if (executorUrl === undefined) return { renderer: "null", createWorker, ...shown };
   // Without OffscreenCanvas the executor still runs the display, over the
   // null backend (ruling G13).

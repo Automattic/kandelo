@@ -20,7 +20,7 @@ const TELEMETRY_EXPORT_NAMES = [
   "kernel_get_memory_pages",
   "kernel_input_report",
   "kernel_process_secure_exec",
-  "kernel_vblank",
+  "kernel_kgpu_state",
 ] as const;
 
 interface TelemetryHarness {
@@ -51,7 +51,7 @@ function makeHarness(
     kernel_get_memory_pages: () => 321,
     kernel_input_report: () => 0,
     kernel_process_secure_exec: () => 0,
-    kernel_vblank: () => 0,
+    kernel_kgpu_state: () => 0,
     ...options.implementations,
   };
   const memory = new WebAssembly.Memory({
@@ -139,7 +139,7 @@ describe("kernel telemetry entry authority", () => {
         kernel_get_fork_count: forkCount,
         kernel_get_memory_pages: memoryPages,
         kernel_process_secure_exec: secureExec,
-        kernel_vblank: () => {
+        kernel_kgpu_state: () => {
           for (const query of [
             () => harness.worker.getForkCount(51),
             () => harness.worker.getKernelMemoryPages(),
@@ -157,7 +157,7 @@ describe("kernel telemetry entry authority", () => {
     });
 
     (
-      harness.gatedInstance.exports.kernel_vblank as () => number
+      harness.gatedInstance.exports.kernel_kgpu_state as () => number
     )();
     await Promise.resolve();
 
@@ -177,8 +177,8 @@ describe("kernel telemetry entry authority", () => {
   it("materializes optional/missing-export outcomes after scope revocation", () => {
     const vblank = vi.fn(() => 0);
     const harness = makeHarness(4, {
-      exportNames: ["kernel_vblank"],
-      implementations: { kernel_vblank: vblank },
+      exportNames: ["kernel_kgpu_state"],
+      implementations: { kernel_kgpu_state: vblank },
     });
 
     expect(harness.worker.getForkCount(9)).toBe(0n);
@@ -188,7 +188,7 @@ describe("kernel telemetry entry authority", () => {
 
     // Missing optional/mismatched diagnostics must not poison the entry gate.
     expect(
-      (harness.gatedInstance.exports.kernel_vblank as () => number)(),
+      (harness.gatedInstance.exports.kernel_kgpu_state as () => number)(),
     ).toBe(0);
     expect(vblank).toHaveBeenCalledOnce();
   });

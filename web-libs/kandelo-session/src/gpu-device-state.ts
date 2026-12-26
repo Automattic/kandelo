@@ -34,11 +34,8 @@ export function gpuDeviceNotice(
   if (state.state === "restarting") {
     return { text: `GPU reset ${state.resets}; restarting`, action: null };
   }
-  // A reset whose kernel entry failed decided no restart: say so, not the
-  // restart limit (slice 6 Task 5 review m3).
-  // Nor is a restart that did not serve within the kernel's bound
-  // (slice 7 ruling T1).
-  const text = state.resetFailed !== undefined ? `GPU stopped: its reset failed (${state.resetFailed})`
-    : state.restartTimedOut === true ? GPU_RESTART_TIMED_OUT_TEXT : GPU_DOWN_TEXT;
+  // A restart that did not serve within the kernel's bound is not the restart
+  // limit (slice 7 ruling T1).
+  const text = state.restartTimedOut === true ? GPU_RESTART_TIMED_OUT_TEXT : GPU_DOWN_TEXT;
   return { text, action: { label: "Restart", run: restartGpu } };
 }

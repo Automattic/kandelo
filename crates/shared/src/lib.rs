@@ -647,6 +647,56 @@ pub mod device_notice_wire {
     /// The sound device's state changed to `status` (`pcm::PCM_STATE_*`). It
     /// leaves `PCM_STATE_CLOSED` when a program opens it. `id` is 0.
     pub const KIND_AUDIO_STATE: u32 = 3;
+    /// The host starts or stops the GPU worker of generation `id`
+    /// (`GPU_WORKER_START`, `GPU_WORKER_STOP`), and answers with
+    /// `kernel_kgpu_worker_event`.
+    pub const KIND_GPU_WORKER: u32 = 4;
+    pub const GPU_WORKER_STOP: i32 = 0;
+    pub const GPU_WORKER_START: i32 = 1;
+    /// The GPU device's state changed to `status` (`GpuState`). `id` is how
+    /// many faults have reset it.
+    pub const KIND_GPU_STATE: u32 = 5;
+
+    /// What an embedder shows of the GPU device.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(i32)]
+    pub enum GpuState {
+        /// A restarted worker serves, or nothing needs a restart any more.
+        Up = 0,
+        /// A fault reset the device, and a new worker starts.
+        Restarting = 1,
+        /// Too many faults. The device stays down until the embedder restarts it.
+        DownAtLimit = 2,
+        /// The restarted worker did not serve in time. As `DownAtLimit`.
+        DownTimedOut = 3,
+    }
+}
+
+/// The host's side of the GPU device's worker (`kernel_kgpu_*`).
+pub mod kgpu_host {
+    /// `kernel_kgpu_attach`: the host can run an executor, and it renders.
+    pub const ATTACH_RUNS: u32 = 1;
+    pub const ATTACH_RENDERS: u32 = 2;
+
+    /// `kernel_kgpu_worker_event`: the worker serves, or is proven gone.
+    pub const WORKER_READY: u32 = 1;
+    pub const WORKER_GONE: u32 = 2;
+
+    /// `kernel_kgpu_state`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum GpuWorkerState {
+        /// No worker yet; the first record starts one.
+        Idle = 0,
+        Running = 1,
+        /// The host is stopping the worker.
+        Resetting = 2,
+        /// No worker: one starts after the restart delay, or by
+        /// `kernel_kgpu_restart`.
+        Down = 3,
+        /// No memory group has the GPU. The next one that does starts a worker.
+        Parked = 4,
+    }
 }
 
 /// Checked outcome of one DRI cleanup effect the kernel asks the host to
@@ -3342,7 +3392,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 100;
+    pub const HOST_ADAPTER_VERSION: u32 = 101;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3549,12 +3599,13 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
+        HostAdapterKernelExport::required("kernel_kgpu_attach"),
+        HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
         HostAdapterKernelExport::required("kernel_kgpu_drain"),
-        HostAdapterKernelExport::required("kernel_kgpu_reset"),
-        HostAdapterKernelExport::required("kernel_kgpu_set_display"),
-        HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
-        HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
+        HostAdapterKernelExport::required("kernel_kgpu_restart"),
+        HostAdapterKernelExport::required("kernel_kgpu_state"),
+        HostAdapterKernelExport::required("kernel_kgpu_worker_event"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_launch_exec"),
         HostAdapterKernelExport::required("kernel_launch_first"),

@@ -99,7 +99,6 @@ import {
   type KmsDisplaySize,
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
-import { VblankClock } from "./dri/vblank-clock";
 import {
   createKernelEntryScopedInstance,
   hasValidatedKernelEntryExport,
@@ -305,6 +304,7 @@ import {
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
   DEVICE_NOTICE_WIRE,
+  KGPU_HOST_CONTRACT,
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
@@ -3622,8 +3622,6 @@ export class CentralizedKernelWorker {
   readonly #cancelTimeout: typeof clearTimeout;
   readonly #scheduleInterval: typeof setInterval;
   readonly #cancelInterval: typeof clearInterval;
-  readonly #performanceReceiver: Performance;
-  readonly #performanceNow: () => number;
   readonly #promiseReceiver: PromiseConstructor;
   readonly #promiseResolve: typeof Promise.resolve;
   readonly #promiseThen: typeof Promise.prototype.then;
@@ -3650,18 +3648,13 @@ export class CentralizedKernelWorker {
     );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
-      groupMemory: () => this.#gpuGroupMemory(),
       kernel: {
-        drain: () => this.drainKgpu(),
-        complete: records => this.completeKgpu(records),
-        reset: () => this.resetKgpu(),
-        watchdog: () => this.watchdogKgpu(),
-        setRenderer: available => this.setKgpuRenderer(available),
-        executorReady: () => this.kgpuExecutorReady(),
+        drain: generation => this.drainKgpu(generation),
+        complete: (generation, records) => this.completeKgpu(generation, records),
+        workerEvent: (generation, event) => this.#kgpuWorkerEvent(generation, event),
+        restart: () => this.#restartKgpuDevice(),
       },
       onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
-      onDown: () => this.#startKgpuDownVblanks(),
-      onUp: () => this.#stopKgpuDownVblanks(),
       onFrame: frame => this.#kgpuFrameStats(frame),
       onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
     });
@@ -3673,8 +3666,6 @@ export class CentralizedKernelWorker {
     this.#cancelTimeout = clearTimeout;
     this.#scheduleInterval = setInterval;
     this.#cancelInterval = clearInterval;
-    this.#performanceReceiver = performance;
-    this.#performanceNow = performance.now;
     this.#promiseReceiver = Promise;
     this.#promiseResolve = Promise.resolve;
     this.#promiseThen = Promise.prototype.then;
@@ -7166,13 +7157,10 @@ export class CentralizedKernelWorker {
     }
 
     this.#initialized = true;
-    // A renderer exists only where the embedder configured a WebGL 2 GPU
-    // worker and its executor; the worker itself starts on the first kick.
     // Every machine with a kgpu host is a kgpu display machine (the Rust
     // GPU switch), set once, before any process can make a GPU buffer or a
     // GL context.
-    if (this.config.kgpu !== undefined) this.setKgpuDisplay();
-    if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
+    if (this.#kgpuHost) this.attachKgpu(this.#kgpuHost.attachFlags);
     // In-thread kernels: have descriptors ready for the first process.
     if (this.#directSyscallsEnabled) this.#armDirectDoorbellAtInit();
   }
@@ -8528,16 +8516,6 @@ export class CentralizedKernelWorker {
    * kernel drops a backing by resource when its group ends. */
   readonly #memoryGroupStoreResources = new Map<bigint, number>();
 
-  /** The backing the kernel named for the GPU device: the storage of the
-   * group it created with the GPU attribute. This adapter never chooses
-   * one. */
-  #gpuBackingResource: bigint | null = null;
-
-  #gpuGroupMemory(): WebAssembly.Memory | null {
-    const resource = this.#gpuBackingResource;
-    return resource === null ? null : getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource);
-  }
-
   #adoptMemoryGroupStore(group: number, entry: KernelWorkerEntryContext): void {
     const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_resource;
     if (typeof read !== 'function') this.#memoryGroupProtocolError('Missing kernel storage resource export');
@@ -8545,22 +8523,6 @@ export class CentralizedKernelWorker {
     if (resource <= 0n) this.#memoryGroupProtocolError('Kernel named no resource for an existing backing');
     this.#memoryGroupStoreResources.set(resource, group);
     this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
-    const servesGpu = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_serves_gpu;
-    if (typeof servesGpu !== 'function') this.#memoryGroupProtocolError('Missing kernel GPU group export');
-    if ((servesGpu as CallableFunction)(group) === 1) this.#followGpuBacking(resource);
-  }
-
-  /** The kernel named a new backing for the GPU device, or dropped the one
-   * it had. The GPU host stops the worker of a backing that ended before it
-   * starts one for the next. A group that ended can still be releasing its
-   * storage when the next group with the GPU gets its backing, so one call
-   * can be both. */
-  #followGpuBacking(resource: bigint | null): void {
-    if (this.#gpuBackingResource === resource) return;
-    const ended = this.#gpuBackingResource !== null;
-    this.#gpuBackingResource = resource;
-    if (ended) this.#kgpuHost?.backingEnded();
-    if (resource !== null) this.#kgpuHost?.backingStarted();
   }
 
   /** The kernel dropped a backing it owned (`host_group_memory_drop`): its
@@ -8571,7 +8533,6 @@ export class CentralizedKernelWorker {
     this.#memoryGroupStoreResources.delete(resource);
     this.#memoryGroupStores.get(group)?.close();
     this.#memoryGroupStores.delete(group);
-    if (this.#gpuBackingResource === resource) this.#followGpuBacking(null);
   }
 
   #createMemoryGroupTransport(group: number): GroupMemoryTransport {
@@ -9732,29 +9693,36 @@ export class CentralizedKernelWorker {
   // outbox room for a request the host is retrying after EAGAIN, or decide a
   // parked wait, so each drains the kernel's wake events in its own entry.
 
-  /** Whether this host can render. Without a renderer (the default), guest
-   * context creation fails with ENODEV rather than appearing to work. */
-  /** Make this a kgpu display machine (`kernel_kgpu_set_display`). */
-  setKgpuDisplay(): void {
-    this.#runImmediateKernelEntry("set kgpu display", entry => {
-      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_display as
-        ((attached: number) => void) | undefined;
-      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_display export");
-      set(1);
+  /** Say what this host can run (`kernel_kgpu_attach`). */
+  attachKgpu(flags: number): void {
+    this.#runImmediateKernelEntry("attach kgpu", entry => {
+      const attach = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_attach as (flags: number) => void;
+      attach(flags);
       return undefined;
     });
   }
 
-  /** A display-only GPU worker's executor is running
-   * (`kernel_kgpu_executor_ready`, ruling G13). */
-  kgpuExecutorReady(): void {
-    this.#runImmediateKernelEntry("kgpu executor ready", entry => {
-      const ready = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_executor_ready as (() => void) | undefined;
-      if (typeof ready !== "function") throw new Error("kernel has no kernel_kgpu_executor_ready export");
-      ready();
+  /** The GPU worker `generation` serves, or is proven gone. */
+  #kgpuWorkerEvent(generation: number, event: "ready" | "gone"): void {
+    this.#runImmediateKernelEntry("kgpu worker event", entry => {
+      const tell = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_worker_event as
+        (generation: number, event: number) => number;
+      tell(generation, KGPU_HOST_CONTRACT.workerEvent[event]);
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
+  }
+
+  /** Whether a worker is on its way after the embedder asked for one. */
+  #restartKgpuDevice(): boolean {
+    let coming = false;
+    this.#runImmediateKernelEntry("restart kgpu device", entry => {
+      const restart = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_restart as () => number;
+      coming = restart() === 1;
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return coming;
   }
 
   /** A display machine's presenter draws at the display's size (Task 8b):
@@ -9791,63 +9759,12 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** The kgpu display machine's down-mode clock (Task 8a). */
-  #kgpuDownClock: VblankClock | null = null;
-
-  /** While a display machine's kgpu device is down or resetting, the
-   * kernel worker's own timer drives vblanks, with no presentation
-   * (ruling G6): `kernel_vblank_elapsed` completes every pending commit,
-   * since no executor exists to apply its display records, so flips,
-   * events, out-fences and `WAIT_VBLANK` keep completing. Timer only: no
-   * display frames, since nothing is shown. */
-  #startKgpuDownVblanks(): void {
-    if (this.#kgpuDownClock || this.config.kgpu === undefined) return;
-    const clock: VblankClock = new VblankClock({
-      now: () => kernelEntryIntrinsicApply(this.#performanceNow, this.#performanceReceiver, []) as number,
-      setTimer: (callback, delayMs) => {
-        const timer = kernelEntryIntrinsicApply(this.#scheduleTimeout, this.#schedulerReceiver,
-          [callback, delayMs]) as ReturnType<typeof setTimeout>;
-        (timer as { unref?: () => void }).unref?.();
-        return timer;
-      },
-      clearTimer: (timer) => {
-        kernelEntryIntrinsicApply(this.#cancelTimeout, this.#schedulerReceiver, [timer]);
-      },
-    }, () => {
-      this.#runScheduledListenerRoot("kgpu down vblank", () => {
-        if (this.#kgpuDownClock !== clock) { clock.stop(); return; }
-        if (this.#kernelFatalError !== null || !this.#initialized || this.#kernelInstance === null) {
-          clock.stop();
-          this.#kgpuDownClock = null;
-          return;
-        }
-        this.#runOrDeferKernelEntry("kgpu down vblank", entry => {
-          if (this.#kgpuDownClock !== clock) return undefined;
-          (entry.instance.exports.kernel_vblank_elapsed as (elapsedUs: number) => number)(0);
-          this.#afterDisplayVblank(entry);
-          return undefined;
-        });
-      });
-    });
-    this.#kgpuDownClock = clock;
-    clock.start();
-  }
-
-  #stopKgpuDownVblanks(): void {
-    this.#kgpuDownClock?.stop();
-    this.#kgpuDownClock = null;
-  }
-
-  /** After a display machine's vblank (the GPU worker's or the down-mode
-   * clock's), in the same kernel entry: retry the callers it may have
-   * released, and write stats slots 5, 6, 8 and 9 (commit count, last
-   * frame interval, master pid, scanning) from the kernel. Slots 0-4 and
-   * 7 belong to the GPU worker's presenter (Task 8b). */
+  /** After the GPU worker's vblank, in the same kernel entry: write stats slots
+   * 5, 6, 8 and 9 (commit count, last frame interval, master pid, scanning)
+   * from the kernel. Slots 0-4 and 7 belong to the GPU worker's presenter
+   * (Task 8b). */
   #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
     const exports = entry.instance.exports;
-    if ((exports.kernel_kms_take_vblank_wake as (() => number) | undefined)?.() === 1) {
-      this.scheduleWakeBlockedRetries(entry);
-    }
     if (this.kmsStatsViews.size === 0) return;
     const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
     const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
@@ -9863,30 +9780,19 @@ export class CentralizedKernelWorker {
     }
   }
 
-  setKgpuRenderer(available: boolean): void {
-    this.#runImmediateKernelEntry("set kgpu renderer", entry => {
-      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
-        ((available: number) => void) | undefined;
-      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_renderer export");
-      set(available ? 1 : 0);
-      // A create waiting out the restart re-executes now.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    });
-  }
-
   /**
    * Take whole queued submission records (`shared::kgpu` submission wire)
-   * from the kernel outbox; an empty result means the outbox is empty. The
+   * for the GPU worker `generation` from the kernel outbox; an empty result
+   * means the outbox is empty, or that worker is not the device's. The
    * staging region is a whole outbox, so every call that finds a record
    * returns at least one.
    */
-  drainKgpu(): Uint8Array {
+  drainKgpu(generation: number): Uint8Array {
     let drained: Uint8Array = new Uint8Array(0);
     this.#runImmediateKernelEntry("drain kgpu outbox", entry => {
       drained = this.#requireKgpuScratchRegion(entry).withLease(lease => {
         const written = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_drain",
-          [lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+          [generation, lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
         const length = this.#checkedScratchProducerByteLength(written, KGPU_OUTBOX_CAPACITY, "kernel_kgpu_drain");
         return length === 0 ? new Uint8Array(0) : lease.copyOut(0, length);
       });
@@ -9897,11 +9803,11 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Deliver executor completion records (`shared::kgpu` completion wire).
-   * Returns 0, or a negative errno for a malformed batch, which applies no
-   * record and loses every context (the adapter and kernel disagree).
+   * Deliver completion records (`shared::kgpu` completion wire) of the GPU
+   * worker `generation`. Returns 0, or a negative errno for a malformed batch,
+   * which applies no record, and after which the kernel stops the worker.
    */
-  completeKgpu(records: Uint8Array): number {
+  completeKgpu(generation: number, records: Uint8Array): number {
     if (records.byteLength === 0) return 0;
     if (records.byteLength > KGPU_OUTBOX_CAPACITY) {
       throw new RangeError(`kgpu completion batch of ${records.byteLength} bytes exceeds ${KGPU_OUTBOX_CAPACITY}`);
@@ -9911,7 +9817,7 @@ export class CentralizedKernelWorker {
       status = this.#requireKgpuScratchRegion(entry).withLease(lease => {
         lease.copyFrom(records, 0, 0, records.byteLength);
         return this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_complete",
-          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+          [generation, lease.exportPointer(0, records.byteLength), records.byteLength]);
       });
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       // A display machine's vblanks arrive as completions (Task 8a).
@@ -9921,43 +9827,7 @@ export class CentralizedKernelWorker {
     return status;
   }
 
-  /**
-   * The GPU worker is proven gone (it exited, or its termination completed):
-   * lose every context, release every pin and discard the outbox
-   * (`kernel_kgpu_reset`, Ruling R15). Never call it while a worker could
-   * still touch group memory. Parked waits are decided by the wake drain.
-   * Returns the kernel's restart delay in ms, or -1 to stay down.
-   */
-  /** The kernel's GPU hang watchdog (ruling F17): -1 nothing to watch, 0
-   * hung (reset the device), else the ms until it should be asked again. */
-  watchdogKgpu(): number {
-    let answer = -1;
-    this.#runImmediateKernelEntry("kgpu watchdog", entry => {
-      const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
-      if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
-      answer = watchdog() | 0;
-      // A restart that timed out fails the creates that waited for it.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    });
-    return answer;
-  }
-
-  resetKgpu(): number {
-    let delay = -1;
-    this.#runImmediateKernelEntry("reset kgpu device", entry => {
-      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => number) | undefined;
-      if (typeof reset !== "function") throw new Error("kernel has no kernel_kgpu_reset export");
-      // The kernel's restart decision (ruling G6): a delay in ms, or -1.
-      delay = reset() | 0;
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    });
-    return delay;
-  }
-
-  /** Start a new GPU worker after a reset and set the renderer again once it
-   * is ready; nothing without a configured renderer. The kernel restarts
+  /** Restart a device that is down. The kernel restarts
    * the device by itself after a reset unless its restart limit was
    * reached; this is the embedder's manual restart. */
   restartKgpu(): Promise<void> {
@@ -9966,7 +9836,15 @@ export class CentralizedKernelWorker {
 
   /** Copied counters of the GPU worker host, or null without one. */
   kgpuStatus(): KgpuHostStatus | null {
-    return this.#kgpuHost?.status() ?? null;
+    if (!this.#kgpuHost) return null;
+    let state = 0;
+    this.#runImmediateKernelEntry("read kgpu state", entry => {
+      const read = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_state as () => number;
+      state = read();
+      return undefined;
+    });
+    const names = Object.keys(KGPU_HOST_CONTRACT.workerStates) as (keyof typeof KGPU_HOST_CONTRACT.workerStates)[];
+    return this.#kgpuHost.status(names.find(name => KGPU_HOST_CONTRACT.workerStates[name] === state)!);
   }
 
   /** Kernel teardown: stop the GPU worker, the fork resume generator and
@@ -28086,6 +27964,16 @@ export class CentralizedKernelWorker {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);
           });
+        } else if (kind === kinds.gpuState) {
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onState(status, id); });
+        } else if (kind === kinds.gpuWorker && status === DEVICE_NOTICE_WIRE.gpuWorker.stop) {
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onStop(id); });
+        } else if (kind === kinds.gpuWorker) {
+          const readBacking = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_backing as () => bigint;
+          const backing = readBacking();
+          const memory = backing === 0n ? null
+            : getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(BigInt.asUintN(64, backing));
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onStart(id, memory); });
         }
       }
       if (bytes.byteLength < room) return;
