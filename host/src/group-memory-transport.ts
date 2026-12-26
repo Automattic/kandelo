@@ -9,7 +9,6 @@ import { validateKernelScratchRegionOwnership, type KernelScratchRegion } from '
 
 declare const replicaBrand: unique symbol;
 export interface PreparedGroupReplica { readonly [replicaBrand]: true }
-export interface GroupImageLayout { readonly initialVirtualPages: number; readonly maximumVirtualPages: number; readonly scratchBytes: number }
 export interface GroupReplicaLaunch {
   readonly envelope: ProcessMemoryEnvelope;
   readonly expectation: Omit<GroupReplicaMemoryExpectation, 'assertLive'>;
@@ -44,7 +43,6 @@ export interface GroupOperationRequest {
   readonly kind: number; readonly syscall: number; readonly args: readonly bigint[];
   readonly payload?: Uint8Array;
 }
-export interface GroupExecControlEffect extends GroupOperationEffect { readonly receipt: MemoryGroupTaskReceipt }
 export interface GroupCompletionRequest {
   readonly channel?: number; readonly token?: bigint; readonly observation?: bigint;
   readonly value?: bigint; readonly errno?: number; readonly argument?: number;
@@ -80,7 +78,7 @@ export class GroupMemoryTransport {
   #fault(message: string): never { throw new MemoryGroupProtocolFault(message); }
   #replica(handle: PreparedGroupReplica): Replica { return this.#replicas.get(handle) ?? this.#fault('Unknown grouped platform handle'); }
   receipt(handle: PreparedGroupReplica): MemoryGroupTaskReceipt { return this.#replica(handle).descriptor.receipt; }
-  #reply(bytes: Uint8Array, receipt: MemoryGroupTaskReceipt): Descriptor {
+  #reply(bytes: Uint8Array, receipt: Parameters<typeof decodeMemoryGroupReceipt>[1]): Descriptor {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), fields = P.storage.reply_fields;
     return Object.freeze({ receipt: decodeMemoryGroupReceipt(bytes.slice(0, P.receipt_bytes), receipt),
       resource: view.getBigUint64(fields.resource, true), root: view.getUint32(fields.root, true),
@@ -142,40 +140,6 @@ export class GroupMemoryTransport {
     });
     if (!bytes) return undefined;
     return this.#operationReply(bytes, receipt, begin ? undefined : token, command >= protocol.commands.forkNativePoll ? 'nativeLaunch' : 'operation');
-  }
-
-  execControl(receipt: MemoryGroupTaskReceipt, command: number, entry: GroupMemoryEntry, target = 0): GroupExecControlEffect {
-    const bytes = this.#scratch.withLease(lease => {
-      lease.copyFrom(encodeMemoryGroupReceipt(receipt));
-      const count = lease.invokeKernelExportScoped(entry.scope, 'kernel_group_exec_control', [
-        lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes, command, target,
-        lease.exportPointer(P.receipt_bytes, P.driver.reply_bytes), P.driver.reply_bytes,
-      ]);
-      if (count < 0) throw new GroupMemoryStorageRefusal(-count);
-      if (count !== P.driver.reply_bytes) this.#fault('Invalid exec control reply extent');
-      return lease.copyOut(P.receipt_bytes, count);
-    });
-    const at = P.driver.reply_fields.receipt;
-    const future = decodeMemoryGroupReceipt(bytes.slice(at, at + P.receipt_bytes), command === P.exec_control.commands.begin
-      ? { group: receipt.group, pid: receipt.pid, tid: receipt.pid, generation: receipt.generation + 1n } : receipt);
-    return Object.freeze({ ...this.#operationReply(bytes, future, future.serial, 'exec'), receipt: future });
-  }
-
-  rootControl(pid: number, command: number, entry: GroupMemoryEntry, receipt?: MemoryGroupTaskReceipt,
-    ceiling = 0, defaultSlots = 0): GroupExecControlEffect {
-    const bytes = this.#scratch.withLease(lease => {
-      lease.copyFrom(receipt ? encodeMemoryGroupReceipt(receipt) : new Uint8Array(P.receipt_bytes));
-      const count = lease.invokeKernelExportScoped(entry.scope, 'kernel_group_root_control', [
-        this.group, pid, lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes, command, ceiling, defaultSlots,
-        lease.exportPointer(P.receipt_bytes, P.driver.reply_bytes), P.driver.reply_bytes,
-      ]);
-      if (count < 0) throw new GroupMemoryStorageRefusal(-count);
-      if (count !== P.driver.reply_bytes) this.#fault('Invalid root control reply extent');
-      return lease.copyOut(P.receipt_bytes, count);
-    });
-    const at = P.driver.reply_fields.receipt;
-    const identity = decodeMemoryGroupReceipt(bytes.slice(at, at + P.receipt_bytes), receipt ?? { group: this.group, pid, tid: pid });
-    return Object.freeze({ ...this.#operationReply(bytes, identity, identity.serial, 'root'), receipt: identity });
   }
 
   retirementControl(receipt: MemoryGroupTaskReceipt, command: number, entry: GroupMemoryEntry, argument = 0): GroupOperationEffect {
@@ -266,17 +230,16 @@ export class GroupMemoryTransport {
     return removed;
   }
 
-  #operationReply(bytes: Uint8Array, receipt: MemoryGroupTaskReceipt, token?: bigint, control: 'operation' | 'exec' | 'retirement' | 'root' | 'nativeLaunch' = 'operation'): GroupOperationEffect {
+  #operationReply(bytes: Uint8Array, receipt: MemoryGroupTaskReceipt, token?: bigint, control: 'operation' | 'retirement' | 'nativeLaunch' = 'operation'): GroupOperationEffect {
     const protocol = P.driver;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), fields = protocol.reply_fields;
     decodeMemoryGroupReceipt(bytes.slice(fields.receipt, fields.receipt + P.receipt_bytes), receipt);
     const operation = view.getBigUint64(fields.operation, true);
     if (operation === 0n || token !== undefined && operation !== token) this.#fault('Wrong operation reply token');
     const effect = view.getUint32(fields.effect, true), payloadBytes = view.getUint32(fields.payloadBytes, true);
-    if ((!Object.values(protocol.effects).includes(effect as any) && !(control === 'exec' && Object.values(P.exec_control.effects).includes(effect as any))
-        && !(control === 'root' && Object.values(P.root_control.effects).includes(effect as any))
-        && !(control === 'retirement' && (effect === P.retirement_control.detach_platform || effect === P.retirement_control.detach_references || effect === P.retirement_control.cancel_exec_transport || effect === P.retirement_control.wait_workers
-          || effect === P.retirement_control.contain_worker || effect === P.retirement_control.wait_thread_retirement || effect === P.retirement_control.join_image_retirement)))
+    if ((!Object.values(protocol.effects).includes(effect as any)
+        && !(control === 'retirement' && (effect === P.retirement_control.detach_platform || effect === P.retirement_control.detach_references
+          || effect === P.retirement_control.contain_worker)))
         || payloadBytes !== 0 && payloadBytes !== protocol.payload_bytes) this.#fault('Invalid operation effect');
     const value = Number(view.getBigInt64(fields.value, true)), delay = view.getUint32(fields.delay, true);
     if (!Number.isSafeInteger(value) || delay > (control === 'nativeLaunch' ? 30000 : 1000)) this.#fault('Invalid operation result');
@@ -284,7 +247,7 @@ export class GroupMemoryTransport {
     let progress: (() => Promise<void>) | undefined;
     if (effect === protocol.effects.native) {
       const observer = decodeMemoryGroupReceipt(bytes.slice(fields.storage, fields.storage + P.receipt_bytes),
-        { group: receipt.group, pid: receipt.pid, tid: receipt.pid, generation: control === 'exec' ? undefined : receipt.generation });
+        { group: receipt.group, pid: receipt.pid, tid: receipt.pid, generation: receipt.generation });
       const resource = view.getBigUint64(fields.storage + P.storage.reply_fields.resource, true);
       const address = view.getUint32(fields.waitAddress, true), expected = view.getUint32(fields.waitExpected, true);
       const memory = this.host.memory(resource);
@@ -306,31 +269,8 @@ export class GroupMemoryTransport {
     return result.value;
   }
   #status(handle: PreparedGroupReplica, entry: GroupMemoryEntry): number { return Number(this.#checked(handle, P.storage.actions.status, entry)); }
-  prepareImage(receipt: MemoryGroupTaskReceipt, layout: GroupImageLayout, entry: GroupMemoryEntry): PreparedGroupReplica {
-    if (this.#closed) this.#fault('Grouped platform transport is closed');
-    const result = this.#scratch.withLease(lease => {
-      lease.copyFrom(encodeMemoryGroupReceipt(receipt));
-      const count = lease.invokeKernelExportScoped(entry.scope, 'kernel_memory_group_storage_prepare', [
-        lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes, layout.initialVirtualPages,
-        layout.maximumVirtualPages, layout.scratchBytes,
-        lease.exportPointer(P.receipt_bytes, P.storage.reply_bytes), P.storage.reply_bytes,
-      ]);
-      if (count === -ERRNO.ENOMEM) throw new RangeError('Admitted group memory is exhausted');
-      if (count === -ERRNO.EAGAIN) throw new GroupMemoryStorageRefusal(ERRNO.EAGAIN);
-      if (count !== P.storage.reply_bytes) this.#fault(`Kernel storage preparation refused: ${count}`);
-      return this.#reply(lease.copyOut(P.receipt_bytes, count), receipt);
-    });
-    return this.#adopt(result);
-  }
   isUnexposed(handle: PreparedGroupReplica, entry: GroupMemoryEntry): boolean { return !!(this.#status(handle, entry) & P.storage.status.prepared); }
-  replicaExecutionStopped(handle: PreparedGroupReplica, entry: GroupMemoryEntry): boolean { return !!(this.#status(handle, entry) & P.storage.status.stopped); }
-  imageExecutionStopped(handle: PreparedGroupReplica, entry: GroupMemoryEntry): boolean { return !!(this.#status(handle, entry) & P.storage.status.imageStopped); }
-  publish(handle: PreparedGroupReplica, receipt: MemoryGroupTaskReceipt, entry: GroupMemoryEntry): GroupReplicaLaunch {
-    const response = this.action(receipt, P.storage.actions.publish, entry);
-    if (response.status !== 0) this.#fault(`Kernel storage publication refused: ${response.status}`);
-    return this.bindPublishedExecution(handle, response.bytes);
-  }
-  adoptExecution(bytes: Uint8Array, receipt: MemoryGroupTaskReceipt): PreparedGroupReplica {
+  adoptExecution(bytes: Uint8Array, receipt: Parameters<typeof decodeMemoryGroupReceipt>[1]): PreparedGroupReplica {
     return this.#adopt(this.#reply(bytes, receipt));
   }
   bindPublishedExecution(handle: PreparedGroupReplica, bytes: Uint8Array): GroupReplicaLaunch {
@@ -366,18 +306,9 @@ export class GroupMemoryTransport {
     replica.resolveQuiescent();
   }
   waitForReplicaQuiescence(handle: PreparedGroupReplica): Promise<void> { return this.#replica(handle).quiescent; }
-  waitForImageQuiescence(handle: PreparedGroupReplica): Promise<void> {
-    const root = this.#replica(handle).descriptor.root;
-    return Promise.all([...this.#replicas.values()].filter(replica => replica.descriptor.root === root).map(replica => replica.quiescent)).then(() => undefined);
-  }
   #detachImage(handle: PreparedGroupReplica): void {
     const image = this.#images.get(this.#replica(handle).descriptor.root)!;
     image.live.value = false; image.source?.detachHostAccess(); image.source = undefined;
-  }
-  quarantine(handle: PreparedGroupReplica, entry: GroupMemoryEntry): void {
-    const result = this.action(this.receipt(handle), P.storage.actions.quarantine, entry);
-    this.#replica(handle).live = false;
-    if (result.status !== 0 && result.status !== -ERRNO.EAGAIN) this.#fault(`Kernel quarantine refused: ${result.status}`);
   }
   forgetCancelledReplica(handle: PreparedGroupReplica, entry: GroupMemoryEntry): void {
     // Rust cancelled both physical custody and admission in one operation.
@@ -390,10 +321,6 @@ export class GroupMemoryTransport {
       this.#detachImage(handle); this.#images.delete(replica.descriptor.root);
     }
     this.#replicas.delete(handle);
-  }
-  canReleaseUnexposedImage(receipt: MemoryGroupTaskReceipt, entry: GroupMemoryEntry): boolean {
-    if (receipt.pid !== receipt.tid) return false;
-    return this.action(receipt, P.storage.actions.status, entry).status === -ERRNO.ESRCH;
   }
   releaseUnexposedImage(receipt: MemoryGroupTaskReceipt): void {
     for (const [handle, replica] of this.#replicas) if (replica.descriptor.receipt.pid === receipt.pid && replica.descriptor.receipt.generation === receipt.generation) {
@@ -415,16 +342,6 @@ export class GroupMemoryTransport {
     const address = view.getUint32(P.storage.reply_fields.waitAddress, true);
     const memory = this.host.memory(this.#replica(handle).descriptor.resource);
     return new NativeI32Observation(new Int32Array(memory.buffer, address, 1), () => { this.host.settleNative(receipt, result.value); });
-  }
-  containImage(handle: PreparedGroupReplica, entry: GroupMemoryEntry): void {
-    const result = this.action(this.receipt(handle), P.storage.actions.containImage, entry);
-    if (result.status !== 0 && result.status !== -ERRNO.EAGAIN) this.#fault(`Kernel image containment refused: ${result.status}`);
-  }
-  inspectReplicaWait(handle: PreparedGroupReplica, entry: GroupMemoryEntry): 'none' | 'waiting' | 'returning' | 'busy' {
-    const result = this.action(this.receipt(handle), P.storage.actions.inspectWait, entry);
-    if (result.status === -ERRNO.EAGAIN) return 'busy';
-    if (result.status !== 0 || result.value > 2n) this.#fault(`Kernel replica wait inspection refused: ${result.status}`);
-    return result.value === 0n ? 'none' : result.value === 1n ? 'waiting' : 'returning';
   }
   trySnapshot(entry: GroupMemoryEntry): GroupMemoryBackingSnapshot | 'busy' {
     return this.#scratch.withLease(lease => {

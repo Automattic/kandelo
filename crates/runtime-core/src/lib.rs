@@ -45,9 +45,11 @@ pub mod epoll;
 pub mod entropy_read;
 pub mod exec_request;
 pub mod exec_target;
-pub mod exec_control;
 mod group_layout;
-pub mod root_control;
+pub mod group_place;
+mod group_room;
+#[cfg(test)]
+mod group_test_host;
 pub mod retirement_control;
 pub mod program_control;
 pub mod thread_create;

@@ -19,17 +19,14 @@ function harness(width: 4 | 8) {
   for (const key of ['root', 'replica', 'scratch', 'maximumPhysicalPages', 'maximumVirtualPages', 'scratchBytes'] as const) {
     view.setUint32(fields[key], fixture.launch.expectation[key], true);
   }
-  let prepareStatus = P.storage.reply_bytes, actionStatus = P.storage.reply_bytes, mappingStatus = 0;
+  let actionStatus: number = P.storage.reply_bytes;
   const write = (pointer: number | bigint, capacity: number) => {
     expect(capacity).toBe(packet.length);
     new Uint8Array(memory.buffer, Number(pointer), packet.length).set(packet);
   };
   const implementations = {
-    kernel_memory_group_storage_prepare: vi.fn((_input: number | bigint, _length: number, _initial: number, _maximum: number,
-      _scratch: number, output: number | bigint, capacity: number) => { write(output, capacity); return prepareStatus; }),
     kernel_memory_group_storage_action: vi.fn((_input: number | bigint, _length: number, _action: number, _token: bigint,
       _argument: number, output: number | bigint, capacity: number) => { write(output, capacity); return actionStatus; }),
-    kernel_memory_group_storage_mapping: vi.fn(() => mappingStatus),
   };
   const raw = createKernelScratchTestInstance(width, memory, () => implementations,
     () => width === 8 ? 4096n : 4096, 4, Object.keys(implementations));
@@ -52,17 +49,15 @@ function harness(width: 4 | 8) {
     if (failed) throw failure;
     return result;
   }
-  const prepare = () => enter(entry => store.prepareImage(receipt,
-    { initialVirtualPages: 2, maximumVirtualPages: 16, scratchBytes: 65536 }, entry));
-  return { receipt, fixture, memory, packet, view, fields, implementations, store, enter, prepare, resources, settleNative,
-    prepareStatus: (value: number) => { prepareStatus = value; }, actionStatus: (value: number) => { actionStatus = value; },
-    mappingStatus: (value: number) => { mappingStatus = value; } };
+  const adopt = () => store.adoptExecution(packet.slice(), receipt);
+  return { receipt, fixture, memory, packet, view, fields, implementations, store, enter, adopt, resources, settleNative,
+    actionStatus: (value: number) => { actionStatus = value; } };
 }
 
 describe.each([4, 8] as const)('Rust group storage transport at kernel pointer width %s', width => {
   it('copies exact unsigned identities and keeps the resource lease private when publishing', () => {
-    const h = harness(width), handle = h.prepare();
-    const launch = h.enter(entry => h.store.publish(handle, h.receipt, entry));
+    const h = harness(width), handle = h.adopt();
+    const launch = h.store.bindPublishedExecution(handle, h.packet.slice());
     expect(launch.expectation.receipt).toEqual(h.receipt);
     expect(launch.envelope.memory).toBe(h.fixture.memory);
     expect(launch.expectation).not.toHaveProperty('resource');
@@ -78,34 +73,19 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     expect(() => h.store.bindPublishedExecution(handle, published)).toThrow('retired');
   });
 
-  it.each([ERRNO.ENOMEM, ERRNO.EAGAIN])('preserves Rust preparation refusal %s without resolving a platform resource', errno => {
-    const h = harness(width); h.prepareStatus(-errno);
-    expect(h.prepare).toThrow(errno === ERRNO.ENOMEM ? RangeError : GroupMemoryStorageRefusal);
-    expect(h.resources).not.toHaveBeenCalled();
-  });
-
-  it.each(['serial', 'generation'] as const)('rejects a malformed or foreign %s preparation reply', field => {
-    const short = harness(width); short.prepareStatus(P.storage.reply_bytes - 1);
-    expect(short.prepare).toThrow(MemoryGroupProtocolFault);
+  it.each(['serial', 'generation'] as const)('rejects a program with a foreign %s', field => {
     const foreign = harness(width); foreign.view.setBigUint64(P.receipt_fields[field], foreign.receipt[field] ^ (1n << 40n), true);
-    expect(foreign.prepare).toThrow(MemoryGroupProtocolFault);
+    expect(foreign.adopt).toThrow(MemoryGroupProtocolFault);
+    expect(foreign.resources).not.toHaveBeenCalled();
   });
 
-  it('refuses new preparation before calling Rust after platform closure', () => {
+  it('takes no program once it is closed', () => {
     const h = harness(width); h.store.close();
-    expect(h.prepare).toThrow('transport is closed');
-    expect(h.implementations.kernel_memory_group_storage_prepare).not.toHaveBeenCalled();
-  });
-
-  it('retains platform references on a Rust publication refusal', () => {
-    const h = harness(width), handle = h.prepare(); h.actionStatus(-ERRNO.EBUSY);
-    expect(() => h.enter(entry => h.store.publish(handle, h.receipt, entry))).toThrow('publication refused');
-    expect(h.store.receipt(handle)).toEqual(h.receipt);
-    expect(h.resources).not.toHaveBeenCalled();
+    expect(h.adopt).toThrow('transport is closed');
   });
 
   it('settles a cancelled never-exposed replica Promise only after the Rust acknowledgement', async () => {
-    const h = harness(width), handle = h.prepare(), stopped = h.store.waitForReplicaQuiescence(handle);
+    const h = harness(width), handle = h.adopt(), stopped = h.store.waitForReplicaQuiescence(handle);
     h.actionStatus(-ERRNO.EAGAIN);
     expect(() => h.enter(entry => h.store.forgetCancelledReplica(handle, entry))).toThrow('refused');
     expect(h.store.receipt(handle)).toEqual(h.receipt);
@@ -116,7 +96,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   });
 
   it('reports an unarmed native token exactly once without carrying an entry into its settlement', () => {
-    const h = harness(width), handle = h.prepare();
+    const h = harness(width), handle = h.adopt();
     h.view.setBigUint64(h.fields.value, (1n << 62n) + 9n, true);
     h.view.setUint32(h.fields.waitAddress, h.fixture.launch.expectation.replica + 8, true);
     const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry));
@@ -128,7 +108,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
 
   it('binds a pthread observation to its exact task instead of the leader handle', () => {
     const h = harness(width);
-    const handle = h.prepare();
+    const handle = h.adopt();
     const thread = { ...h.receipt, tid: 101, serial: h.receipt.serial + 1n };
     h.packet.set(encodeMemoryGroupReceipt(thread));
     h.view.setBigUint64(h.fields.value, 19n, true);
@@ -147,7 +127,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   });
 
   it('does not resolve a backing object after Rust refuses the exact task pin', () => {
-    const h = harness(width), handle = h.prepare();
+    const h = harness(width), handle = h.adopt();
     const thread = { ...h.receipt, tid: 101, serial: h.receipt.serial + 1n };
     h.actionStatus(-ERRNO.ESRCH);
     expect(() => h.enter(entry => h.store.prepareChannelObservation(handle, thread, 65536, entry)))
@@ -157,7 +137,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   });
 
   it('keeps unexpected channel observation refusals fatal without resolving a backing', () => {
-    const h = harness(width), handle = h.prepare();
+    const h = harness(width), handle = h.adopt();
     h.actionStatus(-ERRNO.EIO);
     expect(() => h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry)))
       .toThrow(MemoryGroupProtocolFault);
@@ -166,7 +146,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   });
 
   it('holds a real native wait until its actual settlement after transport closure', async () => {
-    const h = harness(width), handle = h.prepare();
+    const h = harness(width), handle = h.adopt();
     h.view.setBigUint64(h.fields.value, 11n, true);
     h.view.setUint32(h.fields.waitAddress, h.fixture.launch.expectation.replica + 8, true);
     const observation = h.enter(entry => h.store.prepareChannelObservation(handle, h.receipt, 0, entry));
@@ -177,7 +157,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   });
 
   it('keeps platform handles until Rust confirms exact cancellation', () => {
-    const h = harness(width), handle = h.prepare(); h.actionStatus(-ERRNO.EAGAIN);
+    const h = harness(width), handle = h.adopt(); h.actionStatus(-ERRNO.EAGAIN);
     expect(() => h.enter(entry => h.store.forgetCancelledReplica(handle, entry))).toThrow();
     expect(h.store.receipt(handle)).toEqual(h.receipt);
     h.actionStatus(-ERRNO.ESRCH);

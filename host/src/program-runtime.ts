@@ -6,12 +6,12 @@
  * them is `ProgramPlatform`.
  */
 import type { WorkerHandle } from "./worker-adapter";
-import type { DeferredWorkerHandle } from "./deferred-worker-handle";
+import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import { spawnFailureMessage } from "./exec-target";
 import { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { retireForkReplayWorker } from "./fork-replay-gate";
-import type { GroupedSessionRuntime } from "./grouped-session-runtime";
+import { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
@@ -71,7 +71,8 @@ export interface ProgramPlatform<Image extends LaunchedImage> {
   /** Read on every use: a host creates these after this record. */
   kernel(): CentralizedKernelWorker;
   memories(): ProcessMemories;
-  grouped(): GroupedSessionRuntime | undefined;
+  /** Whether the machine has memory groups. */
+  hasMemoryGroups(): boolean;
   createWorker(init: CentralizedWorkerInitMessage | CentralizedThreadInitMessage): WorkerHandle;
   post(message: ProgramMessage): void;
   publishExit(pid: number, image: Image | undefined, status: number): void;
@@ -118,6 +119,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly threads: ThreadWorkers<Image>;
   readonly jobs: OwnedJobs;
   readonly #launcher: ProgramLauncher<Image>;
+  readonly #groups: GroupedSessionRuntime<Image>;
   readonly #platform: ProgramPlatform<Image>;
   readonly #externrefs = new ForkExternrefProcessOwner();
   readonly #forkHostImports = new ForkHostImportOwnerRuntime(this.#externrefs);
@@ -140,7 +142,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     this.programs = new ProgramDriver<Image>({
       kernel,
       current: (pid) => images.get(pid),
-      takeThreads: (pid) => this.threads.take(pid),
+      takeThreads: (pid) => images.get(pid)?.space ? this.#groups.takeThreads(pid) : this.threads.take(pid),
       onEnding: (pid, image, done) => {
         timers.clear(pid, image);
         if (image.worker !== undefined && retireForkReplayWorker(image.worker, done)) {
@@ -152,9 +154,10 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       },
       publishExit: (pid, image, status) => platform.publishExit(pid, image, status),
       endWorker: async (_pid, image, thread, fenced) => {
-        if (thread === undefined) return this.#endWorker(image.worker, platform.settleMs?.(image, false, fenced));
-        const { worker, termination } = thread as ThreadWorker;
-        await (termination ?? this.#endWorker(worker, platform.settleMs?.(undefined, true, fenced)));
+        const { worker, termination } = (thread ?? image) as Partial<ThreadWorker> & { readonly worker: WorkerHandle };
+        await (termination
+          ?? this.#endWorker(worker, platform.settleMs?.(thread ? undefined : image, thread !== undefined, fenced)));
+        return platform.terminationProvesQuiescence && DeferredWorkerHandle.hasCompletedBackingTermination(worker);
       },
       // A launch that got no further than its memory showed nothing.
       releaseViews: (pid, image) =>
@@ -202,12 +205,25 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       traceVfork: lifecycle.traceVforkMechanism,
       failureContext: platform.failureContext && ((pid) => platform.failureContext!(pid)),
     });
+    const complete = (image: LaunchedImage) => ({ ...image, ...platform.imageFields() }) as Image;
+    this.#groups = new GroupedSessionRuntime<Image>({
+      kernel,
+      images,
+      programs: this.programs,
+      externrefs: this.#externrefs,
+      forkHostImports: this.#forkHostImports,
+      events,
+      createWorker: (init) => platform.createWorker(init as CentralizedWorkerInitMessage),
+      terminationProvesQuiescence: platform.terminationProvesQuiescence,
+      complete,
+      publish: (pid, image) => this.#publish(pid, image),
+    });
     this.#launcher = new ProgramLauncher<Image>({
       kernel,
       images,
       memories: () => platform.memories(),
       startDelay: () => platform.startDelay?.(),
-      grouped: () => platform.grouped(),
+      grouped: () => platform.hasMemoryGroups() ? this.#groups : undefined,
       programs: this.programs,
       threads: this.threads,
       externrefs: this.#externrefs,
@@ -217,7 +233,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       intentionallyTerminated,
       createWorker: (init) => platform.createWorker(init),
       endWorker: (worker) => this.#endWorker(worker),
-      complete: (image) => ({ ...image, ...platform.imageFields() }) as Image,
+      complete,
       publish: (pid, image) => this.#publish(pid, image),
       withdraw: (pid, image) => { if (images.get(pid) === image) this.#withdraw(pid, image); },
       listen: events.listen,
@@ -233,7 +249,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     });
     this.jobs = new OwnedJobs((pid) => {
       // A committed child can still be awaiting its Worker; let launch settle first.
-      if (images.has(pid) || platform.grouped()?.has(pid)) kernel().signalProcess(pid, 9);
+      if (images.has(pid)) kernel().signalProcess(pid, 9);
     }, 256 * 1024, (family) => kernel().reapOwnedJobExitedProcesses(family), (error) => {
       platform.fatal(error instanceof Error ? error : new Error(String(error)));
     });
@@ -294,6 +310,17 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     return this.images.size === 0 && this.programs.endingCount === 0 && this.#endingWorkers.size === 0;
   }
 
+  /** What the memory groups of the machine use. */
+  memoryGroupUsage(): ReturnType<GroupedSessionRuntime["usage"]> {
+    return this.#platform.hasMemoryGroups() ? this.#groups.usage() : Promise.resolve([]);
+  }
+
+  /** Let no program into a memory group any more, and end those in one. Comes
+   * before `shutdown`, so that no launch goes on waiting for a place. */
+  async closeMemoryGroups(): Promise<void> {
+    if (this.#platform.hasMemoryGroups()) await this.#groups.stop();
+  }
+
   /** End every program. Resolves to whether nothing is left of any. */
   async shutdown(): Promise<boolean> {
     const { programs, threads, images } = this;
@@ -320,7 +347,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
 
   /** The kernel recorded that `pid` ended. */
   exited(pid: number, status: number): void {
-    if (this.#platform.grouped()?.exit(pid, status)) return;
     void this.programs.exited(pid, status);
   }
 
@@ -376,10 +402,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   async terminate({ requestId, pid, status }: { requestId: number; pid: number; status: number }): Promise<void> {
     const { lifecycle } = this;
     const kernel = this.#platform.kernel();
-    if (this.#platform.grouped()?.has(pid)) {
-      await retryKernelEntryResult(() => kernel.signalProcess(pid, 9));
-      return lifecycle.respond(requestId, true);
-    }
     const result = await this.programs.terminate(pid, status);
     if (result?.retained) {
       return lifecycle.respondError(requestId, `failed to detach exact process generation for pid ${pid}`);
@@ -404,17 +426,16 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     | "onChildLaunchRolledBack" | "onClone" | "onThreadExit" | "onExit"
   > {
     const { creators } = this;
-    const grouped = () => this.#platform.grouped()!;
     return {
       onGroupedFork: (request) => creators.run("a grouped fork Worker", () => {
         this.#announceChild(request.parentPid, request.childPid);
-        return grouped().fork(request);
+        return this.#groups.fork(request);
       }),
-      onGroupedClone: (request) => creators.run("a grouped pthread Worker", () => grouped().clone(request)),
+      onGroupedClone: (request) => creators.run("a grouped pthread Worker", () => this.#groups.clone(request)),
       onLaunch: () => this.programs.poll(),
       onChildLaunchRolledBack: (childPid) => this.#childTakenBack(childPid),
       onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
-      onThreadExit: (pid, tid) => this.#platform.grouped()?.threadExit(pid, tid) ?? false,
+      onThreadExit: (pid, tid) => this.#groups.threadExit(pid, tid),
       onExit: (pid, status) => this.exited(pid, status),
     };
   }
@@ -448,7 +469,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         () => images.get(pid) === image && !kernel.isExecHandoffActive(pid),
         () => kernel.isProcessExecutionActive(pid),
       ).then((state) => state.status === "current" && state.value);
-    if (replaced || this.#platform.grouped()?.has(pid)) {
+    if (replaced) {
       this.#platform.post({ type: "proc_event", kind: "exec", pid });
     }
   }

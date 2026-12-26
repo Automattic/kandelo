@@ -471,7 +471,7 @@ impl ProcessTable {
             E::FORK_REFERENCES => {
                 let (store, admission) = self.memory_groups().storage_owner(child)?;
                 if store
-                    .pending_platform_references(admission, true)?
+                    .pending_platform_references(admission)?
                     .is_some()
                 {
                     return Err(Errno::EBUSY);
@@ -526,7 +526,7 @@ mod tests {
                 maximum_tasks: 8,
             })
             .unwrap();
-        let mut host = crate::exec_control::tests::storage_host();
+        let mut host = crate::group_test_host::storage_host();
         table
             .memory_groups()
             .create_storage(group, 1, &mut host)
@@ -1031,6 +1031,10 @@ mod tests {
         f.process.table.bind_group_completion_channel(child, channel).unwrap();
         (f, child, channel)
     }
+    fn release<H: HostIO>(f: &mut Fixture<H>, program: ReceiptRecord) -> Result<bool, Errno> {
+        let gone = crate::group_place::Gone::Surely;
+        f.process.table.release_group_place(program.pid, program.generation, gone, &mut f.host)
+    }
     fn finish_native_retirement<H: HostIO>(f: &mut Fixture<H>, receipt: ReceiptRecord, mut reply: Reply) {
         for _ in 0..32 {
             let command = match reply.effect {
@@ -1067,12 +1071,6 @@ mod tests {
         f.process.table.get_mut(parent.pid).unwrap().ppid = 1;
         crate::syscalls::sys_exit(f.process.table.get_mut(parent.pid).unwrap(), &mut f.host, 7);
         f.process.table.apply_pending_exits(&mut f.host);
-        let stop = f.process.table.retirement_control(parent, R::command::BEGIN_STOP, 0, &mut f.host).unwrap();
-        assert_eq!(stop.effect, R::WAIT_WORKERS);
-        assert_eq!(f.process.table.retirement_control(parent, R::command::WORKER_FENCE, 0, &mut f.host).unwrap().flags, R::STOP_ACCEPTED);
-        let stopped = f.process.table.retirement_control(parent, R::command::WORKERS_STOPPED, 0, &mut f.host).unwrap();
-        assert_eq!(stopped.effect, E::COMPLETE);
-        f.process.table.retirement_control(parent, R::command::ACK_STOP, 0, &mut f.host).unwrap();
         // Exit publication can let init reap before the host begins physical
         // retirement. The living child keeps only the leader's group identity.
         let publication = f.process.table.publish_process_exit_with_io(parent.pid, &mut f.host).unwrap();
@@ -1080,42 +1078,27 @@ mod tests {
         assert_eq!(f.process.table.get(parent.pid).unwrap().state, crate::process::ProcessState::Limbo);
         assert!(!f.process.table.procfs_pids().unwrap().contains(&parent.pid));
         assert!(f.process.table.memory_groups().storage_owner(parent).is_ok());
-        let retirement = f.process.table.retirement_control(parent, R::command::BEGIN_IMAGE, 0, &mut f.host).unwrap();
-        finish_native_retirement(&mut f, parent, retirement);
+        release(&mut f, parent).unwrap();
         assert!(matches!(f.process.table.memory_groups().storage_owner(parent), Err(Errno::ESRCH)));
         assert_eq!(f.process.table.get(parent.pid).unwrap().state, crate::process::ProcessState::Limbo);
         assert!(f.process.table.memory_groups().storage_owner(f.child).is_ok());
     }
     #[test]
-    fn actual_kernel_orders_pthread_and_image_retirement_in_both_begin_orders() {
-        for thread_first in [false, true] {
-            let (mut f, child, _) = completion_running_child();
-            f.process.table.retirement_control(f.parent, R::command::BIND_REFERENCES, 0, &mut f.host).unwrap();
-            assert!(f.process.table.get_mut(f.parent.pid).unwrap().record_normal_exit(0));
-            f.process.table.memory_groups().storage_action(f.parent, Action::StopImage, 0, 0, &mut f.host).unwrap();
-            for task in [f.parent, child] {
-                assert_eq!(f.process.table.retirement_control(task, R::command::WORKER_FENCE, 0, &mut f.host).unwrap().flags, R::STOP_ACCEPTED);
-            }
-            let thread = if thread_first {
-                Some(f.process.table.retirement_control(child, R::command::BEGIN_THREAD, 0, &mut f.host).unwrap())
-            } else { None };
-            let image = f.process.table.retirement_control(f.parent, R::command::BEGIN_IMAGE, 0, &mut f.host).unwrap();
-            if let Some(thread) = thread {
-                assert_eq!(image.effect, R::WAIT_THREAD_RETIREMENT);
-                assert_eq!(ReceiptRecord::decode(&image.payload[..32]).unwrap(), child);
-                finish_native_retirement(&mut f, child, thread);
-            } else {
-                let joined = f.process.table.retirement_control(child, R::command::BEGIN_THREAD, 0, &mut f.host).unwrap();
-                assert_eq!(joined.effect, R::JOIN_IMAGE_RETIREMENT);
-                assert_eq!(ReceiptRecord::decode(&joined.payload[..32]).unwrap(), f.parent);
-                assert!(matches!(f.process.table.retirement_control(child, R::command::ACK, 0, &mut f.host), Err(Errno::ESRCH)));
-            }
-            let image = f.process.table.retirement_control(f.parent, R::command::POLL, 0, &mut f.host).unwrap();
-            let parent = f.parent;
-            finish_native_retirement(&mut f, parent, image);
-            assert!(matches!(f.process.table.memory_groups().storage_owner(child), Err(Errno::ESRCH)));
-            assert!(matches!(f.process.table.memory_groups().storage_owner(parent), Err(Errno::ESRCH)));
+    fn a_thread_that_exited_gives_back_its_part_before_the_program_does() {
+        let (mut f, child, _) = completion_running_child();
+        let parent = f.parent;
+        f.process.table.retirement_control(child, R::command::WORKER_FENCE, 0, &mut f.host).unwrap();
+        let thread = f.process.table.retirement_control(child, R::command::BEGIN_THREAD, 0, &mut f.host).unwrap();
+        assert!(f.process.table.get_mut(parent.pid).unwrap().record_normal_exit(0));
+        assert_eq!(release(&mut f, parent), Err(Errno::EINTR));
+        finish_native_retirement(&mut f, child, thread);
+        assert_eq!(release(&mut f, parent), Ok(true));
+        for task in [child, parent] {
+            assert!(matches!(f.process.table.memory_groups().storage_owner(task), Err(Errno::ESRCH)));
         }
+        // One whose program was faster has nothing left to give back.
+        let late = f.process.table.retirement_control(child, R::command::BEGIN_THREAD, 0, &mut f.host);
+        assert!(matches!(late, Err(Errno::ESRCH)));
     }
     #[test]
     fn actual_kernel_credits_a_native_join_after_the_terminal_worker_fence() {
@@ -1405,6 +1388,31 @@ mod tests {
             bytes[8 + index * 8..16 + index * 8].copy_from_slice(&u64::from(value).to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn an_operation_waits_for_the_pages_of_a_program_that_has_ended() {
+        let mut f = clone_fixture();
+        // Nearly all that the group has.
+        let mut request = [0; W::REQUEST_BYTES];
+        request[..4].copy_from_slice(&kind::MAPPING.to_le_bytes());
+        request[4..8].copy_from_slice(&(wasm_posix_shared::Syscall::Mmap as u32).to_le_bytes());
+        let taken = f.process.table.memory_groups();
+        let group = taken.resolve_group(f.parent.group).unwrap();
+        let taken = taken.storage_allocated_pages(group, &mut f.host).unwrap();
+        for (index, value) in [0, u64::from(2048 - taken + 1) * 65536, 3, 0x22, u64::MAX, 0].into_iter().enumerate() {
+            request[8 + index * 8..16 + index * 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let request = W::Request::decode(&request).unwrap();
+        let mut waits = |f: &mut Fixture<_>| {
+            f.process.table.group_operation_awaits_room(f.parent, &request, &mut f.host).unwrap()
+        };
+        assert!(!waits(&mut f), "nobody is about to give anything back");
+        crate::syscalls::sys_exit(f.process.table.get_mut(f.child.pid).unwrap(), &mut f.host, 0);
+        assert!(waits(&mut f));
+        let gone = crate::group_place::Gone::Perhaps;
+        f.process.table.release_group_place(f.child.pid, f.child.generation, gone, &mut f.host).unwrap();
+        assert!(!waits(&mut f), "the pages never come back");
     }
 
     fn settle_clone_observer<H: HostIO>(f: &mut Fixture<H>, reply: &Reply) {

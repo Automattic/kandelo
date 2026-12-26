@@ -5793,12 +5793,9 @@ Use `./run.sh browser` for the canonical image, or `./run.sh browser --partial`
 with the [desktop package selection](shared-memory-groups.md#shell-desktops-and-partial-development-images).
 No additional preview build flag or derived desktop image is needed.
 
-Grouped byte launches on Node and browser publish completion only after exact
-execution-image retirement and the existing Rust-owned root reap. Rust checks
-that an exited record belongs to the host parent (`ppid=0`); a guest parent's
-child remains available to its normal wait calls. Destroy also awaits a root
-reap deferred by a busy kernel entry, even after its execution image leaves the
-live map. The live process list omits zombies; use the actual `/proc/PID/stat`
+A program in a memory group that the embedder launches reports its exit like any
+other, before its Workers have stopped, and the kernel reaps it right after. Destroy also
+awaits a reap deferred by a busy kernel entry. The live process list omits zombies; use the actual `/proc/PID/stat`
 record when verifying root reclamation.
 
 The desktops present through the kgpu display: the GPU worker's presenter

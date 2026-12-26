@@ -880,7 +880,8 @@ contract digest unchanged. No cursor host import is required. See
 [the cursor transport contract](architecture.md) for the record layout and
 ownership rules.
 
-Exit acknowledgement uses it too. `kernel_publish_process_exit` is
+Exit acknowledgement used it too, until host adapter 94 removed the export.
+`kernel_publish_process_exit` was
 optional in ABI 53 and required from ABI 54. Orphan adoption itself
 happens inside the kernel; the export only lets init reap once the host
 has seen an exit. A new host that loads an ABI-53 kernel built without
@@ -4692,5 +4693,45 @@ which they have seen.
 Taking the record publishes the exit. A host calls `kernel_publish_process_exit`
 only for programs in memory groups. `kernel_get_process_exit_published` and
 `kernel_direct_take_exited` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 94
+
+Programs in memory groups start and end like all others. The host makes one
+report (`kernel_program_report`) for either, and gets the same effects. What
+differs is the memory. An ordinary program has its own. A program in a group
+has a *place* in the group's memory, which the kernel gives out and takes back:
+
+- `kernel_group_place_reserve(pid, target, group, maximum_pages, threads, out,
+  out_len)` takes a place, when the host prepares the program.
+- `kernel_group_place_open(pid, out, out_len)` lets a Worker have
+  it, just before the host makes that Worker.
+- `kernel_group_place_stop(pid, generation)` tells the program to leave it.
+- `kernel_group_place_release(pid, generation, surely)` gives it back. `surely` says
+  whether the program's threads are known to have ended. If not, the group never
+  uses those pages again.
+
+`-EINTR` from any of them means that the group is busy or that an ended program
+is about to leave it, and to ask again. `kernel_memory_group_launch_create`
+answers so, too, while the group it has to replace is ending.
+
+The fact `WORKER_GONE` has `a = 1` if the engine joined the Worker's thread. That
+counts as stopped. The fact `STARTED` and the launch states for joining a group
+are gone.
+
+The kernel publishes the exits of these programs itself, as it does for others,
+so a parent hears of one before the Workers have stopped.
+
+These exports are gone. The first group is replaced by the above, and the second
+had no user: `kernel_publish_process_exit`, `kernel_group_root_control`,
+`kernel_group_exec_control`, `kernel_group_memory_exec_prepare`, `_layout` and
+`_action`, `kernel_memory_group_prepare_process`, `kernel_memory_group_retire_image`,
+`kernel_memory_group_storage_ensure` and `_prepare`,
+`kernel_memory_group_task_action`, `kernel_exec_request_caller`; and
+`kernel_group_memory_change_prepare` and `_validate`, `kernel_group_memory_fork`,
+`kernel_group_memory_thread_control_prepare`, `_release` and `_reuse`,
+`kernel_group_owned_mapping_prepare` and `_validate`,
+`kernel_memory_group_storage_fork` and `_mapping`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

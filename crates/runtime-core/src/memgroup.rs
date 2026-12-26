@@ -179,9 +179,6 @@ impl ProcessTable {
                 return self.open_group_for(pid, existing, None, cloexec);
             }
         }
-        // A group whose last member has just exited has ended; reclaim it
-        // now, so its name, its budget and the GPU are free for this one.
-        self.settle_memory_group_lifetimes(host);
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         let attributes = MemoryGroupAttributes {
             memory_bytes: request.memory_bytes,
@@ -193,7 +190,7 @@ impl ProcessTable {
             gid: proc.effective_gid(),
             name: request.name,
         };
-        let group = self.memory_groups().create_owned(attributes)?;
+        let group = self.create_memory_group(attributes, host)?;
         // If the descriptor cannot be installed, this hold is the group's
         // only reference: dropping it lets the lifetime pass remove the
         // group and return its reservation.
@@ -470,8 +467,8 @@ impl ProcessTable {
     /// Which backend the retained target `token` of `pid` runs on.
     ///
     /// - No target group: ordinary.
-    /// - A grouped build in hand: that group, if it is accepting and within
-    ///   its quotas.
+    /// - A grouped build in hand: that group, if it is accepting. Whether it
+    ///   has room turns out when the program gets its place (`group_place`).
     /// - No grouped build: `ENOEXEC` when the group was requested, and
     ///   ordinary when it was only inherited.
     pub fn exec_target_backend(&self, pid: u32, token: u32) -> Result<Backend, Errno> {
@@ -493,8 +490,7 @@ impl ProcessTable {
         Ok(Backend::Grouped(group))
     }
 
-    /// Whether `group` would admit one more image of `pid` now. A check, not
-    /// a reservation: the admission itself decides again.
+    /// Whether `group` takes programs of `pid` at all.
     fn check_group_admits(&self, group: MemoryGroupId, pid: u32) -> Result<(), Errno> {
         let groups = self.memory_groups_ref();
         let snapshot = groups.snapshot(group)?;
@@ -503,20 +499,14 @@ impl ProcessTable {
         }
         // A vfork child still borrows its parent's address space, so no group
         // admits one. Refuse before commit, where the caller can still run.
-        if self.get(pid).ok_or(Errno::ESRCH)?.vfork_child {
+        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+        if proc.vfork_child {
             return Err(Errno::EOPNOTSUPP);
-        }
-        let member = self.process_memory_group(pid)? == Some(group);
-        if snapshot.tasks >= snapshot.limits.maximum_tasks
-            || (!member && snapshot.processes >= snapshot.limits.maximum_processes)
-        {
-            return Err(Errno::EAGAIN);
         }
         Ok(())
     }
 
-    /// Commit a spawn child's retained target on the backend the launch
-    /// decision selects. A refused decision retires the target.
+    /// Commit the program `target` of a spawn child.
     pub fn commit_spawn_target(
         &mut self,
         host: &mut dyn HostIO,
@@ -524,39 +514,88 @@ impl ProcessTable {
         child: u32,
         target: u32,
     ) -> Result<(), Errno> {
-        let backend = self.decide_or_cancel(host, child, target)?;
-        let (proc, locks) = self.process_and_advisory_locks(child).ok_or(Errno::ESRCH)?;
-        crate::exec_target::commit_spawn(proc, locks, host, parent, child, target)?;
-        self.note_exec_committed(child, backend);
-        Ok(())
+        self.commit_target(host, child, target, |proc, locks, host| {
+            crate::exec_target::commit_spawn(proc, locks, host, parent, child, target)
+        })
     }
 
-    /// Commit a fresh root's retained target on the backend the launch
-    /// decision selects. A refused decision retires the target.
+    /// Commit the first program of a process that the host made.
     pub fn commit_initial_target(
         &mut self,
         host: &mut dyn HostIO,
         pid: u32,
         target: u32,
     ) -> Result<(), Errno> {
-        let backend = self.decide_or_cancel(host, pid, target)?;
+        self.commit_target(host, pid, target, |proc, locks, host| {
+            crate::exec_target::commit_initial(proc, locks, host, pid, target)
+        })
+    }
+
+    /// Commit a program in the place of the one that `pid` runs.
+    pub fn commit_exec_target(
+        &mut self,
+        host: &mut dyn HostIO,
+        pid: u32,
+        tid: u32,
+        target: u32,
+    ) -> Result<(), Errno> {
+        self.commit_target(host, pid, target, |proc, locks, host| {
+            crate::exec_target::commit_process(proc, locks, host, pid, tid, target)
+        })
+    }
+
+    /// The launch decision is made again here, so no host can commit a
+    /// program in another place than the kernel chose. A refusal consumes the
+    /// target, as a failed commit does.
+    fn commit_target(
+        &mut self,
+        host: &mut dyn HostIO,
+        pid: u32,
+        target: u32,
+        commit: impl FnOnce(
+            &mut Process, &mut crate::lock::AdvisoryLockManager, &mut dyn HostIO,
+        ) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let outgoing = self.check_commit(pid, target);
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-        crate::exec_target::commit_initial(proc, locks, host, pid, target)?;
-        self.note_exec_committed(pid, backend);
+        let outgoing = match outgoing {
+            Ok(outgoing) => outgoing,
+            Err(error) => {
+                let _ = crate::exec_target::cancel(proc, locks, host, pid, target);
+                return Err(error);
+            }
+        };
+        commit(proc, locks, host)?;
+        proc.exec_memory_group = None;
+        if let Some(generation) = outgoing {
+            // The address space goes with the program that leaves the group.
+            // The host gives its pages back once its Workers are gone.
+            let mut memory = crate::memory::MemoryManager::new();
+            memory.set_data_limit(proc.rlimits[2][0]);
+            proc.memory = memory;
+            self.note_group_completion_exec_retirement(pid, generation);
+        }
+        self.take_group_place(pid);
         Ok(())
     }
 
-    fn decide_or_cancel(&mut self, host: &mut dyn HostIO, pid: u32, target: u32) -> Result<Backend, Errno> {
-        match self.exec_target_backend(pid, target) {
-            Ok(backend) => Ok(backend),
-            Err(error) => {
-                let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-                // The commit owns the token: a refusal consumes it, as a
-                // refused commit does.
-                let _ = crate::exec_target::cancel(proc, locks, host, pid, target);
-                Err(error)
+    /// Whether `target` can be committed now. Returns the generation of the
+    /// program it replaces if that one runs in a memory group.
+    fn check_commit(&self, pid: u32, target: u32) -> Result<Option<u64>, Errno> {
+        if let Backend::Grouped(group) = self.exec_target_backend(pid, target)? {
+            if !self.has_group_place(pid, target, group) {
+                return Err(Errno::EBUSY);
             }
         }
+        if self.process_memory_group(pid)?.is_none() {
+            return Ok(None);
+        }
+        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+        // A mapping of another thread is being made.
+        if proc.pending_group_memory_change.is_some() || crate::owned_resource::has_pending_mapping(proc) {
+            return Err(Errno::EBUSY);
+        }
+        Ok(Some(proc.exec_generation))
     }
 
     /// Bind the SDK-prepared grouped build `image` to the retained target of
@@ -569,18 +608,21 @@ impl ProcessTable {
         target: u32,
         image: u32,
     ) -> Result<(), Errno> {
-        let group = match self.launch_memory_group(pid)? {
-            LaunchTarget::None => return Err(Errno::EPERM),
-            LaunchTarget::Requested(group) | LaunchTarget::Inherited(group) => group,
-        };
-        if self.get(pid).ok_or(Errno::ESRCH)?.pending_grouped_exec.is_some() {
+        if self.launch_memory_group(pid)? == LaunchTarget::None {
+            return Err(Errno::EPERM);
+        }
+        if self.get(pid).ok_or(Errno::ESRCH)?.group_place.is_some() {
             return Err(Errno::EBUSY);
         }
         if self.process_memory_group(pid)?.is_some() {
-            // A member's exec: the existing member binding proves its task.
-            return self.bind_memory_group_exec_image(host, group.as_raw(), pid, target, image);
-        }
-        if !matches!(
+            // A member's exec: its calling thread asks.
+            let owner = self.get(pid).ok_or(Errno::ESRCH)?.prepared_exec_targets.get(target)?.owner();
+            let crate::exec_target::PreparedExecOwner::Process { caller_tid, .. } = owner else {
+                return Err(Errno::EINVAL);
+            };
+            let receipt = self.memory_group_task(pid, caller_tid)?.ok_or(Errno::ESRCH)?;
+            self.memory_group_running_admission(receipt)?;
+        } else if !matches!(
             self.admit_exec_target(pid, target, wasm_posix_shared::ABI_VERSION)?,
             crate::exec_target::Admission::Program
         ) {
@@ -588,20 +630,6 @@ impl ProcessTable {
         }
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
         crate::exec_target::bind_memory_group_image(proc, locks, host, pid, target, image)
-    }
-
-    /// Record what a commit decided, at the commit. The exec memory group is
-    /// applied and cleared. A grouped image keeps its group alive until the
-    /// group admits it.
-    pub(crate) fn note_exec_committed(&mut self, pid: u32, backend: Backend) {
-        let hold = match backend {
-            Backend::Grouped(group) => self.memory_groups().hold(group).ok(),
-            Backend::Ordinary => None,
-        };
-        if let Some(proc) = self.get_mut(pid) {
-            proc.exec_memory_group = None;
-            proc.committed_memory_group = hold;
-        }
     }
 
     /// Whether the machine's GPU device serves the group this process's
@@ -614,29 +642,25 @@ impl ProcessTable {
         }
     }
 
-    /// Whether `group` is the one `pid`'s image may be admitted to.
-    ///
-    /// - A committed exec names its group; no other admits it.
-    /// - A root the host attached from bytes has no exec to commit. Its
-    ///   admission is its exec, so its exec memory group names the group.
+    /// Whether `pid`, which the host attached a program to, may join `group`:
+    /// its exec memory group names it. Every other program is admitted by its
+    /// commit.
     pub(crate) fn validate_memory_group_admission(
         &self,
         group: MemoryGroupId,
         pid: u32,
     ) -> Result<(), Errno> {
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
-        let names = |hold: &GroupHold| hold.raw_group() == group.as_raw();
-        match proc.committed_memory_group.as_ref() {
-            Some(hold) if names(hold) => Ok(()),
-            Some(_) => Err(Errno::EPERM),
-            None if proc.exec_generation == 0 && proc.exec_memory_group.as_ref().is_some_and(names) => Ok(()),
-            None => Err(Errno::EPERM),
+        match proc.exec_memory_group.as_ref() {
+            Some(hold) if hold.raw_group() == group.as_raw() => Ok(()),
+            _ => Err(Errno::EPERM),
         }
     }
 
     /// Create a group for a root the host is about to launch and make it
     /// that root's exec memory group, with the root's own credentials. The
-    /// same operations a guest performs with `CREATE` and `SET_EXEC`.
+    /// same operations a guest performs with `CREATE` and `SET_EXEC`. `EINTR`
+    /// when it must wait for a group that is ending: ask again.
     pub fn launch_create_memory_group(
         &mut self,
         host: &mut dyn HostIO,
@@ -654,11 +678,10 @@ impl ProcessTable {
                 return self.launch_join_memory_group(pid, name_bytes(&name).unwrap_or(&[]));
             }
         }
-        self.settle_memory_group_lifetimes(host);
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         attributes.uid = proc.effective_uid();
         attributes.gid = proc.effective_gid();
-        let group = self.memory_groups().create_owned(attributes)?;
+        let group = self.create_memory_group(attributes, host).map_err(crate::group_place::ask_again)?;
         let hold = self.memory_groups().hold(group)?;
         self.get_mut(pid).ok_or(Errno::ESRCH)?.exec_memory_group = Some(hold);
         Ok(group)
@@ -731,6 +754,30 @@ mod tests {
         f.table.memory_groups().configure_machine(64 * GRANULE_BYTES, 4, 0).unwrap();
         let _ = take_settle_request();
         f
+    }
+
+    /// A machine with room for programs, and `pid`'s new group in it.
+    fn roomy(names: &[&[u8]]) -> (Fixture, alloc::vec::Vec<i32>) {
+        let mut f = Fixture::new();
+        f.table.memory_groups().configure_machine(4096 * GRANULE_BYTES, 4, 0).unwrap();
+        let _ = take_settle_request();
+        let pid = f.pid;
+        let fds = names.iter().map(|name| {
+            let mut wanted = create_request(name, 0o700);
+            wanted.memory_bytes = 1024 * GRANULE_BYTES;
+            request(&mut f, pid, MEMGROUP_OP_CREATE, wanted).0.unwrap()
+        }).collect();
+        (f, fds)
+    }
+
+    /// Commit `target` in `group`, as a host does. Returns a host that has
+    /// the group's memory.
+    fn commit_in(f: &mut Fixture, group: MemoryGroupId, target: u32) -> crate::group_test_host::Host {
+        let mut host = crate::group_test_host::storage_host();
+        let pid = f.pid;
+        f.table.reserve_group_place(pid, target, group.as_raw(), 2048, 8, &mut host).unwrap();
+        f.table.commit_exec_target(&mut host, pid, pid, target).unwrap();
+        host
     }
 
     fn request<T: Copy>(f: &mut Fixture, pid: u32, op: i32, record: T) -> (Result<i32, Errno>, T) {
@@ -1045,22 +1092,22 @@ mod tests {
         let fd = request(&mut f, pid, MEMGROUP_OP_CREATE, record).0.unwrap();
         let group = group_of(&mut f, pid, fd);
         let member = f.table.create_process().unwrap();
-        f.table.note_exec_committed(member, Backend::Grouped(group));
+        f.table.join_memory_group_for_test(group, member);
         f.table.prepare_process_memory_group(group, member).unwrap();
         set_exec(&mut f, pid, fd).unwrap();
         let build = f.target(&grouped(3));
-        assert_eq!(f.table.exec_target_backend(pid, build), Err(Errno::EAGAIN));
+        let mut host = crate::group_test_host::storage_host();
+        let place = f.table.reserve_group_place(pid, build, group.as_raw(), 2048, 8, &mut host);
+        assert_eq!(place.map(drop), Err(Errno::EAGAIN));
         cancel_target(&mut f, pid, build);
     }
 
     #[test]
     fn a_committed_exec_applies_and_clears_the_exec_group() {
-        let mut f = fixture();
-        let pid = f.pid;
-        let fd = create(&mut f, pid, b"g", 0o700);
+        let (mut f, fds) = roomy(&[b"g", b"other"]);
+        let (pid, fd) = (f.pid, fds[0]);
         let group = group_of(&mut f, pid, fd);
-        let other_fd = create(&mut f, pid, b"other", 0o700);
-        let other = group_of(&mut f, pid, other_fd);
+        let other = group_of(&mut f, pid, fds[1]);
         set_exec(&mut f, pid, fd).unwrap();
 
         // A fork child has the same exec memory group.
@@ -1073,27 +1120,24 @@ mod tests {
         assert_eq!(f.table.get(pid).unwrap().exec_generation, 0);
         assert_eq!(f.table.launch_memory_group(pid), Ok(LaunchTarget::Requested(group)));
 
+        // Only that group has a place for the program.
+        let build = f.target(&grouped(3));
+        let refused = f.table.reserve_group_place(pid, build, other.as_raw(), 2048, 8, &mut NoopHost);
+        assert_eq!(refused.err(), Some(Errno::EPERM));
+
         // A committed exec applies it. Its close-on-exec descriptors are
         // gone, and the committed image itself now holds the group.
-        let build = f.target(&grouped(3));
-        f.table.commit_exec_target(&mut NoopHost, pid, pid, build).unwrap();
+        let mut host = commit_in(&mut f, group, build);
         let proc = f.table.get(pid).unwrap();
         assert_eq!(proc.exec_generation, 1);
         assert!(proc.exec_memory_group.is_none());
         assert!(proc.fd_table.get(fd).is_err());
-        assert_eq!(f.table.launch_memory_group(pid), Ok(LaunchTarget::None));
         settle(&mut f);
         assert_eq!(f.table.memory_groups().state(group), Ok(MEMGROUP_STATE_OPEN));
-
-        // Only the committed group admits the image.
-        assert_eq!(f.table.prepare_process_memory_group(other, pid), Err(Errno::EPERM));
-        let admission = f.table.prepare_process_memory_group(group, pid).unwrap();
         assert_eq!(f.table.process_memory_group(pid), Ok(Some(group)));
         assert_eq!(f.table.launch_memory_group(pid), Ok(LaunchTarget::Inherited(group)));
         // A member cannot select a different group for its next exec.
-        let (proc, _) = f.table.process_and_advisory_locks(child).unwrap();
-        let _ = proc;
-        f.table.memory_groups().start(admission).unwrap();
+        f.table.open_group_place(pid, &mut host).unwrap();
         let reopened = open(&mut f, pid, b"other", MEMGROUP_RIGHT_JOIN).unwrap();
         assert_eq!(set_exec(&mut f, pid, reopened), Err(Errno::EBUSY));
         let own = open(&mut f, pid, b"g", MEMGROUP_RIGHT_JOIN).unwrap();
@@ -1136,12 +1180,15 @@ mod tests {
         f.table.commit_exec_target(&mut NoopHost, pid, pid, ordinary).unwrap();
         assert_eq!(f.table.get(pid).unwrap().effective_uid(), 0, "an ordinary set-user-ID image gains its owner");
 
-        let mut f = fixture();
+        let (mut f, _) = roomy(&[]);
         let pid = f.pid;
         let build = set_id_target(&mut f, &grouped(3));
-        let fd = create(&mut f, pid, b"g", 0o700);
+        let mut wanted = create_request(b"g", 0o700);
+        wanted.memory_bytes = 1024 * GRANULE_BYTES;
+        let fd = request(&mut f, pid, MEMGROUP_OP_CREATE, wanted).0.unwrap();
         set_exec(&mut f, pid, fd).unwrap();
-        f.table.commit_exec_target(&mut NoopHost, pid, pid, build).unwrap();
+        let group = group_of(&mut f, pid, fd);
+        commit_in(&mut f, group, build);
         let proc = f.table.get(pid).unwrap();
         assert_eq!(proc.exec_generation, 1);
         assert_eq!(proc.effective_uid(), 1000, "a grouped image keeps the caller's credentials");
@@ -1149,25 +1196,59 @@ mod tests {
 
     #[test]
     fn a_group_ends_after_its_joined_image_retires() {
-        let mut f = fixture();
-        let pid = f.pid;
-        let fd = create(&mut f, pid, b"g", 0o700);
+        let (mut f, fds) = roomy(&[b"g"]);
+        let (pid, fd) = (f.pid, fds[0]);
         let group = group_of(&mut f, pid, fd);
         set_exec(&mut f, pid, fd).unwrap();
         let build = f.target(&grouped(3));
-        f.table.commit_exec_target(&mut NoopHost, pid, pid, build).unwrap();
-        let admission = f.table.prepare_process_memory_group(group, pid).unwrap();
-        f.table.memory_groups().start(admission).unwrap();
-        settle(&mut f);
+        let mut host = commit_in(&mut f, group, build);
+        f.table.open_group_place(pid, &mut host).unwrap();
+        f.table.memory_groups().settle_lifetimes(&mut host);
         assert_eq!(f.table.memory_groups().state(group), Ok(MEMGROUP_STATE_OPEN));
-        f.table.memory_groups().begin_retirement(admission).unwrap();
-        f.table.memory_groups().retire_quiescent(admission).unwrap();
-        f.table.memory_groups().retire_image(pid, 1).unwrap();
+        let gone = crate::group_place::Gone::Surely;
+        assert_eq!(f.table.release_group_place(pid, 1, gone, &mut host), Ok(true));
         assert!(take_settle_request());
-        settle(&mut f);
+        f.table.memory_groups().settle_lifetimes(&mut host);
         // Nothing held the group but its one member.
         assert_eq!(f.table.memory_groups().snapshot(group), Err(Errno::ENOENT));
         assert_eq!(f.table.memory_groups().machine().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn create_waits_for_a_group_that_is_ending() {
+        let (mut f, _) = roomy(&[]);
+        let (pid, other) = (f.pid, f.table.create_process().unwrap());
+        let wanted = |name, memory_bytes, flags| {
+            let mut wanted = create_request(name, 0o700);
+            (wanted.memory_bytes, wanted.flags) = (memory_bytes, flags);
+            wanted
+        };
+        let first = wanted(b"desktop", 2048 * GRANULE_BYTES, MEMGROUP_GPU);
+        let fd = request(&mut f, pid, MEMGROUP_OP_CREATE, first).0.unwrap();
+        let group = group_of(&mut f, pid, fd);
+        set_exec(&mut f, pid, fd).unwrap();
+        let build = f.target(&grouped(3));
+        let mut host = commit_in(&mut f, group, build);
+        f.table.open_group_place(pid, &mut host).unwrap();
+
+        // Its name, the GPU or its memory.
+        let claims = [
+            (first, Errno::EEXIST),
+            (wanted(b"other", 64 * GRANULE_BYTES, MEMGROUP_GPU), Errno::EBUSY),
+            (wanted(b"other", 4096 * GRANULE_BYTES, 0), Errno::ENOMEM),
+        ];
+        for (claim, refusal) in claims {
+            assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, claim).0, Err(refusal));
+        }
+        crate::syscalls::sys_exit(f.table.get_mut(pid).unwrap(), &mut NoopHost, 0);
+        for (claim, _) in claims {
+            assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, claim).0, Err(Errno::EAGAIN));
+        }
+        let larger = wanted(b"other", 8192 * GRANULE_BYTES, 0);
+        assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, larger).0, Err(Errno::ENOMEM), "no machine has room for it");
+        f.table.release_group_place(pid, 1, crate::group_place::Gone::Surely, &mut host).unwrap();
+        let mut bytes = bytes_of(first);
+        assert!(f.table.memgroup_request(&mut host, other, MEMGROUP_OP_CREATE, &mut bytes).is_ok());
     }
 
     #[test]
@@ -1176,7 +1257,7 @@ mod tests {
         let pid = f.pid;
         let fd = create(&mut f, pid, b"g", 0o700);
         let group = group_of(&mut f, pid, fd);
-        f.table.note_exec_committed(pid, Backend::Grouped(group));
+        f.table.join_memory_group_for_test(group, pid);
         let admission = f.table.prepare_process_memory_group(group, pid).unwrap();
         f.table.memory_groups().start(admission).unwrap();
 
@@ -1204,7 +1285,7 @@ mod tests {
         let mut members = alloc::vec::Vec::new();
         for _ in 0..2 {
             let member = f.table.create_process().unwrap();
-            f.table.note_exec_committed(member, Backend::Grouped(group));
+            f.table.join_memory_group_for_test(group, member);
             let admission = f.table.prepare_process_memory_group(group, member).unwrap();
             f.table.memory_groups().start(admission).unwrap();
             members.push(member);
@@ -1229,7 +1310,7 @@ mod tests {
         let fd = create(&mut f, owner, b"desktop", 0o700);
         let group = group_of(&mut f, owner, fd);
         let member = f.table.create_process().unwrap();
-        f.table.note_exec_committed(member, Backend::Grouped(group));
+        f.table.join_memory_group_for_test(group, member);
         f.table.prepare_process_memory_group(group, member).unwrap();
         let text = |buffer: crate::IoBuffer<u8>| alloc::string::String::from_utf8(buffer.to_vec()).unwrap();
 

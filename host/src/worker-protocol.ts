@@ -1,3 +1,4 @@
+import type { GroupReplicaLaunch } from "./group-memory-transport";
 import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
@@ -102,6 +103,9 @@ export interface CentralizedWorkerInitMessage {
    * because the loader state they share names a library by its image. */
   libraries?: readonly LibraryImage[];
   type: "centralized_init";
+  /** The program's place in the memory of its memory group, which comes with
+   * it instead of `memory`. */
+  grouped?: GroupReplicaLaunch;
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   /** Per-image startup arbitration for ordinary exec replacements. */

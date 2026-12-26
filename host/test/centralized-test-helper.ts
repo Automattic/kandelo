@@ -577,7 +577,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   const runtime: ProgramRuntime = new ProgramRuntime({
     kernel: () => kernelWorker,
     memories: () => memories!,
-    grouped: () => undefined,
+    hasMemoryGroups: () => false,
     createWorker: (init) => workerAdapter.createWorker(init),
     post: receive,
     publishExit: (exitPid, _image, status) => {

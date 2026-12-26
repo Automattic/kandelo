@@ -168,14 +168,6 @@ impl ExecRequest {
         Ok(())
     }
 
-    /// The thread whose `execve` this is.
-    pub fn caller(&self) -> Result<u32, Errno> {
-        match self.owner {
-            PreparedExecOwner::Process { caller_tid, .. } => Ok(caller_tid),
-            PreparedExecOwner::Spawn { .. } => Err(Errno::EINVAL),
-        }
-    }
-
     /// Entry `index` of what `kind` names (`process_metadata_contract`), or
     /// `None` past the last one. A path, name or reason comes in pieces that fit
     /// one transfer, because a name has no limit: the directory it may start with

@@ -8,6 +8,7 @@
  * WHY JavaScript: memories and their collection are the engine's
  * (Implementation Language Contract).
  */
+import type { GroupPlace } from "./group-place";
 import { WASM_PAGE_SIZE } from "./constants";
 import { PROGRAM_CONTROL } from "./generated/abi";
 import type { ProcessLayout } from "./process-layout";
@@ -32,6 +33,8 @@ export interface FreshProcessMemory {
   readonly memory: WebAssembly.Memory;
   readonly memoryLease: ProcessMemoryLease;
   readonly layout: ProcessLayout;
+  /** For a program in a memory group, whose memory this is. */
+  readonly place?: GroupPlace;
 }
 
 /** Make the memory that the kernel's `layout` asks for. */
@@ -57,7 +60,8 @@ export interface ProcessMemoryLease {
   readonly memory: WebAssembly.Memory;
   /** Another user of the same memory: a vfork child. */
   retainAlias(): ProcessMemoryLease;
-  release(): void;
+  /** `surely` says that nothing is left that could use the memory. */
+  release(surely?: boolean): void | Promise<void>;
 }
 
 /** What the driver of the machine's programs lends to them. */

@@ -2678,7 +2678,7 @@ mod tests {
                 name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
             })
             .unwrap();
-        let mut host = crate::exec_control::tests::storage_host();
+        let mut host = crate::group_test_host::storage_host();
         table
             .memory_groups()
             .create_storage(group, 1, &mut host)
@@ -3730,7 +3730,7 @@ mod tests {
 
     #[test]
     fn the_host_is_kicked_once_when_the_outbox_turns_nonempty() {
-        use crate::exec_control::tests::take_kgpu_kicks;
+        use crate::group_test_host::take_kgpu_kicks;
         let mut f = grouped();
         take_kgpu_kicks();
         let context = f.create();

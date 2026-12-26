@@ -21,13 +21,14 @@ export interface GroupedForkWorkerOptions {
   readonly parentGeneration: ForkExternrefGeneration;
   readonly programBytes: SharedArrayBuffer;
   readonly programModule?: WebAssembly.Module;
-  readonly maximumVirtualPages: number;
   /** Node joins a terminated Worker. Browser termination alone proves no stop. */
   readonly terminationProvesQuiescence: boolean;
   readonly isCurrent: (ownership: GroupedWorkerObjects) => boolean;
   /** Retain ownership before any Worker constructor can run. */
   readonly retain: (ownership: GroupedWorkerObjects) => void;
-  readonly discard?: (ownership: GroupedWorkerObjects) => void;
+  readonly discard: (ownership: GroupedWorkerObjects) => void;
+  /** The child runs, and what its Worker says comes next. */
+  readonly onRunning: (ownership: GroupedWorkerObjects, secureExec: boolean) => void;
   readonly onMessage: (message: any, ownership: GroupedWorkerObjects) => void;
   readonly onError: (error: Error, ownership: GroupedWorkerObjects) => void;
   readonly onExit: (code: number, ownership: GroupedWorkerObjects) => void;
@@ -63,8 +64,8 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
       observed = true;
       options.retain(ownership);
     },
-    registerProcess: () => kernel.registerMemoryGroupProcess(request.childReplica, [request.channelOffset], {
-      ptrWidth: 4, maxAddr: options.maximumVirtualPages * 65536, preserveProcessState: true }),
+    registerProcess: () => kernel.registerGroupProgram(request.childReplica, request.channelOffset,
+      { preserveProcessState: true, inherits: true }),
     connectImports: secureExec => {
       endpoint = imports.createWorker({ pid: request.childPid, generationId: generation!.id,
         authorizeSender: () => { if (!options.isCurrent(ownership)) throw Error('Stale grouped fork host-import sender'); },
@@ -129,6 +130,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     },
     waitReplay: () => replayResult,
     installRuntimeListeners: () => {
+      options.onRunning(ownership, init.secureExec === true);
       forward = message => options.onMessage(message, ownership);
       for (const message of messages.splice(0)) forward(message);
       for (const error of errors.splice(0)) options.onError(error, ownership);
@@ -149,7 +151,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     },
     contain: async () => { await ownership?.contain(); },
     disposeObjects: () => {
-      if (ownership) { ownership.disposeReferences(); options.discard?.(ownership); }
+      if (ownership) { ownership.disposeReferences(); options.discard(ownership); }
       else { endpoint?.close(); if (generation) externrefs.releaseGeneration(generation); }
       messages.length = errors.length = exits.length = 0;
     },

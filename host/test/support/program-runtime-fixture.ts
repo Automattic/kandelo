@@ -138,7 +138,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const runtime: ProgramRuntime = new ProgramRuntime({
     kernel: () => kernel as unknown as CentralizedKernelWorker,
     memories: () => memories,
-    grouped: () => undefined,
+    hasMemoryGroups: () => false,
     createWorker(init) {
       log.push("worker");
       // A real adapter copies the message.

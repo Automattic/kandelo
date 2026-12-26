@@ -165,28 +165,29 @@ describe('kgpu host', () => {
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
 
-  it('exit_while_pinned_publishes_after_retired', async () => {
+  it('exit_while_pinned_keeps_its_pages_until_retired', async () => {
     const r = await scenario('exit');
     expect(r.code, r.stdout).toBe(0);
     expect(lines(r.stdout, 'submit')[0]![0]).toBe(0);
     // Held: the GPU worker had not been released, so the submission was
     // drained but not retired, and its frames stayed pinned.
     expect(r.pinnedWhileHeld).toBeGreaterThan(0);
-    expect(r.exitedWhileHeld).toBe(false);
-    expect(r.exitedAfterRelease).toBe(true);
+    // The exit does not wait for that; giving back the pages does.
+    expect(r.exitedWhileHeld).toBe(true);
+    expect(r.imagesWhileHeld).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
     expect(r.status.resets).toBe(0);
   }, 240_000);
 
-  it('worker_crash_resets_device_and_releases_exits', async () => {
+  it('worker_crash_resets_device_and_releases_pages', async () => {
     const r = await scenario('crash-exit');
     expect(r.code, r.stdout).toBe(0);
     expect(r.pinnedWhileHeld).toBeGreaterThan(0);
-    expect(r.exitedWhileHeld).toBe(false);
     // R15: only after the killed worker is gone does the kernel reset, and
-    // the reset releases the exit.
-    expect(r.exitedAfterKill).toBe(true);
+    // the reset releases the pages.
+    expect(r.exitedWhileHeld).toBe(true);
+    expect(r.imagesWhileHeld).toBe(1);
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
@@ -397,6 +398,7 @@ describe('kgpu host', () => {
       // was over either way. The same holds for the embedder's own restart
       // of the device the kernel kept down: no group has the GPU now, so
       // the device leaves the limit and waits for one, with no worker.
+      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
       await host.restartGpu();
       await settled(8);
       expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });

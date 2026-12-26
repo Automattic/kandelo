@@ -215,15 +215,12 @@ host/test/go-sdk.test.ts	prepared-product
 host/test/gobject-callback-contract.test.ts	prepared-product
 host/test/graphics-cts-guest.test.ts	prepared-product
 host/test/graphics-fork-metadata-mutex.test.ts	prepared-product
-host/test/group-memory-kernel.test.ts	prepared-product
 host/test/group-memory-resources.test.ts	source-only
 host/test/group-memory-transport.test.ts	source-only
 host/test/group-memory-worker-boundary.test.ts	prepared-product
 host/test/grouped-direct-bridge.test.ts	source-only
 host/test/grouped-in-thread-host.test.ts	prepared-product
-host/test/grouped-root-launch.test.ts	prepared-product
 host/test/grouped-sdk-execution.test.ts	prepared-product
-host/test/grouped-session-exit-publication.test.ts	source-only
 host/test/grouped-session-runtime.test.ts	prepared-product
 host/test/grouped-side-modules.test.ts	prepared-product
 host/test/grouped-worker-initialization.test.ts	source-only

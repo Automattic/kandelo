@@ -192,6 +192,16 @@ impl Storage {
         Ok(admission)
     }
 
+    /// How many pages the program of `receipt` shares with no other.
+    pub(crate) fn private_pages(&self, receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<u64, Errno> {
+        let key = ImageKey { pid: receipt.pid, generation: receipt.generation };
+        self.images.get(&key).map(|image| image.payload.len() as u64).ok_or(Errno::ESRCH)
+    }
+
+    pub(super) fn has_image(&self, key: ImageKey) -> bool {
+        self.images.contains_key(&key)
+    }
+
     /// Construct/admit this owner before the platform creates its resource.
     pub(crate) fn prepare(backing: GroupBackingLease, maximum_pages: u32) -> Result<Self, Errno> {
         if !(2..=layout::MAXIMUM_PAGES).contains(&maximum_pages) {

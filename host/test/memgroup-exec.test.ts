@@ -63,6 +63,14 @@ const launch = async (host: NodeKernelHost, ...argv: string[]) =>
   (await host.spawnFromVfs('/bin/launcher', ['launcher', ...argv], { stdin: new Uint8Array() })).exit;
 
 describe('exec into a memory group', () => {
+  it('makes a group again as soon as its last program has ended', async () => {
+    await machine(async (host, output) => {
+      for (let round = 0; round < 6; round++) {
+        expect(await launch(host, 'new', 'desktop', '/bin/member'), `round ${round}: ${output.stderr}`).toBe(0);
+      }
+    });
+  }, 120_000);
+
   it('starts the exec\'d program in the group the caller created, in the same process', async () => {
     await machine(async (host, output) => {
       expect(await launch(host, 'new', 'desktop', '/bin/member'), output.stderr).toBe(0);

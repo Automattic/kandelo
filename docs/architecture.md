@@ -178,7 +178,6 @@ kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
 kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
 kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
 kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
-kernel_exec_request_caller(pid, request_token) → tid | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
 kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
@@ -773,14 +772,19 @@ that a Worker sent its last message, that a timer ran out. The kernel answers
 with what the host does next, in order: publish the exit, wake the program's
 threads, end its Workers, detach it, give up its memory. A Worker's *fence* is
 its own message that it can no longer reach the memory. Fences get 100 ms, or
-5 s for a Worker that was still loading or that exec replaced. Memory whose
-Workers all sent one is released exactly; otherwise it counts as forced and is
+5 s for a Worker that was still loading, that exec replaced, or that runs a
+program of a memory group. Memory whose Workers all sent one, or whose threads
+the engine joined, is released exactly; otherwise it counts as forced and is
 never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
 can reap it. The rules and their tests are in
 `crates/runtime-core/src/program_control/`; `host/src/program-driver.ts` does
 the work on Node and in browsers. A parent learns of the exit at once, before
-the Workers have stopped. Programs in memory groups still end through their
-own retirement commands.
+the Workers have stopped.
+
+A program in a memory group starts and ends the same way. Only its memory
+differs: it is a place in the group's memory instead of a memory of its own
+(`crates/runtime-core/src/group_place.rs`). See
+[places in a group](shared-memory-groups.md#places-in-a-group).
 
 NodeKernelHost and BrowserKernel expose an optional
 `onProcessGenerationEvent` observer selected before initialization. Without an
@@ -2342,9 +2346,8 @@ caller now take.
    child whose caller is gone.
 8. The host starts the child's Worker (`START`; `ProgramLauncher` in
    `host/src/program-launcher.ts`, on both hosts). If that fails, the child
-   dies of `SIGKILL`. A program for a memory group is the exception: the group
-   can have no room for it after the commit, so its caller is answered once it
-   has joined the group.
+   dies of `SIGKILL`. A program for a memory group gets its place at step 6,
+   so a group without room for it is an errno as well.
 
 The kernel starts the exchange agent in the same way, without a caller.
 
@@ -2470,10 +2473,6 @@ host needs, so the process can be reaped by then. Taking the record publishes
 the exit: from then on init reaps the process if it is its parent. The former
 parent of an adopted child is never signalled.
 
-A program in a memory group keeps its place there until its Workers have
-stopped. Its host publishes the exit after that, with
-`kernel_publish_process_exit(pid)`.
-
 Reaping on init's behalf uses the same Rust removal and host-cleanup path as a
 `waitpid()` reap, including the resource-free `Limbo` record kept for a
 group leader that still has group members. That `Limbo` record is not a
@@ -2492,11 +2491,6 @@ Host launches follow the same rule. A process launched directly by the host
 has the `ppid=0` sentinel as its parent, but its own children are ordinary
 orphans when it exits. They are reparented to init rather than to the host,
 and the host's `ppid=0` reap still covers only the launched process itself.
-
-`kernel_publish_process_exit` is declared
-`optional_until(..., 53, 54)`. An ABI-53 kernel built before this change
-lacks both the export and the reparenting; a new host loads it and keeps
-the previous behavior rather than failing to boot.
 
 Linux's `PR_SET_CHILD_SUBREAPER` is not implemented. Orphans always go to
 init, never to the nearest subreaper ancestor, and `prctl()` fails that

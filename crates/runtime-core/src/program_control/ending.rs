@@ -11,7 +11,9 @@ use wasm_posix_shared::program_control::{
 const FENCE_MS: u32 = 100;
 /// The same for a Worker that was still loading, which has to finish that
 /// before it can see that it was canceled, and for one that exec replaced:
-/// a fence that comes late is worth more there than an early start.
+/// a fence that comes late is worth more there than an early start. It is in a
+/// memory group, too: without it, nobody can ever use the program's pages
+/// again.
 const LONG_FENCE_MS: u32 = 5000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ struct Worker {
     fence: u32,
     startup_canceled: bool,
     life: Life,
+    /// The engine said that its thread has ended.
+    joined: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -62,6 +66,7 @@ pub(super) struct Program {
     phase: Phase,
     /// Exec replaced it, and its process did not end since.
     replaced: bool,
+    in_group: bool,
     /// Its end is known but was not recorded and published yet.
     unrecorded: bool,
     /// What to publish and record. `None` publishes nothing.
@@ -88,6 +93,7 @@ impl Program {
             pid,
             phase: Phase::LeavingWithMachine,
             replaced: false,
+            in_group: false,
             unrecorded: false,
             status: None,
             failure: None,
@@ -104,7 +110,8 @@ impl Program {
 
     // What is learned. None of this acts; `advance` does.
 
-    pub(super) fn ended(&mut self, why: u32, status: u32, failure: u32) {
+    pub(super) fn ended(&mut self, why: u32, status: u32, failure: u32, in_group: bool) {
+        self.in_group |= in_group;
         // Only the first end counts. A Worker's last message often follows
         // the kernel's own record of the same exit. That an image was
         // replaced is not yet the end of its process.
@@ -145,7 +152,7 @@ impl Program {
 
     pub(super) fn add_worker(&mut self, task: u32, fence: u32) {
         if self.worker(task).is_none() {
-            self.workers.push(Worker { task, fence, startup_canceled: false, life: Life::Running });
+            self.workers.push(Worker { task, fence, startup_canceled: false, life: Life::Running, joined: false });
         }
     }
 
@@ -162,9 +169,10 @@ impl Program {
         }
     }
 
-    pub(super) fn worker_gone(&mut self, task: u32) {
+    pub(super) fn worker_gone(&mut self, task: u32, joined: bool) {
         if let Some(worker) = self.worker(task) {
             worker.life = Life::Gone;
+            worker.joined = joined;
         }
     }
 
@@ -238,7 +246,7 @@ impl Program {
                             .workers
                             .iter()
                             .any(|worker| worker.fence == fence::NONE_YET && worker.startup_canceled);
-                        let wait = if canceled { LONG_FENCE_MS } else { FENCE_MS };
+                        let wait = if canceled || self.in_group { LONG_FENCE_MS } else { FENCE_MS };
                         self.set_timer(wait, sequence, out);
                     }
                     self.phase = Phase::AwaitingFences;
@@ -303,7 +311,8 @@ impl Program {
                         return Step::Waiting;
                     };
                     let superseded = self.detached == Some(detached::SUPERSEDED);
-                    let exact = unreachable && self.all_proven();
+                    let stopped = self.workers.iter().all(|worker| worker.joined || worker.fence == fence::PROVEN);
+                    let exact = unreachable && stopped;
                     self.emit(effect::RELEASE_MEMORY, self.pid, exact as u32, 0, 0, out);
                     // A launch that failed takes its process back itself.
                     if self.status.is_some() && !superseded {

@@ -1,5 +1,4 @@
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
-import type { ProcessMemoryLayout } from "./process-memory";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import {
   CH_DATA_SIZE,
@@ -203,18 +202,6 @@ export async function prepareSdkGroupImage(
   }
 }
 
-/** Copied layout only. KernelWorker's private association supplies authority;
- * a matching object shape cannot select or attach a memory backend. */
-export interface GroupedExecReservation {
-  readonly kind: "memory-group-exec";
-  readonly layout: Readonly<ProcessMemoryLayout>;
-}
-
-export interface PreparedExecBackend {
-  readonly reservation: GroupedExecReservation;
-  readonly rollback: () => void | Promise<void>;
-}
-
 /** A program that the kernel found, ready to run. */
 export interface PreparedProgram {
   readonly diagnosticPath: string;
@@ -225,15 +212,6 @@ export interface PreparedProgram {
   readonly targetModule: WebAssembly.Module;
   /** The memory to make for an ordinary image. */
   readonly layout?: ProcessLayout;
-}
-
-export interface PreparedExecLaunchRequest extends PreparedProgram {
-  readonly pid: number;
-  readonly groupedExec?: GroupedExecReservation;
-  /** The memory group the kernel decided this image runs in, or undefined
-   * for an ordinary image. It selects a launch path and grants nothing: the
-   * kernel admits an image only to the group it decided for it. */
-  readonly memoryGroup?: number;
 }
 
 export interface ProgramPreparation {

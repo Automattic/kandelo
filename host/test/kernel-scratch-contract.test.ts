@@ -112,7 +112,7 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/program_launch.rs"].map((path) =>
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/group_place.rs", "wasm_api/program_launch.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
@@ -763,12 +763,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "Retires only the exact PID/TID and opaque entropy cursor token during channel teardown. It accesses no guest memory or kernel scratch and is safe after image retirement.",
   },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.cancelUnexposedMemoryGroupReplica::kernel-export-direct-use::retire(receipt.pid, Number(receipt.generation & 0xffffffffn), Number(receipt.generation >> 32n))",
-    disposition: "kernel-control",
-    count: 1,
-    why: "This exact (i32,i32,i32)->i32 export releases only Rust image custody identified by PID and both unsigned generation halves, after exact unexposed task cancellation. It borrows no kernel pointer or memory. Physical pages return only on status0; EBUSY retains the root.",
-  },
 
 
 
@@ -935,12 +929,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
     1,
-  ),
-  // kernel_publish_process_exit takes a u32 process ID and returns an i32
-  // status/signal count. Reaping stays inside Rust; no host-staged kernel
-  // memory is borrowed. The scalar signature is checked below.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#publishKernelProcessExit::kernel-export-direct-use::publish(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#generateHostSignalWithinKernelEntry::kernel-export-direct-use::generateHostSignal(targetPid, signum)",
@@ -1209,20 +1197,21 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.listMemoryGroups::kernel-export-direct-use::(next as CallableFunction)(after)",
   ),
-  // Rust creates a group's backing, issues its resource and says whether the
-  // GPU serves the group, each from a scalar group id. The host constructs
-  // the Memory Rust asks for through `host_group_memory_create`.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.ensureMemoryGroupBacking::kernel-export-direct-use::(ensure as CallableFunction)(group)",
-  ),
+  // Rust issues the resource of a group's backing and says whether the GPU
+  // serves the group, each from a scalar group id. The host constructs the
+  // Memory Rust asks for through `host_group_memory_create`.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(read as CallableFunction)(group)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(servesGpu as CallableFunction)(group)",
   ),
+  // Rust finds a program's place in its group by pid and image generation.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareMemoryGroupProcess::kernel-export-direct-use::prepare(group, pid, Number(generation & 0xffffffffn), Number(generation >> 32n))",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.releaseGroupPlace.release::kernel-export-direct-use::release(pid, generation, surely ? 1 : 0)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#stopGroupProgram::kernel-export-direct-use::stop(pid, execGeneration)",
   ),
   // Rust selects/signals the next member from a scalar group identity and
   // returns a PID or status. The host borrows no memory and only transports
@@ -1243,9 +1232,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processSecureExecWithinKernelEntry::kernel-export-direct-use::query(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareGroupedExecBackend::kernel-export-direct-use::callerOf(pid, request)",
   ),
   // The spawn request's path and blob are caller-address-space values the
   // kernel reads from the caller's memory itself; nothing is staged.
@@ -1569,7 +1555,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachmentForGroupedTask::kernel-memory-return::this.directAttachment(pid, tid, registration.memory)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachmentForGroupedTask::kernel-memory-return::this.directAttachment(pid, tid, registration.source)",
     disposition: "kernel-control",
     why: "Only when direct syscalls are enabled and pid is a registered grouped process: the attachment for that grouped Worker's launch, from directAttachment, which carries the shared kernel Memory for the Worker's own kernel instance.",
   },
@@ -3106,17 +3092,6 @@ describe("kernel scratch static contract", () => {
         assertKernelScratchPointerRoleContract(kernelWasmApiSource, exportName),
       ).not.toThrow();
     }
-  });
-
-  it("keeps the reviewed process-exit publication scalar-only", () => {
-    expect(kernelExportSignatureFromSnapshot(
-      abiSnapshotSource,
-      "kernel_publish_process_exit",
-    )).toBe("(i32) -> (i32)");
-    expect(rustKernelExportParameters(
-      kernelWasmApiSource,
-      "kernel_publish_process_exit",
-    )).toEqual([{ name: "pid", type: "u32" }]);
   });
 
   it("keeps the reviewed image request classification scalar-only", () => {

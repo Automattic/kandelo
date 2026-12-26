@@ -77,7 +77,7 @@ describe("kernel worker", () => {
     const onKernelFatal = vi.fn();
     const worker = createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }) as any;
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
-    worker.processes.set(10, { memory });
+    worker.processes.set(10, { memory, source: memory });
     vi.spyOn(worker.framebuffers, "unbind").mockImplementation(() => { throw new Error("view fault"); });
     expect(() => worker.releaseProcessViews(10, memory, "exec")).toThrow(/view fault/);
     await new Promise<void>(resolve => queueMicrotask(resolve));

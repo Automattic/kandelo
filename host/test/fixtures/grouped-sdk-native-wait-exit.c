@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -25,14 +26,16 @@ static void *waiter(void *wide) {
     atomic_fetch_or(&returned, wide ? 2 : 1);
     return wide;
 }
-static void run_child(int command, int survivor) {
+static void run_child(int command, int ready, int survivor) {
     pthread_t a, b; char token;
     CHECK(pthread_create(&a, 0, waiter, 0) == 0 && pthread_create(&b, 0, waiter, (void *)1) == 0);
+    while (!atomic_load(&ready32) || !atomic_load(&ready64)) sched_yield();
+    CHECK(write(ready, "r", 1) == 1);
     CHECK(read(command, &token, 1) == 1 && token == 'w' && survivor);
     CHECK(atomic_load(&ready32) == 1 && atomic_load(&ready64) == 1 && atomic_load(&returned) == 0);
-    atomic_store(&word32, 1); atomic_store(&word64, 1);
-    CHECK(__builtin_wasm_memory_atomic_notify((int *)&word32, 1) == 1);
-    CHECK(__builtin_wasm_memory_atomic_notify((int *)&word64, 1) == 1);
+    /* They said that they are about to wait. */
+    while (__builtin_wasm_memory_atomic_notify((int *)&word32, 1) == 0) sched_yield();
+    while (__builtin_wasm_memory_atomic_notify((int *)&word64, 1) == 0) sched_yield();
     void *value;
     CHECK(pthread_join(a, &value) == 0 && value == 0);
     CHECK(pthread_join(b, &value) == 0 && value == (void *)1);
@@ -40,23 +43,16 @@ static void run_child(int command, int survivor) {
     _Exit(31);
 }
 int main(void) {
-    int control[2], status; char token;
-    CHECK(pipe(control) == 0);
+    int control[2], ready[2], status; char token;
+    CHECK(pipe(control) == 0 && pipe(ready) == 0);
     pid_t victim = fork(); CHECK(victim >= 0);
-    if (!victim) { CHECK(close(control[1]) == 0); run_child(control[0], 0); }
+    if (!victim) { CHECK(close(control[1]) == 0); run_child(control[0], ready[1], 0); }
     pid_t survivor = fork(); CHECK(survivor >= 0);
-    if (!survivor) { CHECK(close(control[1]) == 0); run_child(control[0], 1); }
-    CHECK(close(control[0]) == 0);
-    printf("native-ready victim=%d survivor=%d ready32=%lu ready64=%lu returned=%lu\n", victim, survivor,
-        (unsigned long)(uintptr_t)&ready32, (unsigned long)(uintptr_t)&ready64, (unsigned long)(uintptr_t)&returned);
-    fflush(stdout);
-    /* Host releases only after observing four exact published native waits. */
-    CHECK(read(0, &token, 1) == 1 && token == 'k');
+    if (!survivor) { CHECK(close(control[1]) == 0); run_child(control[0], ready[1], 1); }
+    CHECK(close(control[0]) == 0 && close(ready[1]) == 0);
+    for (int i = 0; i < 2; i++) CHECK(read(ready[0], &token, 1) == 1);
     CHECK(kill(victim, SIGKILL) == 0 && waitpid(victim, &status, 0) == victim);
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
-    puts("native-victim-reaped"); fflush(stdout);
-    /* Host proves victim retirement and the survivor's two waits still live. */
-    CHECK(read(0, &token, 1) == 1 && token == 'w');
     CHECK(write(control[1], "w", 1) == 1 && close(control[1]) == 0);
     CHECK(waitpid(survivor, &status, 0) == survivor && WIFEXITED(status) && WEXITSTATUS(status) == 31);
     CHECK(atomic_load(&ready32) == 0 && atomic_load(&ready64) == 0 && atomic_load(&returned) == 0);

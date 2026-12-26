@@ -87,7 +87,7 @@ impl ProgramControl {
     ) -> Result<(), Errno> {
         validate(facts)?;
         for fact in facts {
-            self.learn(fact, out);
+            self.learn(kernel, fact, out);
         }
         self.advance_launches(kernel, out);
         self.advance(out);
@@ -138,7 +138,7 @@ impl ProgramControl {
         Ok(written)
     }
 
-    fn learn(&mut self, fact: &Record, out: &mut Vec<Record>) {
+    fn learn(&mut self, kernel: &mut dyn LaunchKernel, fact: &Record, out: &mut Vec<Record>) {
         match fact.kind {
             fact::SHUTDOWN => {
                 self.memories.close(out);
@@ -151,7 +151,7 @@ impl ProgramControl {
                     .entry(fact.program)
                     .or_insert_with(|| Program::new(fact.program, fact.task));
                 if fact.kind == fact::ENDED {
-                    program.ended(fact.a, fact.b, fact.c);
+                    program.ended(fact.a, fact.b, fact.c, kernel.in_group(fact.task));
                 }
                 return;
             }
@@ -177,7 +177,7 @@ impl ProgramControl {
             fact::WORKER => program.add_worker(fact.task, fact.a),
             fact::STARTUP_CANCELED => program.startup_canceled(fact.task),
             fact::FENCE => program.fenced(fact.task, fact.a),
-            fact::WORKER_GONE => program.worker_gone(fact.task),
+            fact::WORKER_GONE => program.worker_gone(fact.task, fact.a == 1),
             fact::WOKEN | fact::TIMER => program.arrived(fact.a),
             fact::DETACHED => program.detached(fact.a),
             fact::VIEWS_RELEASED => program.views_released(fact.a == 1),
@@ -279,8 +279,8 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::WORKER => subject == Some(fact.program) && fact.a <= fence::NEVER,
             fact::FENCE => fact.a <= fence::NEVER,
             fact::DETACHED => fact.a <= detached::FAILED,
-            fact::VIEWS_RELEASED => fact.a <= 1,
-            fact::STARTUP_CANCELED | fact::WORKER_GONE | fact::SUCCEEDED => true,
+            fact::VIEWS_RELEASED | fact::WORKER_GONE => fact.a <= 1,
+            fact::STARTUP_CANCELED | fact::SUCCEEDED => true,
             fact::SHUTDOWN => fact.program == 0,
             fact::WOKEN | fact::TIMER => true,
             fact::MEMORY_LIMITS => fact.program == 0 && fact.a != 0 && fact.b != 0,
@@ -288,7 +288,7 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::MEMORY_ENDED => fact.b <= 1,
             fact::MEMORY_REFUSED | fact::MEMORY_UNWANTED | fact::MEMORY_COLLECTED => true,
             fact::CONTENT | fact::RETURNED => fact.a <= 1,
-            fact::IMAGE_TRIED | fact::PREPARED | fact::STARTED => true,
+            fact::IMAGE_TRIED | fact::PREPARED => true,
             _ => false,
         };
         let about_machine = matches!(
