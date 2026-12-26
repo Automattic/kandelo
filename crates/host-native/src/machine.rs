@@ -13,11 +13,11 @@ use anyhow::{Context, Result, bail, ensure};
 use runtime_core::memory::sync_force;
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-    HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::SYS_SPAWN,
+    HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_SPAWN},
 };
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, Syscall, channel::*, process_layout_contract, process_memory,
+    ABI_VERSION, Errno, Syscall, channel::*, flags, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
 };
 use wasmtime::{
@@ -40,7 +40,11 @@ struct Program {
     /// The number of its memory (`Programs::make_memory`).
     memory: u64,
     guest: Guest,
-    ended: bool,
+    /// It ran its last instruction, because its process ended or because it
+    /// was replaced.
+    over: bool,
+    /// The program that takes its place (`execve`).
+    next: Option<Box<Prepared>>,
 }
 
 /// A program that the kernel launches and has not committed yet.
@@ -189,7 +193,8 @@ impl Machine {
                     submit_module: self.submit_module.clone(),
                     memory,
                 },
-                ended: false,
+                over: false,
+                next: None,
             },
             channel: field(3),
             startup,
@@ -232,7 +237,17 @@ impl Machine {
                 }
                 effect::START => {
                     let prepared = self.launches.remove(&program).context("nothing to start")?;
-                    self.start(pid, prepared)?;
+                    if c == 0 {
+                        self.start(pid, prepared)?;
+                    } else {
+                        // Its memory goes first, once no thread is in there.
+                        let old = self.programs.get_mut(&pid).context("no program to replace")?;
+                        old.over = true;
+                        old.next = Some(Box::new(prepared));
+                        // The commit detached what it shared.
+                        self.checked("kernel_shared_mapping_release_process", (pid, 0, 0))?;
+                        self.tasks.tear_down(pid)?;
+                    }
                     continue;
                 }
                 effect::DROP => {
@@ -297,7 +312,7 @@ impl Machine {
         loop {
             self.notice_exits()?;
             self.answer_waits()?;
-            if self.programs[&root].ended {
+            if self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none()) {
                 let status = self.call("kernel_get_process_exit_status", root)?;
                 self.stop()?;
                 return Ok(GuestExit { status, parked: self.parked });
@@ -319,10 +334,11 @@ impl Machine {
     /// Publish what ended, and make its threads leave the guest.
     fn notice_exits(&mut self) -> Result<()> {
         let running: Vec<u32> =
-            self.programs.iter().filter(|(_, program)| !program.ended).map(|(&pid, _)| pid).collect();
+            self.programs.iter().filter(|(_, program)| !program.over).map(|(&pid, _)| pid).collect();
         for pid in running {
             if self.call::<_, i32>("kernel_get_process_exit_status", pid)? >= 0 {
-                self.programs.get_mut(&pid).context("a program ended twice")?.ended = true;
+                self.programs.get_mut(&pid).context("a program ended twice")?.over = true;
+                self.checked("kernel_shared_mapping_release_process", (pid, 1, 1))?;
                 // Its parent can wait for it from here on.
                 self.checked("kernel_publish_process_exit", pid)?;
                 self.tasks.tear_down(pid)?;
@@ -366,7 +382,7 @@ impl Machine {
 
     fn serve_call(&mut self, tid: u32) -> Result<()> {
         let pid = self.tasks.process(tid)?;
-        if self.programs[&pid].ended {
+        if self.programs[&pid].over {
             return Ok(());
         }
         let (guest, channel) = self.tasks.channel(tid)?;
@@ -381,12 +397,23 @@ impl Machine {
         if number == SYS_CLONE {
             let returned = self.clone_thread(pid, tid, channel)?;
             answer(&guest, channel, returned, None)?;
-        } else if number == SYS_SPAWN {
+        } else if [SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT].contains(&number) {
             let argument = |index: usize| u64_at(&request, ARGS_OFFSET + index * ARG_SIZE);
-            let wait: i64 = self.call(
-                "kernel_launch_spawn",
-                (pid, tid, argument(0), argument(1), argument(2), argument(3), argument(4)),
-            )?;
+            let wait: i64 = if number == SYS_SPAWN {
+                self.call(
+                    "kernel_launch_spawn",
+                    (pid, tid, argument(0), argument(1), argument(2), argument(3), argument(4)),
+                )?
+            } else {
+                let at = number == SYS_EXECVEAT;
+                let list = usize::from(at);
+                let directory = if at { argument(0) as i32 } else { flags::AT_FDCWD };
+                let options = if at { argument(4) as u32 } else { 0 };
+                self.call(
+                    "kernel_launch_exec",
+                    (pid, tid, directory, argument(list), argument(list + 1), argument(list + 2), options),
+                )?
+            };
             if wait >= 0 {
                 self.park(pid, tid, wait as u64, None)?;
                 return self.launch();
@@ -461,7 +488,7 @@ impl Machine {
     /// A thread has left the guest.
     fn thread_ended(&mut self, tid: u32, result: Result<()>) -> Result<()> {
         let pid = self.tasks.process(tid)?;
-        if self.programs[&pid].ended {
+        if self.programs[&pid].over {
             // It was made to trap where it waited.
             if let Err(error) = result
                 && error.downcast_ref::<Trap>() != Some(&Trap::UnreachableCodeReached)
@@ -472,8 +499,12 @@ impl Machine {
             self.store.data_mut().task_cpu.remove(&(pid, tid));
             if !self.tasks.any_of(pid) {
                 self.store.data_mut().guests.remove(&pid);
-                let program = self.programs.remove(&pid).context("a program ended twice")?;
-                self.control.memory_ended(&mut self.store, program.memory, &program.guest)?;
+                let old = self.programs.remove(&pid).context("a program ended twice")?;
+                self.control.memory_ended(&mut self.store, old.memory, &old.guest)?;
+                if let Some(next) = old.next {
+                    // If its process ended meanwhile, `notice_exits` finds out.
+                    self.start(pid, *next)?;
+                }
             }
             return Ok(());
         }
@@ -493,7 +524,11 @@ impl Machine {
     fn stop(&mut self) -> Result<()> {
         let left: Vec<u32> = self.programs.keys().copied().collect();
         for pid in left {
-            self.programs.get_mut(&pid).context("a program is gone")?.ended = true;
+            let program = self.programs.get_mut(&pid).context("a program is gone")?;
+            program.over = true;
+            if let Some(next) = program.next.take() {
+                self.control.memory_ended(&mut self.store, next.program.memory, &next.program.guest)?;
+            }
             self.tasks.tear_down(pid)?;
         }
         while !self.programs.is_empty() {

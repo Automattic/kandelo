@@ -8384,7 +8384,7 @@ fn wasm_indirect_call_traps() -> Value {
 
 /// The records of `shared::program_control`.
 fn program_control() -> Value {
-    use shared::program_control::{self as W, detach, detached, effect, fact, fence, outcome, reason};
+    use shared::program_control::{self as W, detach, detached, drop, effect, fact, fence, outcome, reason};
     json!({
         "record_bytes": W::RECORD_BYTES,
         "kernel_programs": W::KERNEL_PROGRAMS,
@@ -8420,6 +8420,7 @@ fn program_control() -> Value {
         "fences": { "noneYet": fence::NONE_YET, "proven": fence::PROVEN, "never": fence::NEVER },
         "detach": { "keepProcess": detach::KEEP_PROCESS, "removeProcess": detach::REMOVE_PROCESS },
         "detached": { "done": detached::DONE, "superseded": detached::SUPERSEDED, "failed": detached::FAILED },
+        "drops": { "ended": drop::ENDED, "removed": drop::REMOVED, "stays": drop::STAYS },
         "outcomes": { "exact": outcome::EXACT, "forced": outcome::FORCED, "retained": outcome::RETAINED },
     })
 }

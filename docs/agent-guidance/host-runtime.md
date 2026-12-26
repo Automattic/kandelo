@@ -282,15 +282,13 @@ into a filesystem of its own.
 `docs/abi-versioning.md` ("ABI 49") lists the import set.
 
 The kernel decides what an exec or `posix_spawn` runs; the host instantiates
-it. `kernel_launch_spawn` reads the spawn request from the caller's memory
-and runs the whole launch: the host compiles, makes the memory and starts the
-Worker when `kernel_program_report` says so;
-`kernel_exec_request_begin` reads and checks the arguments of `execve` and
-`execveat`; `kernel_exec_request_resolve` finds and reads the program, follows
-a `#!` script to its interpreter, and says whether it can run under this ABI;
-`kernel_exec_commit` installs its arguments and pointer width. Do not add host
-code that parses a spawn request or an exec target to make one of those
-decisions. `docs/abi-versioning.md` ("ABI 51") lists the exports.
+it. `kernel_launch_spawn`, `kernel_launch_exec` and `kernel_launch_first` read
+what is asked for and run the whole launch. The kernel finds the program,
+follows a `#!` script to its interpreter, says whether it can run under this
+ABI, commits it and answers the caller. The host compiles, makes the memory and
+starts the Worker when `kernel_program_report` says so. Do not add host code
+that parses a spawn request or an exec target to make one of those decisions.
+`docs/abi-versioning.md` ("Host adapter 89" and "90") lists the exports.
 
 Worker protocols are contracts. Spawn, fork, exec, clone, exit, terminate,
 thread exit, crash, syscall trace, PTY, framebuffer, audio, network, VFS, and

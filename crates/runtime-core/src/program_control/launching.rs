@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::program_control::{Record, effect, fact};
+use wasm_posix_shared::program_control::{Record, drop, effect, fact};
 
 /// How long a launch waits for bytes while nothing says that they are coming.
 /// A fetch has deadlines of its own.
@@ -17,10 +17,22 @@ const MOST_IDLE_MS: u32 = 30_000;
 /// What a host waits before it looks again when nothing is on its way.
 pub const IDLE_STEP_MS: u32 = 10;
 
+/// Where a program will run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// In a new child of the caller (`posix_spawn`).
+    Child,
+    /// In the caller's process, in the place of its program (`execve`).
+    Caller,
+    /// In the caller's process, which has no program yet.
+    Empty,
+}
+
 /// Who asked for a program, and what has been made for it so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Order {
     pub id: u64,
+    pub place: Place,
     /// The task that waits for the answer.
     pub caller_pid: u32,
     pub caller_tid: u32,
@@ -29,6 +41,7 @@ pub struct Order {
     /// Its exec request (`crate::exec_request`).
     pub request: u32,
 }
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Backend {
@@ -48,8 +61,9 @@ pub struct Found {
 
 /// What a launch does in the kernel itself.
 pub trait LaunchKernel {
-    /// Make the process, and its request. `EAGAIN` when bytes that this has to
-    /// see are still arriving; nothing has changed then.
+    /// Make the child, if there will be one, and the request for its program.
+    /// `EAGAIN` when bytes that this has to see are still arriving;
+    /// nothing has changed then.
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno>;
     /// Find and read the program. `EAGAIN` as for `open`. `image_tried` says
     /// that the host has looked for a build for a memory group.
@@ -59,9 +73,10 @@ pub trait LaunchKernel {
     /// Make the program the image of the process. Returns whether it runs with
     /// more rights than its caller has (`AT_SECURE`).
     fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno>;
-    /// Answer the caller. The process of a failed launch goes. So does one
+    /// Answer the caller. A child whose launch failed goes. So does one
     /// whose caller is gone, which this returns as `false`: nobody could ever
-    /// learn of it. One that `runs` stays, as any orphan does.
+    /// learn of it. One that `runs` stays, as any orphan does. A caller whose
+    /// program was replaced is not there to be answered.
     fn answer(&mut self, order: &Order, result: Result<(), Errno>, runs: bool) -> bool;
 }
 
@@ -89,9 +104,9 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn new(id: u64, caller_pid: u32, caller_tid: u32) -> Self {
+    pub(super) fn new(id: u64, place: Place, caller_pid: u32, caller_tid: u32) -> Self {
         Self {
-            order: Order { id, caller_pid, caller_tid, pid: 0, request: 0 },
+            order: Order { id, place, caller_pid, caller_tid, pid: 0, request: 0 },
             phase: Phase::Opening,
             idle_ms: 0,
             image_tried: false,
@@ -140,9 +155,11 @@ impl Launch {
                 Phase::Opening => match kernel.open(&order) {
                     Ok((pid, request)) => {
                         (self.order.pid, self.order.request) = (pid, request);
-                        out.push(Record {
-                            kind: effect::CHILD, program: order.id, task: pid, a: order.caller_pid, b: 0, c: 0,
-                        });
+                        if self.order.place == Place::Child {
+                            out.push(Record {
+                                kind: effect::CHILD, program: order.id, task: pid, a: order.caller_pid, b: 0, c: 0,
+                            });
+                        }
                         self.phase = Phase::Finding;
                     }
                     Err(Errno::EAGAIN) => {
@@ -171,8 +188,12 @@ impl Launch {
                     Err(error) => self.phase = Phase::Failed(error),
                 },
                 Phase::Prepared { target, group } => {
-                    // Its parent learns from the usual wait how it ended.
                     let ended = kernel.ended(order.pid);
+                    if ended && order.place != Place::Child {
+                        self.phase = Phase::Failed(Errno::ESRCH);
+                        continue;
+                    }
+                    // A child's parent learns from the usual wait how it ended.
                     let secure = match if ended { Ok(false) } else { kernel.commit(&order, target) } {
                         Ok(secure) => secure,
                         Err(error) => {
@@ -180,6 +201,12 @@ impl Launch {
                             continue;
                         }
                     };
+                    if order.place != Place::Child {
+                        kernel.answer(&order, Ok(()), true);
+                        let replaces = u32::from(order.place == Place::Caller);
+                        tell(effect::START, group, u32::from(secure), replaces);
+                        return true;
+                    }
                     if group != 0 && !ended {
                         tell(effect::START, group, u32::from(secure), 0);
                         self.phase = Phase::Joining;
@@ -189,7 +216,7 @@ impl Launch {
                     if kept && !ended {
                         tell(effect::START, 0, u32::from(secure), 0);
                     } else {
-                        tell(effect::DROP, u32::from(!kept), 0, 0);
+                        tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
                     }
                     return true;
                 }
@@ -200,7 +227,8 @@ impl Launch {
                 Phase::Failed(error) => {
                     kernel.answer(&order, Err(error), false);
                     if order.pid != 0 {
-                        tell(effect::DROP, 1, 0, 0);
+                        let what = if order.place == Place::Child { drop::REMOVED } else { drop::STAYS };
+                        tell(effect::DROP, what, error as u32, 0);
                     }
                     return true;
                 }

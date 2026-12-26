@@ -3111,7 +3111,10 @@ pub mod abi {
     ///     makes thread slots ready itself.
     /// 89: the kernel runs `posix_spawn` (`kernel_launch_spawn`): it finds the
     ///     program, says what a host has to do, and answers the caller.
-    pub const HOST_ADAPTER_VERSION: u32 = 89;
+    /// 90: the kernel runs `execve`, `execveat` and the first program of a
+    ///     process in the same way (`kernel_launch_exec`,
+    ///     `kernel_launch_first`).
+    pub const HOST_ADAPTER_VERSION: u32 = 90;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3269,12 +3272,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_stream_read"),
         HostAdapterKernelExport::required("kernel_exchange_stream_start"),
         HostAdapterKernelExport::required("kernel_exchange_take_pending"),
-        HostAdapterKernelExport::required("kernel_exec_commit"),
-        HostAdapterKernelExport::required("kernel_exec_request_begin"),
-        HostAdapterKernelExport::required("kernel_exec_request_end"),
-        HostAdapterKernelExport::required("kernel_exec_request_first"),
+        HostAdapterKernelExport::required("kernel_exec_request_caller"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
-        HostAdapterKernelExport::required("kernel_exec_request_resolve"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
         HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
@@ -3322,7 +3321,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_host_program_layout"),
         HostAdapterKernelExport::required("kernel_image_request"),
-        HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
@@ -3332,6 +3330,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
+        HostAdapterKernelExport::required("kernel_launch_exec"),
+        HostAdapterKernelExport::required("kernel_launch_first"),
         HostAdapterKernelExport::required("kernel_launch_spawn"),
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),

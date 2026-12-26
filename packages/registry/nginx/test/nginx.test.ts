@@ -242,7 +242,6 @@ describe.skipIf(!nginxWasmPath)(
               throw error;
             }
           },
-          onExec: async () => -38,
           onExit: (pid, status) => {
             // WHY: onExit runs as a protocol-publication effect. Its kernel
             // capability is revoked while the entry gate drains that effect

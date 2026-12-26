@@ -1,5 +1,4 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import type { ProcessMemoryLayout } from "../src/process-memory";
 import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { processDataView } from "../src/process-memory-views";
@@ -7,13 +6,12 @@ import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
+  awaitContent,
   copyPreparedExecTarget,
-  launchPreparedExecTarget,
+  prepareProgram,
   prepareSdkGroupImage,
-  resolveExecRequest,
   type PreparedExecKernel,
-  type PreparedExecBackend,
-  type PreparedExecLaunchOptions,
+  type ProgramPreparation,
 } from "../src/exec-target";
 import {
   createCentralizedKernelWorkerTestDouble,
@@ -42,12 +40,13 @@ import {
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   IMAGE_REQUEST_EXEC_RETIRED,
+  PROGRAM_CONTROL,
 } from "../src/generated/abi";
+import { encodeProgramRecords } from "../src/program-records";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 
-import { preparedExecExports } from "./support/prepared-exec-exports";
 import { createKernelSharedMappingStub } from "./support/kernel-shared-mapping-stub";
 const preparedExecProduct = compileSdkFixture(new URL("../../programs/exec-child.c", import.meta.url), [], { forkInstrument: true });
 const preparedExecFixture = new Uint8Array(readFileSync(preparedExecProduct.programPath));
@@ -73,8 +72,9 @@ function shareProgramImage(bytes: ProgramBytes): SharedArrayBuffer {
 describe("exec from an explicit image source", () => {
   it.each([HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT])("refuses an unowned virtual exec transport before launching syscall %i", syscall => {
     const { fixture, source, ptes, memory } = groupedExecInput();
-    const channel = { ...createChannel(7, memory, 6 * 65536), source }, onExec = vi.fn();
-    const worker = createWorker({ processes: new Map([[7, { channels: [channel], memory, source }]]), callbacks: { onExec } });
+    const channel = { ...createChannel(7, memory, 6 * 65536), source }, launch = vi.fn();
+    const worker = createWorker({ processes: new Map([[7, { channels: [channel], memory, source }]]),
+      kernelInstance: { exports: { kernel_launch_exec: launch } } });
     const path = 65536 - 2;
     try {
       source.writeBytes(path, Uint8Array.of(47, 120, 0)); ptes[1] &= ~1;
@@ -85,107 +85,23 @@ describe("exec from an explicit image source", () => {
       let failure: unknown;
       try { worker.handleSyscall(channel); } catch (error) { failure = error; }
       expect(failure).toMatchObject({ cause: { message: 'Grouped channel lost its exact platform binding' } });
-      expect(onExec).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
       expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_PENDING);
     } finally { fixture.close(); }
   });
 });
 
-describe("exact virtual exec caller identity", () => {
-  // These are unit checks of the prepared-target and native binding guards.
-  // Synthetic virtual sources cannot dispatch: real SDK tests cover kernel
-  // admission and completion publication through the actual ProcessTable.
-  function prepareVirtualTarget(worker: any, registration: any, channel: any) {
-    const request = Object.freeze({ syscallNr: HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE });
-    worker.activeChannelRequests.set(channel, request);
-    const caller = { registration, channel, source: channel.source, request, tid: channel.pid };
-    return launchPreparedExecTarget({
-      kernel: worker,
-      shareProgramImage,
-      compileModule: bytes => WebAssembly.compile(privateProgramBytes(bytes)),
-      pid: channel.pid, request: 5, limits: { maximumPages: 1024, threads: 1 },
-      commitTarget: (target, size, consumed) => worker.kernelExecCommit(
-        channel.pid, channel.pid, target, size, consumed, channel.memory, caller),
-    }, worker.callbacks.onExec);
-  }
-  it.each(["image", "request"] as const)("cancels an old preparation without completing its replacement %s", async replacement => {
-    const { fixture, source, memory } = groupedExecInput();
-    const channel = { ...createChannel(7, memory, 6 * 65536), source };
-    const registration = { pid: 7, channels: [channel], memory, source, ptrWidth: 4 };
-    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const exports = preparedExecExports(kernelMemory, preparedExecFixture), commit = vi.fn(() => 0);
-    let finish!: (value: any) => void;
-    const decision = new Promise<any>(resolve => { finish = resolve; });
-    const onExec = vi.fn(() => decision), discard = vi.fn(), start = vi.fn(async () => 0);
-    const worker = createWorker({ processes: new Map([[7, registration]]), activeChannels: [channel],
-      callbacks: { onExec }, kernelMemory, kernelAbiVersion: ABI_VERSION,
-      kernelInstance: { exports: { ...exports, kernel_exec_commit: commit, kernel_get_process_exit_signal: () => -1 } } });
-    try {
-      const path = 65536 - 3, view = processDataView(source, channel.channelOffset);
-      source.writeBytes(path, new TextEncoder().encode("/bin/next\0"));
-      view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-      view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
-      view.setBigInt64(CH_ARGS, BigInt(path), true);
-      const pending = prepareVirtualTarget(worker, registration, channel);
-      await flushMicrotasksUntil(() => onExec.mock.calls.length === 1, "exec preflight did not start");
-      let replacementView = view;
-      if (replacement === "image") {
-        const task = { group: 7, pid: 7, tid: 7, serial: 2n, generation: 1n };
-        const { source: nextSource } = groupMemoryLayout({ receipt: task, initialPages: 8, memory: fixture.memory, rootPage: 2, replicaPage: 5, payloadPage: 16 });
-        const next = { ...channel, source: nextSource };
-        worker.processes.set(7, { ...registration, source: nextSource, channels: [next] });
-        worker.activeChannels = [next]; replacementView = processDataView(nextSource, next.channelOffset);
-        replacementView.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-        replacementView.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
-      } else {
-        worker.activeChannelRequests.set(channel, Object.freeze({ ...worker.activeChannelRequests.get(channel) }));
-      }
-      finish({ onCommitFailure: discard, startAfterCommit: start });
-      expect(await pending).toBe(-3);
-      expect(discard).toHaveBeenCalledOnce();
-      // No I/O or compilation remains after this observed commit refusal.
-      // Its remaining Promise reactions drain before the next host task.
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(commit).not.toHaveBeenCalled(); expect(start).not.toHaveBeenCalled();
-      expect(exports.kernel_exec_target_cancel).toHaveBeenCalledExactlyOnceWith(7, 31);
-      expect(replacementView.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_PENDING);
-      expect(replacementView.getBigInt64(CH_RETURN, true)).toBe(0n);
-    } finally { fixture.close(); }
-  });
-
-  it("leaves the caller waiting when the launch is refused", async () => {
-    const { fixture, source, memory } = groupedExecInput();
-    const channel = { ...createChannel(7, memory, 6 * 65536), source };
-    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const onExec = vi.fn(async () => -2);
-    const registration = { pid: 7, channels: [channel], memory, source };
-    const worker = createWorker({ processes: new Map([[7, registration]]),
-      callbacks: { onExec }, kernelMemory, kernelAbiVersion: ABI_VERSION,
-      kernelInstance: { exports: { ...preparedExecExports(kernelMemory, preparedExecFixture, [Uint8Array.of(0xdf)]), kernel_get_process_exit_signal: () => -1 } } });
-    try {
-      const view = processDataView(source, channel.channelOffset);
-      view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true); view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
-      expect(await prepareVirtualTarget(worker, registration, channel)).toBe(-2);
-      expect(onExec).toHaveBeenCalledOnce(); expect(onExec.mock.calls[0][0].argv).toEqual([Uint8Array.of(0xdf)]);
-      // A prepared-target refusal is not permission to publish an unowned
-      // synthetic channel. The real SDK path checks errno publication.
-      expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_PENDING);
-      expect(view.getBigInt64(CH_RETURN, true)).toBe(0n);
-    } finally { fixture.close(); }
-  });
-});
-
-/** A kernel double for one launch: request 5 finds a target that holds `bytes`. */
-function launchKernel(
+/** A kernel double whose target 31, for request 5, holds `bytes`. */
+function programKernel(
   bytes: Uint8Array,
   overrides: Partial<PreparedExecKernel> = {},
-  target = 31,
 ): PreparedExecKernel {
   return {
-    execRequestResolve: vi.fn(() => target),
-    execRequestArguments: () => ({ name: "/bin/program", argv: ["program"], envp: ["A=B"] }),
+    execRequestArguments: (pid, request) => {
+      expect([pid, request]).toEqual([7, 5]);
+      return { name: "/bin/program", argv: ["program"], envp: ["A=B"] };
+    },
     execRequestRefusal: () => "",
-    execRequestEnd: vi.fn(() => 0),
     execTargetSize: () => BigInt(bytes.byteLength),
     execTargetRead: (_pid, _target, offset, destination) => {
       const rest = bytes.subarray(Number(offset), Number(offset) + destination.byteLength);
@@ -200,68 +116,53 @@ function launchKernel(
   };
 }
 
-function launchOptions(
-  kernel: PreparedExecKernel,
-  overrides: Partial<PreparedExecLaunchOptions> = {},
-): PreparedExecLaunchOptions {
+function preparation(kernel: PreparedExecKernel, overrides: Partial<ProgramPreparation> = {}): ProgramPreparation {
   return {
     kernel,
     pid: 7,
     request: 5,
     limits: { maximumPages: 1024, threads: 1 },
     shareProgramImage,
+    sharedImageOf: () => undefined,
+    prepareLibraries: async () => {},
     compileModule: (bytes) => WebAssembly.compile(privateProgramBytes(bytes)),
-    commitTarget: () => {
-      throw new Error("this launch must never reach commit");
-    },
     ...overrides,
   };
 }
 
-describe("opaque prepared exec target launch", () => {
-  it.each(["execRequestResolve", "execRequestArguments", "execTargetContentIdentity", "execTargetSize",
-    "execTargetRead", "commit"] as const)(
-    "retries %s contention without lending or repeating consumed authority",
-    async phase => {
+describe("a program that the kernel found", () => {
+  it.each(["execRequestArguments", "execTargetLayout", "execTargetContentIdentity", "execTargetSize", "execTargetRead"] as const)(
+    "is prepared once a busy kernel has time for %s", async (phase) => {
+      const kernel = programKernel(preparedExecFixture, { execTargetContentIdentity: () => undefined });
+      const run = kernel[phase] as (...args: unknown[]) => unknown;
       let refused = false;
-      const attempt = (operation: string): void => {
-        if (phase === operation && !refused) {
+      Object.assign(kernel, { [phase]: (...args: unknown[]) => {
+        if (!refused) {
           refused = true;
-          throw new KernelReentrantEntryError(`test ${operation}`);
+          throw new KernelReentrantEntryError(`test ${phase}`);
         }
-      };
-      const events: string[] = [];
-      const kernel = launchKernel(preparedExecFixture, { execTargetContentIdentity: () => undefined });
-      if (phase !== "commit") {
-        const run = kernel[phase] as (...args: unknown[]) => unknown;
-        Object.assign(kernel, { [phase]: (...args: unknown[]) => { attempt(phase); return run(...args); } });
-      }
-      const start = vi.fn(async () => { events.push("start"); return 0; });
-      const discard = vi.fn();
-      const commit = vi.fn((_target: number, _size: number, consumed: () => void) => {
-        attempt("commit");
-        consumed();
-        events.push("commit");
-        queueMicrotask(() => events.push("after-commit microtask"));
-        return 0;
-      });
-      await expect(launchPreparedExecTarget(launchOptions(kernel, { commitTarget: commit }),
-        async () => ({ onCommitFailure: discard, startAfterCommit: start }))).resolves.toBe(0);
+        return run(...args);
+      } });
+      const program = await prepareProgram(preparation(kernel), 31, false);
       expect(refused).toBe(true);
-      expect(discard).not.toHaveBeenCalled();
-      expect(start).toHaveBeenCalledOnce();
-      expect(commit).toHaveBeenCalledTimes(phase === "commit" ? 2 : 1);
-      // The commit ended both the target and its request.
-      expect(kernel.execTargetCancel).not.toHaveBeenCalled();
-      expect(kernel.execRequestEnd).not.toHaveBeenCalled();
-      expect(events).toEqual(["commit", "start", "after-commit microtask"]);
+      expect(program).toMatchObject({ argv: ["program"], envp: ["A=B"], layout: { maximumPages: 1024 } });
+      expect(new Uint8Array(program.targetBytes)).toEqual(preparedExecFixture);
     },
   );
+
+  it("is refused with the kernel's errno, or ENOEXEC when it does not compile", async () => {
+    const tooLarge = programKernel(preparedExecFixture, { execTargetLayout: () => -12 });
+    await expect(prepareProgram(preparation(tooLarge), 31, false)).rejects.toMatchObject({ errno: 12 });
+    // A memory group has a memory of its own.
+    expect(await prepareProgram(preparation(tooLarge), 31, true)).not.toHaveProperty("layout");
+    const broken = preparation(programKernel(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1)));
+    await expect(prepareProgram(broken, 31, false)).rejects.toMatchObject({ errno: 8 });
+  });
 
   it("copies a target in short chunks and reports what stops it", async () => {
     const expected = Uint8Array.from([1, 2, 3, 4, 5]);
     const offsets: bigint[] = [];
-    const kernel = launchKernel(expected, {
+    const kernel = programKernel(expected, {
       execTargetRead: (_pid, _target, offset, destination) => {
         offsets.push(offset);
         const start = Number(offset);
@@ -285,255 +186,63 @@ describe("opaque prepared exec target launch", () => {
     }
   });
 
-  it("launches with the arguments the request ended up with", async () => {
-    const argv = ["/bin/exact-interpreter", "--flag", "/bin/script", "argument"];
-    const kernel = launchKernel(preparedExecFixture, {
-      execRequestArguments: (pid, request) => {
-        expect([pid, request]).toEqual([7, 5]);
-        return { name: "/bin/exact-interpreter", argv, envp: ["A=B"] };
-      },
-    });
-    const commitTarget = vi.fn(() => 0);
-    const result = await launchPreparedExecTarget(launchOptions(kernel, { commitTarget }), async (request) => {
-      expect(Reflect.has(request, "target")).toBe(false);
-      expect(Reflect.has(request, "commit")).toBe(false);
-      expect(request).toMatchObject({ pid: 7, argv, envp: ["A=B"] });
-      expect(new Uint8Array(request.targetBytes)).toEqual(preparedExecFixture);
-      // A name is display text; changing it changes nothing.
-      request.diagnosticPath = "/attacker/replaced-display-text";
-      return {
-        onCommitFailure: () => {
-          throw new Error("the successful commit was discarded");
-        },
-        startAfterCommit: async () => 0,
-      };
-    });
-    expect(result).toBe(0);
-    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(
-      31, preparedExecFixture.byteLength, expect.any(Function));
-  });
-
-  it("waits for a storage compaction the kernel asks for, and reports its errno", async () => {
-    for (const errno of [0, 28]) {
-      const resolve = vi.fn().mockReturnValueOnce(-11).mockReturnValue(31);
-      const storageCompaction = vi.fn(() => Promise.resolve(errno));
-      const kernel = launchKernel(preparedExecFixture, { execRequestResolve: resolve, storageCompaction });
-      const found = resolveExecRequest(kernel, 7, 5);
-      if (errno === 0) await expect(found).resolves.toBe(31);
-      else await expect(found).rejects.toMatchObject({ errno });
-      expect(storageCompaction).toHaveBeenCalledOnce();
-      expect(resolve).toHaveBeenCalledTimes(errno === 0 ? 2 : 1);
-      expect(kernel.execRequestEnd).toHaveBeenCalledTimes(errno === 0 ? 0 : 1);
-    }
-  });
-
-  it("copies no bytes of a program whose shared image is still in use", async () => {
+  it("is not copied again while its shared image is still in use", async () => {
     const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
     const image = shareProgramImage(preparedExecFixture.slice().buffer);
     const execTargetRead = vi.fn(() => -5);
-    const kernel = launchKernel(preparedExecFixture, {
-      execTargetRead, execTargetContentIdentity: () => identity,
-    });
+    const kernel = programKernel(preparedExecFixture, { execTargetRead, execTargetContentIdentity: () => identity });
     const sharedImageOf = vi.fn(() => image);
-    const callback = vi.fn(async () => -5);
-    await expect(launchPreparedExecTarget(launchOptions(kernel, {
+    const program = await prepareProgram(preparation(kernel, {
       sharedImageOf, shareProgramImage: (bytes) => bytes as SharedArrayBuffer,
-    }), callback)).resolves.toBe(-5);
+    }), 31, false);
     expect(sharedImageOf).toHaveBeenCalledExactlyOnceWith(identity, preparedExecFixture.byteLength);
     expect(execTargetRead).not.toHaveBeenCalled();
-    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ targetBytes: image }));
+    expect(program.targetBytes).toBe(image);
   });
 
-  describe("SDK group image", () => {
-    // Exec target 41 is the grouped program; 51 is its SDK group image.
-    function groupedLaunch(image: number, bindResult = 0, resolveAgain = 41) {
-      const cancelled: number[] = [];
-      const bound: number[] = [];
-      const kernel = launchKernel(preparedExecFixture, {
-        execRequestResolve: vi.fn().mockReturnValueOnce(41).mockReturnValue(resolveAgain),
-        execTargetCancel: (_pid, target) => {
-          cancelled.push(target);
-          return cancelled.filter(token => token === target).length === 1 ? 0 : -22;
-        },
-      });
-      const callback = vi.fn(async () => -5);
-      const launch = launchPreparedExecTarget(launchOptions(kernel, {
-        prepareImage: async () => prepareSdkGroupImage(kernel, 7, () => image, token => {
-          bound.push(token);
-          return bindResult;
-        }),
-      }), callback);
-      return { kernel, launch, cancelled, bound, callback };
+  it("waits for a storage compaction the kernel asks for, or a moment if nothing is coming", async () => {
+    for (const errno of [0, 28]) {
+      const kernel = programKernel(preparedExecFixture, { storageCompaction: () => Promise.resolve(errno) });
+      expect(await awaitContent(kernel)).toEqual({ onTheWay: true, errno });
     }
-
-    it("surfaces the image read's ENOMEM and cancels only the program", async () => {
-      // The kernel answers ENOMEM when its heap cannot hold the image (D6-1),
-      // and has then given the image up itself.
-      const { launch, cancelled, bound, callback } = groupedLaunch(-12);
-      await expect(launch).rejects.toMatchObject({ name: "PreparedExecTargetError", errno: 12 });
-      expect(bound).toEqual([]);
-      expect(cancelled).toEqual([41]);
-      expect(callback).not.toHaveBeenCalled();
-    });
-
-    it("surfaces a refused binding and still cancels each token once", async () => {
-      const { launch, cancelled, bound } = groupedLaunch(51, -8);
-      await expect(launch).rejects.toMatchObject({ errno: 8 });
-      expect(bound).toEqual([51]);
-      expect(cancelled).toEqual([51, 41]);
-    });
-
-    it("launches the source when no image is installed", async () => {
-      const { launch, cancelled, bound, callback } = groupedLaunch(-2);
-      await expect(launch).resolves.toBe(-5);
-      expect(bound).toEqual([]);
-      expect(cancelled).toEqual([41]);
-      expect(new Uint8Array((callback.mock.calls as unknown as [{ targetBytes: SharedArrayBuffer }][])[0][0].targetBytes))
-        .toEqual(preparedExecFixture);
-    });
-
-    it("cancels nothing when the kernel refuses the bound image", async () => {
-      // The refusal ends the request, and with it the program's target.
-      const { kernel, launch, cancelled } = groupedLaunch(51, 0, -8);
-      await expect(launch).rejects.toMatchObject({ errno: 8 });
-      expect(cancelled).toEqual([51]);
-      expect(kernel.execRequestEnd).toHaveBeenCalledOnce();
-    });
+    expect(await awaitContent(programKernel(preparedExecFixture))).toEqual({ onTheWay: false, errno: 0 });
   });
 
-  it("reports the errno and the reason of a request that finds no program", async () => {
-    for (const [refusal, message] of [
-      ["ABI 49, expected 50", "prepared exec target is not runnable: ABI 49, expected 50"],
-      ["", "the kernel could not prepare the exec target"],
-    ]) {
-      const kernel = launchKernel(preparedExecFixture, {
-        execRequestResolve: () => -8, execRequestRefusal: () => refusal,
-      });
-      const compileModule = vi.fn(), callback = vi.fn(async () => -5);
-      await expect(launchPreparedExecTarget(launchOptions(kernel, { compileModule }), callback))
-        .rejects.toMatchObject({ errno: 8, message });
-      expect(kernel.execRequestEnd).toHaveBeenCalledExactlyOnceWith(7, 5);
-      expect(kernel.execTargetCancel).not.toHaveBeenCalled();
-      expect(compileModule).not.toHaveBeenCalled();
-      expect(callback).not.toHaveBeenCalled();
+  it("gets the build for a memory group bound, if there is one", async () => {
+    const image = new Uint8Array([...preparedExecFixture, 0, 1, 0]);
+    // Image token, what the kernel says to the binding, the outcome.
+    for (const [token, bindResult, outcome, cancelled] of [
+      [51, 0, image, [51]],
+      [-2, 0, null, []],
+      // The kernel's heap cannot hold it, and it gave the image up itself.
+      [-12, 0, 12, []],
+      [51, -8, 8, [51]],
+    ] as const) {
+      const kernel = programKernel(image);
+      const bind = vi.fn(() => bindResult);
+      const bound = prepareSdkGroupImage(kernel, 7, () => token, bind);
+      if (typeof outcome === "number") await expect(bound).rejects.toMatchObject({ errno: outcome });
+      else expect(await bound).toEqual(outcome);
+      expect(vi.mocked(kernel.execTargetCancel).mock.calls).toEqual(cancelled.map((token) => [7, token]));
+      expect(bind).toHaveBeenCalledTimes(cancelled.length);
     }
-  });
-
-  it("cancels one precommit callback failure but never cancels after commit", async () => {
-    let nextTarget = 40;
-    const kernel = launchKernel(preparedExecFixture, { execRequestResolve: () => nextTarget++ });
-    const { execTargetCancel: cancel } = kernel;
-    const options = launchOptions(kernel, { commitTarget: () => 0 });
-
-    await expect(launchPreparedExecTarget(options, async () => -12)).resolves.toBe(-12);
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 40);
-
-    await expect(
-      launchPreparedExecTarget(options, async () => {
-        throw new Error("replacement memory preflight failed");
-      }),
-    ).rejects.toThrow("replacement memory preflight failed");
-    expect(cancel).toHaveBeenNthCalledWith(2, 7, 41);
-
-    await expect(
-      launchPreparedExecTarget(options, async () => ({
-        onCommitFailure: () => {
-          throw new Error("the successful commit was discarded");
-        },
-        startAfterCommit: async () => {
-          throw new Error("replacement Worker constructor failed");
-        },
-      })),
-    ).rejects.toThrow("replacement Worker constructor failed");
-    expect(cancel).toHaveBeenCalledTimes(2);
-  });
-
-  it("cancels a target only when a thrown commit never consumed it", async () => {
-    const kernel = launchKernel(preparedExecFixture);
-    const { execTargetCancel: cancel } = kernel;
-    const launch = (commitTarget: PreparedExecLaunchOptions["commitTarget"]) =>
-      launchPreparedExecTarget(launchOptions(kernel, { commitTarget }), async () => ({
-        onCommitFailure: vi.fn(),
-        startAfterCommit: vi.fn(async () => 0),
-      }));
-
-    await expect(launch(() => {
-      throw new Error("kernel entry was busy");
-    })).rejects.toThrow("kernel entry was busy");
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 31);
-
-    await expect(launch((_target, _size, markTargetConsumed) => {
-      markTargetConsumed();
-      throw new Error("host import threw after Rust consumed the target");
-    })).rejects.toThrow("host import threw after Rust consumed the target");
-    expect(cancel).toHaveBeenCalledTimes(1);
-    const consumedFailure = new KernelReentrantEntryError("consumed target");
-    const consumedCommit = vi.fn((_target: number, _size: number, markTargetConsumed: () => void) => {
-      markTargetConsumed();
-      throw consumedFailure;
-    });
-    await expect(launch(consumedCommit)).rejects.toBe(consumedFailure);
-    expect(consumedCommit).toHaveBeenCalledOnce();
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not lend commit authority to a callback-queued microtask", async () => {
-    const events: string[] = [];
-    const cancel = vi.fn(() => {
-      events.push("cancel");
-      return 0;
-    });
-    const commitTarget = vi.fn(() => {
-      events.push("kernel-commit");
-      return 0;
-    });
-    let escapedCommit: (() => number) | undefined;
-    const launch = launchPreparedExecTarget(
-      launchOptions(launchKernel(preparedExecFixture, { execTargetCancel: cancel }), { commitTarget }),
-      async (request) => {
-        escapedCommit = Reflect.get(request, "commit") as
-          | (() => number)
-          | undefined;
-        queueMicrotask(() => {
-          events.push(
-            escapedCommit
-              ? `queued-commit:${escapedCommit()}`
-              : "queued-commit:absent",
-          );
-        });
-        return -12;
-      },
-    ).then((result) => {
-      events.push("settled");
-      return result;
-    });
-
-    await expect(launch).resolves.toBe(-12);
-    expect(events).toEqual(["queued-commit:absent", "cancel", "settled"]);
-    expect(escapedCommit).toBeUndefined();
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(7, 31);
-    expect(commitTarget).not.toHaveBeenCalled();
-  });
-
-  it("discards one replacement plan after one rejected kernel commit", async () => {
-    const kernel = launchKernel(preparedExecFixture);
-    const commitTarget = vi.fn(() => -3);
-    const onCommitFailure = vi.fn();
-    const startAfterCommit = vi.fn(async () => 0);
-
-    await expect(launchPreparedExecTarget(launchOptions(kernel, { commitTarget }),
-      async () => ({ onCommitFailure, startAfterCommit }))).resolves.toBe(-3);
-
-    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(
-      31,
-      preparedExecFixture.byteLength,
-      expect.any(Function),
-    );
-    expect(onCommitFailure).toHaveBeenCalledExactlyOnceWith(-3);
-    expect(startAfterCommit).not.toHaveBeenCalled();
-    expect(kernel.execTargetCancel).not.toHaveBeenCalled();
   });
 });
+
+const PREPARED = { kind: PROGRAM_CONTROL.facts.prepared, program: PROGRAM_CONTROL.kernel_programs };
+
+/** `kernel_program_report` of a kernel that commits an exec of process 7. */
+function replacement(kernelMemory: WebAssembly.Memory) {
+  const { prepare, start } = PROGRAM_CONTROL.effects;
+  const program = PROGRAM_CONTROL.kernel_programs;
+  return (_facts: number, _length: number, out: number) => {
+    const effects = encodeProgramRecords([
+      { kind: prepare, program, task: 7, a: 31, b: 5 }, { kind: start, program, task: 7, c: 1 },
+    ]);
+    new Uint8Array(kernelMemory.buffer).set(effects, out);
+    return effects.byteLength;
+  };
+}
 
 describe("exec host-state transition", () => {
   it("retires only the exact pending exec generation without relistening", () => {
@@ -748,119 +457,9 @@ describe("exec host-state transition", () => {
     expect(handleSyscall).not.toHaveBeenCalled();
   });
 
-  it("retires a signal-dead image without replacing its status after async exec failure", async () => {
-    const memory = new WebAssembly.Memory({
-      initial: Math.ceil(CH_TOTAL_SIZE / 65536),
-      maximum: Math.ceil(CH_TOTAL_SIZE / 65536),
-      shared: true,
-    });
-    const channel = createChannel(7, memory, 0);
-    const pathPtr = 0x100;
-    new Uint8Array(memory.buffer).set(
-      new TextEncoder().encode("/bin/missing\0"),
-      pathPtr,
-    );
-    let finishExec!: (result: number) => void;
-    const launched = new Promise<number>((resolve) => {
-      finishExec = resolve;
-    });
-    const getProcessExitSignal = vi.fn(() => 11);
-    const onExit = vi.fn();
-    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const worker = createWorker({
-      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
-      callbacks: {
-        onExec: vi.fn(() => launched),
-        onExit,
-      },
-      kernelInstance: {
-        exports: {
-          kernel_get_process_exit_signal: getProcessExitSignal,
-          ...preparedExecExports(kernelMemory, preparedExecFixture),
-        },
-      },
-      kernelMemory,
-      kernelAbiVersion: ABI_VERSION,
-    });
-
-    writeChannelSyscall(
-      channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE,
-      [pathPtr, 0, 0],
-    );
-    worker.handleSyscall(channel);
-    await flushMicrotasksUntil(
-      () => worker.callbacks.onExec.mock.calls.length === 1,
-      "exec callback did not start",
-    );
-    finishExec(-3);
-    await flushMicrotasksUntil(
-      () => onExit.mock.calls.length === 1,
-      "signal-dead exec image did not publish exit",
-    );
-
-    expect(getProcessExitSignal).toHaveBeenCalledWith(7);
-    expect(onExit).toHaveBeenCalledWith(7, 139);
-    expect(worker.hostReaped.has(7)).toBe(true);
-    expect(readChannelStatus(channel)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(new DataView(memory.buffer, channel.channelOffset).getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-  });
-
-  it("does not wake a normally reaped image after async exec failure", async () => {
-    const memory = new WebAssembly.Memory({
-      initial: 1,
-      maximum: 1,
-      shared: true,
-    });
-    const channel = createChannel(7, memory, 0);
-    const pathPtr = 0x100;
-    new Uint8Array(memory.buffer).set(
-      new TextEncoder().encode("/bin/missing\0"),
-      pathPtr,
-    );
-    let finishExec!: (result: number) => void;
-    const launched = new Promise<number>((resolve) => {
-      finishExec = resolve;
-    });
-    const getProcessExitSignal = vi.fn(() => 0);
-    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const worker = createWorker({
-      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
-      callbacks: { onExec: vi.fn(() => launched) },
-      kernelInstance: {
-        exports: {
-          kernel_get_process_exit_signal: getProcessExitSignal,
-          ...preparedExecExports(kernelMemory, preparedExecFixture),
-        },
-      },
-      kernelMemory,
-      kernelAbiVersion: ABI_VERSION,
-    });
-
-    writeChannelSyscall(
-      channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE,
-      [pathPtr, 0, 0],
-    );
-    worker.handleSyscall(channel);
-    await flushMicrotasksUntil(
-      () => worker.callbacks.onExec.mock.calls.length === 1,
-      "exec callback did not start",
-    );
-    worker.hostReaped.add(7);
-    getProcessExitSignal.mockClear();
-    finishExec(-3);
-    await flushMicrotasks();
-
-    expect(getProcessExitSignal).not.toHaveBeenCalled();
-    expect(readChannelStatus(channel)).toBe(CHANNEL_STATUS_PENDING);
-  });
-
   it("rejects an exec call on a busy gate without queuing it for later", async () => {
     const calls: Record<string, ReturnType<typeof vi.fn>> = {
-      kernel_exec_request_resolve: vi.fn(() => 41),
       kernel_exec_request_read: vi.fn(() => -22),
-      kernel_exec_request_end: vi.fn(() => 0),
       kernel_exec_target_cancel: vi.fn(() => 0),
       kernel_exec_target_size: vi.fn(() => 8n),
       kernel_exec_target_read: vi.fn(() => 0),
@@ -875,10 +474,8 @@ describe("exec host-state transition", () => {
           kernel_drain_wakeup_events: () => {
             if (contended.length > 0) return 0;
             contended = [
-              () => worker.execRequestResolve(100, 5),
               () => worker.execRequestArguments(100, 5),
               () => worker.execRequestRefusal(100, 5),
-              () => worker.execRequestEnd(100, 5),
               () => worker.execTargetCancel(100, 41),
               () => worker.execTargetSize(100, 41),
               () => worker.execTargetRead(100, 41, 0n, new Uint8Array(8)),
@@ -897,9 +494,21 @@ describe("exec host-state transition", () => {
 
     worker.testAuthority.drainWakeupEventsForTest();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(contended).toEqual(Array(7).fill(expect.any(KernelReentrantEntryError)));
-    // A queued search would retain a file its caller already gave up on.
+    expect(contended).toEqual(Array(5).fill(expect.any(KernelReentrantEntryError)));
     for (const call of Object.values(calls)) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("reads a target at an offset beyond 4 GiB", () => {
+    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
+    const read = vi.fn((_pid: number, _target: number, _offset: bigint, out: number, capacity: number) => {
+      new Uint8Array(kernelMemory.buffer, out, capacity).set([4, 5, 6]);
+      return 3;
+    });
+    const worker = createWorker({ kernelMemory, kernelInstance: { exports: { kernel_exec_target_read: read } } });
+    const destination = new Uint8Array(3);
+    expect(worker.execTargetRead(7, 31, 0x1_0000_0001n, destination)).toBe(3);
+    expect(read.mock.calls[0].slice(0, 3)).toEqual([7, 31, 0x1_0000_0001n]);
+    expect(destination).toEqual(Uint8Array.of(4, 5, 6));
   });
 
   it("drops a stale channel listener after the pid is re-registered", async () => {
@@ -1015,55 +624,25 @@ describe("exec host-state transition", () => {
     expect(worker.validateExecMetadata(nearBoundary, [], 8)).toBe(-7);
   });
 
-  it("gives the caller the errno of a request the kernel refuses", () => {
-    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-    const channel = createChannel(7, memory, 0);
-    const onExec = vi.fn(async () => 0);
-    const begin = vi.fn(() => -7), resolve = vi.fn();
-    const worker = createWorker({
-      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
-      callbacks: { onExec },
-      kernelInstance: { exports: {
-        kernel_exec_request_begin: begin,
-        kernel_exec_request_resolve: resolve,
-      } },
-    });
-
-    writeChannelSyscall(channel, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, [0x800, 0x1000, 0x2000]);
-    worker.handleSyscall(channel);
-
-    expect(begin).toHaveBeenCalledExactlyOnceWith(7, 7, -100, 0x800n, 0x1000n, 0x2000n, 0);
-    expect(resolve).not.toHaveBeenCalled();
-    expect(onExec).not.toHaveBeenCalled();
-    expect(readChannelCompletion(channel)).toEqual({
-      status: CHANNEL_STATUS_COMPLETE,
-      returnValue: -1,
-      errno: 7,
-    });
-  });
-
-  it("ends a request whose memory group the kernel refuses", async () => {
-    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-    const channel = createChannel(7, memory, 0);
-    const end = vi.fn(() => 0), resolve = vi.fn(() => 31);
-    const worker = createWorker({
-      processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
-      callbacks: { onExec: vi.fn(async () => 0) },
-      kernelInstance: { exports: {
-        kernel_exec_request_end: end,
-        kernel_exec_request_resolve: resolve,
-        kernel_memory_group_launch_target: () => -1n,
-      } },
-    });
-
-    writeChannelSyscall(channel, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, [0x800, 0, 0]);
-    worker.handleSyscall(channel);
-    await flushMicrotasksUntil(
-      () => readChannelStatus(channel) !== CHANNEL_STATUS_PENDING, "exec did not complete");
-
-    expect(readChannelCompletion(channel)).toMatchObject({ returnValue: -1, errno: 1 });
-    expect(end).toHaveBeenCalledExactlyOnceWith(7, 5);
-    expect(resolve).not.toHaveBeenCalled();
+  it("hands an exec to the kernel, and gives the caller the errno of one it refuses", () => {
+    for (const [syscall, args, expected] of [
+      [HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, [0x800, 0x1000, 0x2000], [-100, 0x800n, 0x1000n, 0x2000n, 0]],
+      [HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT, [5, 0x800, 0x1000, 0x2000, 0x1000], [5, 0x800n, 0x1000n, 0x2000n, 0x1000]],
+    ] as const) {
+      const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+      const channel = createChannel(7, memory, 0);
+      const launch = vi.fn(() => -7n), onLaunch = vi.fn();
+      const worker = createWorker({
+        processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
+        callbacks: { onLaunch },
+        kernelInstance: { exports: { kernel_launch_exec: launch } },
+      });
+      writeChannelSyscall(channel, syscall, [...args]);
+      worker.handleSyscall(channel);
+      expect(launch).toHaveBeenCalledExactlyOnceWith(7, 7, ...expected);
+      expect(onLaunch).not.toHaveBeenCalled();
+      expect(readChannelCompletion(channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, returnValue: -1, errno: 7 });
+    }
   });
 
   it("flushes file-backed mappings before commit and forgets them afterward", () => {
@@ -1244,90 +823,8 @@ describe("exec host-state transition", () => {
 
   // Epoll registrations need no exec-time pruning here: the kernel owns them
   // and drops those whose description close-on-exec closed.
-  it("commits the exact caller and target", () => {
-    let ambientPid = 0;
-    let committedCaller = 0;
-    let committedTarget = 0;
-    const openFds = new Set([6, 8]);
-    const worker = createWorker({
-      processes: pendingExecProcesses(),
-      currentHandlePid: 0,
-      kernelInstance: {
-        exports: {
-          kernel_exec_commit: (
-            _pid: number,
-            tid: number,
-            target: number,
-          ) => {
-            ambientPid = worker.currentHandlePid;
-            committedCaller = tid;
-            committedTarget = target;
-            return 0;
-          },
-          kernel_fd_is_open: (_pid: number, fd: number) => openFds.has(fd) ? 1 : 0,
-        },
-      },
-    });
-
-    expect(worker.kernelExecCommit(7, 11, 13)).toBe(0);
-    expect(committedCaller).toBe(11);
-    expect(committedTarget).toBe(13);
-    expect(ambientPid).toBe(7);
-    expect(worker.currentHandlePid).toBe(0);
-  });
-
-  it("fails loudly when the target-aware commit export is absent", () => {
-    const missingCommit = createWorker({
-      currentHandlePid: 0,
-      kernelInstance: {
-        exports: {},
-      },
-    });
-
-    expect(() => missingCommit.kernelExecCommit(7, 11, 13)).toThrow(
-      "Kernel missing required kernel_exec_commit export",
-    );
-  });
-
-  it("remaps a TCP listener mirror to its surviving fd alias", () => {
-    let committed = false;
-    const close = vi.fn();
-    const listener = {
-      server: { close },
-      pid: 7,
-      port: 8080,
-      connections: new Set(),
-    };
-    const worker = createWorker({
-      processes: pendingExecProcesses(),
-      currentHandlePid: 0,
-      kernelInstance: {
-        exports: {
-          kernel_exec_commit: () => {
-            committed = true;
-            return 0;
-          },
-          kernel_fd_is_open: (_pid: number, fd: number) => committed && fd === 2048 ? 1 : 0,
-          kernel_get_fd_accept_wake_idx: (_pid: number, fd: number) => {
-            if (fd === 2048) return 41;
-            return !committed && fd === 4 ? 41 : -1;
-          },
-          kernel_find_listener_fd_by_accept_wake: (_pid: number, wakeIdx: number) =>
-            committed && wakeIdx === 41 ? 2048 : -1,
-        },
-      },
-      tcpListenerTargets: new Map([[8080, [{ pid: 7, fd: 4 }]]]),
-      tcpListeners: new Map([["7:4", listener]]),
-    });
-
-    expect(worker.kernelExecCommit(7, 7, 13)).toBe(0);
-    expect(worker.tcpListenerTargets.get(8080)).toEqual([{ pid: 7, fd: 2048 }]);
-    expect(worker.tcpListeners.has("7:4")).toBe(false);
-    expect(worker.tcpListeners.get("7:2048")).toEqual(listener);
-    expect(close).not.toHaveBeenCalled();
-  });
-
-  it("remaps a listener after its original mirrored fd was already closed", () => {
+  it("keeps a listener whose original descriptor an exec closed", () => {
+    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
     const listener = {
       server: { close: vi.fn() },
       pid: 7,
@@ -1337,9 +834,10 @@ describe("exec host-state transition", () => {
     const worker = createWorker({
       processes: pendingExecProcesses(),
       currentHandlePid: 0,
+      kernelMemory,
       kernelInstance: {
         exports: {
-          kernel_exec_commit: () => 0,
+          kernel_program_report: replacement(kernelMemory),
           kernel_fd_is_open: (_pid: number, fd: number) => fd === 2048 ? 1 : 0,
           kernel_get_fd_accept_wake_idx: (_pid: number, fd: number) =>
             fd === 2048 ? 41 : -1,
@@ -1355,7 +853,7 @@ describe("exec host-state transition", () => {
       tcpListeners: new Map([["7:4", listener]]),
     });
 
-    expect(worker.kernelExecCommit(7, 7, 13)).toBe(0);
+    worker.programReport(encodeProgramRecords([PREPARED]), () => {});
     expect(worker.tcpListenerTargets.get(8080)).toEqual([{
       pid: 7,
       fd: 2048,
@@ -1566,9 +1064,6 @@ function createWorker(overrides: Record<string, unknown>): any {
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory
     ? overrides.kernelMemory
     : new WebAssembly.Memory({ initial: 4, maximum: 8 });
-  for (const [name, implementation] of Object.entries(preparedExecExports(kernelMemory, preparedExecFixture))) {
-    if (!(name in exports)) exports[name] = implementation;
-  }
   if (!("kernel_set_main_channel_addr" in exports)) {
     exports.kernel_set_main_channel_addr = vi.fn(() => 0);
   }
@@ -1743,101 +1238,3 @@ function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: n
     consecutiveSyscalls: 0,
   };
 }
-
-
-describe("prepared exec backend ownership", () => {
-  function setup(events: string[]) {
-    const reservation = Object.freeze({ kind: "memory-group-exec" as const,
-      layout: Object.freeze({ initialPages: 20, maximumPages: 512, channelOffset: 18 * 65_536 } as ProcessMemoryLayout) });
-    const rollback = vi.fn<PreparedExecBackend['rollback']>(() => {});
-    const committed = vi.fn(() => { events.push("committed"); });
-    const prepareBackend = vi.fn(() => ({ reservation, rollback, committed }));
-    const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
-    const options: PreparedExecLaunchOptions = {
-      ...launchOptions(launchKernel(preparedExecFixture, { execTargetCancel: cancel })), prepareBackend,
-      commitTarget: (_target, _size, consumed) => { consumed(); events.push('commit'); return 0; },
-    };
-    return { options, reservation, rollback, committed, prepareBackend, cancel };
-  }
-
-  it("compiles the observed bytes of the bound image and keeps final admission and commit", async () => {
-    const events: string[] = [];
-    const { options } = setup(events);
-    // An extra empty custom section distinguishes the replacement from the source.
-    const image = new Uint8Array([...preparedExecFixture, 0, 1, 0]);
-    const compileModule = vi.fn(options.compileModule);
-    const commitTarget = vi.fn(options.commitTarget);
-    const result = await launchPreparedExecTarget({
-      ...options,
-      prepareImage: async () => image,
-      shareProgramImage,
-      compileModule,
-      commitTarget,
-    }, async request => {
-      expect(new Uint8Array(request.targetBytes)).toEqual(image);
-      return { startAfterCommit: async () => 0, onCommitFailure: () => {} };
-    });
-    expect(result).toBe(0);
-    // The kernel judged the source, and then the image bound in its place.
-    expect(options.kernel.execRequestResolve).toHaveBeenCalledTimes(2);
-    // This kernel double attests no content identity for the bound image.
-    expect(compileModule).toHaveBeenCalledExactlyOnceWith(image.buffer, undefined);
-    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(31, image.byteLength, expect.any(Function));
-  });
-
-  it('joins physical rollback before returning precommit allocation refusal or cancelling the target', async () => {
-    const events: string[] = [], h = setup(events);
-    let enter!: () => void, finish!: () => void;
-    const entered = new Promise<void>(resolve => { enter = resolve; });
-    const finished = new Promise<void>(resolve => { finish = resolve; });
-    h.rollback.mockImplementation(async outcome => { events.push(outcome); enter(); await finished; events.push('physical-released'); });
-    const launch = launchPreparedExecTarget(h.options, async request => {
-      expect(request.groupedExec).toBe(h.reservation);
-      expect(request).not.toHaveProperty('target'); expect(request).not.toHaveProperty('commit');
-      return -12;
-    });
-    await entered;
-    expect(events).toEqual(['uncommitted']); expect(h.cancel).not.toHaveBeenCalled();
-    finish(); await expect(launch).resolves.toBe(-12);
-    expect(events).toEqual(['uncommitted', 'physical-released', 'target-cancel']);
-    expect(h.rollback).toHaveBeenCalledOnce(); expect(h.committed).not.toHaveBeenCalled();
-  });
-
-  it('joins both backend rollback and async failure hook for a rejected commit', async () => {
-    const events: string[] = [], h = setup(events);
-    h.options = { ...h.options, commitTarget: (_target, _size, consumed) => { consumed(); return -11; } };
-    h.rollback.mockImplementation(async outcome => { await Promise.resolve(); events.push(outcome); });
-    const start = vi.fn(async () => 0);
-    await expect(launchPreparedExecTarget(h.options, async () => ({ startAfterCommit: start,
-      onCommitFailure: async code => { expect(code).toBe(-11); await Promise.resolve(); events.push('failure-hook'); },
-    }))).resolves.toBe(-11);
-    expect(events).toEqual(['rejected', 'failure-hook']); expect(start).not.toHaveBeenCalled(); expect(h.cancel).not.toHaveBeenCalled();
-  });
-
-  it('labels consumed-token exceptions uncertain and never repeats target cancellation', async () => {
-    const events: string[] = [], h = setup(events), failure = Error('host import failed after consume');
-    h.options = { ...h.options, commitTarget: (_target, _size, consumed) => { consumed(); throw failure; } };
-    await expect(launchPreparedExecTarget(h.options, async () => ({ onCommitFailure: async () => { events.push('failure-hook'); },
-      startAfterCommit: async () => { throw Error('must not start'); } }))).rejects.toBe(failure);
-    expect(h.rollback).toHaveBeenCalledExactlyOnceWith('uncertain'); expect(h.cancel).not.toHaveBeenCalled();
-  });
-
-  it('publishes backend ownership and starts on the same commit stack before queued callbacks', async () => {
-    const events: string[] = [], h = setup(events);
-    h.options = { ...h.options, commitTarget: (_target, _size, consumed) => {
-      consumed(); events.push('commit'); queueMicrotask(() => events.push('microtask')); return 0;
-    } };
-    await expect(launchPreparedExecTarget(h.options, async () => ({ onCommitFailure: () => { throw Error('not rejected'); },
-      startAfterCommit: async () => { events.push('start'); return 0; } }))).resolves.toBe(0);
-    expect(events).toEqual(['commit', 'committed', 'start', 'microtask']); expect(h.rollback).not.toHaveBeenCalled();
-  });
-
-  it('rolls back prepared storage after compilation failure before cancelling the retained target', async () => {
-    const events: string[] = [], h = setup(events);
-    h.options = { ...h.options, compileModule: async () => { throw new WebAssembly.CompileError('bad module'); } };
-    h.rollback.mockImplementation(async outcome => { events.push(outcome); });
-    const callback = vi.fn(async () => -1);
-    await expect(launchPreparedExecTarget(h.options, callback)).rejects.toMatchObject({ errno: 8 });
-    expect(events).toEqual(['uncommitted', 'target-cancel']); expect(callback).not.toHaveBeenCalled();
-  });
-});

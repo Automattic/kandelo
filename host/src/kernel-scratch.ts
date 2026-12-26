@@ -164,7 +164,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_push",
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
-  "kernel_exec_request_first",
+  "kernel_launch_first",
   "kernel_exec_request_read",
   "kernel_exec_request_resolve_image",
   "kernel_exec_target_content_identity",
@@ -431,7 +431,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_pipe2":
     case "kernel_memory_group_launch_create":
     case "kernel_memory_group_launch_join":
-    case "kernel_exec_request_first":
+    case "kernel_launch_first":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -552,7 +552,7 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_read":
     case "kernel_exchange_stream_start":
-    case "kernel_exec_request_first":
+    case "kernel_launch_first":
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_request_read":
     case "kernel_exec_target_read":
