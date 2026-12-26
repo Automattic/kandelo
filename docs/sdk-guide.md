@@ -220,6 +220,7 @@ BSDs:
   whether or not the link itself has `-flto`. Ordinary objects are linked as
   they are, including libc and libc++.
 - `-shared` optimizes a library, keeping what it exports.
+- `-r` generates code: its output is an ordinary object.
 - `-ffat-lto-objects` is ignored with a warning. A fat object also holds
   ordinary code, for linkers that can't read bitcode. Clang writes fat objects
   only for ELF systems, and `wasm-ld` always reads bitcode.
@@ -1043,6 +1044,9 @@ package's build tree.
                                    # the caller's -L (see "Default search
                                    # directories")
 ```
+
+A link with `-r`, which makes one object of several for a later link, gets only
+the code generator options, and no startup code or libraries.
 
 Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
 and `SIG_HOLD` are the pointers 0, 1 and 2, and the host dispatches signal

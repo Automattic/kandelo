@@ -179,6 +179,24 @@ fn fat_lto_objects_are_ignored_with_a_warning() {
 }
 
 #[test]
+fn a_relocatable_link_adds_no_program_parts() {
+    // Without an executable preparation, as the driver itself makes none.
+    let args = build_clang_args(
+        &strings(&["-r", "a.o", "b.o", "-o", "part.o"]),
+        &toolchain(),
+        WasmArch::Wasm32,
+        Language::C,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(has(&args, "-r") && has(&args, "-nostdlib"));
+    for absent in ["crt1.o", "libc.a", "--export", "--import-memory", "stack-size", "channel_syscall"] {
+        assert!(!joined_contains(&args, absent), "{absent} in {args:?}");
+    }
+}
+
+#[test]
 fn ldl_requests_fork_support_for_named_loading() {
     let args = build(&["foo.c", "-ldl", "-o", "foo.wasm"]);
     assert!(!has(&args, "-ldl"));

@@ -966,6 +966,8 @@ pub struct ParsedArgs {
     pub preprocess_only: bool,
     pub assembly_only: bool,
     pub shared: bool,
+    /// `-r`: the link writes an object for a later link, not a program.
+    pub relocatable: bool,
     pub pic: bool,
     /// [`SHARED_LIBRARIES_FLAG`]. It implies `pic`.
     pub shared_libraries: bool,
@@ -1036,6 +1038,9 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.compile_only = true;
         } else if arg == "-shared" {
             result.shared = true;
+        } else if arg == "-r" {
+            result.relocatable = true;
+            result.forwarded_args.push(arg.to_string());
         } else if arg == "-fPIC" {
             result.pic = true;
         } else if arg == SHARED_LIBRARIES_FLAG {
