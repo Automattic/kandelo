@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <fcntl.h>
+#include <kandelo/clipboard.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -7,8 +9,30 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Prints the text the host's user pastes. */
+static int clipboard_guest(void)
+{
+    const struct timespec delay = { .tv_nsec = 1000000 };
+    struct { struct kandelo_clipboard_record header; char text[64]; } record;
+    struct kandelo_clipboard_ack ack = { 0 };
+    ssize_t length;
+    int fd = open(KANDELO_CLIPBOARD_DEVICE_PATH, O_RDWR | O_NONBLOCK);
+    if (fd < 0)
+        return 1;
+    while ((length = read(fd, &record, sizeof record)) < 0)
+        if (errno != EAGAIN || nanosleep(&delay, 0) != 0)
+            return 2;
+    ack.seq = record.header.seq;
+    if (write(STDOUT_FILENO, record.text, record.header.len) != (ssize_t)record.header.len ||
+        write(fd, &ack, sizeof ack) != sizeof ack)
+        return 3;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 1 && !strcmp(argv[0], "clipboard-guest"))
+        return clipboard_guest();
     if (argc == 1 && !strcmp(argv[0], "terminate-guest")) {
         raise(SIGTERM);
         return 8;

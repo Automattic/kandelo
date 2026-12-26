@@ -18564,7 +18564,8 @@ pub extern "C" fn kernel_drain_wait_completions(
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
-    let now = if crate::wait_park::with(|parks| parks.needs_clock()) {
+    let device_deadline = crate::clipboard::next_deadline();
+    let now = if device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock()) {
         match crate::wait_park::now_ns(&mut WasmHostIO) {
             Ok(now) => Some(now),
             Err(error) => return -(error as i32),
@@ -18585,6 +18586,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_kgpu_waits();
     settle_memory_groups();
     if let Some(now) = now {
+        crate::clipboard::expire(now);
         settle_epoll_waits(now);
         crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
@@ -18632,8 +18634,8 @@ pub extern "C" fn kernel_drain_wait_completions(
     drained
 }
 
-/// Nanoseconds until the earliest kernel-owned park deadline or armed
-/// timerfd expiry, `0` if one has already passed (or, once, if an accounted
+/// Nanoseconds until the earliest kernel-owned park deadline, device
+/// deadline or armed timerfd expiry, `0` if one has already passed (or, once, if an accounted
 /// expiry's wake record is queued and undrained), or `-1` if nothing is
 /// timed.
 ///
@@ -18652,21 +18654,21 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     }
     let mut host = WasmHostIO;
     let timer = syscalls::timerfd_next_timeout_ns(&mut host);
-    // No timed park: answer without the clock read (a host call).
-    let park = if crate::wait_park::with(|parks| parks.has_deadline()) {
+    // Nothing timed: answer without the clock read (a host call).
+    let device = crate::clipboard::next_deadline();
+    let (park, device) = if device.is_some() || crate::wait_park::with(|parks| parks.has_deadline()) {
         let now = match crate::wait_park::now_ns(&mut host) {
             Ok(now) => now,
             Err(error) => return -(error as i64),
         };
-        crate::wait_park::with(|parks| parks.next_timeout_ns(now))
+        (
+            crate::wait_park::with(|parks| parks.next_timeout_ns(now)),
+            device.map(|deadline| deadline.saturating_sub(now).max(0)),
+        )
     } else {
-        None
+        (None, None)
     };
-    match (park, timer) {
-        (Some(park), Some(timer)) => park.min(timer),
-        (Some(ns), None) | (None, Some(ns)) => ns,
-        (None, None) => -1,
-    }
+    park.into_iter().chain(device).chain(timer).min().unwrap_or(-1)
 }
 
 /// What the host must do right after a syscall parked (`PARKED_ERRNO`):
@@ -19112,24 +19114,61 @@ pub extern "C" fn kernel_clipboard_stage(text_ptr: *const u8, len: u32, offset: 
     }
 }
 
+/// `timeout_ms` from now, or the default wait for 0.
+fn clipboard_deadline(timeout_ms: u32) -> Result<i64, Errno> {
+    let timeout_ms = match timeout_ms {
+        0 => wasm_posix_shared::clipboard::DEFAULT_WAIT_MS,
+        ms => ms,
+    };
+    let deadline = crate::wait_park::now_ns(&mut WasmHostIO)?
+        .saturating_add(i64::from(timeout_ms) * 1_000_000);
+    crate::wakeup::push_timer_deadline_changed();
+    Ok(deadline)
+}
+
 /// Offer the staged text as the new host clipboard contents. Returns the
 /// offer's sequence number (> 0), or a negative errno: `-ENXIO` when no
 /// agent holds the device, `-EMSGSIZE` over the cap, `-EINVAL` for text
-/// that is not UTF-8. The host wakes parked readers afterwards.
+/// that is not UTF-8. A `KIND_CLIPBOARD_OFFER` device notice with that
+/// number tells how the offer ended, at the latest after `timeout_ms`
+/// (0: the default). The host drains wake records afterwards.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_offer() -> i32 {
-    match crate::clipboard::offer_staged() {
+pub extern "C" fn kernel_clipboard_offer(timeout_ms: u32) -> i32 {
+    match clipboard_deadline(timeout_ms).and_then(crate::clipboard::offer_staged) {
         Ok(seq) => seq as i32,
         Err(e) => -(e as i32),
     }
 }
 
-/// Changes each time the guest agent reports a new desktop selection
-/// (copy-out); 0 until the first. The host samples it when a copy gesture
-/// starts and polls it until it moves.
+/// Ask for the next desktop selection the guest agent reports (copy-out).
+/// Returns a ticket (> 0) or a negative errno. A
+/// `KIND_CLIPBOARD_GUEST_TEXT` device notice with that ticket says when the
+/// text can be read, or `-ETIMEDOUT` after `timeout_ms` (0: the default).
+/// The host drains wake records afterwards.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_guest_generation() -> i32 {
-    crate::clipboard::guest_generation() as i32
+pub extern "C" fn kernel_clipboard_await_guest_text(timeout_ms: u32) -> i32 {
+    match clipboard_deadline(timeout_ms) {
+        Ok(deadline) => crate::clipboard::await_guest_text(deadline) as i32,
+        Err(e) => -(e as i32),
+    }
+}
+
+/// Write the oldest device notices, as whole `device_notice_wire` records, to
+/// `out_ptr` and return how many. What does not fit stays queued.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_take_device_notices(out_ptr: *mut u8, out_len: u32) -> i32 {
+    const BYTES: usize = wasm_posix_shared::device_notice_wire::RECORD_BYTES;
+    if out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    // SAFETY: the host passes a range inside a kernel scratch allocation it
+    // leased for this call.
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let notices = crate::device_notice::take(out.len() / BYTES);
+    for (record, notice) in out.chunks_exact_mut(BYTES).zip(&notices) {
+        record.copy_from_slice(&notice.encode());
+    }
+    notices.len() as i32
 }
 
 /// Copy up to `out_capacity` bytes of the latest reported desktop
@@ -19157,14 +19196,6 @@ pub extern "C" fn kernel_clipboard_guest_read(
         Some(n) => n as i32,
         None => -(Errno::ENOENT as i32),
     }
-}
-
-/// The agent's answer to offer `seq`: `ACK_PENDING` (1) until it answers,
-/// then 0 or a negative errno (see `wasm_posix_shared::clipboard`). The
-/// host polls this on a timer only while an offer is pending.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_ack(seq: u32) -> i32 {
-    crate::clipboard::ack_status(seq)
 }
 
 /// Fan one translated DOM input event out to every open OFD bound to

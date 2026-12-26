@@ -56130,7 +56130,7 @@ impl HostIO for RelSymlinkMock {
             Err(Errno::EBUSY)
         );
         let dup = sys_dup(&mut agent, fd).unwrap();
-        crate::clipboard::offer(b"private").unwrap();
+        crate::clipboard::offer(b"private", i64::MAX).unwrap();
         sys_close(&mut agent, &mut host, fd).unwrap();
         // A surviving descriptor keeps ownership and the unread text.
         assert_eq!(crate::clipboard::CLIPBOARD_OWNER.load(Ordering::SeqCst), 1);
@@ -56151,7 +56151,7 @@ impl HostIO for RelSymlinkMock {
         let mut other = Process::new(2);
         let mut host = MockHostIO::new();
         sys_open(&mut agent, &mut host, b"/dev/kandelo/clipboard", O_RDWR, 0).unwrap();
-        crate::clipboard::offer(b"private").unwrap();
+        crate::clipboard::offer(b"private", i64::MAX).unwrap();
 
         sys_exit(&mut agent, &mut host, 0);
 
@@ -56183,7 +56183,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_poll(&mut proc, &mut host, &mut pfd, 0), Ok(1));
         assert_eq!(pfd[0].revents, POLLOUT);
 
-        let seq = crate::clipboard::offer(b"hello").unwrap();
+        let seq = crate::clipboard::offer(b"hello", i64::MAX).unwrap();
         pfd[0].revents = 0;
         sys_poll(&mut proc, &mut host, &mut pfd, 0).unwrap();
         assert_eq!(pfd[0].revents, POLLIN | POLLOUT);
@@ -56197,7 +56197,12 @@ impl HostIO for RelSymlinkMock {
         let mut ack = [0u8; 8];
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack), Ok(8));
-        assert_eq!(crate::clipboard::ack_status(seq), 0);
+        let answered = crate::device_notice::DeviceNotice {
+            kind: wasm_posix_shared::device_notice_wire::KIND_CLIPBOARD_OFFER,
+            id: seq,
+            status: 0,
+        };
+        assert_eq!(crate::device_notice::take(usize::MAX), [answered]);
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack[..4]), Err(Errno::EINVAL));
         // The agent's report of the desktop selection is one write too.
         let mut rec = Vec::new();

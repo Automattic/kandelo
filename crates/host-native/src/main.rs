@@ -8,6 +8,7 @@ mod forks;
 mod machine;
 mod programs;
 mod tasks;
+mod user;
 
 use anyhow::{Context, Result, bail, ensure};
 use runtime_core::cpu_time::CpuTime;
@@ -15,7 +16,7 @@ use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
 use runtime_core::vfsi_container::{self, ContainerSections};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -54,7 +55,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--paste TEXT]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -132,11 +133,18 @@ struct Startup {
     env: Vec<Vec<u8>>,
     /// What all programs of the machine may have together.
     memory_pages: u32,
+    /// What this host's user does while the guest runs, in order.
+    user: VecDeque<user::Action>,
 }
 
 impl Default for Startup {
     fn default() -> Self {
-        Self { argv: Vec::new(), env: Vec::new(), memory_pages: process_memory::DEFAULT_MAX_PAGES }
+        Self {
+            argv: Vec::new(),
+            env: Vec::new(),
+            memory_pages: process_memory::DEFAULT_MAX_PAGES,
+            user: VecDeque::new(),
+        }
     }
 }
 
@@ -149,12 +157,17 @@ impl Startup {
         });
         let mut env = Vec::new();
         let mut memory_pages = process_memory::DEFAULT_MAX_PAGES;
+        let mut user = VecDeque::new();
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
                 Some("--memory-pages") => {
                     let pages = args.next().transpose()?.context("missing --memory-pages value")?;
                     memory_pages = pages.parse().context("expected --memory-pages N")?;
+                }
+                Some(option @ "--paste") => {
+                    let value = args.next().transpose()?.context("missing value of an action")?;
+                    user.push_back(user::Action::parse(option, value)?);
                 }
                 Some("--env") => {
                     let entry = args.next().transpose()?.context("missing --env value")?;
@@ -193,7 +206,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages })
+        Ok(Self { argv, env, memory_pages, user })
     }
 }
 
