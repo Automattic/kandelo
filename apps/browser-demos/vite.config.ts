@@ -1049,6 +1049,10 @@ export default defineConfig(() => {
       // undeclared variables that throw ReferenceError in strict mode
       // (Firefox).
       minify: "terser",
+      // WHY ASCII: V8 stores a script at one byte a character only when it
+      // holds nothing outside Latin-1. One dash in a message doubles the
+      // worker script, which every guest process and thread keeps a copy of.
+      terserOptions: { format: { ascii_only: true } },
       rollupOptions: {
         input: selectedDemoInputs(),
       },
@@ -1058,6 +1062,12 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           inlineDynamicImports: true,
+          // WHY: Vite 8 tells Rolldown not to minify the page's scripts when
+          // `build.minify` is "terser", but gives worker bundles no value.
+          // Rolldown then removes dead code after terser has run, which
+          // prints the script again with its whitespace and its non-ASCII
+          // characters.
+          minify: false,
         },
       },
       plugins: () => [
