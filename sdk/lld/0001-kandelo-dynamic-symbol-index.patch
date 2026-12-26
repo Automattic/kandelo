@@ -65,6 +65,12 @@
 #   index. The layout constants are loader_v2's INDEX_* in
 #   crates/program-abi/src/program_extensions.rs; libc/glue/dynsym.c reads
 #   it.
+# - LTO.cpp, Options.td, Config.h, Driver.cpp: add
+#   --kandelo-lto-facts=<plugin>, which has the SDK's compiler plugin
+#   describe the code that link-time optimization generates, for
+#   wasm-fork-instrument. A wasm-ld built for Kandelo has the plugin compiled
+#   in (KANDELO_CALLTYPES_STATIC, packages/registry/clang/build-clang.sh) and
+#   needs no option.
 #
 # Reason: Kandelo's dlopen runs in libc against a process-owned symbol
 # index (docs/architecture.md, dynamic loading). Upstream wasm-ld has no
@@ -75,14 +81,22 @@
 # for every Wasm export of every instance, and every guest thread
 # instantiates its program, so exports the loader does not use cost memory
 # and, in V8, process-wide dispatch-table entries.
+# With -flto the linker generates the code, after it has inlined calls across
+# files and renamed functions. Facts written at the compile described calls
+# that no longer existed, and ThinLTO copied each file's facts into every
+# module that imported from it: 24 small files had 4.5 MB, not 0.3 MB.
+# Upstream LTO has a pre-code-generation callback for plugins but never
+# calls it.
 #
 # Justification: these are linker outputs Kandelo's loader ABI consumes;
 # no build flag of upstream wasm-ld produces them. The loader tests in
 # host/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
 # them.
+# host/test/sdk-lto.test.ts covers --kandelo-lto-facts.
 #
 # Exit: none while Kandelo's loader reads this index; revisit if upstream
 # wasm-ld gains a dynamic symbol table for executables.
+# --kandelo-lto-facts can go when wasm-ld runs a plugin's PreCodeGenCallback.
 --- a/lld/wasm/Config.h
 +++ b/lld/wasm/Config.h
 @@ -12,0 +13,3 @@
@@ -100,7 +114,10 @@
 +  // Kandelo: how to link libraries, by name; the empty name is all of them.
 +  llvm::StringMap<bool> kandeloLinkShared;
 +  llvm::StringRef kandeloLinkDefault;
-@@ -141,0 +153,7 @@
+@@ -108,0 +120,2 @@
++  // Kandelo: the compiler plugin that describes link-time generated code.
++  llvm::StringRef kandeloLtoFacts;
+@@ -141,0 +155,7 @@
 +// Opcodes LLVM's BinaryFormat/Wasm.h does not name.
 +enum : unsigned {
 +  KandeloOpCallIndirect = 0x11,
@@ -108,7 +125,7 @@
 +  KandeloOpI64Load = 0x29,
 +};
 +
-@@ -281,0 +300,9 @@
+@@ -281,0 +302,9 @@
 +  // Kandelo: a non-PIC executable linked against shared libraries. Its
 +  // library references go through slots that libc's start-up loader fills
 +  // (the kandelo_dynlink segment), not through Wasm imports.
@@ -125,9 +142,7 @@
 +    // Kandelo: a program can only be linked against a library built for it.
 +    if ((ctx.arg.isStatic || !ctx.arg.shared) && isa<SharedFile>(obj) &&
 +        !cast<SharedFile>(obj)->isKandeloLibrary()) {
-@@ -366,0 +369,57 @@
-+}
-+
+@@ -368,0 +371,57 @@
 +// Kandelo: a library that programs can link against says how they do so by
 +// default, in its kandelo.link-default section. Other shared objects, such as
 +// plugins, have none.
@@ -183,6 +198,8 @@
 +    error("lib" + name + " is to be linked statically, but " + dir +
 +          " has only " + *shared);
 +  return shared;
++}
++
 @@ -372,0 +432,2 @@
 +    if (std::optional<std::string> s = findKandeloLibrary(dir, name))
 +      return s;
@@ -241,10 +258,12 @@
 +      ctx.arg.kandeloProvideImportModules.push_back(module);
 +  }
 +  llvm::sort(ctx.arg.kandeloProvideImportModules);
-@@ -594,0 +699,2 @@
+@@ -564,0 +669 @@
++  ctx.arg.kandeloLtoFacts = args.getLastArgValue(OPT_kandelo_lto_facts);
+@@ -594,0 +700,2 @@
 +  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
 +    error("--kandelo-side-dynsym requires --shared");
-@@ -845,0 +952,57 @@
+@@ -845,0 +953,57 @@
 +}
 +
 +// Kandelo: an executable linked against shared libraries carries libc, and the
@@ -302,12 +321,12 @@
 +              toString(file));
 +    }
 +  }
-@@ -1397,0 +1561,4 @@
+@@ -1397,0 +1562,4 @@
 +  linkKandeloLibraries();
 +  if (errorCount())
 +    return;
 +
-@@ -1520,0 +1688,14 @@
+@@ -1520,0 +1689,14 @@
 +
 +  // Side modules can bind the process fork entry when the main program
 +  // already links it. The mapping import alone does not make a program fork.
@@ -482,6 +501,52 @@
 +  llvm::StringRef soName() const;
 +  // Built for programs to link against, not a plugin.
 +  bool isKandeloLibrary() const;
+--- a/lld/wasm/LTO.cpp
++++ b/lld/wasm/LTO.cpp
+@@ -21,0 +22 @@
++#include "llvm/IR/LegacyPassManager.h"
+@@ -25,0 +27 @@
++#include "llvm/Support/DynamicLibrary.h"
+@@ -36,0 +39,36 @@
++
++// Kandelo: adds the pass that writes compiler facts for wasm-fork-instrument
++// (sdk/src/plugin/KandeloCallTypes.cpp). A wasm-ld built for Kandelo cannot
++// load a library, so it has the plugin compiled in.
++using AddFactsPass = void (*)(legacy::PassManager &);
++#ifdef KANDELO_CALLTYPES_STATIC
++extern "C" void kandeloAddLinkFactsPass(legacy::PassManager &);
++#endif
++
++static void addKandeloFacts(lto::Config &c) {
++#ifdef KANDELO_CALLTYPES_STATIC
++  AddFactsPass add = kandeloAddLinkFactsPass;
++#else
++  if (ctx.arg.kandeloLtoFacts.empty())
++    return;
++  std::string path = ctx.arg.kandeloLtoFacts.str();
++  std::string err;
++  auto lib = sys::DynamicLibrary::getPermanentLibrary(path.c_str(), &err);
++  if (!lib.isValid()) {
++    error("--kandelo-lto-facts: " + err);
++    return;
++  }
++  auto add = reinterpret_cast<AddFactsPass>(
++      lib.getAddressOfSymbol("kandeloAddLinkFactsPass"));
++  if (!add) {
++    error("--kandelo-lto-facts: " + path + " is not the Kandelo plugin");
++    return;
++  }
++  // Only the ThinLTO cache reads these: an object generated with another
++  // plugin has other facts.
++  c.MllvmArgs.push_back("kandelo-lto-facts=" + path);
++#endif
++  // This runs last, right before code generation, for full and thin LTO at
++  // every optimization level.
++  c.PreCodeGenPassesHook = [add](legacy::PassManager &pm) { add(pm); };
++}
+@@ -87,0 +126,2 @@
++  addKandeloFacts(c);
++
 --- a/lld/wasm/MarkLive.cpp
 +++ b/lld/wasm/MarkLive.cpp
 @@ -26,0 +27 @@
@@ -510,7 +575,8 @@
 +  }
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
-@@ -72,0 +73,17 @@
+@@ -71,0 +72,17 @@
++
 +def kandelo_side_dynsym: F<"kandelo-side-dynsym">,
 +  HelpText<"Emit Kandelo's module-relative dynamic symbol index for a shared object">;
 +def kandelo_table_bound_dynsym: F<"kandelo-table-bound-dynsym">,
@@ -527,7 +593,10 @@
 +defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
 +  "Retain fork support when the executable uses named module loading",
 +  "Do not retain fork support for loaded modules (default)">;
-+
+@@ -302,0 +320,3 @@
++def kandelo_lto_facts: J<"kandelo-lto-facts=">,
++  HelpText<"Compiler plugin that writes Kandelo's compiler facts for code generated at the link">,
++  MetaVarName<"<plugin>">;
 --- a/lld/wasm/Relocations.cpp
 +++ b/lld/wasm/Relocations.cpp
 @@ -31 +31,8 @@

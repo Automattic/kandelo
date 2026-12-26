@@ -869,6 +869,7 @@ fn build_clang_args_internal(
         if classify_link {
             return Ok(args);
         }
+        args.extend(crate::flags::lto_link_flags(&parsed, toolchain.calltypes_plugin.as_ref()));
         if parsed.shared {
             // Shared library build: no CRT, no libc, no syscall glue.
             // A library may explicitly export only its C ABI. Do not turn

@@ -289,12 +289,19 @@ build_cpp_program() {
 
     echo "  Compiling $name (C++)..."
     rm -f "$wasm" "$raw_wasm" "$next_wasm"
+    # lto_* programs test link-time optimization (host/test/sdk-lto.test.ts).
+    local lto=()
+    case "$name" in
+        lto_full_*) lto=(-flto) ;;
+        lto_*) lto=(-flto=thin) ;;
+    esac
     # No exception flag: the SDK enables Wasm exception handling for every
     # C++ compile (docs/sdk-guide.md, "C++ exceptions"), so these fixtures,
     # including the fork-in-try/catch ones, build the way user software does.
     # shellcheck disable=SC2046
     "${WASM32_CXX[@]}" \
         -O2 \
+        ${lto[@]+"${lto[@]}"} \
         $(libcxx_flags "$LIBCXX_PREFIX_32") \
         "$src" \
         -lc++ -lc++abi \

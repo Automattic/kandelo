@@ -3017,7 +3017,10 @@ on both sides, so each module function is matched, in index order, to a
 same-named definition in the current or a later chunk; inside one chunk
 functions match by name, because clang does not emit a file's functions in
 the order the plugin lists them. Names that are unique on both sides anchor
-the alignment. The name section holds demangled names only, so one name can
+the alignment. With link-time optimization the linker writes the chunks, one
+for each module it generates code for, and a function it renamed carries its
+linked name for this match and its source name for the rules
+([Facts and link-time optimization](sdk-guide.md#facts-and-link-time-optimization)). The name section holds demangled names only, so one name can
 stand for several definitions: a C++ constructor's or destructor's complete-
 and base-object variants in one object, or same-named file-local functions
 (including linkonce copies) in several objects between two anchors. Such a

@@ -574,6 +574,7 @@ host/test/scm-rights-pipe-lifetime.test.ts	prepared-product
 host/test/scm-rights-semantics.test.ts	prepared-product
 host/test/scummvm-cli-smoke.test.ts	prepared-product
 host/test/sdk-delegation-service.test.ts	prepared-product
+host/test/sdk-lto.test.ts	prepared-product
 host/test/sdk-plugin-modules.test.ts	prepared-product
 host/test/sdk-tool-delegation.test.ts	prepared-product
 host/test/sdl2-editor-unit.test.ts	source-only

@@ -193,6 +193,49 @@ zig-browser-bundle` (see
 wasm32posix-cc -O2 program.c -o program.wasm
 ```
 
+### Link-time optimization
+
+```bash
+wasm32posix-cc -O2 -flto=thin -c main.c -o main.o
+wasm32posix-cc -O2 -flto=thin -c library.c -o library.o
+wasm32posix-cc -O2 -flto=thin main.o library.o -o program.wasm
+```
+
+Link-time optimization (LTO) optimizes a program across its source files. A
+compile with `-flto` writes LLVM bitcode instead of WebAssembly, and `wasm-ld`
+inlines calls between files, drops what nothing uses and generates the code. It
+works for programs that fork, for C++ exceptions and for `setjmp`.
+
+The flags are clang's and mean what they do with clang on macOS, Linux and the
+BSDs:
+
+- `-flto` and `-flto=full` optimize the whole program as one unit. `-flto=thin`
+  (ThinLTO) optimizes each file on its own with what it needs from the others,
+  so it uses every processor and far less memory. Prefer it for large programs.
+- `-O` on the link chooses how much the linker optimizes, so pass it there too.
+  Without one, the linker uses level 2. `-Wl,--lto-O<n>` overrides it.
+- `-flto-jobs=<n>` limits ThinLTO's threads.
+- `-fno-lto` turns an earlier `-flto` off.
+- A link accepts bitcode, ordinary objects and archives of either, in any mix,
+  whether or not the link itself has `-flto`. Ordinary objects are linked as
+  they are, including libc and libc++.
+- `-shared` optimizes a library, keeping what it exports.
+- `-ffat-lto-objects` is ignored with a warning. A fat object also holds
+  ordinary code, for linkers that can't read bitcode. Clang writes fat objects
+  only for ELF systems, and `wasm-ld` always reads bitcode.
+
+Bitcode is only for the LLVM version that wrote it, so don't ship archives of
+it. Use `llvm-nm` and `llvm-ar`, which the SDK's `wasm32posix-nm` and
+`wasm32posix-ar` run, on archives that hold it.
+
+The linker also writes the compiler facts that fork instrumentation needs, from
+the code it generated: see
+[Facts and link-time optimization](#facts-and-link-time-optimization). Two uses
+are limited. A build system that runs ThinLTO's steps itself, on several
+machines (`-fthinlto-index=`), hasn't been tested. And
+`-fwhole-program-vtables` is accepted but doesn't turn virtual calls into direct
+ones, because the SDK's plugin removes the type tests that optimization reads.
+
 ### C++ programs
 
 ```bash
@@ -858,6 +901,25 @@ first use of a string equal to the file's unmapped name (typically
 shares the CFI check's copy, which changes the order and names of that
 object's string data and drops the string's DWARF variable.
 
+#### Facts and link-time optimization
+
+With [`-flto`](#link-time-optimization) the linker generates the code, after
+inlining calls between files, copying functions into other modules and renaming
+file-local ones. Facts written at the compile would describe calls that no
+longer exist, and ThinLTO would repeat them in every module that uses the file:
+a 24-file test program's facts grew 15 times.
+
+So the compile only prepares them. It records in the bitcode which name and
+file each function has in the source, and keeps the facts about the source
+itself. Kandelo's `wasm-ld` then runs the same plugin just before it generates
+each module's code, which writes one set of facts for the code as it is. A
+function that the linker renamed is recorded with both names: the
+instrumenter finds it by its name in the linked module, and applies the rules
+for its name in the source. The SDK passes the plugin to every link as
+`--kandelo-lto-facts=<plugin>`; it does nothing when no object is bitcode.
+
+#### Changes to the code
+
 The plugin makes two deliberate changes to the code that ships, because it
 is in every compile: the SDK workarounds
 [`unprototyped-call`](sdk-workarounds.md#unprototyped-call) and
@@ -882,8 +944,10 @@ from `scripts/calltypes-plugin.sh <clang>`. A compile that requests a CFI
 sanitizer itself is left without the plugin, which would otherwise delete
 the checks it asked for.
 
-Kandelo's own clang cannot load a native shared library, so the `clang`
-package compiles the same plugin sources into it (`KANDELO_CALLTYPES_STATIC`).
+Kandelo's own clang and `wasm-ld` cannot load a native shared library, so the
+`clang` package compiles the same plugin sources into them
+(`KANDELO_CALLTYPES_STATIC`); `wasm-ld` gets the half that works on LLVM's
+representation of the program, and needs no `--kandelo-lto-facts`.
 There the SDK passes the same flags without `-load` and `-fpass-plugin`:
 activating `kandelo-fncasts` also registers the LLVM passes, through
 `CodeGenOptions::PassBuilderCallbacks`, which clang applies immediately after
@@ -970,6 +1034,11 @@ package's build tree.
 -Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
+-Wl,-mllvm,-wasm-enable-sjlj       # Three code generator options that the
+-Wl,-mllvm,-wasm-enable-eh         # SDK's compiles use, for code that the
+-Wl,-mllvm,-wasm-use-legacy-eh=false # linker generates from bitcode
+-Wl,--kandelo-lto-facts=<plugin>   # Compiler facts for that code
+-Wl,--lto-O<n>                     # The link's own -O level, if it has one
 -L/usr/local/lib                   # Builds for a Kandelo guest only, after
                                    # the caller's -L (see "Default search
                                    # directories")

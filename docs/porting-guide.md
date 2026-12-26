@@ -94,6 +94,13 @@ records exact code offsets for resuming a fork. Fork-like behavior includes
 
 The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. The SDK does not run `wasm-opt` on a link that can fork, and a recipe should not either: it discards the compiler facts the tool plans from and made most measured programs slower. If a measurement favors it for your program, set `pre` in its [fork optimization profile](package-management.md#fork-optimization-profiles). See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
 
+A project's own link-time optimization option (`-flto`, CMake's
+`INTERPROCEDURAL_OPTIMIZATION`, Meson's `b_lto`) works, for programs that fork
+too. It is the way to optimize a forking program across its files, since
+`wasm-opt` isn't run on one. Measure before turning it on where the project
+doesn't: it can make a program larger. See
+[Link-time optimization](sdk-guide.md#link-time-optimization).
+
 Instrumentation is mandatory for fork-using programs. Do not treat it as an
 optional optimization, and do not use Binaryen Asyncify as a fallback. The host
 requires complete `wpk_fork_*` exports for fork continuation and rejects legacy
