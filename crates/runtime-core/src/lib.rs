@@ -14,6 +14,9 @@
 
 extern crate alloc;
 extern crate wasm_posix_shared;
+// Test support files are shared with the tests outside this crate.
+#[cfg(test)]
+extern crate self as runtime_core;
 
 pub mod audio;
 pub mod blocked_retry;

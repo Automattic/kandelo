@@ -1,13 +1,17 @@
 //! Disks that are KIFS v3 volumes, each with a redo journal beside it: making
 //! one of an image, mounting it, and compacting it into the next generation.
+use alloc::format;
 use alloc::string::String;
 use core::sync::atomic::{AtomicBool, Ordering};
 use wasm_posix_shared::Errno;
 
 use super::controls::Controls;
 use super::files::{DiskHost, File, Files, Note};
+use super::journals::{Fault, Journal};
 use super::{Refusal, legacy_name, volume_name};
-use crate::overlay_activation::kifs_generation::{SEAL_BYTES, journaled, lineage, retired_digests, seal};
+use crate::overlay_activation::kifs_generation::{
+    SEAL_BYTES, journaled, lineage, retired_digests, retirement_binding, retirement_receipt, seal,
+};
 use crate::overlay_activation::{ActivationRecord, Checksum};
 use crate::positioned_storage::PositionedStorage;
 use crate::rootfs::{self, ByteReq};
@@ -23,11 +27,14 @@ pub(super) struct Disk {
 }
 
 /// What to put in a new generation.
+#[derive(Clone, Copy)]
 enum Source<'a> {
     /// The image the kernel loaded. `in_place`: the volume file has its bytes.
     Image { in_place: bool },
     /// The mounted disk, unless this says to stop.
     Mounted(&'a AtomicBool),
+    /// The mounted older journal. `receipt` is what allows removing it later.
+    Journal { development: bool, receipt: &'a [u8] },
 }
 
 /// Mount the disk `controls` names. `None` when they name an older journal.
@@ -101,6 +108,37 @@ pub(super) async fn install<H: DiskHost>(
     write(files, &mut controls, &image, Source::Image { in_place }, true).await
 }
 
+/// Make a disk of the mounted older journal and mount it. `Ok(None)` when
+/// there is no room for it now: the journal stays in use.
+pub(super) async fn upgrade<H: DiskHost>(
+    files: &Files<H>,
+    journal: &Journal<H>,
+    development: bool,
+    journaled: bool,
+) -> Result<Option<Disk>, Refusal> {
+    let mut controls = Controls::open(files).await?;
+    let previous = controls.current().cloned().ok_or(Refusal::NoGeneration)?;
+    if !previous.same_identity(&journal.identity()?) {
+        return Err(Refusal::NoGeneration);
+    }
+    files.host.note(Note::Upgrade, "Upgrading the saved filesystem to KIFS v3. Copying and checking files.");
+    let mut entropy = [0; 32];
+    files.host.random(&mut entropy)?;
+    let index = journal.index.as_ref().map(File::digest).transpose()?;
+    let receipt = retirement_receipt(&entropy, &journal.journal.digest()?, index.as_ref().map(|digest| &digest[..]));
+    let receipt = &receipt[..if index.is_some() { 104 } else { 72 }];
+    let result = write(files, &mut controls, &previous, Source::Journal { development, receipt }, journaled).await;
+    let limit = match result {
+        Ok(disk) => return Ok(Some(disk)),
+        Err(Refusal::Failed(Errno::ENOSPC)) => "host storage quota or free space",
+        Err(Refusal::Failed(Errno::ENOMEM) | Refusal::Install(Errno::ENOMEM)) => "filesystem memory budget",
+        Err(Refusal::Install(Errno::ENOSPC)) => "logical volume capacity",
+        Err(refusal) => return Err(refusal),
+    };
+    files.host.note(Note::Upgrade, &format!("Filesystem upgrade deferred due to {limit}."));
+    Ok(None)
+}
+
 /// Write the mounted disk without its history, as the next generation.
 /// Returns false when `stopped` was set before the copy.
 pub(super) async fn compact<H: DiskHost>(
@@ -148,7 +186,10 @@ async fn write<H: DiskHost>(
 ) -> Result<Disk, Refusal> {
     controls.prepare().await?;
     let mut nonce = [0; 32];
-    files.host.random(&mut nonce)?;
+    match source {
+        Source::Journal { receipt, .. } => nonce = retirement_binding(receipt)?,
+        _ => files.host.random(&mut nonce)?,
+    }
     let seal = seal(previous, &nonce, journaled);
     let (_, authority) = lineage(&seal).map_err(unproven)?;
     let slot = authority.slot.ok_or(Errno::EINVAL)?;
@@ -163,7 +204,14 @@ async fn write<H: DiskHost>(
     } else {
         None
     };
-    files.remove(&volume_name(slot, "retirement")).await?;
+    let mut unretired = None;
+    if let Source::Journal { receipt, .. } = source {
+        let mut file = files.create(&volume_name(slot, "retirement")).await?;
+        file.save(receipt)?;
+        unretired = Some(seal);
+    } else {
+        files.remove(&volume_name(slot, "retirement")).await?;
+    }
     let mut marker = files.create(&volume_name(slot, "volume-seal")).await?;
     // From here nothing waits, so nobody changes the source meanwhile.
     let named = fill(files, controls, &authority, &seal, source, &mut volume, redo.as_mut(), &mut marker);
@@ -178,7 +226,7 @@ async fn write<H: DiskHost>(
         }
         return Err(refusal);
     }
-    Ok(Disk { journaled, authority, unretired: None })
+    Ok(Disk { journaled, authority, unretired })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -223,6 +271,30 @@ fn fill<H: DiskHost>(
             publish().map_err(Refusal::Unconfirmed)?;
             mount(volume, Some(redo), identity).map_err(Refusal::unconfirmed)
         }
+        (Source::Journal { development, .. }, redo) => {
+            let host = &files.host;
+            files.attempt(|| {
+                rootfs::stage_saved_kifs_v3(volume.clone(), development, identity, |request, bytes| match request {
+                    ByteReq::Image { offset } => host.image_read(offset, bytes),
+                    _ => Err(Errno::ENOTSUP),
+                })?;
+                match &redo {
+                    Some(redo) => {
+                        rootfs::initialize_saved_kifs_journal(volume.clone(), (**redo).clone(), identity)
+                    }
+                    None => Ok(()),
+                }
+            })
+            .map_err(|fault| match fault {
+                Fault::Storage(error) => Refusal::Failed(error),
+                Fault::Refused(error) => Refusal::Install(error),
+                Fault::TooLarge => Refusal::Install(Errno::ENOMEM),
+            })?;
+            files.host.note(Note::Upgrade, "Verified the upgraded filesystem. Activating KIFS v3.");
+            sealed()?;
+            publish().map_err(Refusal::Unconfirmed)?;
+            mount(volume, redo.as_deref(), identity).map_err(Refusal::unconfirmed)
+        }
         (Source::Image { .. }, None) => Err(Refusal::Failed(Errno::EINVAL)),
         (Source::Mounted(_), Some(redo)) => {
             sealed()?;
@@ -255,7 +327,7 @@ fn fill<H: DiskHost>(
 impl Disk {
     /// Remove the older journal this disk was made from. A failure is reported
     /// and tried again before the next compaction: the disk itself is in use.
-    async fn finish_retirement<H: DiskHost>(&mut self, files: &Files<H>) {
+    pub(super) async fn finish_retirement<H: DiskHost>(&mut self, files: &Files<H>) {
         let Some(seal) = self.unretired else { return };
         match self.retire(files, &seal).await {
             Ok(()) => self.unretired = None,

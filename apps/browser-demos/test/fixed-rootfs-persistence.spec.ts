@@ -25,7 +25,7 @@ const imageModulePath = [publishedImageModulePath, directImageModulePath].find((
 const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
 const sourceStagePath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image.ts");
 const persistenceImagePath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/fixed-persistence-image.ts");
-const overlaySelectionPath = resolve(repoRoot, "host/src/vfs/overlay-generation-selection.ts");
+const overlaySelectionPath = resolve(repoRoot, "host/src/vfs/saved-computer.ts");
 const guestProgramPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const largeImageFixture = process.env.KANDELO_LARGE_VFSI_FIXTURE;
 
@@ -1559,7 +1559,7 @@ test(`browser ${mode} mode refuses an invalid latest generation without silently
         try {
           await readState();
         } catch (error) {
-          ambiguousRefused = String(error).includes("ambiguous sealed generations");
+          ambiguousRefused = isNoValidOverlayGenerationError(error);
         }
         await writeBytes("g1.seal", await seal(committed, 2, index));
         const OriginalWorker = Worker;
@@ -1580,7 +1580,7 @@ test(`browser ${mode} mode refuses an invalid latest generation without silently
         try {
           await readState();
         } catch (error) {
-          readFailed = String(error).includes("persistent overlay host storage failed during kernel initialization");
+          readFailed = String(error).includes("The computer's disk could not be read or written");
         } finally {
           globalThis.Worker = OriginalWorker;
         }
@@ -3015,8 +3015,6 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
 });
 
 for (const { mode, tombstones, label } of [
-  { label: "injected refusal", mode: "fixed", tombstones: 0 },
-  { label: "injected refusal", mode: "resizable", tombstones: 0 },
   { label: "admitted replay", mode: "resizable", tombstones: 65_000 },
   { label: "proactive pressure", mode: "resizable", tombstones: 30_000 },
 ] as const) {
@@ -3089,15 +3087,14 @@ for (const { mode, tombstones, label } of [
           const { BrowserKernel } = await import(moduleUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
           const worker = new Worker(workerUrl, { type: "module" });
-          let result: { visible: string; attempts: number; conversions: number; slot: string;
-            initialMemory?: { used: number; pressure: boolean }; finalMemory?: { used: number; pressure: boolean }; compactions?: number;
-            ioMemory?: { used: number; limit: number } };
+          let result: { visible: string; memory: { used: number; pressure: boolean };
+            ioMemory: { used: number; limit: number } };
           try {
             result = await new Promise((resolve, reject) => {
               worker.onmessage = (event) => event.data.error === undefined ? resolve(event.data) : reject(new Error(event.data.error));
               worker.onerror = (event) => reject(new Error(event.message));
               void fetch(kernelUrl).then(response => response.arrayBuffer()).then(kernelWasm => {
-                worker.postMessage({ name, mode, kernelWasm, injectMemoryRefusal: tombstones === 0, reportMemory: tombstones !== 0 }, [kernelWasm]);
+                worker.postMessage({ name, kernelWasm }, [kernelWasm]);
               }).catch(reject);
             });
           } finally {
@@ -3127,19 +3124,10 @@ for (const { mode, tombstones, label } of [
         }, { moduleUrl, kernelUrl, name: prepared.name, mode, tombstones,
           workerUrl: new URL(`/@fs/${resolve(testDirectory, "fixtures/opfs-overlay-memory-recovery-worker.ts")}`, baseURL).href });
         expect(converted.visible).toBe("XYcdefgh");
-        expect(converted.attempts).toBe(tombstones === 30_000 ? 1 : 2);
-        expect(converted.conversions).toBe(tombstones === 30_000 ? 0 : 1);
-        if (tombstones !== 0) {
-          expect(converted.initialMemory?.used).toBeLessThanOrEqual(8 * 1024 * 1024);
-          expect(converted.initialMemory?.pressure).toBe(tombstones === 30_000);
-          expect(converted.compactions).toBe(tombstones === 30_000 ? 1 : 0);
-          expect(converted.finalMemory).toEqual({ used: 0, pressure: false });
-          const ioMemory = (converted as { ioMemory: { used: number; limit: number } }).ioMemory;
-          expect(ioMemory.limit).toBe(8 * 1024 * 1024);
-          expect(ioMemory.used).toBeGreaterThan(0);
-          expect(ioMemory.used).toBeLessThanOrEqual(ioMemory.limit);
-        }
-        expect(converted.slot).toBe("g0");
+        expect(converted.memory).toEqual({ used: 0, pressure: false });
+        expect(converted.ioMemory.limit).toBe(8 * 1024 * 1024);
+        expect(converted.ioMemory.used).toBeGreaterThan(0);
+        expect(converted.ioMemory.used).toBeLessThanOrEqual(converted.ioMemory.limit);
         expect(converted.sealLength).toBeGreaterThan(96);
         expect(converted.sourceLength).toBe(prepared.sourceLength);
         expect(converted.sourceDigest).toEqual(prepared.sourceDigest);

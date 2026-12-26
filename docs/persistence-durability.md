@@ -12,41 +12,14 @@ Rust owns the filesystem namespace, POSIX mutations, logical capacity,
 journal transactions, checkpoint indexes, checked-image construction and
 read-time block verification. Host adapters supply positioned byte I/O,
 flush, exclusive handles, worker lifecycle and publication of related files.
-Rust also encodes, checks and selects replicated activation-control records
-and validates their generation transitions. Both hosts invoke that policy
-through a bounded kernel scratch lease; the host publishes and repairs the
-resulting bytes. The source seal codec now owns generation-seal header
-encoding/validation and streaming SHA-256 in Rust too. The host walks the
-seal's checksum slots, supplies bounded byte windows and coordinates storage
-publication. Journal/index headers, seal geometry and length/tail admission
-share Rust parsers and policy. Prepared/active immutable-image binding
-validation and selection are native too, using bounded observed evidence
-without reading the immutable payload. The source candidate also moves
-generation ordering and ambiguity, activated-candidate matching, predecessor
-relationships, target eligibility, reuse and retirement decisions into Rust.
-Control requests use fixed 88–328-byte packets with scalar responses; they
-do not introduce an inventory-sized native allocation. A known generation
-zero is not interpreted as an old verified generation. Reclaiming such an
-unpublished slot requires matching current activation authority and exclusion
-of the active and verified predecessor slots. An uncertain control close
-retains its owner and blocks later generation operations before storage opens.
+Rust also decides which files are a saved computer, in what order files are
+written, flushed, named and removed, and what to undo after a failure
+(`crates/runtime-core/src/saved_computer/`). That includes the activation
+records and seals, the choice between generations, compaction, and computers
+that still keep their changes in an older journal. The host opens, lists and
+removes files by name under its exclusive lease, and moves their bytes. It
+does not know which file is which.
 
-For a KIFS disk Rust also decides which file is the disk, in what order files
-are written, flushed, named and removed, and what to undo after a failure
-(`crates/runtime-core/src/saved_computer/`). The host opens, lists and removes
-files by name and moves their bytes. The next two paragraphs are about the
-older journals, whose files the host still handles.
-
-The host enumerates files, acquires and closes exclusive handles,
-supplies bounded observed evidence, schedules byte-window reads and writes,
-and sequences publication under its native locks. Mechanical placement among
-the reusable/ring/unused filenames remains host storage-layout policy, but
-Rust must admit the proposed target before it is opened for mutation. The
-host cannot replace the active or named predecessor slot merely because it
-is next in the ring. Maintenance scheduling and explicit tail-size/cache
-overrides remain host requests, not recovery authority; Rust still enforces
-memory admission and handoff invariants. These changes require native control capability 2;
-stale capability-1 adapters are refused rather than used as recovery evidence.
 These control-policy changes do not migrate the saved image format: its
 envelope remains version 6. The combined branch uses unreleased ABI 55 after
 integrating ABI 54 main; required storage imports and bounded argument
@@ -605,10 +578,9 @@ report open workload failures separately from historical evidence.
 | Obligation | Coverage and boundary |
 | --- | --- |
 | Dirty-cache visibility and failed writeback | `host/test/fixed-rootfs-persistence.test.ts` and `apps/browser-demos/test/fixed-rootfs-persistence.spec.ts` cover write, partial-write, eviction and flush failures, retained dirty reads, sync errors and reopening. Guest write success and sync success remain distinct. |
-| Compaction publication crash cuts | `host/test/overlay-compaction-crash.test.ts` interrupts operations before and after their effects under both flush-only and write-through storage models. It reopens through real seal/selection policy, but its simulated mount callback does not prove native journal replay. Native replay and real OPFS guest cases are separate coverage. |
-| KIFS disks | `crates/runtime-core/tests/saved_computer.rs` installs, opens and compacts a disk once for every call to the host: the call fails, or power is lost there and unflushed bytes and names survive, are lost or are torn. `host/test/persistent-image-writer.test.ts` and its browser counterpart cut the same operations in real files, and replay their storage traces. |
+| Interrupted disks and journals | `crates/runtime-core/tests/saved_computer.rs` installs, opens, compacts and upgrades a computer, with a disk and with an older journal, once for every call to the host: the call fails, or power is lost there and unflushed bytes and names survive, are lost or are torn. `host/test/persistent-image-writer.test.ts` and its browser counterpart cut the same operations in real files, and replay their storage traces. |
 | OPFS fallback and staging reuse | `apps/browser-demos/test/persistent-inode-capacity.spec.ts` terminates the owner after the journal, index and seal pass storage verification and before activation. It checks native v1 replay, guest inode identities, writes to the source after fallback, and reuse of the abandoned slot when compaction is retried. |
-| Activation and lost acknowledgements | `host/test/overlay-generation-activation.test.ts` covers conflicting/damaged replicas, repaired authority, publication cuts, lost close proof and rollback refusal. `host/test/overlay-generation-seal.test.ts` covers target preparation, source protection and retirement. |
+| Activation and older generations | The tests in `crates/runtime-core/src/saved_computer/journals/tests.rs`, `overlay_generation_policy.rs`, `overlay_seal.rs` and `overlay_activation.rs` cover damaged records and seals, the choice between generations, which files may be reused or removed, and an unconfirmed activation. |
 | Cancellation and uncertain owners | `host/test/storage-close-ledger.test.ts`, the composer/codec client tests and `apps/browser-demos/test/persistent-boot-quarantine.spec.ts` cover draining admitted work, failed close, superseded boots and retained ownership. A timeout never grants reuse authority. |
 | Immutable-image checking and large images | The persistent-image binding/base/boot-I/O tests and checked-pressure fixtures cover both policies, demand reads, corrupted input, bounded caches and larger-than-kernel images. A demand-verified mount is not a complete scrub of untouched blocks. |
 | Host quota | Storage/codec fault tests cover injected `ENOSPC` on Node and OPFS. `apps/browser-demos/test/persistent-browser-quota.spec.ts` additionally exercises Chromium's native quota manager. Neither fills the device's physical disk. |

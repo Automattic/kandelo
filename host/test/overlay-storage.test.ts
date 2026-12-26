@@ -214,7 +214,7 @@ describe("OpfsOverlayStorageFile", () => {
       getDirectoryHandle: async () => ({ getFileHandle: async () => file }),
     }) } });
     try {
-      const storage = await OpfsOverlayStorageFile.openFile("provisional", "g0", suffix, true, ledger);
+      const storage = await OpfsOverlayStorageFile.openEntry("provisional", `g0.${suffix}`, true, ledger);
       expect(storage).not.toBeNull();
       ledger.closeAll();
       storage!.close();
@@ -234,9 +234,9 @@ describe("OpfsOverlayStorageFile", () => {
     }) } });
     try {
       if (retiring) {
-        await expect(OpfsOverlayStorageFile.openFile("provisional", "g0", "journal", true, ledger)).rejects.toThrow();
+        await expect(OpfsOverlayStorageFile.openEntry("provisional", "g0.journal", true, ledger)).rejects.toThrow();
       } else {
-        const storage = await OpfsOverlayStorageFile.openFile("provisional", "g0", "journal", true, ledger);
+        const storage = await OpfsOverlayStorageFile.openEntry("provisional", "g0.journal", true, ledger);
         expect(() => storage!.close()).toThrow("native journal close refused");
       }
       expect(() => ledger.closeAll()).toThrow(AggregateError);
@@ -277,7 +277,7 @@ describe("OpfsOverlayStorageFile", () => {
         },
       });
       try {
-        await expect(OpfsOverlayStorageFile.openFile("quota-test", "g0", "journal", true))
+        await expect(OpfsOverlayStorageFile.openEntry("quota-test", "g0.journal", true))
           .rejects.toMatchObject({ code: "ENOSPC" });
       } finally {
         vi.unstubAllGlobals();
@@ -298,10 +298,10 @@ describe("OpfsOverlayStorageFile", () => {
       storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) },
     });
     try {
-      await expect(OpfsOverlayStorageFile.openFile("missing", "g0", "journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.journal", false))
         .resolves.toBeNull();
       missing = false;
-      await expect(OpfsOverlayStorageFile.openFile("missing", "g0", "journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.journal", false))
         .rejects.toThrow(/access handle/);
     } finally {
       vi.unstubAllGlobals();

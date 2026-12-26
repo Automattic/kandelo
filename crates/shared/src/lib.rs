@@ -294,6 +294,13 @@ pub mod disk_contract {
     pub const OPEN_CONVERT_IMAGE: u32 = 8;
     pub const OPEN_HAS_BASE: u32 = 16;
     pub const OPEN_NOSUID: u32 = 32;
+    /// Keep changes in the older journal that never changes what files exist.
+    pub const OPEN_FIXED: u32 = 64;
+    /// Make a disk of an older journal; with the default size at least, and
+    /// with a redo journal when the computer is new.
+    pub const OPEN_UPGRADE: u32 = 128;
+    pub const OPEN_UPGRADE_DEVELOPMENT: u32 = 256;
+    pub const OPEN_UPGRADE_JOURNALED: u32 = 512;
 
     /// How an operation ended, for `host_disk_done`.
     pub const DONE_MOUNTED: u32 = 0;
@@ -313,6 +320,10 @@ pub mod disk_contract {
         ("OPEN_CONVERT_IMAGE", OPEN_CONVERT_IMAGE),
         ("OPEN_HAS_BASE", OPEN_HAS_BASE),
         ("OPEN_NOSUID", OPEN_NOSUID),
+        ("OPEN_FIXED", OPEN_FIXED),
+        ("OPEN_UPGRADE", OPEN_UPGRADE),
+        ("OPEN_UPGRADE_DEVELOPMENT", OPEN_UPGRADE_DEVELOPMENT),
+        ("OPEN_UPGRADE_JOURNALED", OPEN_UPGRADE_JOURNALED),
         ("DONE_MOUNTED", DONE_MOUNTED),
         ("DONE_JOURNAL", DONE_JOURNAL),
         ("DONE_NO_GENERATION", DONE_NO_GENERATION),
@@ -3447,7 +3458,9 @@ pub mod abi {
     ///     wait (`host_kernel_alarm`).
     /// 109: the kernel decides which files are a saved computer's disk and in what
     ///     order they change (`disk_contract`).
-    pub const HOST_ADAPTER_VERSION: u32 = 109;
+    /// 110: the kernel handles the older journals of saved computers too; storage
+    ///     slots are gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 110;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3714,11 +3727,9 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_rootfs_check_image"),
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
-        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
-        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),

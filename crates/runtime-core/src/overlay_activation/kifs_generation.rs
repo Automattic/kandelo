@@ -102,7 +102,20 @@ pub(crate) fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord
 
 const RECEIPT_REVISION: u32 = 2;
 
-fn retirement_binding(receipt: &[u8]) -> Result<[u8; 32], Errno> {
+/// KIFR carries fresh entropy and the digests of the complete journal and its
+/// index that a disk was made of. The seal binds the receipt through its nonce
+/// field. It is 72 bytes long without an index.
+pub(crate) fn retirement_receipt(entropy: &[u8], journal: &[u8], index: Option<&[u8]>) -> [u8; 104] {
+    let mut receipt = [0; 104];
+    receipt[..4].copy_from_slice(b"KIFR");
+    receipt[4..8].copy_from_slice(&RECEIPT_REVISION.to_le_bytes());
+    receipt[8..40].copy_from_slice(entropy);
+    receipt[40..72].copy_from_slice(journal);
+    if let Some(index) = index { receipt[72..].copy_from_slice(index); }
+    receipt
+}
+
+pub(crate) fn retirement_binding(receipt: &[u8]) -> Result<[u8; 32], Errno> {
     if !matches!(receipt.len(), 72 | 104) || receipt[..4] != *b"KIFR"
         || receipt[4..8] != RECEIPT_REVISION.to_le_bytes()
     {
@@ -124,16 +137,13 @@ pub(crate) fn retired_digests<'a>(
 }
 
 pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
-    // KIFR carries fresh entropy and the digests of the complete legacy
-    // predecessor journal and optional index. KIFG binds the receipt
-    // through its nonce field.
     if op == 29 {
         if !matches!(input.len(), 64 | 96) || output.len() < 8 + input.len() {
             return Err(Errno::EINVAL);
         }
-        output[..4].copy_from_slice(b"KIFR");
-        output[4..8].copy_from_slice(&RECEIPT_REVISION.to_le_bytes());
-        output[8..8 + input.len()].copy_from_slice(input);
+        let index = input.get(64..).filter(|index| !index.is_empty());
+        let receipt = retirement_receipt(&input[..32], &input[32..64], index);
+        output[..8 + input.len()].copy_from_slice(&receipt[..8 + input.len()]);
         return Ok(8 + input.len());
     }
     if op == 31 {

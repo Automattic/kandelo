@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ImageManifestMemoryScope, MAX_IMAGE_MANIFEST_BYTES } from "../src/vfs/image-manifest-memory";
 import { decodeInspectionResourceLimits } from "../src/vfs/rootfs-inspection";
-import { OverlayGenerationMetadata, OVERLAY_GENERATION_BASE_BYTES } from "../src/vfs/overlay-generation-metadata";
 import { selectRootfsHostMetadataBytes } from "../src/runtime-memory-profile";
 import { StorageMemoryBudget, StorageMetadataMap, STORAGE_ENTRY_BYTES, storageEntryBytes, validateStorageMemoryUsage } from "../src/vfs/storage-memory-budget";
 import { selectImageBinding, validateImageBindingState, UnprovenImageFreshnessError, type ImageBindingIdentity } from "../src/vfs/image-binding-state";
@@ -199,29 +198,6 @@ describe("host storage metadata ownership", () => {
     expect(budget.used).toBe(0);
   });
 
-  it("serializes generation owners, rolls back failed discovery and retains published metadata until disposal", () => {
-    const budget = new StorageMemoryBudget(OVERLAY_GENERATION_BASE_BYTES + 16 * STORAGE_ENTRY_BYTES + 4);
-    const metadata = new OverlayGenerationMetadata(budget);
-    const first = metadata.enter();
-    first.retainSlot("g0");
-    expect(budget.used).toBe(budget.limit);
-    first.retainSlot("g0");
-    expect(() => first.retainSlot("g1")).toThrow(expect.objectContaining({ code: "ENOMEM" }));
-    expect(() => metadata.enter()).toThrow(expect.objectContaining({ code: "EBUSY" }));
-    expect(() => metadata.dispose()).toThrow("active owner");
-    first.finish(false);
-    expect(budget.used).toBe(OVERLAY_GENERATION_BASE_BYTES);
-    expect(() => first.retainSlot("g0")).toThrow("released");
-    const next = metadata.enter();
-    next.retainSlot("g0");
-    next.finish(true);
-    first.finish(false);
-    expect(budget.used).toBe(budget.limit);
-    metadata.dispose();
-    metadata.dispose();
-    expect(budget.used).toBe(0);
-    expect(() => metadata.enter()).toThrow(expect.objectContaining({ code: "EBADF" }));
-  });
   it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects invalid limit %s", limit => {
     expect(() => new StorageMemoryBudget(limit)).toThrow(RangeError);
   });

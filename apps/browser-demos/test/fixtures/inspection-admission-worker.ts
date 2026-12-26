@@ -3,6 +3,7 @@ import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
 import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
+import { openMemoryComputer } from "../../../../host/test/support/memory-disk";
 import { exerciseInspectionAdmission } from "../../../../host/test/fixtures/inspection-admission";
 
 installBrowserSetImmediatePolyfill();
@@ -23,9 +24,9 @@ self.onmessage = async event => {
     configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(), persistentImageBinding: binding,
       nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });
     await worker.init(kernelWasm);
-    journal = (await OpfsOverlayStorageFile.openFile(name, "legacy", "journal", phase === "exercise")) ?? undefined;
+    journal = (await OpfsOverlayStorageFile.openEntry(name, "journal", phase === "exercise")) ?? undefined;
     if (journal === undefined) throw new Error("inspection recovery journal missing");
-    worker.enableResizableRootfsPersistence(journal);
+    await openMemoryComputer(worker, journal);
     if (phase === "recover") {
       result = { marker: new TextDecoder().decode(worker.rootfsReadFile("/after-inspection-refusal")) };
     } else {

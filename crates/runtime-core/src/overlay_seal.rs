@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
 use crate::overlay_activation::wire_integer;
+use crate::positioned_storage::PositionedStorage;
 
 pub const MAX_HEADER_BYTES: usize = 144;
 const WIRE_BYTES: usize = 144;
@@ -10,18 +11,21 @@ const CHUNK_BYTES: u64 = 1024 * 1024;
 const DIGEST_BYTES: u64 = 32;
 const STORAGE_WIRE_BYTES: usize = 64;
 
-struct Source {
-    slot: Option<u64>,
-    length: u64,
-    digest: Option<[u8; 32]>,
+/// The generation a sealed one was made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) slot: Option<u64>,
+    pub(crate) length: u64,
+    pub(crate) digest: Option<[u8; 32]>,
 }
 
-struct Seal {
-    generation: u64,
-    journal_length: u64,
-    base_digest: [u8; 32],
-    index_length: Option<u64>,
-    source: Option<Source>,
+#[derive(Clone, Debug)]
+pub(crate) struct Seal {
+    pub(crate) generation: u64,
+    pub(crate) journal_length: u64,
+    pub(crate) base_digest: [u8; 32],
+    pub(crate) index_length: Option<u64>,
+    pub(crate) source: Option<Source>,
 }
 
 fn integer(bytes: &[u8], offset: usize) -> u64 {
@@ -182,6 +186,99 @@ impl Seal {
     }
 }
 
+/// Digest each `CHUNK_BYTES` of the first `length` bytes of `storage`.
+fn chunks<S: PositionedStorage>(
+    storage: &mut S, length: u64, mut visit: impl FnMut([u8; 32]) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let mut start = 0;
+    while start < length {
+        let count = CHUNK_BYTES.min(length - start);
+        visit(crate::storage_digest::digest(count, |offset, bytes| {
+            storage.read_exact_at(start + offset, bytes)?;
+            Ok(bytes.len())
+        })?)?;
+        start += count;
+    }
+    Ok(())
+}
+
+impl Seal {
+    /// Seal what `journal` and `index` hold. The lengths are taken from them.
+    pub(crate) fn write<S: PositionedStorage>(
+        generation: u64, base_digest: [u8; 32], source: Option<Source>,
+        journal: &mut S, index: Option<&mut S>, seal: &mut S,
+    ) -> Result<Self, Errno> {
+        journal.flush()?;
+        let mut index = index;
+        let index_length = match index.as_deref_mut() {
+            Some(index) => { index.flush()?; Some(index.len()?) }
+            None => None,
+        };
+        let record = Self { generation, journal_length: journal.len()?, base_digest, index_length, source };
+        let mut header = [0; MAX_HEADER_BYTES];
+        let mut offset = record.encode(&mut header)? as u64;
+        seal.truncate(0)?;
+        seal.write_all_at(0, &header[..offset as usize])?;
+        let mut put = |digest: [u8; 32]| {
+            seal.write_all_at(offset, &digest)?;
+            offset += DIGEST_BYTES;
+            Ok(())
+        };
+        chunks(journal, record.journal_length, &mut put)?;
+        if let (Some(index), Some(length)) = (index, index_length) { chunks(index, length, &mut put)?; }
+        seal.flush()?;
+        Ok(record)
+    }
+
+    /// The seal, when it is whole and the files are what it says. `None` when
+    /// they are not. With `tail` the journal may have grown since.
+    pub(crate) fn verify<S: PositionedStorage>(
+        seal: &mut S, journal: &mut S, index: Option<&mut S>, base_digest: Option<[u8; 32]>, tail: bool,
+    ) -> Result<Option<Self>, Errno> {
+        let length = seal.len()?;
+        if length < 8 { return Ok(None); }
+        let mut header = [0; MAX_HEADER_BYTES];
+        seal.read_exact_at(0, &mut header[..8])?;
+        let Ok(count) = header_length(&header[..8]) else { return Ok(None) };
+        if length < count as u64 { return Ok(None); }
+        seal.read_exact_at(0, &mut header[..count])?;
+        let Ok(record) = Self::decode(&header[..count]) else { return Ok(None) };
+        let mut index = index;
+        let index_length = match index.as_deref_mut() {
+            Some(index) => Some(index.len()?),
+            None => None,
+        };
+        let sizes = Sizes { journal: journal.len()?, index: index_length, seal: length };
+        if !record.matches(count, sizes, base_digest, tail) { return Ok(None); }
+        let mut offset = count as u64;
+        let mut same = true;
+        let mut check = |digest: [u8; 32]| {
+            let mut stored = [0; 32];
+            seal.read_exact_at(offset, &mut stored)?;
+            offset += DIGEST_BYTES;
+            same &= stored == digest;
+            Ok(())
+        };
+        chunks(journal, record.journal_length, &mut check)?;
+        if let (Some(index), Some(length)) = (index, record.index_length) { chunks(index, length, &mut check)?; }
+        Ok(same.then_some(record))
+    }
+
+    fn matches(&self, header_bytes: usize, sizes: Sizes, base_digest: Option<[u8; 32]>, tail: bool) -> bool {
+        let Ok(layout) = self.layout(header_bytes) else { return false };
+        wire_integer(&layout, 8) == Ok(sizes.seal)
+            && self.index_length.is_none_or(|expected| sizes.index == Some(expected))
+            && (if tail { sizes.journal >= self.journal_length } else { sizes.journal == self.journal_length })
+            && base_digest.is_none_or(|expected| expected == self.base_digest)
+    }
+}
+
+struct Sizes {
+    journal: u64,
+    index: Option<u64>,
+    seal: u64,
+}
+
 fn verify_storage(input: &[u8]) -> Result<(), Errno> {
     if input.len() <= STORAGE_WIRE_BYTES { return Err(Errno::EINVAL); }
     let flags = u32::from_le_bytes(input[..4].try_into().map_err(|_| Errno::EINVAL)?);
@@ -194,12 +291,9 @@ fn verify_storage(input: &[u8]) -> Result<(), Errno> {
     { return Err(Errno::EINVAL); }
     let header = &input[STORAGE_WIRE_BYTES..];
     let seal = Seal::decode(header)?;
-    let expected_seal_length = wire_integer(&seal.layout(header.len())?, 8)?;
-    let journal_matches = if flags & 4 != 0 { journal_length >= seal.journal_length } else { journal_length == seal.journal_length };
-    if seal.index_length.is_some_and(|expected| flags & 1 == 0 || expected != index_length)
-        || !journal_matches
-        || flags & 2 != 0 && (expected_length != 32 || input[32..64] != seal.base_digest)
-        || seal_length != expected_seal_length
+    let sizes = Sizes { journal: journal_length, index: (flags & 1 != 0).then_some(index_length), seal: seal_length };
+    let base = (flags & 2 != 0).then(|| input[32..64].try_into().unwrap());
+    if flags & 2 != 0 && expected_length != 32 || !seal.matches(header.len(), sizes, base, flags & 4 != 0)
     { return Err(Errno::EIO); }
     Ok(())
 }

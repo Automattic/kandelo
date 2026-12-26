@@ -16,6 +16,7 @@ use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
+use wasm_posix_shared::disk_contract::OPEN_CONVERT_IMAGE;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
@@ -147,7 +148,7 @@ impl Machine {
         }
         check("enable tmpfs", call(&mut store, &kernel, "kernel_set_tmpfs_enabled", 1)?)?;
         if startup.saved.is_some() {
-            disk::open(&mut store, &kernel, scratch)?;
+            disk::open(&mut store, &kernel, scratch, startup.open.unwrap_or(OPEN_CONVERT_IMAGE))?;
         } else {
             check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
             check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
