@@ -1,7 +1,7 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 /**
  * Build-script helpers for VFS images. Pure memfs operations are re-exported
- * from host/src/vfs/image-helpers.ts so demo runtime code can share them.
+ * from images/vfs/lib/image-helpers.ts so demo runtime code can share them.
  * The Node-only helpers (host-disk walk, save-to-file) live here.
  */
 import {
@@ -16,7 +16,7 @@ import { join, relative } from "path";
 import { zstdCompressSync, constants as zlibConstants } from "node:zlib";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "./filesystem-layout";
-import type { VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageMetadata } from "../lib/vfs-image-filesystem";
 import { describeWasmArtifactPolicyFailures } from "../../../host/src/constants";
 import { GROUPED_WORKER_EXTENSIONS } from "../../../host/src/program-extensions";
 import {
@@ -28,12 +28,12 @@ export {
   writeVfsFile,
   writeVfsBinary,
   ensureDirRecursive,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 
 import {
   writeVfsBinary,
   ensureDirRecursive,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 
 export interface WalkOptions {
   exclude?: (relPath: string) => boolean;

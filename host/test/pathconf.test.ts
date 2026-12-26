@@ -8,7 +8,7 @@ import { backendPathconf } from "../src/pathconf";
 import { HostFileSystem } from "../src/vfs/host-fs";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
-import { ENOENT } from "../src/vfs/vfs-errors";
+import { ENOENT } from "../../images/vfs/lib/vfs-errors";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
 

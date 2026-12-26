@@ -675,7 +675,7 @@ export class BrowserKernel {
    * access. Returns the first process's exit code.
    *
    * Demos build the VFS image with `KandeloImageFs` (the Rust image writer)
-   * and the helpers in `host/src/vfs/image-helpers`, call `saveImage()` for
+   * and the helpers in `images/vfs/lib/image-helpers`, call `saveImage()` for
    * bytes, then pass them here; `apps/browser-demos/lib/kernel-owned-boot.ts`
    * does this in a disposable worker.
    */

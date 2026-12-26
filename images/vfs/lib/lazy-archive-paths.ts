@@ -1,9 +1,8 @@
 /**
  * Where a lazy archive's members are allowed to land, and nothing else.
  *
- * Kept as a standalone module so the image writer
- * (`images/vfs/lib/kandelo-image-fs.ts`) and any future caller share one copy
- * rather than each growing its own. These rules are the reason an archive member
+ * Kept as a standalone module so the image writer (`kandelo-image-fs.ts`) and
+ * the test images' shell archives share one copy. These rules are the reason an archive member
  * cannot escape its mount prefix: a path is resolved after it is joined, so a
  * member named `../../etc/passwd` would land wherever resolution took it. Two
  * implementations of that check are two chances to get it subtly different, and
@@ -17,9 +16,8 @@
  * tree behind. That ordering is a property of the caller, not of this module.
  */
 import type { ZipEntry } from "./zip";
-import { VFS_DEFERRED_TREE_LIMITS } from "./deferred-tree-limits";
 
-const MAX_LAZY_TREE_PATH_BYTES = VFS_DEFERRED_TREE_LIMITS.maxPathBytes;
+const MAX_LAZY_TREE_PATH_BYTES = 4096;
 
 export interface PlannedLazyArchiveEntry {
   entry: ZipEntry;

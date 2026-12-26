@@ -1,4 +1,4 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "./vfs-image-filesystem";
 
 export const DEMO_LOGIN_USERNAME = "maker";
 export const DEMO_LOGIN_HOME = "/home/maker";
@@ -175,7 +175,7 @@ export function hasConfiguredDemoLogin(
 /**
  * ENOENT from either filesystem, read structurally rather than by class.
  *
- * The two number errnos with OPPOSITE SIGNS — `host/src/vfs/vfs-errors.ts`
+ * The two number errnos with OPPOSITE SIGNS — `images/vfs/lib/vfs-errors.ts`
  * uses `-2` because its error carries a returned code, and the image bridge
  * raises `2` because it negates at its boundary — and comparing one convention
  * against the other is silently always-false. Both are accepted here for that

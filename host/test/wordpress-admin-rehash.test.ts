@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
-import { writeVfsBinary } from "../src/vfs/image-helpers";
+import { writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
 import {
   WORDPRESS_SECRETS_PATH,

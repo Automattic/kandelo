@@ -6,7 +6,7 @@ import {
   saveImage,
   type VfsWasmArtifactPolicy,
 } from "../../images/vfs/scripts/vfs-image-helpers";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_VERSION } from "../src/generated/abi";
 

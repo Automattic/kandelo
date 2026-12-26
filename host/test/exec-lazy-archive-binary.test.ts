@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 // End-to-end proof that a binary living ONLY inside a lazy VFS archive can be
 // `exec`'d through the in-kernel rootfs (the sole `/` authority). Reads of a
@@ -78,7 +78,7 @@ describe.skipIf(!available)(
         const execBytes = new Uint8Array(readFileSync(environmentProgramPath));
         // fflate's zipSync does not stamp a Unix creator OS, so
         // `parseZipCentralDirectory` falls back to its `bin/`-prefix
-        // heuristic (host/src/vfs/zip.ts) and assigns mode 0o755 — exactly
+        // heuristic (images/vfs/lib/zip.ts) and assigns mode 0o755 — exactly
         // the executable bit this exec needs, with no manual chmod bookkeeping.
         const dataArchive = zipSync({
           "bin/environment-lifecycle": execBytes,

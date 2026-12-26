@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { createSourceOnlyBinarySnapshotSession } from "../../host/src/binary-resolver";
 import { isExternalLazyReference, normalizeImageOwnedLazyReference, resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
-import { extractZipEntryBounded, parseZipCentralDirectory } from "../../host/src/vfs/zip";
+import { extractZipEntryBounded, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { runGuestShard } from "./guest-shard";
 import type { PeerFixtures } from "./peer-https";

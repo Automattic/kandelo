@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import { manifestEntries, type ManifestNode } from "../lib/manifest-entries";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { loadTrackedDemoConfig } from "./tracked-demo-config";

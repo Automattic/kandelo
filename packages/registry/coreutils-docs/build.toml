@@ -10,6 +10,9 @@ inputs = [
   # to read the rootfs) is part of the output's identity.
   "host/src",
   "images/vfs/lib/kandelo-image-fs.ts",
+  "images/vfs/lib/image-helpers.ts",
+  "images/vfs/lib/lazy-archive-paths.ts",
+  "images/vfs/lib/vfs-errors.ts",
   # The image writer that boot path reaches (images/vfs/lib/kandelo-image-fs.ts
   # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and
   # recipe.

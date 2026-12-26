@@ -9,7 +9,7 @@ import {
   ensureDirRecursive,
   writeVfsBinary,
   writeVfsFile,
-} from "../../../../host/src/vfs/image-helpers";
+} from "../../../../images/vfs/lib/image-helpers";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { addDinitInit } from "../../../../images/vfs/scripts/dinit-image-helpers";
 

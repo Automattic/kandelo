@@ -1,7 +1,7 @@
 import { installProductManifest, readProductManifest } from "./product-manifest";
 import { installManifestNodes } from "./install-manifest-nodes";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { ENOENT } from "../../../host/src/vfs/vfs-errors";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import { ENOENT } from "../lib/vfs-errors";
 import { FILE_MODES } from "../../../host/src/generated/abi";
 /**
  * Helpers for adding a dinit-based init system to a VFS image. Used by
@@ -23,7 +23,7 @@ import {
   hasVfsErrorCode,
   writeVfsFile,
   ensureDirRecursive,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 import {
   tryResolveBinary,
   findRepoRoot,

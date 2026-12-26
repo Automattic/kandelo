@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { zipSync } from "fflate";
-import { parseZipCentralDirectory } from "../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 const CENTRAL_DIR_SIGNATURE = 0x02014b50;
 const CENTRAL_DIR_FIXED_SIZE = 46;

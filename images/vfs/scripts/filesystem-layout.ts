@@ -1,4 +1,4 @@
-import type { FilesystemLayoutScope, VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { FilesystemLayoutScope, VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 
 /**
  * Throw when an image breaks the Kandelo filesystem layout

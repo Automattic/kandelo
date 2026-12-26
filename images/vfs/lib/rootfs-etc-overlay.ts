@@ -16,7 +16,7 @@ import {
   ENOENT,
   ENOSPC,
   SFSError,
-} from "../../../host/src/vfs/vfs-errors";
+} from "./vfs-errors";
 import { OPEN_FLAGS } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "./kandelo-image-fs";
 import type { HostFileOffset, StatResult } from "../../../host/src/types";

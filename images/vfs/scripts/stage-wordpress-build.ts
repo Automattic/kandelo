@@ -9,7 +9,7 @@ import {
   patchWordPressMysqliPersistentSource,
   wordpressConfig,
 } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import { loadBuildGuestImage } from "./build-guest-image";
 import { CACHE_DIR, prewarmOpcache } from "./opcache-prewarm";
 import { wordpressSmtpCaptureMuPlugin } from "./smtp-capture-helpers";

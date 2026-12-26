@@ -10,11 +10,11 @@ import { zstdDecompressSync } from "node:zlib";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import type { ManifestArchive } from "../lib/manifest-entries";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { hasVfsErrorCode } from "../../../host/src/vfs/image-helpers";
-import { ENOENT } from "../../../host/src/vfs/vfs-errors";
-import { extractZipEntry, parseZipCentralDirectory, type ZipEntry } from "../../../host/src/vfs/zip";
-import { planLazyArchiveEntries } from "../../../host/src/vfs/lazy-archive-paths";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import { hasVfsErrorCode } from "../lib/image-helpers";
+import { ENOENT } from "../lib/vfs-errors";
+import { extractZipEntry, parseZipCentralDirectory, type ZipEntry } from "../lib/zip";
+import { planLazyArchiveEntries } from "../lib/lazy-archive-paths";
 import { SHELL_EAGER_ARCHIVES, type ShellLazyArchiveSpec } from "../lib/init/shell-archive-manifests";
 export {
   SHELL_CA_BUNDLE,

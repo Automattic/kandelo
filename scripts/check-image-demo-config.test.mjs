@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot } from "../host/src/binary-resolver.ts";
-import { ensureDirRecursive, writeVfsBinary } from "../host/src/vfs/image-helpers.ts";
+import { ensureDirRecursive, writeVfsBinary } from "../images/vfs/lib/image-helpers.ts";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs.ts";
 import { KANDELO_DEMO_CONFIG_PATH } from "../web-libs/kandelo-session/src/demo-config.ts";
 import {

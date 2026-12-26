@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { expandArchiveUnderUsr } from "../../../host/test/fixtures/install-resident-zip";
 import { walkAndWrite } from "../../../images/vfs/scripts/vfs-image-helpers";

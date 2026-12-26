@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { NodePlatformIO } from "../../../../host/src/platform/node";
-import { ensureDirRecursive, writeVfsFile } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,

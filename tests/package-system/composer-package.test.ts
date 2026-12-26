@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
-import { extractZipEntry, parseZipCentralDirectory } from "../../host/src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const roots: string[] = [];

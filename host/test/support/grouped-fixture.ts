@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { sharedMemoryProgramPath } from "../../src/shared-memory-program";
-import { ensureDirRecursive, writeVfsBinary } from "../../src/vfs/image-helpers";
-import type { VfsImageFilesystem } from "../../src/vfs/vfs-image-filesystem";
+import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
+import type { VfsImageFilesystem } from "../../../images/vfs/lib/vfs-image-filesystem";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const groupedFixtures = new Map<string, Uint8Array>();

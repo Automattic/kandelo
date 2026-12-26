@@ -4,7 +4,7 @@ import { ABI_VERSION } from "../../../../host/src/generated/abi";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { addDinitInit } from "../../../../images/vfs/scripts/dinit-image-helpers";
 
 const dinitBinary = tryResolveBinary("programs/dinit/dinit.wasm");

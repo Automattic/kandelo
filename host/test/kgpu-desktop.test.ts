@@ -45,7 +45,7 @@ import { resolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import type { SyscallTraceEvent } from '../src/kernel-worker';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
-import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { packagePrefixForBinary } from './package-prefix';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';

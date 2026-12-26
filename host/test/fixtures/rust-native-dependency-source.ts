@@ -1,4 +1,4 @@
-import { extractZipEntryBounded, parseZipCentralDirectory } from "../../src/vfs/zip";
+import { extractZipEntryBounded, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 /** Seed only the resolver-prepared source fixture, never host Cargo caches. */
 export function rustNativeDependencyFiles(archive: Uint8Array): Record<string, Uint8Array> {

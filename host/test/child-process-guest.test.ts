@@ -49,7 +49,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // `'exit'` fires as soon as the child is reaped; it is NOT guaranteed to

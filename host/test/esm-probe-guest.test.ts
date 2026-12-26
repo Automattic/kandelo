@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, symlink, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, symlink, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Inlined fixture contents — kept tiny and minified to match the shape of a

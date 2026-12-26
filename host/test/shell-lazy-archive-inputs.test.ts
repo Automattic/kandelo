@@ -31,7 +31,7 @@ import {
 } from "../../images/vfs/scripts/shell-lazy-archives";
 import { resolveVfsArtifact } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const tempDirs: string[] = [];

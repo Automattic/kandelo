@@ -1,7 +1,7 @@
 /** The shell demo's profile, launch and selection contracts, checked on the composed document. */
 import { lstatSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,

@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../src/vfs/image-helpers";
+} from "../../../images/vfs/lib/image-helpers";
 
 const MIB = 1024 * 1024;
 const childPath = "/bin/process-memory-reclamation-churn";

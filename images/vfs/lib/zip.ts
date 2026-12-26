@@ -1,14 +1,14 @@
 /**
  * Zip central directory parser and entry extractor.
  *
- * Parses zip file metadata from the central directory without
- * decompressing the entire archive. Used by lazy archive registration
- * to index file entries from range-request-fetched bytes.
+ * WHY TypeScript: tests and development tools read archives and put them into
+ * images from JavaScript. Image builds read them in Rust
+ * (crates/runtime-core/src/zip.rs).
  */
 
 import { Inflate, inflateSync } from "fflate";
-import { FILE_MODES } from "../generated/abi";
-import { decompressZipZstd } from "./vfs-image-transport";
+import { FILE_MODES } from "../../../host/src/generated/abi";
+import { zstdDecompressSync } from "node:zlib";
 
 // --- Zip format signatures ---
 
@@ -248,7 +248,9 @@ export function extractZipEntryBounded(
     return new Uint8Array(compressedData);
   }
   if (entry.compressionMethod === COMPRESSION_ZSTD) {
-    return decompressZipZstd(compressedData, expectedSize);
+    const bytes = zstdDecompressSync(compressedData, { maxOutputLength: Math.max(1, expectedSize) });
+    if (bytes.byteLength !== expectedSize) throw new Error("Zstandard ZIP entry has the wrong size");
+    return new Uint8Array(bytes);
   }
   if (entry.compressionMethod !== COMPRESSION_DEFLATE) {
     throw new Error(`Unsupported compression method: ${entry.compressionMethod}`);

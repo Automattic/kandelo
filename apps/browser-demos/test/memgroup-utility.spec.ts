@@ -17,7 +17,7 @@ import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../../images/vfs/scripts/vfs-image-helpers';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { sharedMemoryProgramPath } from '../../../host/src/shared-memory-program';
-import { extractZipEntry, parseZipCentralDirectory } from '../../../host/src/vfs/zip';
+import { extractZipEntry, parseZipCentralDirectory } from '../../../images/vfs/lib/zip';
 import { compileSdkFixture } from '../../../host/test/support/compile-sdk-fixture';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
 

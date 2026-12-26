@@ -2,8 +2,8 @@
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 import { ERRNO, OPEN_FLAGS } from "../../../host/src/generated/abi";
 import { createStorageHasher } from "../../../host/src/vfs/overlay-seal-codec";
-import type { FilesystemLayoutScope, VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
-import type { ZipEntry } from "../../../host/src/vfs/zip";
+import type { FilesystemLayoutScope, VfsImageMetadata } from "./vfs-image-filesystem";
+import type { ZipEntry } from "./zip";
 import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
 import { ImageManifestMemoryScope, imageJsonOperationMemory } from "../../../host/src/vfs/image-manifest-memory";
@@ -11,7 +11,7 @@ import { storageMetadataError } from "../../../host/src/vfs/storage-memory-budge
 import {
   normalizeLazyArchiveMountPrefix,
   planLazyArchiveEntries,
-} from "../../../host/src/vfs/lazy-archive-paths";
+} from "./lazy-archive-paths";
 
 /**
  * Builder-facing filesystem backed by the Rust image module.

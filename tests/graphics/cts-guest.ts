@@ -7,8 +7,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolveBinary } from "../../host/src/binary-resolver";
 import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
-import { extractZipEntry, parseZipCentralDirectory } from "../../host/src/vfs/zip";
-import { ensureDirRecursive, writeVfsBinary } from "../../host/src/vfs/image-helpers";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { CTS_DATA, CTS_DATA_ROOTS, CTS_SUITES } from "./cts-plan.mjs";
 

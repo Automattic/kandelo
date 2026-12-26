@@ -67,26 +67,6 @@ export const VFS_IMAGE_MAX_DECOMPRESSED_BYTES =
   + VFS_IMAGE_HEADER_SIZE
   + 16;
 
-/** ZIP supplies the exact size even when the encoder did not pledge a frame size. */
-export function decompressZipZstd(data: Uint8Array, size: number): Uint8Array {
-  assertBoundedZstdFrames(data, size, 8 * 1024 * 1024);
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  new Decompress((chunk) => {
-    length += chunk.byteLength;
-    if (length > size) throw new Error("Zstandard ZIP entry exceeds its declared size");
-    if (chunk.byteLength > 0) chunks.push(chunk);
-  }).push(data, true);
-  if (length !== size) throw new Error("Zstandard ZIP entry has the wrong size");
-  const decoded = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    decoded.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return decoded;
-}
-
 function hasZstdFrameMagic(image: Uint8Array): boolean {
   return image.byteLength >= ZSTD_MAGIC_BYTES.length &&
     image[0] === ZSTD_MAGIC_BYTES[0] &&

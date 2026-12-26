@@ -20,7 +20,7 @@
  * visibly — rather than being baked into a second generated table where a
  * reader would have to know which convention they were holding.
  */
-import { ERRNO } from "../generated/abi";
+import { ERRNO } from "../../../host/src/generated/abi";
 
 export const ENOENT = -ERRNO.ENOENT;
 export const EEXIST = -ERRNO.EEXIST;

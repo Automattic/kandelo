@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from '../../../../host/src/binary-resolver';
-import { ensureDirRecursive, writeVfsBinary } from '../../../../host/src/vfs/image-helpers';
+import { ensureDirRecursive, writeVfsBinary } from '../../../../images/vfs/lib/image-helpers';
 import { KandeloImageFs } from '../../../../images/vfs/lib/kandelo-image-fs';
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const inventoryBytes = readFileSync(resolve(fixtures, 'npm-cases.json'));

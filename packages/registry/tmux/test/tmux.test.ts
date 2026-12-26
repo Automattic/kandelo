@@ -6,7 +6,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 import { TMUX_CONTROL_MARKERS, TMUX_CONTROL_SCRIPT } from "./contracts";
 import { tmuxProgram, tmuxTerminfoFiles } from "./artifacts";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 
 async function tmuxTestImage(): Promise<Uint8Array> {

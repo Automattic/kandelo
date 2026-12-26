@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
 import { guestBuildPlan } from "./support/guest-build-plan";
-import { writeVfsBinary } from "../src/vfs/image-helpers";
+import { writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
 // Boots a real kernel over a minimal image whose /bin/sh is bash, mounts a
 // host workspace at /build, and checks the runner's contract: exit status,

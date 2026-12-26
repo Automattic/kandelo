@@ -12,7 +12,7 @@ import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
 import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
-import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 
 const MiB = 1024 * 1024;

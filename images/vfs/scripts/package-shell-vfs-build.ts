@@ -6,7 +6,7 @@ import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import type {
   VfsImageFilesystem,
   VfsImageMetadata,
-} from "../../../host/src/vfs/vfs-image-filesystem";
+} from "../lib/vfs-image-filesystem";
 import { resolveBinary, tryResolveBinary } from "../../../host/src/binary-resolver";
 import {
   SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,

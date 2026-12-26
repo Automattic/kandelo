@@ -13,7 +13,7 @@ import {
   ensureDirRecursive,
   writeVfsBinary,
   writeVfsFile,
-} from "../../../../../host/src/vfs/image-helpers";
+} from "../../../../../images/vfs/lib/image-helpers";
 import kernelWasmUrl from "@kernel-wasm?url";
 import rootfsVfsUrl from "@rootfs-vfs?url";
 import imageModuleUrl from "@kandelo-image-module32-wasm?url";

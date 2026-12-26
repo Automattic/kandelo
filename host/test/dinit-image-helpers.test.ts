@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { zipSync, type Zippable } from "fflate";
 import { createHash } from "node:crypto";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { findRepoRoot } from "../src/binary-resolver";
 import {
   addDinitBaseSystemFiles,
@@ -17,7 +17,7 @@ import {
   ensureDirRecursive,
   writeVfsBinary,
   writeVfsFile,
-} from "../src/vfs/image-helpers";
+} from "../../images/vfs/lib/image-helpers";
 import { loadShellBaseFileSystemFromImage } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { ABI_VERSION, FILE_MODES } from "../src/generated/abi";
 
