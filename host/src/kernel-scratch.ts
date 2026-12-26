@@ -210,7 +210,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_ipc_shm_read_chunk",
   "kernel_ipc_shm_write_chunk",
   "kernel_mq_drain_notification",
-  "kernel_overlay_activation_codec",
   "kernel_pipe2",
   "kernel_pipe_read",
   "kernel_pipe_write",
@@ -302,7 +301,6 @@ const REQUIRED_POINTER_0_5_7 = intrinsicObjectFreeze([0, 5, 7] as const);
 const REQUIRED_POINTER_0_2_5 = intrinsicObjectFreeze([0, 2, 5] as const);
 const REQUIRED_POINTER_0 = intrinsicObjectFreeze([0] as const);
 const REQUIRED_POINTER_1 = intrinsicObjectFreeze([1] as const);
-const REQUIRED_POINTER_1_3 = intrinsicObjectFreeze([1, 3] as const);
 const REQUIRED_POINTER_2 = intrinsicObjectFreeze([2] as const);
 const REQUIRED_POINTER_2_7 = intrinsicObjectFreeze([2, 7] as const);
 const REQUIRED_POINTER_2_4 = intrinsicObjectFreeze([2, 4] as const);
@@ -358,8 +356,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_group_memory_change_validate":
     case "kernel_group_memory_thread_control_prepare":
       return REQUIRED_POINTER_4;
-    case "kernel_overlay_activation_codec":
-      return REQUIRED_POINTER_1_3;
     case "kernel_memory_group_task_action":
       return REQUIRED_POINTER_0;
     case "kernel_memory_group_snapshot":
@@ -540,7 +536,6 @@ function isKernelScratchExportName(
     case "kernel_memory_group_snapshot":
     case "kernel_memory_group_task_action":
     case "kernel_memory_group_task_receipt":
-    case "kernel_overlay_activation_codec":
     case "kernel_clipboard_guest_read":
     case "kernel_clipboard_stage":
     case "kernel_dequeue_signal":

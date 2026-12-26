@@ -127,7 +127,8 @@ const fs = require("node:fs");
 const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
 const imports = WebAssembly.Module.imports(module);
 const expected = ["host_image_read", "host_image_target_size", "host_image_target_read",
-  "host_image_target_write", "host_image_target_truncate", "host_image_target_flush"].sort();
+  "host_image_target_write", "host_image_target_truncate", "host_image_target_flush",
+  "host_disk_open", "host_disk_list", "host_disk_len", "host_disk_read", "host_disk_close"].sort();
 if (imports.length !== expected.length || imports.some((item) => item.module !== "env" || item.kind !== "function") ||
     imports.map((item) => item.name).sort().some((name, index) => name !== expected[index])) {
   throw new Error(`positioned image module has unexpected imports: ${JSON.stringify(imports)}`);
@@ -137,7 +138,8 @@ if (!WebAssembly.Module.exports(module).some((item) => item.name === "sm_load_im
 }
 for (const name of ["sm_load_persistent_image", "sm_persistent_image_begin", "sm_persistent_image_push",
   "sm_persistent_image_finish", "sm_persistent_image_check_step", "sm_persistent_image_identity_word",
-  "sm_persistent_image_cancel", "sm_persistent_image_inspect", "sm_export_container_length"]) {
+  "sm_persistent_image_cancel", "sm_persistent_image_inspect", "sm_export_container_length",
+  "sm_saved_computer_check", "sm_disk_name", "sm_disk_reply"]) {
   if (!WebAssembly.Module.exports(module).some((item) => item.name === name)) throw new Error(`positioned image module lacks ${name}`);
 }
 NODE

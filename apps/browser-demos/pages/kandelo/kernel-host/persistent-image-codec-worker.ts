@@ -3,9 +3,8 @@ import { OpfsOverlayStorageFile } from "../../../../../host/src/vfs/overlay-stor
 import { ERRNO } from "../../../../../host/src/generated/abi";
 import { openOpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 import { StorageCloseLedger } from "../../../../../host/src/storage-close-ledger";
-import { createOverlayActivationCodec } from "../../../../../host/src/vfs/overlay-activation-codec";
-import { createOverlaySealCodec, createStorageHasher } from "../../../../../host/src/vfs/overlay-seal-codec";
-import { inspectOpfsJournalBinding } from "../../../../../host/src/vfs/opfs-journal-binding";
+import { createStorageHasher } from "../../../../../host/src/vfs/storage-hasher";
+import { savedComputerSnapshots } from "./saved-computer-snapshots";
 import type { ImageCodecProgress, ImageCodecRequest, ImageCodecResponse } from "./persistent-image-codec-protocol";
 
 const controller = new AbortController();
@@ -71,7 +70,7 @@ async function run(job: Extract<ImageCodecRequest, { type: "write" | "inspect" |
         throw new Error("Persistent image control request is invalid");
       }
       filesystem = KandeloImageFs.createPositioned(job.moduleBytes);
-      const result = filesystem.overlayActivationCodecCall(job.operation, job.input);
+      const result = filesystem.imagePolicyCall(job.operation, job.input);
       controller.signal.throwIfAborted();
       reply = { type: "controlled", result, closed: true };
     } else if (job.type === "inspect") {
@@ -85,16 +84,15 @@ async function run(job: Extract<ImageCodecRequest, { type: "write" | "inspect" |
       const payloadLength = inspected.payloadLength;
       filesystem = inspected.filesystem;
       if (job.journalName !== undefined) {
-        const call = (operation: number, bytes: Uint8Array) => inspected.filesystem.overlayActivationCodecCall(operation, bytes);
-        await inspectOpfsJournalBinding(job.journalName, job.identitySha256,
-          createOverlayActivationCodec(call), () => createOverlaySealCodec(call));
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(job.journalName)) throw new Error("Invalid persistent journal namespace");
+        await filesystem.checkSavedComputer(savedComputerSnapshots(job.journalName), job.identitySha256);
       }
       controller.signal.throwIfAborted();
       reply = { type: "inspected", payloadLength, physicalLength: job.physicalLength, closed: true };
     } else if (job.type === "stage") {
       if (!Number.isSafeInteger(job.maximumLength) || job.maximumLength <= 0) throw new Error("Source staging bound is invalid");
       filesystem = KandeloImageFs.createPositioned(job.moduleBytes);
-      const hasher = createStorageHasher((operation, bytes) => filesystem!.overlayActivationCodecCall(operation, bytes));
+      const hasher = createStorageHasher((operation, bytes) => filesystem!.imagePolicyCall(operation, bytes));
       target = await storage.run(async () => OpfsOverlayStorageFile.openHandle(await openOpfsFileReference(job.file), storage));
       controller.signal.throwIfAborted();
       target.truncate(0);

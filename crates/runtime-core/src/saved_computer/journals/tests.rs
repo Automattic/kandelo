@@ -1,6 +1,7 @@
 //! Which generation a start takes, against a model of the kernel. What real
 //! journals hold after an interruption is in `tests/saved_computer.rs`.
 use super::*;
+use super::super::files::FileHost;
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};

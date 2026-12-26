@@ -15,28 +15,27 @@
 //! A disk is a KIFS volume ([`volumes`]). Computers from before that keep their
 //! changes to an image in a journal ([`journals`]) until they are upgraded.
 
+mod check;
 mod controls;
 mod files;
 mod journals;
 mod volumes;
 
-use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::future::Future;
-use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::task::{Context, Poll, Waker};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
 use crate::overlay_generation_policy::install_unfinished;
 use crate::rootfs;
+pub use check::BaseCheck;
 use controls::Controls;
-pub use files::{DiskHost, Note};
-use files::Files;
+pub use files::{DiskHost, FileHost, Note};
+use files::{Files, Runner};
 use journals::{Journal, Limits, Rootfs};
 use volumes::Disk;
 
@@ -152,11 +151,9 @@ impl<H: DiskHost> Saved<H> {
     }
 }
 
-type Task = Pin<Box<dyn Future<Output = Result<Outcome, Refusal>> + Send>>;
-
 pub struct SavedComputer<H: DiskHost> {
-    files: Files<H>,
-    running: Option<(Operation, Task)>,
+    runner: Runner<H, Result<Outcome, Refusal>>,
+    operation: Operation,
     saved: Arc<Mutex<Option<Saved<H>>>>,
     stopped: Arc<AtomicBool>,
     rest_until: u64,
@@ -165,8 +162,8 @@ pub struct SavedComputer<H: DiskHost> {
 impl<H: DiskHost> SavedComputer<H> {
     pub fn new(host: H) -> Self {
         Self {
-            files: Files::new(host),
-            running: None,
+            runner: Runner::new(host),
+            operation: Operation::Open,
             saved: Arc::default(),
             stopped: Arc::default(),
             rest_until: 0,
@@ -176,10 +173,10 @@ impl<H: DiskHost> SavedComputer<H> {
     /// Open the computer. The host hears of the end through
     /// [`DiskHost::done`], perhaps before this returns.
     pub fn open(&mut self, options: Options) -> Result<(), Errno> {
-        if self.running.is_some() || self.saved.lock().is_some() {
+        if self.runner.is_running() || self.saved.lock().is_some() {
             return Err(Errno::EBUSY);
         }
-        let (files, saved) = (self.files.clone(), self.saved.clone());
+        let (files, saved) = (self.runner.files.clone(), self.saved.clone());
         self.start(Operation::Open, async move {
             let opened = open(&files, options).await?;
             rootfs::set_nosuid(options.nosuid);
@@ -198,13 +195,11 @@ impl<H: DiskHost> SavedComputer<H> {
         if self.stopped.load(Ordering::Relaxed) {
             return Err(Errno::ESHUTDOWN);
         }
-        match self.running {
-            Some((Operation::Compact, _)) => return Ok(()),
-            Some(_) => return Err(Errno::EBUSY),
-            None => {}
+        if self.runner.is_running() {
+            return if self.operation == Operation::Compact { Ok(()) } else { Err(Errno::EBUSY) };
         }
         let mut saved = self.saved.lock().take().ok_or(Errno::ENODEV)?;
-        let (files, place, stopped) = (self.files.clone(), self.saved.clone(), self.stopped.clone());
+        let (files, place, stopped) = (self.runner.files.clone(), self.saved.clone(), self.stopped.clone());
         self.start(Operation::Compact, async move {
             let result = saved.compact(&files, &stopped).await;
             let outcome = saved.outcome();
@@ -217,9 +212,9 @@ impl<H: DiskHost> SavedComputer<H> {
     /// Compact when the disk has grown enough. The host asks after it wrote
     /// the disk's changes back.
     pub fn compact_if_needed(&mut self) {
-        if self.running.is_none()
+        if !self.runner.is_running()
             && !self.stopped.load(Ordering::Relaxed)
-            && self.files.host.now_ms() >= self.rest_until
+            && self.runner.files.host.now_ms() >= self.rest_until
             && self.saved.lock().as_ref().is_some_and(Saved::needs_compaction)
         {
             let _ = self.compact();
@@ -230,40 +225,37 @@ impl<H: DiskHost> SavedComputer<H> {
     /// still answers it and hears of its end.
     pub fn stop(&mut self) -> bool {
         self.stopped.store(true, Ordering::Relaxed);
-        self.running.is_some()
+        self.runner.is_running()
     }
 
-    /// One file name, in answer to [`DiskHost::list`].
+    /// One file name, in answer to [`FileHost::list`].
     pub fn name(&mut self, request: u32, name: &[u8]) -> Result<(), Errno> {
-        self.files.question.lock().name(request, name)
+        self.runner.name(request, name)
     }
 
     /// The answer to `request`.
     pub fn reply(&mut self, request: u32, answer: Result<u32, Errno>) -> Result<(), Errno> {
-        self.files.question.lock().reply(request, answer)?;
-        self.poll();
+        let ended = self.runner.reply(request, answer)?;
+        self.ended(ended);
         Ok(())
     }
 
     fn start(&mut self, operation: Operation, task: impl Future<Output = Result<Outcome, Refusal>> + Send + 'static) {
-        self.running = Some((operation, Box::pin(task)));
-        self.poll();
+        self.operation = operation;
+        let ended = self.runner.start(task);
+        self.ended(ended);
     }
 
-    /// The only task runs until it asks the host something. Its answer is what
-    /// wakes it, so it needs no waker.
-    fn poll(&mut self) {
-        let Some((operation, task)) = &mut self.running else { return };
-        let operation = *operation;
-        let Poll::Ready(result) = task.as_mut().poll(&mut Context::from_waker(Waker::noop())) else { return };
-        self.running = None;
+    fn ended(&mut self, result: Option<Result<Outcome, Refusal>>) {
+        let Some(result) = result else { return };
+        let host = &self.runner.files.host;
         if result.is_err() {
-            self.rest_until = self.files.host.now_ms().saturating_add(REST_MS);
+            self.rest_until = host.now_ms().saturating_add(REST_MS);
         }
         if matches!(result, Err(Refusal::Unconfirmed(_))) {
             self.stopped.store(true, Ordering::Relaxed);
         }
-        self.files.host.done(operation, result);
+        host.done(self.operation, result);
     }
 }
 
@@ -346,7 +338,7 @@ fn image_digest<H: DiskHost>(host: &H) -> Result<[u8; 32], Errno> {
     crate::storage_digest::digest(length, |offset, bytes| host.image_read(offset, bytes))
 }
 
-async fn unfinished<H: DiskHost>(files: &Files<H>, controls: Option<&Controls<H>>) -> Result<bool, Refusal> {
+async fn unfinished<H: FileHost>(files: &Files<H>, controls: Option<&Controls<H>>) -> Result<bool, Refusal> {
     let record = controls.and_then(Controls::current);
     // A record that names a generation needs no look at the other files.
     if record.is_some_and(|record| record.slot.is_some()) {
@@ -358,7 +350,7 @@ async fn unfinished<H: DiskHost>(files: &Files<H>, controls: Option<&Controls<H>
 
 /// Whether there are files of a KIFS disk, except, if `image`, the first
 /// volume, which can be an image that was moved in.
-async fn has_volume_files<H: DiskHost>(files: &Files<H>, slots: u64, image: bool) -> Result<bool, Refusal> {
+async fn has_volume_files<H: FileHost>(files: &Files<H>, slots: u64, image: bool) -> Result<bool, Refusal> {
     for slot in 0..slots {
         for file in volumes::FILES {
             if image && slot == 0 && file == "volume" { continue; }
@@ -368,12 +360,12 @@ async fn has_volume_files<H: DiskHost>(files: &Files<H>, slots: u64, image: bool
     Ok(false)
 }
 
-async fn has_earlier_journal<H: DiskHost>(files: &Files<H>) -> Result<bool, Refusal> {
+async fn has_earlier_journal<H: FileHost>(files: &Files<H>) -> Result<bool, Refusal> {
     Ok(files.exists("journal").await? || !journal_slots(files).await?.is_empty())
 }
 
 /// The slots that the names of an older journal's files mention.
-async fn journal_slots<H: DiskHost>(files: &Files<H>) -> Result<BTreeSet<u64>, Refusal> {
+async fn journal_slots<H: FileHost>(files: &Files<H>) -> Result<BTreeSet<u64>, Refusal> {
     let mut slots = BTreeSet::new();
     for name in files.list().await? {
         let mut parts = name.splitn(2, |byte| *byte == b'.');

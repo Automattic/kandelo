@@ -48,7 +48,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
-use crate::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer, Upgrade};
+use crate::saved_computer::{DiskHost, FileHost, Note, Operation, Options, Outcome, Refusal, SavedComputer, Upgrade};
 use crate::syscalls;
 use crate::lifecycle::{
     self, Completion as LifecycleCompletion, Request as LifecycleRequest,
@@ -2356,25 +2356,6 @@ pub extern "C" fn kernel_wait_queue_stats(out_ptr: *mut u8, len: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_overlay_activation_codec(
-    operation: u32,
-    input_ptr: *const u8,
-    input_len: u32,
-    output_ptr: *mut u8,
-    output_capacity: u32,
-) -> i32 {
-    unsafe {
-        crate::overlay_activation::codec_ffi(
-            operation,
-            input_ptr,
-            input_len,
-            output_ptr,
-            output_capacity,
-        )
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_set_metadata_budget_bytes(limit: u32) -> i32 {
     match crate::rootfs::set_metadata_budget_bytes(limit as usize) {
         Ok(()) => 0,
@@ -2599,7 +2580,7 @@ pub extern "C" fn kernel_rootfs_sync_persistence() -> i32 {
 #[derive(Clone)]
 struct HostDisk;
 
-impl DiskHost for HostDisk {
+impl FileHost for HostDisk {
     fn open(&self, request: u32, name: &[u8], create: bool) {
         unsafe { host_disk_open(request, name.as_ptr(), name.len() as u32, u32::from(create)) }
     }
@@ -2608,9 +2589,6 @@ impl DiskHost for HostDisk {
     }
     fn list(&self, request: u32) {
         unsafe { host_disk_list(request) }
-    }
-    fn load_image(&self, request: u32) {
-        unsafe { host_disk_load_image(request) }
     }
     fn len(&self, handle: u32) -> Result<u64, Errno> {
         host_storage()?;
@@ -2644,6 +2622,15 @@ impl DiskHost for HostDisk {
     fn flush_names(&self) -> Result<(), Errno> {
         i32_to_result(unsafe { host_disk_flush_names() })
     }
+    fn note(&self, note: Note, text: &str) {
+        unsafe { host_disk_note(u32::from(note == Note::Upgrade), text.as_ptr(), text.len() as u32) }
+    }
+}
+
+impl DiskHost for HostDisk {
+    fn load_image(&self, request: u32) {
+        unsafe { host_disk_load_image(request) }
+    }
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
         WasmHostIO.image_read(bytes, offset)
     }
@@ -2656,9 +2643,6 @@ impl DiskHost for HostDisk {
     }
     fn fence_mappings(&self) -> Result<(), Errno> {
         fence_all_mapped_files()
-    }
-    fn note(&self, note: Note, text: &str) {
-        unsafe { host_disk_note(u32::from(note == Note::Upgrade), text.as_ptr(), text.len() as u32) }
     }
     fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
         use wasm_posix_shared::disk_contract as contract;

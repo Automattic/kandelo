@@ -5,6 +5,8 @@ import type { FilesystemLayoutScope, VfsImageMetadata } from "./vfs-image-filesy
 import type { ZipEntry } from "./zip";
 import { sha256Words, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
+import { SAVED_COMPUTER_IMPORTS, SavedComputerFiles } from "./saved-computer-files";
+import type { DiskDirectory } from "../../../host/src/vfs/disk-files";
 import { ImageManifestMemoryScope, imageJsonOperationMemory } from "../../../host/src/vfs/image-manifest-memory";
 import { storageMetadataError } from "../../../host/src/vfs/storage-memory-budget";
 import {
@@ -92,7 +94,10 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_alloc(len: number): number;
   sm_free(ptr: number, len: number): void;
   sm_check_image_positioned?: (lengthLo: number, lengthHi: number, ...sha256Words: number[]) => number;
-  sm_overlay_activation_codec?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
+  sm_saved_computer_check?: (...imageSha256: number[]) => number;
+  sm_disk_name?: (request: number, name: number, length: number) => number;
+  sm_disk_reply?: (request: number, answer: number) => number;
+  sm_image_policy?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
   sm_original_program_reference?: (program: number, length: number, originalLength: bigint, digest: number) => number;
   sm_reset(rootMode: number, uid: number, gid: number): number;
   sm_image_metadata(out: number, outLen: number): number;
@@ -217,7 +222,11 @@ export class KandeloImageFs {
     return this.exports.memory.buffer.byteLength / 65536;
   }
 
-  private constructor(private readonly exports: ModuleExports, private readonly targets?: PositionedImageTargets) {
+  private constructor(
+    private readonly exports: ModuleExports,
+    private readonly targets?: PositionedImageTargets,
+    private readonly savedComputer?: SavedComputerFiles,
+  ) {
     if (typeof exports.sm_loaded_image_capacity !== "function") {
       throw new Error("Kandelo image module lacks its loaded-capacity export; rebuild the image modules");
     }
@@ -401,7 +410,7 @@ export class KandeloImageFs {
     );
     const imports = WebAssembly.Module.imports(module);
     const expected = ["host_image_read", "host_image_target_size", "host_image_target_read",
-      "host_image_target_write", "host_image_target_truncate", "host_image_target_flush"].sort();
+      "host_image_target_write", "host_image_target_truncate", "host_image_target_flush", ...SAVED_COMPUTER_IMPORTS].sort();
     if (
       imports.length !== expected.length ||
       imports.some(item => item.module !== "env" || item.kind !== "function") ||
@@ -411,8 +420,10 @@ export class KandeloImageFs {
     }
     let memory: WebAssembly.Memory | undefined;
     const targets = new PositionedImageTargets(() => memory);
+    const savedComputer = new SavedComputerFiles(() => memory);
     const env = {
         ...targets.imports,
+        ...savedComputer.imports,
         host_image_read: (offset: bigint, ptr: number, len: number): number => {
           if (
             memory === undefined ||
@@ -434,7 +445,7 @@ export class KandeloImageFs {
     const instance = new WebAssembly.Instance(module, { env });
     const exports = instance.exports as unknown as ModuleExports;
     memory = exports.memory;
-    return new KandeloImageFs(exports, targets);
+    return new KandeloImageFs(exports, targets, savedComputer);
   }
 
   /**
@@ -505,21 +516,43 @@ export class KandeloImageFs {
       this.check(inspect(pointer, length, BigInt(original.size), digest), "check original-program reference", "")));
   }
 
-  overlayActivationCodecCall(operation: number, input: Uint8Array): Uint8Array | number {
-    if (input.length > 61552) throw new RangeError("Overlay control codec input exceeds its transport bound");
-    const outputCapacity = operation <= 3 ? 128 : 144;
-    const codec = this.exports.sm_overlay_activation_codec;
-    if (codec === undefined) throw new Error("Image module lacks native activation policy; rebuild it");
+  /** Digest bytes in pieces, or decide on an image binding. */
+  imagePolicyCall(operation: number, input: Uint8Array): Uint8Array | number {
+    const outputCapacity = 144;
+    const policy = this.exports.sm_image_policy;
+    if (policy === undefined) throw new Error("Image module lacks its image policy; rebuild the image modules");
     return this.withBytes(input, (pointer, length) => {
       const output = this.exports.sm_alloc(outputCapacity);
-      if (output === 0) throw new Error("Activation codec output allocation failed");
+      if (output === 0) throw new Error("kandelo-image-module: allocation failed");
       try {
-        const count = codec(operation, pointer, length, output, outputCapacity);
-        if (count < 0) return count;
-        if (!Number.isInteger(count) || count > outputCapacity) throw new Error("Native overlay codec returned an invalid byte count");
-        return this.mem.slice(output, output + count);
+        const count = policy(operation, pointer, length, output, outputCapacity);
+        return count < 0 ? count : this.mem.slice(output, output + count);
       } finally { this.exports.sm_free(output, outputCapacity); }
     });
+  }
+
+  /** Check, without changing it, that a saved computer started from the image with this digest. */
+  async checkSavedComputer(directory: Pick<DiskDirectory, "list" | "open">, imageSha256: string): Promise<void> {
+    const { sm_saved_computer_check: check, sm_disk_name: named, sm_disk_reply: replied } = this.exports;
+    const { savedComputer } = this;
+    if (!check || !named || !replied || savedComputer === undefined) {
+      throw new Error("Image module lacks its saved computer check; rebuild the positioned image module");
+    }
+    const status = await new Promise<number>((resolve) => {
+      // 0 while the module waits for its next answer.
+      const tell = (status: number) => { if (status !== 0) resolve(status); };
+      savedComputer.attach(directory, {
+        name: async (request, name) => this.withBytes(new TextEncoder().encode(name),
+          (pointer, length) => named(request, pointer, length)),
+        reply: async (request, answer) => { tell(replied(request, answer)); return 0; },
+      });
+      tell(check(...sha256Words(imageSha256)));
+    }).finally(() => { savedComputer.detach(); });
+    if (status === 1) return;
+    // The page may fall back to an earlier image only when nothing was saved.
+    if (status === 2) throw new KandeloImageError(ERRNO.EIO, "checkSavedComputer", "nothing here started from this image");
+    if (status === 3) throw new Error("Cannot prove the latest writable journal generation");
+    throw savedComputer.failure ?? new KandeloImageError(-status, "checkSavedComputer", "");
   }
 
   /** Discard the tree. The release half of release-before-create. */

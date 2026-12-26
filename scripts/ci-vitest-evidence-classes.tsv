@@ -426,7 +426,6 @@ host/test/opfs-image-reader.test.ts	source-only
 host/test/optional-demo-vfs.test.ts	source-only
 host/test/ordinary-process-exit.test.ts	prepared-product
 host/test/orphan-reparent.test.ts	prepared-product
-host/test/overlay-seal-codec.test.ts	prepared-product
 host/test/overlay-storage.test.ts	source-only
 host/test/owned-job-lifetime.test.ts	source-only
 host/test/owned-job-reap.test.ts	source-only
@@ -618,6 +617,7 @@ host/test/startup-metadata-capacity.test.ts	source-only
 host/test/stat-lease.test.ts	source-only
 host/test/stdio-read-buffer.test.ts	prepared-product
 host/test/storage-close-ledger.test.ts	source-only
+host/test/storage-hasher.test.ts	prepared-product
 host/test/storage-memory-budget.test.ts	source-only
 host/test/subprocess-seam-guest.test.ts	prepared-product
 host/test/sudo-lite.test.ts	prepared-product

@@ -3,7 +3,7 @@ import type { PersistentOverlayStorage } from "../../../host/src/vfs/overlay-sto
 
 export type PositionedImageTarget = Omit<PersistentOverlayStorage, "close">;
 
-function failure(error: unknown): number {
+export function positionedFailure(error: unknown): number {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === "string" && Object.hasOwn(ERRNO, code)) {
     return -(ERRNO as Record<string, number>)[code];
@@ -69,7 +69,7 @@ export class PositionedImageTargets {
         const size = this.target(token).len();
         if (!Number.isSafeInteger(size) || size < 0) return BigInt(-ERRNO.EOVERFLOW);
         return BigInt(size);
-      } catch (error) { return BigInt(failure(error)); }
+      } catch (error) { return BigInt(positionedFailure(error)); }
     },
     host_image_target_write: (token: number, offset: bigint, pointer: number, length: number): number => {
       try {
@@ -79,7 +79,7 @@ export class PositionedImageTargets {
         if (!Number.isSafeInteger(position + bytes.length)) return -ERRNO.EOVERFLOW;
         if (target.writeAllAt(position, bytes) !== undefined) return -ERRNO.EIO;
         return bytes.length;
-      } catch (error) { return failure(error); }
+      } catch (error) { return positionedFailure(error); }
     },
     host_image_target_read: (token: number, offset: bigint, pointer: number, length: number): number => {
       try {
@@ -89,15 +89,15 @@ export class PositionedImageTargets {
         if (!Number.isSafeInteger(position + bytes.length)) return -ERRNO.EOVERFLOW;
         if (target.readExactAt(position, bytes) !== undefined) return -ERRNO.EIO;
         return bytes.length;
-      } catch (error) { return failure(error); }
+      } catch (error) { return positionedFailure(error); }
     },
     host_image_target_truncate: (token: number, length: bigint): number => {
       try { return this.target(token).truncate(this.position(length)) === undefined ? 0 : -ERRNO.EIO; }
-      catch (error) { return failure(error); }
+      catch (error) { return positionedFailure(error); }
     },
     host_image_target_flush: (token: number): number => {
       try { return this.target(token).flush() === undefined ? 0 : -ERRNO.EIO; }
-      catch (error) { return failure(error); }
+      catch (error) { return positionedFailure(error); }
     },
   };
 }

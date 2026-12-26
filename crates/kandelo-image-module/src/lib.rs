@@ -70,6 +70,8 @@ use wasm_posix_shared::Errno;
 
 #[cfg(feature = "positioned-image")]
 mod persistent_writer;
+#[cfg(feature = "positioned-image")]
+mod saved_computer;
 mod saved_image;
 
 /// Hand the caller a buffer in this module's memory to write into.
@@ -120,9 +122,24 @@ pub extern "C" fn sm_alloc(len: usize) -> usize {
     ptr as usize
 }
 
+/// Decide on an image binding (19, 20) or digest bytes in pieces (6 to 8), from
+/// packed evidence. Returns the length of what is at `output`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sm_overlay_activation_codec(operation: u32, input: *const u8, input_length: u32, output: *mut u8, output_capacity: u32) -> i32 {
-    unsafe { runtime_core::overlay_activation::codec_ffi(operation, input, input_length, output, output_capacity) }
+pub unsafe extern "C" fn sm_image_policy(
+    operation: u32, input: *const u8, input_length: u32, output: *mut u8, output_capacity: u32,
+) -> i32 {
+    if input.is_null() || output.is_null() {
+        return -(Errno::EINVAL as i32);
+    }
+    // SAFETY: the builder allocated both with `sm_alloc`.
+    let input = unsafe { core::slice::from_raw_parts(input, input_length as usize) };
+    let output = unsafe { core::slice::from_raw_parts_mut(output, output_capacity as usize) };
+    let result = match operation {
+        6..=8 => runtime_core::storage_digest::codec(operation, input, output),
+        19 | 20 => runtime_core::image_binding::codec(operation, input, output),
+        _ => Err(Errno::EINVAL),
+    };
+    result.map_or_else(|error| -(error as i32), |length| length as i32)
 }
 
 #[unsafe(no_mangle)]
