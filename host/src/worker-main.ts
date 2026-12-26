@@ -1,3 +1,4 @@
+import { encodeLibraryMetadata, guestBindingImports } from "./guest-library-metadata";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { decodeProgramText, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
@@ -6,7 +7,6 @@ import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-in
 import { syscallSubmitImports } from "./syscall-submit";
 import {
   GROUPED_WORKER_EXTENSIONS,
-  isProvidedImportModule,
   programLoaderVersion,
   type LoaderVersion,
   resumesContinuationsAlone,
@@ -49,7 +49,6 @@ import {
   type DylinkForkActivationOwner,
   type DylinkForkState,
   type GuestLocalFunctionBinding,
-  type DylinkMetadata,
   type LoadedSharedLibrary,
 } from "./dylink";
 import {
@@ -233,15 +232,9 @@ import {
   MEMGROUP_IMPORT,
   MEMGROUP_INVALID_ARGUMENT,
   MEMGROUP_MODULE,
-  LOADER_ACTIVATION_FUNCTION_PREFIX,
-  LOADER_ACTIVATION_FUNCTIONS,
   LOADER_ADVANCE,
   LOADER_BIND_DATA,
-  LOADER_DATA,
-  LOADER_PROGRAM_EXPORTS,
   LOADER_BIND_DIRECT,
-  LOADER_BIND_FUNCTION_POINTER,
-  LOADER_BIND_WEAK,
   LOADER_IMPORT,
   LOADER_INSPECT,
   LOADER_MAP,
@@ -777,6 +770,10 @@ interface EncodedStartupMetadata {
   argv: readonly Uint8Array[];
   env: readonly Uint8Array[];
 }
+
+/** What the linker and the fork tool export from every library, as opposed to
+ * its symbols (sdk/lld, crates/fork-instrument). */
+const TOOLCHAIN_EXPORT = /^(__wasm_|__wpk_|wpk_|__kandelo_|__abi_version$)/;
 
 function encodeStartupMetadata(
   argv: readonly ProcessMetadataEntry[],
@@ -2539,34 +2536,6 @@ export function buildDlopenImports(
   // table slot (the executable has no Wasm export for it), and its Inspect
   // rows name their import module.
   let loaderVersion = programLoaderVersion;
-  // The imports a side module takes from its program: the loader binding
-  // rule `loader_v1::program_binding`, or under v2 `loader_v2::
-  // program_binding` (crates/program-abi), whose name lists are generated
-  // here. v2 adds every function import from a module other than `env`,
-  // `GOT.*` and the `kandelo.` extensions the host supplies itself
-  // (`loader_v2::is_provided_module`), such as N-API's `napi`. The build's
-  // export check calls the same rule, so a program that passes it binds
-  // every row this answers. INSPECT and the binding vector use this one
-  // list, so their positions match.
-  const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
-    const bindings: { module: string; name: string; kind: number }[] = [];
-    for (const { module, name, kind } of imports) {
-      if (module === "env" && kind === "function" &&
-          !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
-          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
-          !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
-        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
-      } else if (module === "GOT.func" && kind === "global") {
-        bindings.push({ module, name, kind: LOADER_BIND_FUNCTION_POINTER });
-      } else if (module === "GOT.mem" && kind === "global" &&
-                 !(LOADER_DATA as readonly string[]).includes(name)) {
-        bindings.push({ module, name, kind: LOADER_BIND_DATA });
-      } else if (loaderVersion !== 1 && kind === "function" && isProvidedImportModule(module)) {
-        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
-      }
-    }
-    return bindings;
-  };
   const guestModulePath = (moduleName: string): string | undefined => {
     if (!guestRecord(moduleName)) return undefined;
     const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
@@ -2592,51 +2561,6 @@ export function buildDlopenImports(
   };
   let inspected: { source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
-  /** libc's module metadata: counts, dependency names, import rows, index. */
-  const encodeModuleMetadata = (
-    metadata: DylinkMetadata,
-    imports: readonly WebAssembly.ModuleImportDescriptor[],
-    symtab: Uint8Array,
-  ): { size: number; write: (dest: Uint8Array) => void } | undefined => {
-    // A v2 row is the kind, the import module, then the name; a v1 row
-    // has no module (libc/glue/dlopen.c, bind_imports).
-    const rows = guestBindingImports(imports).map(({ module, name, kind }) => ({
-      module: loaderVersion !== 1 ? encoder.encode(module) : undefined,
-      name: encoder.encode(name),
-      kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
-    }));
-    if (rows.length > LOADER_MAX_IMPORTS) return undefined;
-    const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
-    const size = 12
-      + rows.reduce((size, { module, name }) =>
-        size + 8 + name.length + 1 + (module ? 4 + module.length + 1 : 0), 0)
-      + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
-    return {
-      size,
-      write: (dest) => {
-        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
-        view.setUint32(0, rows.length, true);
-        view.setUint32(4, symtab.byteLength, true);
-        view.setUint32(8, dependencies.length, true);
-        let offset = 12;
-        const writeName = (name: Uint8Array): void => {
-          view.setUint32(offset, name.length + 1, true);
-          dest.set(name, offset + 4);
-          offset += 4 + name.length + 1;
-          dest[offset - 1] = 0;
-        };
-        for (const dependency of dependencies) writeName(dependency);
-        for (const { module, name, kind } of rows) {
-          view.setUint32(offset, kind, true);
-          offset += 4;
-          if (module) writeName(module);
-          writeName(name);
-        }
-        dest.set(symtab, offset);
-      },
-    };
-  };
-
   function mapGuestModule(
     version: LoaderVersion,
     packetPtr: WasmGuestPointer,
@@ -2665,21 +2589,13 @@ export function buildDlopenImports(
         // which keep the ordinary library's symbol index and import rows.
         const image = libraryImageByVersion(readField(0));
         if (!image) return -ERRNO.ENOENT;
-        const { index, metadata, imports, ptrWidth: width } = libraryFacts(image);
-        if (width !== ptrWidth) return -ERRNO.ENOEXEC;
-        const encoded = encodeModuleMetadata(
-          metadata, imports, new Uint8Array(image.bytes, index.offset, index.length));
-        if (!encoded) return -22;
-        if (encoded.size > readField(2)) return encoded.size;
-        const output = guestRange(readField(1), encoded.size, "guest module metadata");
-        if (memory instanceof WebAssembly.Memory) {
-          encoded.write(new Uint8Array(memory.buffer, output.offset, encoded.size));
-        } else {
-          const staged = new Uint8Array(encoded.size);
-          encoded.write(staged);
-          writeProcessBytes(memory, output.offset, staged);
-        }
-        return encoded.size;
+        if (image.ptrWidth !== ptrWidth) return -ERRNO.ENOEXEC;
+        if (!image.loaderMetadata) return -22;
+        const encoded = new Uint8Array(image.loaderMetadata);
+        if (encoded.length > readField(2)) return encoded.length;
+        const output = guestRange(readField(1), encoded.length, "guest module metadata");
+        writeProcessBytes(memory, output.offset, encoded);
+        return encoded.length;
       }
       if (action === LOADER3_MAP_VERSION && version === 3) {
         const image = libraryImageByVersion(readField(0));
@@ -2728,14 +2644,12 @@ export function buildDlopenImports(
         // Decode the same ordered descriptors used during attachment, even
         // on engines that cannot reflect all supported Wasm reference types.
         const imports = readWasmImportDescriptors(bytes.buffer);
-        const encoded = encodeModuleMetadata(metadata, imports, new Uint8Array(symtab));
+        const encoded = encodeLibraryMetadata(metadata, imports, new Uint8Array(symtab), loaderVersion);
         if (!encoded) return -22;
-        if (encoded.size > output.length) return -105;
-        const dest = new Uint8Array(encoded.size);
-        encoded.write(dest);
-        writeProcessBytes(memory, output.offset, dest);
+        if (encoded.length > output.length) return -105;
+        writeProcessBytes(memory, output.offset, encoded);
         inspected = { source: source.offset, bytes, module: compiled };
-        return encoded.size;
+        return encoded.length;
       }
       if (action === LOADER3_NAME_VERSION && version === 3) {
         const path = guestRange(readField(1), readField(2), "guest library path");
@@ -2941,7 +2855,7 @@ export function buildDlopenImports(
       guestModuleBindings: (moduleName, imports, replaying, weakImports) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;
-        const names = guestBindingImports(imports);
+        const names = guestBindingImports(imports, loaderVersion);
         if (names.length > LOADER_MAX_IMPORTS || names.length !== record.getUint32(2 * ptrWidth, true))
           throw new Error("guest mapping import count differs from its binding vector");
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
@@ -2960,6 +2874,17 @@ export function buildDlopenImports(
         const globals = new Map<string, { address: number; relative: boolean }>();
         const providers = new Set<string>();
         const providerNames = new Map<number, string>();
+        const exporting = new Map<string, boolean>();
+        /** Whether a side provider has Wasm exports for its dynamic symbols. */
+        const exportsSymbols = (provider: string, exports: WebAssembly.Exports | undefined): boolean => {
+          let answer = exporting.get(provider);
+          if (answer === undefined) {
+            answer = Object.keys(exports ?? {}).some((name) =>
+              !TOOLCHAIN_EXPORT.test(name) && typeof exports![name] === "function");
+            exporting.set(provider, answer);
+          }
+          return answer;
+        };
         names.forEach(({ module, name, kind }, index) => {
           const address = readGuestWord(view, index * 3);
           const provider = readGuestWord(view, index * 3 + 2);
@@ -2995,8 +2920,8 @@ export function buildDlopenImports(
           const memoryLength = processMemoryByteLength(memory);
           if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
             throw new Error(`guest mapping import ${module}.${name} has an invalid binding`);
-          const exportName = readGuestExportName(nameAddress, name);
           if (relative) {
+            const exportName = readGuestExportName(nameAddress, name);
             const prior = moduleLocalFunctions.get(name);
             if (moduleFunctions.has(name) || (prior &&
                 (prior.address !== address || prior.exportName !== exportName)))
@@ -3018,9 +2943,12 @@ export function buildDlopenImports(
           const slotTarget = address < tableLength(table) ? getTableEntry(table, address) : null;
           // A table-bound side provider has no export either; its baseline
           // fills its slots when a fork replay instantiates it.
-          const target = !providerName && loaderVersion !== 1
-            ? slotTarget
-            : exports?.[exportName] ?? (loaderVersion === 3 ? slotTarget : undefined);
+          // WHY the name is read only then: a GTK program binds about 7,000
+          // imports in each thread, nearly all to table-bound providers.
+          const exported = providerName ? exportsSymbols(providerName, exports) : loaderVersion === 1;
+          const target = exported
+            ? exports?.[readGuestExportName(nameAddress, name)] ?? (loaderVersion === 3 ? slotTarget : undefined)
+            : !providerName || loaderVersion === 3 ? slotTarget : undefined;
           if (typeof target !== "function" || (!replaying && slotTarget !== target))
             throw new Error(`guest mapping import ${module}.${name} has no callable provider`);
           const prior = moduleFunctions.get(name);
@@ -5098,7 +5026,7 @@ export async function centralizedWorkerMain(
           );
           // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
           // JavaScriptCore cannot reflect a module with an anyref table.
-          if (image) registerDecodedWasmModuleReflection(activationModule, libraryFacts(image));
+          if (image) registerDecodedWasmModuleReflection(activationModule, () => libraryFacts(image));
           else registerWasmModuleReflection(activationModule, library.moduleBytes);
           modules.set(library.activationId, activationModule);
         }

@@ -57,7 +57,9 @@ import {
   FORK_UNWIND_TAG_IMPORT_NAME,
   requireForkUnwindTag,
 } from "./fork-unwind-transport";
-import { libraryFacts, libraryImageOf, ownedModuleBytes, type LibraryFacts } from "./library-image";
+import {
+  libraryFacts, libraryImageOf, ownedModuleBytes, releaseLibraryFacts, type LibraryFacts,
+} from "./library-image";
 import {
   registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
@@ -747,7 +749,9 @@ export function decodeDynamicLibraries(wasmBytes: Uint8Array): string[] {
 }
 
 /** Decode once everything the loader reads from a library's bytes. */
-export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFacts {
+export function describeLibrary(
+  wasmBytes: Uint8Array<ArrayBuffer>,
+): { readonly facts: LibraryFacts; /** The dynamic symbol index. */ readonly index: Uint8Array } {
   const metadata = parseDylinkSection(wasmBytes);
   if (!metadata) throw new Error("not a shared library (no dylink.0 section)");
   const buffer = wasmBytes.byteLength === wasmBytes.buffer.byteLength
@@ -755,7 +759,7 @@ export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFact
     : wasmBytes.slice().buffer;
   const imports = readWasmImportDescriptors(buffer);
   const instrumented = readWasmExportDescriptors(buffer);
-  let index: LibraryFacts["index"] | undefined;
+  let index: Uint8Array | undefined;
   const offset = { value: 8 };
   while (offset.value < wasmBytes.length) {
     const id = wasmBytes[offset.value++];
@@ -763,14 +767,14 @@ export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFact
     const end = offset.value + size;
     if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynsym.v1") {
       if (index) throw new Error("duplicate dynamic symbol index");
-      index = { offset: offset.value, length: end - offset.value };
+      index = wasmBytes.subarray(offset.value, end);
     }
     offset.value = end;
   }
   if (!index) throw new Error("not a Kandelo side module (no dynamic symbol index)");
   const complete = SIDE_MODULE_FORK_EXPORTS.every((name) =>
     instrumented.some((entry) => entry.kind === "function" && entry.name === name));
-  return {
+  const facts: LibraryFacts = {
     ptrWidth: detectPtrWidth(buffer),
     metadata,
     imports,
@@ -780,8 +784,8 @@ export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFact
       wasmBytes, imports.filter((entry) => entry.kind === "function").length),
     declaredAbi: extractAbiVersion(buffer),
     forkContractFailures: complete ? describeWasmForkArtifactContractFailures(buffer) : [],
-    index,
   };
+  return { facts, index };
 }
 
 /** Align a value up to the given alignment (must be power of 2). */
@@ -944,12 +948,13 @@ export interface LoadedSharedLibrary {
   /** Stable process activation coordinate persisted in the dlopen archive. */
   activationId?: number;
   /**
-   * Exact process-table entries whose callable values belong to this module.
+   * Exact process-table ranges whose callable values belong to this module,
+   * in table order.
    *
    * Table length cannot shrink, so final unload clears these slots to null.
    * Gaps stay addressable and a later archive preserves their positions.
    */
-  ownedTableEntries: readonly number[];
+  ownedTableRanges: readonly TableRange[];
   /** GOT cells consumed by this module, with their exact symbol kind. */
   gotImports: readonly Readonly<{
     name: string;
@@ -1366,6 +1371,48 @@ export interface LoadSharedLibraryOptions {
   forkSideModuleContract?: ForkSideModuleContract;
 }
 
+/**
+ * One load's changes to a linker map, which a failed load takes back.
+ *
+ * WHY not a copy of the map: a GTK program loads 20 libraries that share
+ * maps of thousands of symbols. Every thread copied each map for each one.
+ */
+class MapChanges<V> {
+  readonly #before = new Map<string, { readonly value: V } | undefined>();
+
+  constructor(private readonly map: Map<string, V>) {}
+
+  set(key: string, value: V): void {
+    if (!this.#before.has(key)) {
+      this.#before.set(key, this.map.has(key) ? { value: this.map.get(key)! } : undefined);
+    }
+    this.map.set(key, value);
+  }
+
+  undo(): void {
+    for (const [key, before] of this.#before) {
+      if (before) this.map.set(key, before.value);
+      else this.map.delete(key);
+    }
+  }
+}
+
+/** `count` consecutive slots of the process table. */
+interface TableRange {
+  readonly first: number;
+  readonly count: number;
+}
+
+/** Add a slot after every range so far, joining the last one if it is next. */
+function ownTableSlot(ranges: TableRange[], slot: number): void {
+  const last = ranges.at(-1);
+  if (last && last.first + last.count === slot) {
+    ranges[ranges.length - 1] = { first: last.first, count: last.count + 1 };
+  } else {
+    ranges.push({ first: slot, count: 1 });
+  }
+}
+
 interface DylinkLoadContext {
   readonly ownedLibraries: Set<LoadedSharedLibrary>;
 }
@@ -1727,7 +1774,7 @@ function* instantiateSharedLibrarySteps(
     compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
-  if (facts) registerDecodedWasmModuleReflection(sourceModule, facts);
+  if (image) registerDecodedWasmModuleReflection(sourceModule, () => libraryFacts(image));
   else registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
@@ -1994,19 +2041,18 @@ function* instantiateSharedLibrarySteps(
 
   const tableRollbackBase = tableLength(options.table);
   const heapRollbackValue = options.heapPointer?.value;
-  const symbolRollback = new Map(options.globalSymbols);
-  const owners = symbolOwners(options);
-  const ownerRollback = new Map(owners);
-  const gotRollback = new Map(
-    Array.from(options.got, ([symbol, global]) => [
-      symbol,
-      { global, value: global.value },
-    ] as const),
-  );
+  const symbolChanges = new MapChanges(options.globalSymbols);
+  const ownerChanges = new MapChanges(symbolOwners(options));
+  const gotChanges = new MapChanges(options.got);
+  const gotValuesBefore = new Map<WebAssembly.Global, WasmAddress>();
+  const setGotValue = (entry: WebAssembly.Global, value: WasmAddress): void => {
+    if (!gotValuesBefore.has(entry)) gotValuesBefore.set(entry, entry.value as WasmAddress);
+    entry.value = value;
+  };
   const gotKinds = options.gotKinds ??= new Map();
-  const gotKindsRollback = new Map(gotKinds);
+  const gotKindChanges = new MapChanges(gotKinds);
   const allocations: DylinkForkMemoryAllocation[] = [];
-  const ownedTableEntries = new Set<number>();
+  const ownedTableRanges: TableRange[] = [];
   const gotImports = new Map<string, "mem" | "func">();
   const localGot = new Map<string, WebAssembly.Global>();
   const providerDependencies = new Set(
@@ -2195,9 +2241,7 @@ function* instantiateSharedLibrarySteps(
     }
     if (metadata.tableSize > 0) {
       growTable(options.table, metadata.tableSize);
-      for (let index = 0; index < metadata.tableSize; index++) {
-        ownedTableEntries.add(tableBase + index);
-      }
+      ownedTableRanges.push({ first: tableBase, count: metadata.tableSize });
     }
 
     // Create immutable globals for memory_base and table_base
@@ -2362,7 +2406,7 @@ function* instantiateSharedLibrarySteps(
           `${name}: GOT symbol ${symName} is both ${knownKind} and ${kind}`,
         );
       }
-      gotKinds.set(symName, kind);
+      gotKindChanges.set(symName, kind);
       gotImports.set(symName, kind);
       let entry = options.got.get(symName);
       if (!entry) {
@@ -2380,7 +2424,7 @@ function* instantiateSharedLibrarySteps(
           { value: pointerGlobalType, mutable: true },
           initial,
         );
-        options.got.set(symName, entry);
+        gotChanges.set(symName, entry);
       } else {
         requireWasmAddress(
           entry.value as WasmAddress,
@@ -2388,11 +2432,11 @@ function* instantiateSharedLibrarySteps(
           `${name}: existing GOT.${kind}.${symName}`,
         );
         if (kind === "mem" && resolved?.value instanceof WebAssembly.Global) {
-          entry.value = requireWasmAddress(
+          setGotValue(entry, requireWasmAddress(
             resolved.value.value as WasmAddress,
             ptrWidth,
             `${name}: GOT.mem.${symName}`,
-          );
+          ));
         } else if (resolvedFunctionAddress !== undefined) {
           if (
             replay
@@ -2404,7 +2448,7 @@ function* instantiateSharedLibrarySteps(
               `${name}: shared GOT.func.${symName} has a conflicting saved value`,
             );
           }
-          entry.value = resolvedFunctionAddress;
+          setGotValue(entry, resolvedFunctionAddress);
         }
       }
       return entry;
@@ -2678,7 +2722,7 @@ function* instantiateSharedLibrarySteps(
       name,
       moduleBytes: ownedBytes,
       activationId: preparedActivationId,
-      ownedTableEntries: [],
+      ownedTableRanges: [],
       gotImports: [],
       unregisterForkActivation: preparedActivation
         ? unregisterForkActivation
@@ -2940,7 +2984,7 @@ function* instantiateSharedLibrarySteps(
           + `does not match replayed table index ${String(replayedIndex)}`,
         );
       }
-      entry.value = replayedIndex;
+      setGotValue(entry, replayedIndex);
     };
 
     // Update GOT with this library's exports
@@ -2994,7 +3038,7 @@ function* instantiateSharedLibrarySteps(
         }
         growTable(options.table, 1);
         setTableEntry(options.table, tableIdx, exportValue as unknown as Function);
-        ownedTableEntries.add(tableIdx);
+        ownTableSlot(ownedTableRanges, tableIdx);
         // This write is performed by the host loader, outside generated
         // table.set instrumentation. Attribute it to the shared table owner so
         // fork captures the side function as an activation+ordinal recipe.
@@ -3008,14 +3052,14 @@ function* instantiateSharedLibrarySteps(
           if (gotKind !== undefined && gotKind !== "func") {
             throw new Error(`${name}: GOT symbol ${exportName} changes kind`);
           }
-          gotKinds.set(exportName, "func");
+          gotKindChanges.set(exportName, "func");
           if (!alreadyDefined) {
             publishFunctionGotIndex(gotEntry, exportName, tableIdx);
           }
         }
         if (globalVisibility && !alreadyDefined) {
-          options.globalSymbols.set(exportName, exportValue as Function);
-          owners.set(exportName, name);
+          symbolChanges.set(exportName, exportValue as Function);
+          ownerChanges.set(exportName, name);
         }
       } else if (exportValue instanceof WebAssembly.Global) {
         const addr = (exportValue as WebAssembly.Global).value;
@@ -3033,18 +3077,18 @@ function* instantiateSharedLibrarySteps(
           if (gotKind !== undefined && gotKind !== "mem") {
             throw new Error(`${name}: GOT symbol ${exportName} changes kind`);
           }
-          gotKinds.set(exportName, "mem");
+          gotKindChanges.set(exportName, "mem");
           if (!alreadyDefined) {
-            gotEntry.value = requireWasmAddress(
+            setGotValue(gotEntry, requireWasmAddress(
               addr as WasmAddress,
               ptrWidth,
               `${name}: GOT.mem.${exportName}`,
-            );
+            ));
           }
         }
         if (globalVisibility && !alreadyDefined) {
-          options.globalSymbols.set(exportName, exportValue);
-          owners.set(exportName, name);
+          symbolChanges.set(exportName, exportValue);
+          ownerChanges.set(exportName, name);
         }
       }
     }
@@ -3079,8 +3123,7 @@ function* instantiateSharedLibrarySteps(
       }
     }
 
-    provisionalLibrary.ownedTableEntries =
-      [...ownedTableEntries].sort((left, right) => left - right);
+    provisionalLibrary.ownedTableRanges = ownedTableRanges;
     provisionalLibrary.gotImports = [...gotImports]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([symbol, kind]) => Object.freeze({ name: symbol, kind }));
@@ -3090,6 +3133,7 @@ function* instantiateSharedLibrarySteps(
     );
     provisionalLibrary.heapReservationEnd = options.heapPointer?.value;
     provisionalLibrary.loadState = "loaded";
+    if (image) releaseLibraryFacts(image);
     return provisionalLibrary;
   } catch (error) {
     if (
@@ -3113,19 +3157,11 @@ function* instantiateSharedLibrarySteps(
         setTableEntry(options.table, i, null);
       } catch { /* best-effort for nullable funcref */ }
     }
-    options.globalSymbols.clear();
-    for (const [symbol, value] of symbolRollback) options.globalSymbols.set(symbol, value);
-    owners.clear();
-    for (const [symbol, owner] of ownerRollback) owners.set(symbol, owner);
-    options.got.clear();
-    for (const [symbol, snapshot] of gotRollback) {
-      try { snapshot.global.value = snapshot.value; } catch { /* immutable should not occur */ }
-      options.got.set(symbol, snapshot.global);
-    }
-    gotKinds.clear();
-    for (const [symbol, kind] of gotKindsRollback) {
-      gotKinds.set(symbol, kind);
-    }
+    symbolChanges.undo();
+    ownerChanges.undo();
+    gotChanges.undo();
+    for (const [entry, value] of gotValuesBefore) entry.value = value;
+    gotKindChanges.undo();
     if (options.heapPointer && heapRollbackValue !== undefined) {
       options.heapPointer.value = heapRollbackValue;
     }
@@ -4750,34 +4786,19 @@ export class DynamicLinker {
   }
 
   private clearLibraryTableEntries(lib: LoadedSharedLibrary): void {
-    const entries = [...new Set(lib.ownedTableEntries)]
-      .sort((left, right) => left - right);
     const length = tableLength(this.options.table);
-    for (const index of entries) {
-      if (
-        !Number.isSafeInteger(index)
-        || index < 0
-        || index >= length
-      ) {
+    for (const { first, count } of lib.ownedTableRanges) {
+      if (!Number.isSafeInteger(first + count) || first < 0 || first + count > length) {
         throw new Error(
-          `${lib.name}: owned table entry ${String(index)} is out of bounds`,
+          `${lib.name}: owned table range ${first}+${count} is out of bounds`,
         );
       }
     }
-    for (const index of entries) {
-      setTableEntry(this.options.table, index, null);
-    }
-    for (let first = 0; first < entries.length;) {
-      let end = first + 1;
-      while (end < entries.length && entries[end] === entries[end - 1]! + 1) {
-        end++;
+    for (const { first, count } of lib.ownedTableRanges) {
+      for (let index = first; index < first + count; index++) {
+        setTableEntry(this.options.table, index, null);
       }
-      this.options.onTableMutation?.(
-        this.options.table,
-        entries[first]!,
-        entries[end - 1]! - entries[first]! + 1,
-      );
-      first = end;
+      this.options.onTableMutation?.(this.options.table, first, count);
     }
   }
 

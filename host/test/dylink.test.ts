@@ -1285,11 +1285,13 @@ describe("DynamicLinker deterministic replay events", () => {
 
     const parentOwnedEntries = [
       ...parentOptions.loadedLibraries.get("libtable-replica.so")!
-        .ownedTableEntries,
+        .ownedTableRanges.flatMap(({ first, count }) =>
+          Array.from({ length: count }, (_, index) => first + index)),
     ];
     const replicaOwnedEntries = [
       ...replicaOptions.loadedLibraries.get("libtable-replica.so")!
-        .ownedTableEntries,
+        .ownedTableRanges.flatMap(({ first, count }) =>
+          Array.from({ length: count }, (_, index) => first + index)),
     ];
     expect(parent.dlclose(2)).toBe(0);
     for (const index of parentOwnedEntries) {
@@ -2311,6 +2313,48 @@ describe("dylink symbol interposition", () => {
 });
 
 describe("dylink replay layout and rollback", () => {
+  it("takes back every linker change of a load that fails", () => {
+    const options = createSideForkLoadOptions();
+    const kept = () => 7;
+    const late = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+    options.globalSymbols.set("kept", kept);
+    options.got.set("late", late);
+    const failing = buildDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (import "GOT.func" "own" (global (mut i32)))
+        (func (export "late") (result i32) i32.const 1)
+        (func (export "own") (result i32) i32.const 2)
+        (func (export "kept") (result i32) i32.const 3)
+        (func (export "__wasm_apply_data_relocs") unreachable))
+    `, "failing-load-linker-state");
+    expect(() => loadSharedLibrarySync("libfailing-load.so", failing, options))
+      .toThrow(WebAssembly.RuntimeError);
+    expect([...options.globalSymbols]).toEqual([["kept", kept]]);
+    expect([...options.globalSymbolOwners!]).toEqual([["kept", undefined]]);
+    expect([...options.got]).toEqual([["late", late]]);
+    expect(late.value).toBe(0);
+    expect([...options.gotKinds!]).toEqual([]);
+    expect(options.loadedLibraries.size).toBe(0);
+  });
+
+  it("clears a closed library's adjacent table slots as one range", () => {
+    const mutations: [number, number][] = [];
+    const options = createSideForkLoadOptions();
+    const linker = new DynamicLinker(options);
+    const handle = linker.dlopenSync("libadjacent.so", buildDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (func (export "first") (result i32) i32.const 1)
+        (func (export "second") (result i32) i32.const 2))
+    `, "adjacent-table-slots", undefined, 2));
+    expect(handle).toBeGreaterThan(0);
+    options.onTableMutation = (_table, first, count) => { mutations.push([first, count]); };
+    expect(linker.dlclose(handle)).toBe(0);
+    expect(mutations).toEqual([[1, 4]]);
+    for (let index = 1; index < 5; index++) expect(options.table.get(index)).toBeNull();
+  });
+
   it("rebuilds borrowed instances without running start or data relocations", () => {
     const wasmBytes = buildDylinkWat(`
       (module

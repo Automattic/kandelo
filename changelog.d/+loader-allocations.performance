@@ -1,0 +1,1 @@
+**A desktop of GTK programs takes less memory.** Loading a program's shared libraries left about 75 MB of garbage in each thread of a GTK 3 program, which a sleeping thread never cleans up. It now leaves about 54 MB. An idle LXDE desktop takes about 150 MB less in Chromium.
