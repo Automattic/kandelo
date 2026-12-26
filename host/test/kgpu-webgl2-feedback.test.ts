@@ -5,8 +5,8 @@
 // planned, with ANGLE's refusals of a capture buffer bound anywhere else
 // modeled by the double.
 import { describe, expect, it } from 'vitest';
-import { INITIAL_DRAW_STATE } from '../src/kgpu/backend';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { INITIAL_DRAW_STATE } from './support/kgpu-webgl-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context, type DoubleBuffer } from './support/kgpu-webgl2-double';
 
 const POINTS = 0, TRIANGLES = 4, FLOAT = 0x1406, STATIC_DRAW = 0x88e4, STREAM_READ = 0x88e1;

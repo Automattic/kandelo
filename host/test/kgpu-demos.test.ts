@@ -12,7 +12,7 @@
 //
 // What Node cannot show: frames. The double has no canvas, so the GPU
 // worker's presenter draws nothing and relays no frame to the display
-// port (webgl2-backend.ts `present`), and the presenter's stats slots
+// port (webgl/present.rs), and the presenter's stats slots
 // (frames, size, presenter id) stay 0; the double also rasterizes only
 // trivial programs. Nor does NodeKernelHost expose the device's pinned
 // frames; kgpu-host.test.ts pins those on the kernel worker directly.

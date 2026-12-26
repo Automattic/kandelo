@@ -7808,9 +7808,10 @@ Inside Kandelo, its boundaries are:
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
 | Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
+| WebGL 2 backend (`crates/gpu-executor/src/webgl`, in the executor) | GL objects for each surface and texture, each context's bound surface, viewport, clear values, scissor, write masks and dither, what the GL context holds, and the presenter's drawing; it decides nothing a guest can observe |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | Starting and stopping the GPU worker as the kernel orders, moving records between the kernel and the rings, and writing each readback where the kernel says |
-| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
+| WebGL 2 calls (`host/src/kgpu/gl-imports.ts`) | The executor's `gl` imports: one WebGL 2 call each, the table from the executor's object numbers to WebGL objects, and the bytes each call moves |
 | Userspace driver (`crates/kandelo-gl`, the sysroot's `libEGL.a`/`libGLESv2.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
 The host moves records; Rust decides what they mean. The kernel validates a
@@ -7910,11 +7911,12 @@ private, with a
 The executor checks every record and stream completely before running any
 command. A violation faults only the submitting context: it answers
 `ContextLost`, and no other context's state is consulted or changed. The
-executor drives a `Backend`. It uses the WebGL 2 backend through
-`kgpu_backend` imports, one import per backend call (batching them
-measured no faster on any engine). Native
-`cargo test` uses a recording backend, and a host without a renderer uses
-a null backend, which refuses context creation with `-19` (`ENODEV`).
+executor drives a `Backend`. In the module that is the WebGL 2 backend,
+whose `gl` imports are WebGL 2's own calls, one import per call, with
+objects named by number. Native `cargo test` uses a recording backend.
+On a host without a renderer the shell does not call `ge_open`, and the
+backend is a null backend: it makes no GL call and refuses context
+creation with `-19` (`ENODEV`).
 
 **Regression replays (test-only, Rust GPU slice 7 J8).** A spec can have
 the first GPU worker capture everything its executor consumes, from the
@@ -7922,7 +7924,7 @@ worker's start: each record with its stream and the completions it
 answered at once, each flush, poll and vblank, and the guest bytes each one
 read (`GpuWorkerInit.capture`, set only through a development build's spec
 hook). The executor decides every captured byte and the shell only copies
-them (`ge_capture`, the `capture_write` and `capture_copy` imports;
+them (`ge_capture`, the `captureWrite` and `captureCopy` imports;
 `host/src/kgpu/replay-capture.ts`). A packed replay
 (`tests/graphics/replays/`, format in `crates/gpu-executor/src/replay.rs`)
 runs through a fresh executor in a GPU worker with no kernel
@@ -9254,7 +9256,7 @@ and `ImageBitmap` effects only.
   `transferToImageBitmap()` in the same call.
 - **Nothing else touches the default framebuffer.** Between runs GL holds
   an incomplete sentinel framebuffer object, never the default one
-  (`webgl2-backend.ts`). A guest framebuffer bind WebGL refuses binds
+  (`webgl/held.rs`). A guest framebuffer bind WebGL refuses binds
   the sentinel, and the binding cache records it, so the run's later
   clears, draws, reads and copies fail with
   `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
@@ -9429,19 +9431,17 @@ the presenter in later tasks).
   renderer that still answers errors after the 16 flags one check drains
   is broken: the 17th faults the device, not the run's context, and
   `checkEachCall` drains the same way. A run's readbacks are staged in the shell and
-  posted only when the executor reports its check passed (`run_checked`);
+  posted only when the executor reports its check passed (`runChecked`);
   a failed run's are dropped, and `aux` counts only posted readbacks. The
   check before a write into a BO a submission lists arrives with BOs
   (slice 5 Tasks 6 and 7), and with it the zeroing of every BO a faulted
   run wrote (`Executor::fault_run` is the hook).
-- **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
-  `getError` after every call and keep each flag for the executor's next
-  drain, at most once, as GL itself holds a flag (so many refusals of one
-  run still fault its context, not the device); a call that left one
-  answers `-EPROTO`, so the executor checks
-  there and the diagnostic's command range ends at that call. It changes
-  only how precisely a refusal is located, never which context faults or
-  its errno.
+- **Debugging.** `GpuWorkerInit.checkEachCall` makes the `gl` imports read
+  `getError` after every WebGL call, name a refused call and its arguments
+  on the console, and keep each flag for the executor's next drain, at most
+  once, as GL itself holds a flag (so many refusals of one run still fault
+  its context, not the device). It changes only how precisely a refusal is
+  located, never which context faults or its errno.
 
 The cost: a uniform upload and a draw went from 12 to 65 µs a pair to
 0.6 to 1.4 µs, within spread of no checks at all, and the null-bind costs
@@ -10512,7 +10512,7 @@ executor name, from three READ entries: the GLSL ES 3.00 sources
 emitted vertex input, (location, name offset, GL type) triples for each
 driver uniform location (stream version 13), then the NUL-terminated
 names). The executor copies the table into its own memory
-(`read_guest`) and checks it before the stream runs: locations in
+(`readGuest`) and checks it before the stream runs: locations in
 increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
 identifier and path characters, at most 1 MiB in all. A stream's tables
 together are at most 1 MiB too (`prog::MAX_STREAM_INTERFACE_BYTES`), since
@@ -10575,15 +10575,14 @@ does not use are zero, and the values are inline exactly when they fit;
 it reads staged values once into its memory, straight into the words.
 Each live program's locations are kept as a fixed 512-byte bitset with a
 type byte per named location. The WebGL 2 backend sets the uniform with
-the call of its type, installing the program for the call and then what
-GL held before; an upload WebGL refuses is reported (`status()`), so the
+the call of its type, installing the program for the call; an upload WebGL refuses is reported (`status()`), so the
 context faults with `EPROTO` rather than leaving an error pending in the
 GL context that every kgpu context shares. An upload to a location WebGL
-found inactive (unreached from `main`, resolved to null) does nothing,
+found inactive (unreached from `main`, resolved to nothing) does nothing,
 while the driver keeps modeling its value.
 
 All kgpu contexts share one WebGL 2 context, so the backend keeps one
-record of what that context holds (`held` in `webgl2-backend.ts`): the
+record of what that context holds (`Held` in `webgl/held.rs`): the
 program installed, the vertex array object, the draw and read framebuffer
 and renderbuffer bindings, the array, copy-read and copy-write buffer
 bindings, each vertex array object's element buffer, the active texture
@@ -10966,8 +10965,8 @@ The results per family and engine, and what each crash is, are in
   error flags once per context run
   ([Error checks once per context run](#error-checks-once-per-context-run)),
   so a refusal's diagnostic names the run's seqno and command range, not
-  the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
-  old cost of one synchronous `getError` per call. (A refused framebuffer
+  the call. `GpuWorkerInit.checkEachCall` names the call on the console, at
+  the old cost of one synchronous `getError` per call. (A refused framebuffer
   bind no longer falls back to the default framebuffer: see the sentinel
   in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
 - **The submission throttle's cost is unmeasured.** A flush that finds

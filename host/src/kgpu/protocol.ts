@@ -64,9 +64,9 @@ export interface GpuWorkerInit {
    * `{ gl, canvas }`, supplied by the embedder. Browsers use an
    * OffscreenCanvas. */
   webgl2Factory?: string;
-  /** Debugging only (default false): the WebGL 2 backend reads `getError`
-   * after every call instead of once per context run (ruling G4), so a
-   * refusal's diagnostic names the call. Which context faults, and with
+  /** Debugging only (default false): each WebGL call is followed by
+   * `getError`, not only once per context run (ruling G4), and a refused one
+   * is named on the console. Which context faults, and with
    * which errno, does not change. */
   checkEachCall?: boolean;
   /** A kgpu display machine (Rust GPU slice 5 ruling G1, Task 8a): the
@@ -191,7 +191,7 @@ export interface KgpuFrameMessage {
   height: number;
   /** The CRTC's mode (0 x 0 with none) and the rectangle of the frame it
    * fills (x, y, w, h from the top left), as the executor's presenter
-   * letterboxed it (`KgpuFrame`). */
+   * letterboxed it. */
   mode: [number, number];
   viewport: [number, number, number, number];
   /** How long the vblank's executor call took, composing included, µs. */
