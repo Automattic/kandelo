@@ -3,8 +3,9 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::future::poll_fn;
-use core::task::Poll;
+use core::future::{Future, poll_fn};
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
@@ -12,21 +13,19 @@ use super::Refusal;
 use super::journals::Fault;
 use crate::positioned_storage::PositionedStorage;
 
-/// What this machine needs from its host. Names are relative to the computer.
+/// The files of a computer. Names are relative to it.
 ///
-/// The first four calls only ask. The host answers later, never from inside
-/// the call, with [`super::reply`] (and [`super::name`] for a list). Browser
+/// The first three calls only ask. The host answers later, never from inside
+/// the call, with [`Runner::reply`] (and [`Runner::name`] for a list). Browser
 /// storage opens files asynchronously; everything on an open file is at once.
-pub trait DiskHost: Clone + Send + Sync + 'static {
+pub trait FileHost: Clone + Send + Sync + 'static {
     /// Answered with a handle, or `ENOENT` when there is no such file and
     /// `create` is false. The files belong to this computer alone.
     fn open(&self, request: u32, name: &[u8], create: bool);
     /// Answered with 0, also when there is no such file.
     fn remove(&self, request: u32, name: &[u8]);
-    /// Answered with 0 after one [`super::name`] for each file.
+    /// Answered with 0 after one name for each file.
     fn list(&self, request: u32);
-    /// Load the image the host was configured with. Answered with 0.
-    fn load_image(&self, request: u32);
 
     fn len(&self, handle: u32) -> Result<u64, Errno>;
     fn read(&self, handle: u32, offset: u64, bytes: &mut [u8]) -> Result<(), Errno>;
@@ -37,7 +36,14 @@ pub trait DiskHost: Clone + Send + Sync + 'static {
     fn close(&self, handle: u32);
     /// Make the names of files durable, where the platform can.
     fn flush_names(&self) -> Result<(), Errno>;
+    /// Tell the operator.
+    fn note(&self, note: Note, text: &str);
+}
 
+/// What the kernel needs beside the files.
+pub trait DiskHost: FileHost {
+    /// Load the image the host was configured with. Answered with 0, as a file.
+    fn load_image(&self, request: u32);
     /// The image [`Self::load_image`] loaded.
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno>;
     /// Milliseconds on a clock that does not go back.
@@ -45,8 +51,6 @@ pub trait DiskHost: Clone + Send + Sync + 'static {
     fn random(&self, bytes: &mut [u8]) -> Result<(), Errno>;
     /// Write back what programs stored through shared mappings.
     fn fence_mappings(&self) -> Result<(), Errno>;
-    /// Tell the operator.
-    fn note(&self, note: Note, text: &str);
     /// An operation ended.
     fn done(&self, operation: super::Operation, result: Result<super::Outcome, Refusal>);
 }
@@ -59,6 +63,47 @@ pub enum Note {
 
 /// Files a computer can have. Real ones have a dozen.
 const MAX_NAMES: usize = 4096;
+
+/// One task and its files. It runs until it asks the host something. The
+/// answer is what wakes it, so it needs no waker.
+pub(super) struct Runner<H, T> {
+    pub(super) files: Files<H>,
+    task: Option<Pin<Box<dyn Future<Output = T> + Send>>>,
+}
+
+impl<H: FileHost, T> Runner<H, T> {
+    pub(super) fn new(host: H) -> Self {
+        Self { files: Files::new(host), task: None }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// `Some` when the task ended without asking anything.
+    pub(super) fn start(&mut self, task: impl Future<Output = T> + Send + 'static) -> Option<T> {
+        self.task = Some(Box::pin(task));
+        self.poll()
+    }
+
+    /// One file name, in answer to [`FileHost::list`].
+    pub(super) fn name(&self, request: u32, name: &[u8]) -> Result<(), Errno> {
+        self.files.question.lock().name(request, name)
+    }
+
+    /// The answer to `request`; what the task gave if it ended.
+    pub(super) fn reply(&mut self, request: u32, answer: Result<u32, Errno>) -> Result<Option<T>, Errno> {
+        self.files.question.lock().reply(request, answer)?;
+        Ok(self.poll())
+    }
+
+    fn poll(&mut self) -> Option<T> {
+        let task = self.task.as_mut()?;
+        let Poll::Ready(result) = task.as_mut().poll(&mut Context::from_waker(Waker::noop())) else { return None };
+        self.task = None;
+        Some(result)
+    }
+}
 
 /// The one question a host may have open.
 #[derive(Default)]
@@ -100,7 +145,7 @@ pub(super) struct Files<H> {
     failure: Arc<Mutex<Option<Errno>>>,
 }
 
-impl<H: DiskHost> Files<H> {
+impl<H: FileHost> Files<H> {
     pub(super) fn new(host: H) -> Self {
         Self { host, question: Arc::default(), failure: Arc::default() }
     }
@@ -154,7 +199,10 @@ impl<H: DiskHost> Files<H> {
         Ok(core::mem::take(&mut self.question.lock().names))
     }
 
-    pub(super) async fn load_image(&self) -> Result<(), Errno> {
+    pub(super) async fn load_image(&self) -> Result<(), Errno>
+    where
+        H: DiskHost,
+    {
         self.ask(H::load_image).await.map(drop)
     }
 
@@ -179,13 +227,13 @@ impl<H: DiskHost> Files<H> {
     }
 }
 
-struct Open<H: DiskHost> {
+struct Open<H: FileHost> {
     host: H,
     handle: u32,
     failure: Arc<Mutex<Option<Errno>>>,
 }
 
-impl<H: DiskHost> Open<H> {
+impl<H: FileHost> Open<H> {
     fn note<T>(&self, result: Result<T, Errno>) -> Result<T, Errno> {
         if let Err(error) = &result {
             self.failure.lock().get_or_insert(*error);
@@ -194,7 +242,7 @@ impl<H: DiskHost> Open<H> {
     }
 }
 
-impl<H: DiskHost> Drop for Open<H> {
+impl<H: FileHost> Drop for Open<H> {
     fn drop(&mut self) {
         self.host.close(self.handle);
     }
@@ -202,9 +250,9 @@ impl<H: DiskHost> Drop for Open<H> {
 
 /// An open file. The last copy closes it.
 #[derive(Clone)]
-pub(super) struct File<H: DiskHost>(Arc<Open<H>>);
+pub(super) struct File<H: FileHost>(Arc<Open<H>>);
 
-impl<H: DiskHost> File<H> {
+impl<H: FileHost> File<H> {
     #[cfg(test)]
     pub(super) fn handle(&self) -> u32 {
         self.0.handle
@@ -245,7 +293,7 @@ impl<H: DiskHost> File<H> {
     }
 }
 
-impl<H: DiskHost> PositionedStorage for File<H> {
+impl<H: FileHost> PositionedStorage for File<H> {
     fn len(&mut self) -> Result<u64, Errno> {
         self.0.note(self.0.host.len(self.0.handle))
     }

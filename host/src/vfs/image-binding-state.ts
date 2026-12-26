@@ -1,5 +1,5 @@
 import { ERRNO } from "../generated/abi";
-import type { OverlayActivationCodecCall } from "./overlay-activation-codec";
+import type { ImagePolicyCall } from "./storage-hasher";
 
 export interface ImageBindingIdentity {
   generation: number;
@@ -27,7 +27,7 @@ export class UnprovenImageFreshnessError extends Error {
   }
 }
 
-export type ImageBindingPolicyCall = (operation: 19 | 20, input: Uint8Array) => ReturnType<OverlayActivationCodecCall> | Promise<ReturnType<OverlayActivationCodecCall>>;
+export type ImageBindingPolicyCall = (operation: 19 | 20, input: Uint8Array) => ReturnType<ImagePolicyCall> | Promise<ReturnType<ImagePolicyCall>>;
 
 export interface ImageBindingSelection {
   choice: "primary" | "target" | "source" | "empty";
