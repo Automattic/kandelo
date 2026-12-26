@@ -4789,7 +4789,7 @@ pub extern "C" fn kernel_memory_group_storage_ensure(group: u32) -> i32 {
     }
     // If this is the GPU's group, the device's restart begins now.
     let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
-    table.kgpu_follow_backing(now);
+    table.kgpu_follow_backing(&WasmHostIO, now);
     1
 }
 
@@ -4805,21 +4805,6 @@ pub extern "C" fn kernel_memory_group_storage_resource(group: u32) -> i64 {
         .and_then(|id| groups.storage_resource(id))
         .map(|resource| resource as i64)
         .unwrap_or_else(|error| -(error as i64))
-}
-
-/// Whether the machine's GPU device serves `group`: 1, 0, or a negated
-/// errno. The host starts its GPU worker on that group's backing and on no
-/// other.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_serves_gpu(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups
-        .resolve_group(group)
-        .and_then(|id| groups.serves_gpu(id))
-        .map(i32::from)
-        .unwrap_or_else(|error| -(error as i32))
 }
 
 /// The next live group after `after` in id order, or 0 when there is none.
@@ -16413,131 +16398,108 @@ fn settle_kgpu_waits() {
 // The kernel owns the GPU device (`crate::dri::kgpu`); the host GPU adapter
 // only moves records. Submission records leave through `kernel_kgpu_drain`
 // after a `host_kgpu_kick`; the executor's answers come back through
-// `kernel_kgpu_complete`. Both may wake parked guests or free outbox room for
+// `kernel_kgpu_complete`. The kernel also decides when a worker runs, and tells
+// the host in device notices (`KIND_GPU_WORKER`). Both may wake parked guests or free outbox room for
 // a request the host is retrying, so the host drains wake events
 // (`kernel_drain_wakeup_events`) after either, in the same kernel entry.
 
+/// What the host can run for the GPU device (`kgpu_host::ATTACH_*`). It makes
+/// this a display machine: the kernel's CRTC gets vblanks, and GPU BOs exist.
+/// A host calls it once, before any process runs. Without an executor the
+/// device stays down, and the kernel keeps the display's time by itself.
+/// Without a renderer, context creation answers `ENODEV`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_attach(flags: u32) {
+    use wasm_posix_shared::kgpu_host::{ATTACH_RENDERS, ATTACH_RUNS};
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_attach(flags & ATTACH_RUNS != 0, flags & ATTACH_RENDERS != 0);
+}
+
+/// Host monotonic time in ns, or 0 where the host has no such clock.
+fn kgpu_now_ns() -> u64 {
+    crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0)
+}
+
+/// The GPU worker `generation` serves (`kgpu_host::WORKER_READY`), or is proven
+/// gone (`kgpu_host::WORKER_GONE`): its exit was observed, or its termination
+/// completed, never before (Ruling R15). The kernel then resets the device and
+/// decides about a restart. The host drains wake events after this, in the same
+/// kernel entry.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_worker_event(generation: u32, event: u32) -> i32 {
+    use wasm_posix_shared::kgpu_host::{WORKER_GONE, WORKER_READY};
+    if !matches!(event, WORKER_READY | WORKER_GONE) {
+        return -(Errno::EINVAL as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_worker_event(&mut WasmHostIO, generation, event == WORKER_READY, kgpu_now_ns());
+    0
+}
+
+/// The embedder restarts the device. Returns 1 when a GPU worker is on its way,
+/// whose fate the next `KIND_GPU_STATE` notice or `WORKER_READY` tells, else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_restart() -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    i32::from(table.kgpu_restart(&WasmHostIO, kgpu_now_ns()))
+}
+
+/// The state of the device's worker (`kgpu_host::GpuWorkerState`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_state() -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_state() as i32
+}
+
+/// The storage resource of the memory group a GPU worker addresses, or 0 while
+/// no group has the GPU.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_backing() -> u64 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_backing().unwrap_or(0)
+}
+
 /// Copy whole queued submission records (`wasm_posix_shared::kgpu`
-/// submission wire) into `out`; returns the bytes written, 0 when the outbox
-/// is empty. The host calls this until it returns 0. A buffer of at least
+/// submission wire) for the GPU worker `generation` into `out`; returns the
+/// bytes written, 0 when the outbox is empty or that worker is not the
+/// device's. The host calls this until it returns 0. A buffer of at least
 /// `OUTBOX_CAPACITY` (256 KiB) bytes always takes the first record; a
 /// smaller one may take none.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
-    if out_ptr.is_null() {
+pub extern "C" fn kernel_kgpu_drain(generation: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if out_ptr.is_null() || !table.kgpu_is_worker(generation) {
         return 0;
     }
-    // The hang watchdog starts watching each drained submission now; a
-    // host without a monotonic clock has no watchdog (see
-    // `kernel_kgpu_watchdog`).
+    // A drained submission that makes no progress is a hang.
     let now = crate::wait_park::now_ns(&mut WasmHostIO);
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     table.kgpu_drain(out, now) as u32
 }
 
-/// The GPU hang watchdog (Rust GPU slice 5 ruling F17), decided in the
-/// kernel at host monotonic time: -1 when no forwarded submission is
-/// pending (no check is needed until the host forwards one), 0 when the
-/// oldest has made no progress for `GPU_HANG_TIMEOUT_NS` (10 s), so the
-/// host must reset the device through its ordinary path (fail the GPU
-/// worker, then `kernel_kgpu_reset`), or the ms until the host should ask
-/// again. A hang is reported once per reset. Without a monotonic clock
-/// there is no watchdog (-1).
-///
-/// While a restart the kernel scheduled is outstanding, it watches the
-/// restart instead (slice 7 Task 3, ruling T1): the ms until the restart
-/// must have served, or -2 (`RESTART_TIMED_OUT`) once
-/// `RESTART_SERVE_TIMEOUT_NS` (10 s) has passed since the reset with no
-/// replacement executor ready. The kernel has then declared the device
-/// down (creates waiting for the restart answer `ENODEV`), and the host
-/// stops the restart it started. Reported once.
+/// Apply `len` bytes of completion records (`wasm_posix_shared::kgpu`
+/// completion wire) of the GPU worker `generation`. Those of a worker that is
+/// no longer the device's are ignored. Returns 0, or a negative errno for a
+/// malformed batch, which applies none of its records and retires nothing. It
+/// loses every context, and the kernel stops the worker.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_watchdog() -> i32 {
-    let Some(now) = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()) else {
-        return -1;
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.kgpu_watchdog(&mut WasmHostIO, now) {
-        answer if answer <= 0 => answer as i32,
-        ns => i32::try_from((ns as u64).div_ceil(1_000_000)).unwrap_or(i32::MAX).max(1),
-    }
-}
-
-/// Apply `len` bytes of executor completion records (`wasm_posix_shared::kgpu`
-/// completion wire). Returns 0, or a negative errno for a malformed batch.
-/// A malformed batch applies none of its records, retires nothing and
-/// releases no pins, but loses every context: the host adapter and the
-/// kernel no longer agree, so the host also retires its GPU worker and,
-/// once the worker is gone, calls `kernel_kgpu_reset`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
+pub extern "C" fn kernel_kgpu_complete(generation: u32, in_ptr: *const u8, len: u32) -> i32 {
     if in_ptr.is_null() && len != 0 {
         return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if !table.kgpu_is_worker(generation) {
+        return 0;
     }
     let records: &[u8] = if len == 0 {
         &[]
     } else {
         unsafe { slice::from_raw_parts(in_ptr, len as usize) }
     };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match table.kgpu_complete(&mut WasmHostIO, records) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
-}
-
-/// The host's GPU worker is gone; call only once it is proven gone (its exit
-/// was observed, or its termination completed), never before (Ruling R15).
-/// In one step every context is lost, every in-flight submission is unpinned
-/// and fails its waiters with `EIO`, the outbox and backlog are discarded and
-/// the renderer is unavailable until `kernel_kgpu_set_renderer(1)` after a
-/// new worker starts. Parked waiters are decided by the settle pass, so the
-/// host drains wake events after this, in the same kernel entry.
-///
-/// Returns the restart delay in ms, or -1 to stay down: the kernel decides
-/// the restart policy (ruling G6: at most `RESTART_LIMIT` resets per
-/// `RESTART_WINDOW_NS` of host monotonic time), and the host only obeys
-/// it. Without a monotonic clock the device stays down.
-///
-/// Returns -3 (`RESTART_AWAITS_BACKING`) when no memory group has the GPU:
-/// there is no backing for a worker to address, so the host starts none
-/// until the kernel creates the backing of a group with the GPU attribute.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_reset() -> i32 {
-    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let delay = table.kgpu_reset(now.unwrap_or(0));
-    if now.is_some() || delay == runtime_core::dri::kgpu::RESTART_AWAITS_BACKING { delay } else { -1 }
-}
-
-/// Whether the host has a renderer. Without one (`available == 0`, the
-/// default), context creation answers `ENODEV` instead of appearing to work.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_set_renderer(&WasmHostIO, available != 0);
-}
-
-/// A GPU worker's executor is running, with or without a renderer (Rust
-/// GPU slice 5 Task 8a, ruling G13: a display machine on a host with no
-/// WebGL 2 runs one over its null backend for display). After a reset the
-/// kernel first queues the device state for it: the live BOs, then the
-/// current display state. `kernel_kgpu_set_renderer(1)` implies it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_executor_ready() {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_executor_ready(&WasmHostIO);
-}
-
-/// Whether this is a kgpu display machine (Rust GPU slice 5 ruling G1):
-/// `attached != 0` makes `DRM_IOCTL_WPK_CREATE_GPU_BO` allocate kgpu BOs,
-/// which the kgpu executor stores; without it a GPU BO is `ENODEV`. The
-/// host calls it once at init, before any process runs.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_set_display(attached: u32) {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_set_display(attached != 0);
 }
 
 /// Distinct group-memory frames that device pins hold, over every memory
@@ -18474,7 +18436,8 @@ pub extern "C" fn kernel_drain_wait_completions(
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
-    let device_deadline = crate::device_deadline::next();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let device_deadline = crate::device_deadline::next(table);
     let now = if device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock()) {
         match crate::wait_park::now_ns(&mut WasmHostIO) {
             Ok(now) => Some(now),
@@ -18496,7 +18459,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_kgpu_waits();
     settle_memory_groups();
     if let Some(now) = now {
-        crate::device_deadline::expire(now);
+        crate::device_deadline::expire(table, &mut WasmHostIO, now);
         settle_epoll_waits(now);
         crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
@@ -18565,7 +18528,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     let mut host = WasmHostIO;
     let timer = syscalls::timerfd_next_timeout_ns(&mut host);
     // Nothing timed: answer without the clock read (a host call).
-    let device = crate::device_deadline::next();
+    let device = crate::device_deadline::next(unsafe { &mut *PROCESS_TABLE.0.get() });
     let (park, device) = if device.is_some() || crate::wait_park::with(|parks| parks.has_deadline()) {
         let now = match crate::wait_park::now_ns(&mut host) {
             Ok(now) => now,
@@ -18615,46 +18578,6 @@ pub extern "C" fn kernel_take_pty_readiness_changed() -> u32 {
 // ---------------------------------------------------------------------------
 // DRI / KMS
 // ---------------------------------------------------------------------------
-
-/// Count one vblank of the host's present pump, stamped with the time of the
-/// call, and return the new (low 32 bits of the) sequence. Equivalent to
-/// [`kernel_vblank_elapsed`]`(0)`; kept for hosts that predate it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_vblank() -> u32 {
-    kernel_vblank_elapsed(0)
-}
-
-/// Count one vblank that happened `elapsed_us` microseconds before this call
-/// and return the new (low 32 bits of the) sequence.
-///
-/// The host's vblank pump in the kernel worker calls this once per vblank:
-/// a display frame (`requestAnimationFrame`) in the browser, whose age is
-/// the time since the frame's timestamp, and a timer at the mode's refresh
-/// where there is no display (Node, or a hidden page), whose age is 0. The
-/// tick completes the CRTC's pending page flip, queues
-/// `DRM_EVENT_FLIP_COMPLETE` / `DRM_EVENT_VBLANK` records, signals the
-/// commit's out-fence and releases parked `DRM_IOCTL_WAIT_VBLANK` callers,
-/// all stamped with the vblank's `CLOCK_MONOTONIC` time; the host learns
-/// that it must retry parked callers from [`kernel_kms_take_vblank_wake`].
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_vblank_elapsed(elapsed_us: u32) -> u32 {
-    let mut host = WasmHostIO;
-    let now_us = match host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC) {
-        Ok((sec, nsec)) => (sec as u64) * 1_000_000 + (nsec as u64) / 1000,
-        Err(_) => 0,
-    };
-    let (tv_sec, tv_usec) = crate::dri::vblank_time_elapsed(now_us, elapsed_us);
-    crate::dri::retire_vblank(&mut host, tv_sec, tv_usec) as u32
-}
-
-/// Take the coalesced "a vblank queued a DRM event or released a
-/// `WAIT_VBLANK` waiter" notification: `1` when the host must retry its
-/// parked callers (card0 readers and pollers, `WAIT_VBLANK` ioctls), `0`
-/// otherwise. A tick that retired nothing leaves parked waits alone.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kms_take_vblank_wake() -> u32 {
-    u32::from(crate::dri::take_vblank_wake())
-}
 
 // ---------------------------------------------------------------------------
 // Kandelo exchange — files into and out of the machine (crate::exchange)

@@ -31,7 +31,7 @@ use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
 use crate::{
     forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
-    Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_raw_request, u32_at, u64_at,
+    Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_ioctl, stage_raw_request, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
 
@@ -125,6 +125,8 @@ impl Machine {
         let submit: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_ptr", ())?;
         let length: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_len", ())?;
         let submit_module = Module::new(&engine, read(&memory, submit.into(), length as usize)?)?;
+        // A display that nothing draws, so the kernel itself keeps its time.
+        let _: () = call(&mut store, &kernel, "kernel_kgpu_attach", 0u32)?;
         // This host has no speaker, so the kernel plays the sound to nowhere.
         check(
             "claim sound",
@@ -602,8 +604,10 @@ impl Machine {
             [Syscall::Read, Syscall::Write, Syscall::Pread, Syscall::Pwrite];
         let via_guest_io = SCALAR_IO.iter().any(|&call| call as u32 == number);
         let is_record = u32_at(&request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
+        let mut argument = None;
         if !is_record && !via_guest_io {
             stage_raw_request(guest, self.scratch, number, &mut request)?;
+            argument = stage_ioctl(guest, self.scratch, number, &mut request)?;
         }
         // What processes share is copied between their memories around each call.
         self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::ENTRY))?;
@@ -619,6 +623,9 @@ impl Machine {
         let value = i64_at(&result, RETURN_OFFSET);
         let errno = u32_at(&result, ERRNO_OFFSET);
         let data = is_record.then(|| result[DATA_OFFSET..].to_vec());
+        if let Some((address, size)) = argument {
+            write(guest, address, &result[DATA_OFFSET..][..size])?;
+        }
         if errno == wait::PARKED_ERRNO {
             self.park(pid, tid, value as u64, data)?;
             let (user, kernel) = self.user();

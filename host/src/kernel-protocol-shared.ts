@@ -69,15 +69,14 @@ export interface GetWasmModuleCacheStatsRequestMessage {
 }
 
 /** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
- * response comes once its renderer is set again. */
+ * response comes once it serves. */
 export interface RestartGpuRequestMessage {
   type: "restart_gpu";
   requestId: number;
 }
 
 /** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
- * kernel worker relays what `kernel_kgpu_reset` and the restart decided
- * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+ * kernel worker relays what the kernel tells (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
 export interface GpuDeviceStateMessage {
   type: "gpu_device_state";
   state: GpuDeviceState;

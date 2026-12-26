@@ -3116,6 +3116,7 @@ fn render_ts_module() -> String {
         shared::wakeup_event_wire::SETTLED_STOPPED
     ));
     out.push_str(&render_ts_device_notice_wire());
+    out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
     out.push_str(&render_ts_wait_completion_wire());
     out.push_str("export const POLL_EVENTS = {\n");
@@ -4968,6 +4969,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
+    s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
     s.add(KernelHost, "entropy_read_wire", json!({
@@ -5771,7 +5773,32 @@ fn device_notice_wire() -> Value {
             "clipboardOffer": wire::KIND_CLIPBOARD_OFFER,
             "clipboardGuestText": wire::KIND_CLIPBOARD_GUEST_TEXT,
             "audioState": wire::KIND_AUDIO_STATE,
+            "gpuWorker": wire::KIND_GPU_WORKER,
+            "gpuState": wire::KIND_GPU_STATE,
         },
+        "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
+        "gpuState": {
+            "up": wire::GpuState::Up as i32,
+            "restarting": wire::GpuState::Restarting as i32,
+            "downAtLimit": wire::GpuState::DownAtLimit as i32,
+            "downTimedOut": wire::GpuState::DownTimedOut as i32,
+        },
+    })
+}
+
+fn kgpu_host_contract() -> Value {
+    use shared::kgpu_host as host;
+    json!({
+        "attach": { "runs": host::ATTACH_RUNS, "renders": host::ATTACH_RENDERS },
+        "workerEvent": { "ready": host::WORKER_READY, "gone": host::WORKER_GONE },
+        "workerStates": {
+            "idle": host::GpuWorkerState::Idle as u32,
+            "running": host::GpuWorkerState::Running as u32,
+            "resetting": host::GpuWorkerState::Resetting as u32,
+            "down": host::GpuWorkerState::Down as u32,
+            "parked": host::GpuWorkerState::Parked as u32,
+        },
+        "restartDelayMs": runtime_core::dri::kgpu::RESTART_DELAY_MS,
     })
 }
 

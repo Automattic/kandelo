@@ -7187,9 +7187,9 @@ stats buffer layout, and ABI 50 are unchanged.
 
 `MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display machine a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
 
-The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a coalesced flag that the host takes with `kernel_kms_take_vblank_wake` and wakes its parked retries at that vblank (Node and browser run the same pump). The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
+The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a wake record on which the host retries its parked callers. The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
 
-**When a vblank happens** (`host/src/dri/vblank-clock.ts`). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel worker's down-mode clock while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and the host calls `kernel_vblank_elapsed` with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
+**When a vblank happens** (`host/src/dri/vblank-clock.ts`). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel keeps the rate itself while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and reaches the kernel with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
 
 ### Explicit synchronization (fences, `sync_file` and DRM sync objects)
 
@@ -7870,7 +7870,8 @@ destroyed at the device's next kernel entry.
 ### Rings and doorbells
 
 The kernel queues encoded records in a 256 KiB outbox. When the outbox goes
-from empty to non-empty, the kernel calls `host_kgpu_kick`. `KgpuHost`
+from empty to non-empty, the kernel calls `host_kgpu_kick`, as it does when it
+has an order for the host. `KgpuHost`
 answers from a later kernel entry: it calls `kernel_kgpu_drain` and forwards
 the bytes through a 64 KiB shared byte ring
 (`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
@@ -8516,17 +8517,18 @@ Node uses the same transport.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
 host closes its session port and then terminates it. This includes the
-loss of its WebGL context. It then calls `kernel_kgpu_reset`: on Node after
+loss of its WebGL context. It then tells the kernel that the worker is gone
+(`kernel_kgpu_worker_event`): on Node after
 the worker's exit is observed, in browsers as soon as `Worker.terminate()`
 returns. A browser worker can outlive `terminate()`, but it can no longer
 reach guest memory or the kernel: it only reads the group backing, its
 readbacks reach a closed port, and its completion ring is no longer read.
 That closes what was the "Termination in browsers" known gap (rulings
-R21/R22). The reset loses every context and unpins all in-flight work, so
+R21/R22). The kernel resets the device: it loses every context and unpins all in-flight work, so
 those waits answer `-5` (`EIO`). It also discards the outbox and clears the
-renderer. The same reset happens when the group backing the worker was
-given is replaced. The kernel then decides whether and when the device
-restarts ([Loss, status and restart](#loss-status-and-restart)).
+renderer. A worker also ends with the group backing it was given: the kernel
+stops it, and starts one on the next backing. The kernel decides whether and
+when the device restarts ([Loss, status and restart](#loss-status-and-restart)).
 
 In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
 and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
@@ -8549,15 +8551,21 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   `KGPU_RESET_INNOCENT` is never produced: isolation means one context's
   fault changes no other. `kandelo.kgpu.v2`'s `KGPU2_OP_CONTEXT_STATUS`
   answers this from kernel state, with no GPU work.
-- **Restart, decided in the kernel.** `kernel_kgpu_reset` answers the
-  restart delay: 100 ms while this is at most the third reset in the
-  trailing 60 s of host monotonic time, else -1. The policy is native Rust
-  with an injected clock (`restart_policy_backs_off_after_three_resets`);
-  `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
-  once that is ready, sets the renderer; the kernel then queues
+- **The worker's life, decided in the kernel**
+  (`crates/runtime-core/src/dri/kgpu/lifecycle.rs`). The kernel starts and stops
+  the GPU worker with a device notice (`KIND_GPU_WORKER`), which names the
+  worker's generation, and the host answers when that worker serves and when it
+  is proven gone. `kernel_kgpu_drain` and `kernel_kgpu_complete` name the
+  generation too, so nothing of a stopped worker counts. The first record
+  starts the first worker. After a fault the next one starts 100 ms later, if
+  this is at most the third reset in the trailing 60 s of host monotonic time;
+  else the device stays down. Once a restarted worker serves, the kernel queues
   `restart_replay()` before any new work: contexts need nothing, since every
   context of the dead executor is lost and detached, and every live kgpu BO
-  gets a `BoCreate` (re-created zeroed); Task 8a adds the display state.
+  gets a `BoCreate` (re-created zeroed), then the current display state. The delay,
+  the restart's bound, the hang watchdog and the vblanks of a device that is
+  down are all deadlines of the kernel, which join process timers in
+  `kernel_wait_next_timeout_ns`.
   While a restart is scheduled, a context create waits for it (`EAGAIN`,
   which the host retries; a signal ends it with `EINTR`), as context
   creation waits out a recoverable Linux GPU reset; once the new executor
@@ -8569,14 +8577,11 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   back (slice 7 Task 3,
   `create_during_a_restart_waits_for_the_new_executor`). The wait is bounded
   and interruptible (slice 7 ruling T1). From the reset until the restart
-  serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then watches the
-  restart: it answers the ms until the restart must have served, and once
-  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound) has passed
-  since the reset with no replacement executor ready it declares the device
-  down, writes one kernel log line, wakes the waiting creates, which answer
-  `ENODEV`, and answers -2 (`RESTART_TIMED_OUT`, once). The host stops the
-  worker it was starting and reports `down` with `restartTimedOut`. As for a
-  hang, a call more than 2 s past the time the kernel asked for is a host
+  serves, the kernel gives it
+  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound). Then
+  it declares the device down, writes one kernel log line, wakes the waiting
+  creates, which answer `ENODEV`, and stops the worker that was starting. As for a
+  hang, a look at the clock more than 2 s late is a host
   stall (a frozen or throttled tab starts no worker either) and starts the
   bound again. WHY: a restart the host never completes (a GPU worker whose
   init never finishes) would otherwise park every creator forever. A caught
@@ -8587,14 +8592,12 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   tests: `restart_that_never_serves_takes_the_device_down` and
   `signal_ends_a_create_waiting_for_a_restart_with_eintr`
   (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
-  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
-  `setRenderer` the kernel's entry gate retries is made only while the
-  worker it was for is still the live one, so a worker that fails first
-  never leaves the flag claiming it. `getGpuStatus()` on both embedders
-  reports the GPU host's state, workers started and resets, for inspection.
-- **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
-  relays each decision to the embedder as a `GpuDeviceState`: `restarting`
-  with the delay `kernel_kgpu_reset()` answered, `down` when it answered -1
+  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. `getGpuStatus()` on both embedders
+  reports the device's state, workers started and resets, for inspection.
+- **The device's state reaches the user (slice 6 ruling H9).** The kernel
+  tells each change in a device notice (`KIND_GPU_STATE`), which `KgpuHost`
+  relays to the embedder as a `GpuDeviceState`: `restarting`
+  with the delay, `down` at the restart limit
   or when the restart did not serve within the kernel's bound
   (`restartTimedOut`), and `up` once a restarted worker serves, each with
   the resets so far. The kernel worker posts it (`gpu_device_state`) to
@@ -8605,11 +8608,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   shows "GPU stopped after repeated resets" with a Restart control that
   calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
   by the pane's `GpuDeviceToast`; a failed restart's error is cleared by the
-  next state). If the kernel's reset entry throws instead of answering, the
-  kernel decided nothing: the device is `down` with `resetFailed` (the
-  error), the reset is not counted, and the pane says the reset failed
-  rather than naming the restart limit. The policy stays in Rust; TypeScript
-  reports it.
+  next state).
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
   failing would otherwise hold every waiter on its submissions forever.
   (A submission parked on another source's fence is not its waiter: that
@@ -8620,16 +8619,15 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   a slow but progressing device never trips it. That is the Linux DRM
   scheduler's rule: a job that does not complete within its timeout
   resets the GPU (amdgpu's `lockup_timeout` is 10 s for graphics rings),
-  and each completion restarts the timer. `KgpuHost` asks
-  `kernel_kgpu_watchdog` once forwarded work is pending and again when
-  the kernel says (it answers -1 idle, 0 hung, or the ms until it would
-  be), first pumping the completion ring so the kernel holds every
-  retirement the worker wrote; a call more than 2 s past the time the
-  kernel asked for is a host stall and restarts the timeout (Known
+  and each completion restarts the timer. When the time is up, the kernel
+  kicks the host and waits one more second (`GPU_HANG_GRACE_NS`), so that a
+  retirement the worker has already written to the completion ring gets in
+  first. A look at the clock more than 2 s late is a host stall and restarts
+  the timeout (Known
   gaps). A drain without a clock reading stamps forwarding with the last
   time read, never 0. A hang is written to the kernel log once, naming the context and
-  seqno, and the host resets the device through the ordinary path: it
-  fails the worker, then calls `kernel_kgpu_reset`, so contexts are
+  seqno, and the kernel stops the worker and resets the device as after any
+  fault, so contexts are
   UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
   longest dEQP-GLES2 performance case measured after the F15 throttle
   took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
@@ -8654,7 +8652,8 @@ A GPU buffer is device storage the executor holds, not a texture of the
 kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-machine
 choice; since the Rust GPU switch every machine is a display machine.
 
-- **The display.** The kernel worker calls `kernel_kgpu_set_display(1)`
+- **The display.** The kernel worker calls `kernel_kgpu_attach` with what it
+  can run (an executor, a renderer)
   at init, before any process runs, on Node and in the browser. The
   embedder's only display option is the sink's port,
   `BrowserKernelOptions.displayPort` or `NodeKernelHostOptions.displayPort`,
@@ -9127,10 +9126,9 @@ presenter ever sees a kgpu BO.
   (`Executor::display`) and answers one `Vblank` completion with the
   highest display sequence applied. Its `time_us` is on the kernel
   worker's `performance.now()` timeline (`kernelTimeOrigin`), and
-  `KgpuHost` replaces it with the vblank's age when it delivers it, as
-  the kernel worker's down-mode clock passes `kernel_vblank_elapsed` an age.
+  `KgpuHost` replaces it with the vblank's age when it delivers it.
   `dri::retire_kgpu_vblank` ticks the counter and retires flips, events
-  and `WAIT_VBLANK` as `retire_vblank` does, but completes the pending
+  and `WAIT_VBLANK`, but completes the pending
   commit only once its last record has been applied: a commit behind
   the GPU worker's backlog stays pending. A vblank for another CRTC, or
   claiming a record never queued or not yet drained, is malformed.
@@ -9150,31 +9148,26 @@ presenter ever sees a kgpu BO.
   until a later record of its plane has been applied. RMFB, `GEM_CLOSE`
   and exit therefore never end a BO the display may still show, and its
   `BoDestroy` follows the replacing record in the ring.
-- **Down mode (G6).** While a display machine's kgpu device is down or
-  resetting, `KgpuHost`'s `onDown` starts the kernel worker's own timer
-  `VblankClock`, which calls `kernel_vblank_elapsed` and presents
-  nothing; it completes every pending commit, since no executor exists
+- **Down mode (G6).** While no worker serves a device that is down, or whose
+  host has no executor (Wasmtime), the kernel gives the display its
+  vblanks at the mode's rate (`KgpuDevice::vblank_is_due`), with nothing
+  shown. Each completes the pending commit, since no executor exists
   to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
-  completing. `onUp` stops it once a worker serves again. The kernel,
-  not the host's timer, decides whether such a tick counts: on a display
-  machine `retire_vblank` ignores a host vblank unless the device is down
-  (`kgpu::device_down`), so a tick that races the restart (after the
-  replay is queued, before `onUp`) can neither complete a flip whose
-  record the executor has not applied nor count a vblank twice. The device
+  completing. They run only while the CRTC is lit or a commit is pending, as
+  the worker's do, and end when a worker serves again. The device
   queues no display record while down, and the restart replay sends the
   live BOs and then the current scanout (or dark), color stage and
   cursor before any new work.
 - **No renderer (G13).** A display machine on a host with no WebGL 2
   still runs a GPU worker, over the null backend, for its records and
-  vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
-  of setting the renderer, so context creation still answers `ENODEV`.
+  vblanks. The host attached without a renderer, so context creation still
+  answers `ENODEV`.
   The worker starts at the first kick (the first record), once the
   memory group it addresses exists, or, after an earlier GPU group ended,
   when the next one gets its backing.
 - **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
   count, last frame interval, master pid, scanning:
-  `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
-  retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
+  `kernel_kms_crtc_scanning`) after each vblank of the GPU worker.
   Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
 - **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
   `display_machine_queues_scanout_not_host_import`,
@@ -9205,7 +9198,7 @@ presenter ever sees a kgpu BO.
   diagnostic is said, or if the GPU host reset or kept down a worker it
   started. The `dri-kms-*` and other `dri-*` suites that make dumb
   buffers run that way. An ordinary run has no memory group, so the
-  device stays down, the kernel worker's down-mode timer completes flips,
+  device stays down, the kernel's own vblanks complete flips,
   and the program can make no dumb buffer. A wasm64 program always runs
   ordinary (memory groups and kgpu are memory32 only).
   `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
