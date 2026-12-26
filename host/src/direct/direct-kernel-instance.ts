@@ -440,6 +440,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       return count;
     },
     host_kernel_wake: () => unsupported("host_kernel_wake"),
+    host_kernel_alarm: () => unsupported("host_kernel_alarm"),
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in
     // a direct syscall waits inside this instance; its bounded wait calls the
     // Worker's heap safepoint, as the submit module's channel wait does.

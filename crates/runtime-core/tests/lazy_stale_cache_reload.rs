@@ -74,7 +74,7 @@ impl Host {
                 .chunks(16)
                 .all(|piece| resolved::data(self, request, piece).is_ok())
             {
-                resolved::end(self, request, 0).unwrap();
+                resolved::end(self, request, 0, None).unwrap();
             }
         }
         while resolved::step(self) & STEP_MORE != 0 {}
@@ -83,16 +83,16 @@ impl Host {
 }
 
 impl ResolutionPorts for Host {
-    fn resolve(&mut self, request: u32, uri: &[u8], _size: u64, reload: bool) -> Result<(), Errno> {
+    fn resolve(&mut self, request: u32, uri: &[u8], _size: u64, reload: bool) -> Result<u32, Errno> {
         self.pending.push((request, uri.to_vec(), reload));
         self.resolutions.push(reload);
-        Ok(())
+        Ok(0)
     }
     fn cancel(&mut self, request: u32) {
         self.pending.retain(|(pending, ..)| *pending != request);
     }
-    fn rejected(&mut self, _uri: &[u8]) {
-        self.rejections += 1;
+    fn failed(&mut self, _uri: &[u8], error: Option<Errno>) {
+        self.rejections += usize::from(error.is_none());
     }
     fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
         let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
@@ -108,6 +108,11 @@ impl ResolutionPorts for Host {
         Ok(src.len())
     }
     fn wake(&mut self, _events: i32) {}
+    // Every resolution ends before the next step: no time passes.
+    fn now_ms(&mut self) -> u64 {
+        0
+    }
+    fn alarm(&mut self, _ms: u64) {}
 }
 
 fn le16(out: &mut Vec<u8>, value: u16) {

@@ -4,6 +4,7 @@
 //! and may spawn other programs of their image (`machine`). Reaching any
 //! unimplemented import fails the run.
 
+mod deferred;
 mod directories;
 mod forks;
 mod machine;
@@ -17,6 +18,7 @@ use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
 use runtime_core::vfsi_container::{self, ContainerSections};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
 use std::ffi::OsString;
@@ -56,7 +58,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <hex>] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -73,9 +75,24 @@ fn main() -> Result<()> {
                     .create_file(writer.root(), b"program", 0o755, Content::Bytes(&program))
                     .map_err(|e| anyhow::anyhow!("write smoke program: {e:?}"))?;
             }
+            let text = b"not in the image\n";
+            let digest = Sha256::digest(text);
+            writer
+                .create_deferred_file(
+                    writer.root(),
+                    b"deferred",
+                    0o644,
+                    text.len() as u64,
+                    0,
+                    b"",
+                    b"deferred.txt",
+                    &digest,
+                    b"",
+                )
+                .map_err(|e| anyhow::anyhow!("name a deferred file: {e:?}"))?;
             writer
                 .declare_deferred_section()
-                .map_err(|e| anyhow::anyhow!("mark smoke image without deferred files: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("mark the deferred files of the smoke image: {e:?}"))?;
             let body = writer
                 .finish()
                 .and_then(|image| image.to_vec(&NoContent))
@@ -138,6 +155,7 @@ struct Startup {
     mounts: Vec<(String, PathBuf)>,
     /// The SHA-256 digest the image must have, as little-endian words.
     image_sha256: Option<[u32; 8]>,
+    deferred: deferred::Source,
     /// What this host's user does while the guest runs, in order.
     user: VecDeque<user::Action>,
 }
@@ -150,6 +168,7 @@ impl Default for Startup {
             memory_pages: process_memory::DEFAULT_MAX_PAGES,
             mounts: Vec::new(),
             image_sha256: None,
+            deferred: deferred::Source::default(),
             user: VecDeque::new(),
         }
     }
@@ -167,6 +186,7 @@ impl Startup {
         let mut user = VecDeque::new();
         let mut mounts = Vec::new();
         let mut image_sha256 = None;
+        let mut deferred = deferred::Source::default();
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -198,6 +218,12 @@ impl Startup {
                     }
                     image_sha256 = Some(words);
                 }
+                Some("--deferred-files") => {
+                    let directory = args.next().transpose()?;
+                    let directory = directory.context("missing --deferred-files value")?;
+                    deferred.directory = Some(PathBuf::from(directory));
+                }
+                Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
                     let (path, directory) = entry
@@ -233,7 +259,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages, mounts, image_sha256, user })
+        Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, user })
     }
 }
 
@@ -297,6 +323,7 @@ struct KernelHost {
     program: Vec<u8>,
     image: Vec<u8>,
     directories: directories::Directories,
+    deferred: deferred::Deferred,
     clock_start: Instant,
     /// By process and thread.
     task_cpu: BTreeMap<(u32, u32), TaskCpu>,
@@ -394,6 +421,7 @@ fn link_kernel(
     )?;
     link_program_file(&mut linker)?;
     directories::link(&mut linker)?;
+    deferred::link(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",

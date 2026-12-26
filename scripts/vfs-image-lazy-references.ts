@@ -16,7 +16,7 @@
  */
 import { createBaseImageFromContainer } from "../images/vfs/lib/module-base-image.ts";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs.ts";
-import { imageReadFromContainer } from "../host/src/vfs/rootfs-lazy-archives.ts";
+import { imageReadFromContainer } from "../host/src/vfs/deferred-fetch.ts";
 import { isExternalLazyReference } from "../host/src/vfs/vfs-asset-group-reference.ts";
 
 export interface ImageLazyReference {

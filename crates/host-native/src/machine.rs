@@ -30,7 +30,7 @@ use crate::programs::Programs;
 use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
 use crate::{
-    forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
+    deferred, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_ioctl, stage_raw_request, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
@@ -79,6 +79,11 @@ pub struct Machine {
     /// By the number the kernel gave each.
     launches: BTreeMap<u64, Prepared>,
     parked: usize,
+    /// Threads whose call needs a deferred file, with the token that names
+    /// what the call works on.
+    waiting: Vec<(u32, i64)>,
+    /// Launches of programs that are in a deferred file.
+    awaited: Vec<Record>,
     user: User,
 }
 
@@ -107,6 +112,7 @@ impl Machine {
                 program: Vec::new(),
                 image: image.to_vec(),
                 directories: Default::default(),
+                deferred: deferred::Deferred::new(startup.deferred.clone()),
                 clock_start: Instant::now(),
                 task_cpu: BTreeMap::new(),
             },
@@ -167,6 +173,8 @@ impl Machine {
             main_channels: BTreeMap::new(),
             launches: BTreeMap::new(),
             parked: 0,
+            waiting: Vec::new(),
+            awaited: Vec::new(),
             user: User::default(),
         })
     }
@@ -360,8 +368,11 @@ impl Machine {
                     };
                     done(fact::PREPARED, errno)
                 }
-                // Everything is in the image that the kernel has.
                 effect::AWAIT_CONTENT => {
+                    if self.store.data().deferred.busy {
+                        self.awaited.push(done(fact::CONTENT, 1));
+                        continue;
+                    }
                     Record { b: Errno::EIO as u32, ..done(fact::CONTENT, 1) }
                 }
                 effect::TRY_IMAGE => bail!("this host has no memory groups"),
@@ -455,6 +466,17 @@ impl Machine {
     fn serve(&mut self, root: u32) -> Result<GuestExit> {
         let deadline = Instant::now() + LIMIT;
         loop {
+            if deferred::run(&mut self.store, &self.kernel, self.scratch)? {
+                for (tid, token) in core::mem::take(&mut self.waiting) {
+                    self.serve_call(tid, token)?;
+                }
+                for fact in core::mem::take(&mut self.awaited) {
+                    let effects = self.control.tell(&mut self.store, fact)?;
+                    self.perform(effects)?;
+                }
+                // They may have asked for more.
+                continue;
+            }
             self.answer_waits()?;
             let (user, kernel) = self.user();
             user.take_notices(kernel)?;
@@ -469,8 +491,10 @@ impl Machine {
             let due: i64 = self.call("kernel_wait_next_timeout_ns", ())?;
             let timeout =
                 u64::try_from(due).map_or(left, |due| left.min(Duration::from_nanos(due)));
+            let alarm = self.store.data().deferred.alarm();
+            let timeout = alarm.map_or(timeout, |due| timeout.min(due));
             match self.tasks.events().recv_timeout(timeout) {
-                Ok(Event::Request(tid)) => self.serve_call(tid)?,
+                Ok(Event::Request(tid)) => self.serve_call(tid, 0)?,
                 Ok(Event::Ended(tid, result)) => self.thread_ended(tid, result)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => bail!("every guest thread is gone"),
@@ -514,7 +538,7 @@ impl Machine {
             let request = self.tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
             if flags & wait::FLAG_CONTINUED != 0 {
                 match request.held.context("a thread went on that was not held")? {
-                    Held::Request => self.serve_call(tid)?,
+                    Held::Request => self.serve_call(tid, 0)?,
                     Held::Answer => self.let_go_after_wait(pid, tid)?,
                 }
                 continue;
@@ -560,7 +584,8 @@ impl Machine {
         self.tasks.answer(tid)
     }
 
-    fn serve_call(&mut self, tid: u32) -> Result<()> {
+    /// `token` is from the last try of the same call, or 0.
+    fn serve_call(&mut self, tid: u32, token: i64) -> Result<()> {
         let pid = self.tasks.process(tid)?;
         if self.programs[&pid].over {
             return Ok(());
@@ -606,7 +631,7 @@ impl Machine {
                 return self.launch();
             }
             answer(&guest, channel, wait as i32, None)?;
-        } else if !self.ordinary_call(pid, tid, &guest, channel, number, request)? {
+        } else if !self.ordinary_call(pid, tid, &guest, channel, number, request, token)? {
             return Ok(());
         }
         self.cpu(pid, tid).leave_kernel(Instant::now());
@@ -619,6 +644,7 @@ impl Machine {
     /// Returns false if the kernel keeps the call until it can finish it.
     fn ordinary_call(
         &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, number: u32, mut request: Vec<u8>,
+        mut token: i64,
     ) -> Result<bool> {
         const SCALAR_IO: [Syscall; 4] =
             [Syscall::Read, Syscall::Write, Syscall::Pread, Syscall::Pwrite];
@@ -637,7 +663,7 @@ impl Machine {
             self.call("kernel_handle_channel_record", (self.scratch, length, pid))?
         } else {
             let name = if via_guest_io { "kernel_handle_guest_io" } else { "kernel_handle_channel" };
-            self.call(name, (self.scratch, length, pid, 0i64))?
+            self.call(name, (self.scratch, length, pid, token))?
         };
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
         let value = i64_at(&result, RETURN_OFFSET);
@@ -652,13 +678,21 @@ impl Machine {
             user.act(kernel)?;
             return Ok(false);
         }
-        // This runner does not retry a call that would block. Its caller
-        // gets the answer, so the kernel can drop what it kept for a retry.
         if errno == Errno::EAGAIN as u32 {
-            let token: i64 = self.call("kernel_blocking_retry_token", (pid, tid, number))?;
-            if token > 0 {
-                self.checked("kernel_blocking_retry_release", (pid, tid, token))?;
+            if token == 0 {
+                token = self.call("kernel_blocking_retry_token", (pid, tid, number))?;
             }
+            if !is_record && self.store.data().deferred.busy {
+                ensure!(token >= 0, "syscall {number} cannot be tried again: {token}");
+                self.cpu(pid, tid).leave_kernel(Instant::now());
+                self.waiting.push((tid, token));
+                return Ok(false);
+            }
+        }
+        // This runner retries a call only for a deferred file. Otherwise its
+        // caller gets the answer, so the kernel can drop what it kept.
+        if token > 0 {
+            self.checked("kernel_blocking_retry_release", (pid, tid, token))?;
         }
         self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::COMPLETION))?;
         write_answer(guest, channel, value, errno, data.as_deref())?;
@@ -689,6 +723,7 @@ impl Machine {
     /// A thread has left the guest.
     fn thread_ended(&mut self, tid: u32, result: Result<()>) -> Result<()> {
         let pid = self.tasks.process(tid)?;
+        self.waiting.retain(|(waiting, _)| *waiting != tid);
         if self.programs[&pid].over {
             // It was made to trap where it waited.
             if let Err(error) = result
