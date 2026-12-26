@@ -2096,7 +2096,9 @@ A fork-using program goes through Binaryen's `wasm-opt` at most twice:
 
 **Leave the pre-pass off unless a measurement of the program favors it.** This
 rule covers programs that can fork. A program that cannot fork has no compiler
-facts to lose, and the SDK still gives it clang's post-link `wasm-opt`: grep,
+facts to lose, and the SDK optimizes it when it links, also when it is
+instrumented because it can load modules ("Links" in the
+[SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)): grep,
 gzip, zstd and jq are 6% to 11% smaller with it and run within about 1% of the
 same speed. The exception is a program that uses guest-local
 continuations: it is instrumented too, so the SDK leaves it as `wasm-ld` wrote

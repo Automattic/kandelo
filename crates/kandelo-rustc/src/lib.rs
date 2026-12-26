@@ -58,6 +58,52 @@ fn compiler_arguments(layout: &Layout, args: &[String]) -> Vec<String> {
     compiler_args
 }
 
+/// The linker options that make the SDK's C driver, which links Rust
+/// programs, optimize one as far as the compiler did. rustc tells a linker
+/// for Wasm nothing about that.
+///
+/// The driver optimizes a program only if it cannot fork. Optimizing drops
+/// DWARF, so a build that keeps source lines asks for none. Function names
+/// stay unless the build strips them: backtraces print them.
+fn link_optimization(layout: &Layout, args: &[String]) -> Vec<String> {
+    let for_kandelo = option_value(args, "--target").map_or(layout.native, |target| {
+        Path::new(target).file_stem().is_some_and(|stem| stem == layout::TARGET)
+    });
+    if !for_kandelo || !emits_link(args) {
+        return Vec::new();
+    }
+    // Both shorthands and their long forms are repeatable; the last one wins.
+    let mut level = "0";
+    let mut lines = false;
+    let mut strip = "none";
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        let option = match arg {
+            "-O" => "opt-level=3",
+            "-g" => "debuginfo=2",
+            "-C" | "--codegen" => rest.next().unwrap_or_default(),
+            _ => arg
+                .strip_prefix("--codegen=")
+                .or_else(|| arg.strip_prefix("-C"))
+                .unwrap_or_default(),
+        };
+        match option.split_once('=') {
+            Some(("opt-level", value)) => level = value,
+            Some(("debuginfo", value)) => lines = !matches!(value, "0" | "none"),
+            Some(("strip", value)) => strip = value,
+            _ => {}
+        }
+    }
+    if lines && strip == "none" {
+        level = "0";
+    }
+    let mut options = vec![format!("-Clink-arg=-O{level}")];
+    if strip != "symbols" {
+        options.push("-Clink-arg=-Wl,--keep-section=name".to_owned());
+    }
+    options
+}
+
 fn rustdoc_arguments(layout: &Layout, args: &[String]) -> Vec<String> {
     let mut options = compiler_arguments(layout, args);
     if args.iter().any(|arg| arg == "--test")
@@ -109,7 +155,10 @@ pub fn compiler_main(args: &[String]) -> Result<i32> {
 }
 
 fn run_compiler(layout: &Layout, compiler: &Path, args: &[String]) -> Result<i32> {
-    let compiler_args = compiler_arguments(layout, args);
+    let mut compiler_args = compiler_arguments(layout, args);
+    // Before the caller's own options, whose `-Clink-arg=-O...` then wins.
+    let caller_start = compiler_args.len() - args.len();
+    compiler_args.splice(caller_start..caller_start, link_optimization(layout, args));
     if sdk_cargo::verbose_version_query(args) {
         return sdk_cargo::compiler_version(layout, compiler, &compiler_args);
     }
@@ -290,6 +339,32 @@ mod tests {
     }
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+    #[test]
+    fn links_are_optimized_as_far_as_the_program_was_compiled() {
+        let target = "--target=wasm32-unknown-kandelo-std";
+        let native = installed();
+        let mut cross = installed();
+        cross.native = false;
+        let names = "-Clink-arg=-Wl,--keep-section=name";
+        let level = |layout: &Layout, values: &[&str]| link_optimization(layout, &args(values));
+        for (options, expected) in [
+            (&["a.rs"][..], "-Clink-arg=-O0"),
+            (&["-O", "a.rs"], "-Clink-arg=-O3"),
+            (&["-C", "opt-level=s", "a.rs"], "-Clink-arg=-Os"),
+            (&["-Copt-level=1", "--codegen=opt-level=2", "a.rs"], "-Clink-arg=-O2"),
+            // Source lines come from DWARF, which optimizing would drop.
+            (&["-O", "-Cdebuginfo=1", "a.rs"], "-Clink-arg=-O0"),
+            (&["-O", "-Cdebuginfo=1", "-Cstrip=debuginfo", "a.rs"], "-Clink-arg=-O3"),
+            (&["-O", "-Cdebuginfo=0", "a.rs"], "-Clink-arg=-O3"),
+        ] {
+            assert_eq!(level(&native, options), [expected, names], "{options:?}");
+        }
+        assert_eq!(level(&native, &["-O", "-C", "strip=symbols", "a.rs"]), ["-Clink-arg=-O3"]);
+        // Build scripts and proc macros of a cross build link for the build machine.
+        assert!(level(&cross, &["-O", "a.rs"]).is_empty());
+        assert_eq!(level(&cross, &["-O", target, "a.rs"]), ["-Clink-arg=-O3", names]);
+        assert!(level(&native, &["-O", "--emit=metadata", "a.rs"]).is_empty());
     }
     #[test]
     fn doctests_use_the_preparing_compiler_and_keep_explicit_builders() {

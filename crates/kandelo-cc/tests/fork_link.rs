@@ -205,6 +205,40 @@ fn deferring_leaves_a_guest_link_as_the_cross_link_leaves_it() {
     assert_eq!(fixture.wasm_opt_runs(), 0);
 }
 
+/// A program that loads plugins is instrumented for them in a guest link even
+/// if it cannot fork. That records code offsets, so optimizing comes first.
+#[test]
+fn a_guest_link_optimizes_a_plugin_host_that_cannot_fork_before_preparing_it() {
+    let host = |imports: &str| {
+        format!(
+            r#"(module
+              (import "kandelo.loader.v3" "__kandelo_map_module_v3"
+                (func $map (param i32 i32 i32) (result i32)))
+              {imports}
+              (import "env" "memory" (memory 1 2 shared))
+              (@custom "target_features" "\01+\07atomics")
+              (func $unused (param i32) (result i32) (local.get 0))
+              (func (export "_start")
+                (drop (call $map (i32.load (i32.const 0)) (i32.const 0) (i32.const 0)))))"#
+        )
+    };
+    let plain = host("");
+    for (optimized, runs) in [(true, 1), (false, 0)] {
+        let fixture = Fixture::new(&plain, optimized);
+        let guest = fixture.link(GUEST);
+        assert_eq!(fixture.wasm_opt_runs(), runs, "optimized: {optimized}");
+        assert!(has_custom_section(&guest, "kandelo.wpk_fork.resume_map"));
+        assert!(has_custom_section(&guest, "kandelo.abi.contract"));
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&guest)
+            .unwrap();
+    }
+    let forking = host(r#"(import "kernel" "kernel_fork" (func $fork (result i32)))"#);
+    let fixture = Fixture::new(&forking, true);
+    fixture.link(GUEST);
+    assert_eq!(fixture.wasm_opt_runs(), 0, "a host that can fork keeps its code as linked");
+}
+
 #[test]
 fn a_guest_link_of_a_program_that_cannot_fork_is_the_cross_link() {
     for optimized in [false, true] {

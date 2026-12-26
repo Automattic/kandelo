@@ -6,10 +6,12 @@ use kandelo_cc::arch::{Language, WasmArch};
 use kandelo_cc::driver::{
     Glue, LinkerPreparation, SKIP_CONSTRAINT_ANALYSIS, TempDir, build_clang_args,
     build_cxx_glue_compile_args, build_glue_compile_args, decode_llvm_response_file, glue_sources,
-    linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
+    default_link_optimization, linker_args_from_clang_trace, post_link_wasm_opt_job,
+    run_compiler_driver, SMALL_ONE_CALLER_INLINING,
     working_directory_from_clang_trace,
 };
 use kandelo_cc::flags::{
+    parse_args,
     MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
 };
 use kandelo_cc::toolchain::{LocalDirs, Toolchain};
@@ -1052,7 +1054,7 @@ fn post_link_wasm_opt_skips_constraint_analysis() {
     assert_eq!(SKIP_CONSTRAINT_ANALYSIS, "--skip-pass=constraint-analysis");
     let scheduled = strings(&["/opt/bin/wasm-opt", "-Oz", "a.wasm", "-o", "a.wasm"]);
     assert_eq!(
-        post_link_wasm_opt_job(&scheduled),
+        post_link_wasm_opt_job(&scheduled, false),
         strings(&[
             "/opt/bin/wasm-opt",
             "-Oz",
@@ -1060,8 +1062,58 @@ fn post_link_wasm_opt_skips_constraint_analysis() {
             "-o",
             "a.wasm",
             "--skip-pass=constraint-analysis",
+            SMALL_ONE_CALLER_INLINING,
         ])
     );
+}
+
+#[test]
+fn post_link_wasm_opt_keeps_names_and_calls_on_request() {
+    let scheduled = strings(&["/opt/bin/wasm-opt", "a.wasm", "-O3", "-o", "a.wasm"]);
+    assert_eq!(
+        post_link_wasm_opt_job(&scheduled, true),
+        strings(&[
+            "/opt/bin/wasm-opt",
+            "--strip-dwarf",
+            "-g",
+            "--no-inline=*",
+            "a.wasm",
+            "-O3",
+            "-o",
+            "a.wasm",
+            "--skip-pass=constraint-analysis",
+        ])
+    );
+}
+
+#[test]
+fn a_command_that_only_links_a_program_is_optimized_unless_it_says_otherwise() {
+    let link = |command: &[&str], package_build| {
+        let command = strings(command);
+        default_link_optimization(&parse_args(&command).unwrap(), &command, package_build)
+    };
+    let level = |command: &[&str]| link(command, false);
+    assert_eq!(level(&["a.o", "libb.a", "-lm", "-o", "a.wasm"]), Some("-Os"));
+    assert_eq!(level(&["a.o", "-g0", "-o", "a.wasm"]), Some("-Os"));
+    for command in [
+        // The command names a level, and wins.
+        &["-O2", "a.o", "-o", "a.wasm"][..],
+        &["-O0", "a.o", "-o", "a.wasm"],
+        // A program to debug.
+        &["-g", "a.o", "-o", "a.wasm"],
+        // It compiles too: no level means -O0 to a C compiler.
+        &["a.c", "b.o", "-o", "a.wasm"],
+        &["-x", "c", "-", "b.o"],
+        // Not a program.
+        &["-shared", "a.o", "-o", "a.so"],
+        &["-r", "a.o", "-o", "b.o"],
+        &["-c", "a.c"],
+    ] {
+        assert_eq!(level(command), None, "{command:?}");
+    }
+    // Installing a package discards its DWARF, so there `-g` does not count.
+    assert_eq!(link(&["-g", "a.o", "-o", "a.wasm"], true), Some("-Os"));
+    assert_eq!(link(&["-g", "-O0", "a.o", "-o", "a.wasm"], true), None);
 }
 
 // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] The driver itself
@@ -1126,7 +1178,8 @@ printf '%s\n' "$@" > "$(dirname "$0")/wasm-opt.args"
             output.as_str(),
             "-o",
             output.as_str(),
-            SKIP_CONSTRAINT_ANALYSIS
+            SKIP_CONSTRAINT_ANALYSIS,
+            SMALL_ONE_CALLER_INLINING
         ]
     );
 }
