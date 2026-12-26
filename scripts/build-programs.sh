@@ -57,17 +57,11 @@ if [ -L "$PROGRAM_PACKAGE_INDEX" ]; then
     echo "Error: program package ownership index must be a regular file, not a symlink: $PROGRAM_PACKAGE_INDEX" >&2
     exit 1
 fi
-if [ ! -f "$PROGRAM_PACKAGE_INDEX" ]; then
-    # The index is a generated artifact (gitignored). build.sh / local-build
-    # normally emit it first; regenerate it here so a standalone invocation
-    # still derives the ownership set from an up-to-date projection.
-    HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-    cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
-        build-deps program-index \
-        --source-repo-root "$REPO_ROOT" \
-        "$REPO_ROOT/packages/registry" \
-        "$PROGRAM_PACKAGE_INDEX"
-fi
+# The index is generated (gitignored) and may describe an older registry.
+"$(bash "$REPO_ROOT/scripts/prepare-xtask.sh")" build-deps program-index \
+    --source-repo-root "$(cd "$REPO_ROOT" && pwd -P)" \
+    "$REPO_ROOT/packages/registry" \
+    "$PROGRAM_PACKAGE_INDEX"
 PACKAGE_OWNED_PROGRAM_MIRRORS="$(
     node - "$PROGRAM_PACKAGE_INDEX" <<'NODE'
 const fs = require("node:fs");

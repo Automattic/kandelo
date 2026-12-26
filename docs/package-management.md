@@ -1340,8 +1340,8 @@ The root passed to `program-index` or `program-index-check` must be the
 highest-priority existing root in `WASM_POSIX_DEPS_REGISTRY`. Generate a lower
 root's committed fallback with the registry suffix beginning at that root.
 `build-deps check` verifies every present index against its own suffix context.
-Many processes regenerate the index: vitest global setup and every vitest
-worker, `build-programs.sh`, `prepare-host-package.sh`, and `local-build`.
+Several processes regenerate the index: vitest global setup,
+`build-programs.sh`, and `local-build`.
 Each computes the projection first, then publishes it under one lock file,
 `<registry-root>/.program-packages.json.kandelo-index.lock`. The writer takes
 that lock before it looks at the existing index, so another writer's
@@ -1374,16 +1374,21 @@ All of them run the xtask that `scripts/prepare-xtask.sh` builds from the
 checkout, or the one named by `WASM_POSIX_XTASK_BIN`. A caller that sets the
 variable vouches that the program was built from the current source.
 
+A lookup reads the package manifests, not the generated index, so it always
+follows the current registry. It hashes a package's build inputs only when it
+must check that a linked build is the current one. A lookup that finds the
+package in the source-only tree takes about 0.06 s, and one that checks a link
+about 0.2 s.
+
 Each lookup call runs one short xtask process and nothing stays resident.
-Starting xtask takes 6-8 ms, while a call that names a program first brings the
-program index up to date, which takes over a second. A resident process would
-therefore save little, and it would have to be started, stopped, kept current
-with changing files, and reached over a channel that synchronous callers can
-block on. The choice can be revisited when the index check is cheap enough for
-the start to show, or when a caller has many lookups it cannot send together.
-Callers see only the functions above, so none of them would change. Until then,
-ask for several names in one call: they share one index check and one view of
-the trees.
+Starting xtask is 6-8 ms of that. A resident process would therefore save
+little, and it would have to be started, stopped, kept current with changing
+files, and reached over a channel that synchronous callers can block on. The
+choice can be revisited when lookups are cheap enough for the start to show,
+or when a caller has many lookups it cannot send together. Callers see only
+the functions above, so none of them would change. Until then, ask for several
+names in one call: they share one reading of the registry and one view of the
+trees.
 
 An installed host package has no xtask and no index. It holds a fixed set of
 files, so it finds each one by its name under `wasm/`.
@@ -1402,7 +1407,7 @@ absolute, backslash, drive-prefixed, empty-component, `.`/`..`, and NUL path
 spellings. `tryResolveBinary` returns `null` only for genuine absence and
 rethrows corruption, policy rejection, and malformed package state.
 Consumers that need several files use `resolveBinaries` or
-`tryResolveBinaries`: one call checks the program index once, then answers each
+`tryResolveBinaries`: one call reads the registry once, then answers each
 request. Names that belong to the same package share one complete, pinned
 generation, even when the caller asks for only some of its files or repeats
 one. `tryResolveBinarySet` also requires that all of the named files exist, or

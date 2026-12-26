@@ -65,7 +65,7 @@ describe("Node native rootfs lazy cohort", () => {
   }, 60_000);
 
   // The first lazy read resolves the whole image's cohort before any byte
-  // moves; on a large image its program-index freshness check has outlasted
+  // moves; on a large image that has outlasted
   // 30 s. Stand in for that with a checker that sleeps past every 30 s
   // budget, on a two-file image, and require both host-side read paths to
   // wait it out: a slow preparation is not a stalled transfer.

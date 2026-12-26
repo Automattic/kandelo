@@ -2167,7 +2167,7 @@ impl Registry {
 
 const PROGRAM_PACKAGE_CONTEXT_ARCHES: [TargetArch; 2] = [TargetArch::Wasm32, TargetArch::Wasm64];
 
-use artifact_resolver::ProgramRegistry;
+use artifact_resolver::{DeclaredPackage, ProgramRegistry, RegistryRoot};
 pub(crate) use artifact_resolver::index::{
     ForkInstrumentation, MemberKind, PROGRAM_PACKAGE_INDEX_FORMAT, ProgramDependencyIdentity,
     ProgramFictionDeclaration, ProgramPackageIdentity, ProgramPackageIndex,
@@ -5796,75 +5796,7 @@ fn program_package_index_for_root_once(
             continue;
         }
 
-        let mut members = Vec::new();
-        let mut source_artifacts = BTreeSet::new();
-        let mut mirror_paths = BTreeSet::new();
-        for output in &manifest.program_outputs {
-            let mirror_path = portable_projection_path(
-                &manifest,
-                &manifest.output_dest_rel_for(output),
-                "output mirror path",
-            )?;
-            insert_projection_identity(
-                &manifest,
-                &output.wasm,
-                &mirror_path,
-                &mut source_artifacts,
-                &mut mirror_paths,
-            )?;
-            members.push(ProgramPackageProjectionMember {
-                kind: MemberKind::Output,
-                source_artifact: output.wasm.clone(),
-                mirror_path,
-                output_name: Some(output.name.clone()),
-                fork_instrumentation: Some(match output.fork_instrumentation {
-                    ForkInstrumentationPolicy::Auto => ForkInstrumentation::Auto,
-                    ForkInstrumentationPolicy::Disabled => ForkInstrumentation::Disabled,
-                }),
-                original_wasm: output.original_wasm.clone(),
-                guest_path: None,
-                mode: None,
-                side_module: None,
-            });
-        }
-        for runtime_file in manifest.mirror_runtime_files().iter() {
-            let mirror_path = portable_projection_path(
-                &manifest,
-                &manifest.runtime_file_dest_rel_for(runtime_file),
-                "runtime-file mirror path",
-            )?;
-            insert_projection_identity(
-                &manifest,
-                &runtime_file.artifact,
-                &mirror_path,
-                &mut source_artifacts,
-                &mut mirror_paths,
-            )?;
-            members.push(ProgramPackageProjectionMember {
-                kind: MemberKind::RuntimeFile,
-                source_artifact: runtime_file.artifact.clone(),
-                mirror_path,
-                output_name: None,
-                fork_instrumentation: None,
-                original_wasm: None,
-                guest_path: Some(runtime_file.guest_path.clone()),
-                mode: Some(runtime_file.mode),
-                side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
-            });
-        }
-        if members.is_empty() {
-            return Err(format!(
-                "{}: program package has no projected members",
-                manifest.spec()
-            ));
-        }
-        if members.len() != manifest.program_closure_member_count() {
-            return Err(format!(
-                "{}: projected member count does not match the manifest closure",
-                manifest.spec()
-            ));
-        }
-
+        let members = program_projection_members(manifest)?;
         let mut cache_keys = BTreeMap::new();
         let mut dependency_closures = BTreeMap::new();
         for arch in &manifest.target_arches {
@@ -5889,31 +5821,7 @@ fn program_package_index_for_root_once(
             members,
             fictions: program_fiction_declarations(manifest),
         };
-        for arch in &projection.arches {
-            for member in &projection.members {
-                for (previous_arch, previous_path, previous_package) in &resolver_paths {
-                    if previous_arch == arch
-                        && file_paths_conflict(previous_path, &member.mirror_path)
-                    {
-                        return Err(format!(
-                            "{}: resolver paths programs/{}/{} and programs/{}/{} conflict between packages {:?} and {:?}",
-                            root.display(),
-                            previous_arch,
-                            previous_path,
-                            arch,
-                            member.mirror_path,
-                            previous_package,
-                            manifest.name
-                        ));
-                    }
-                }
-                resolver_paths.push((
-                    arch.clone(),
-                    member.mirror_path.clone(),
-                    manifest.name.clone(),
-                ));
-            }
-        }
+        claim_resolver_paths(&mut resolver_paths, root, &manifest.name, &projection.arches, &projection.members)?;
         if packages.insert(manifest.name.clone(), projection).is_some() {
             return Err(format!(
                 "{}: duplicate program package name {:?}",
@@ -6161,13 +6069,87 @@ fn program_projection_members(
             side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
         });
     }
-    if members.is_empty() {
+    if members.is_empty() || members.len() != manifest.program_closure_member_count() {
         return Err(format!(
-            "{}: program package has no projected members",
+            "{}: projected members do not match the manifest closure",
             manifest.spec()
         ));
     }
     Ok(members)
+}
+
+/// Record a package's resolver paths, refusing one that another package has.
+fn claim_resolver_paths(
+    claimed: &mut Vec<(String, String, String)>,
+    root: &Path,
+    package: &str,
+    arches: &[String],
+    members: &[ProgramPackageProjectionMember],
+) -> Result<(), String> {
+    for arch in arches {
+        for member in members {
+            let conflict = claimed.iter().find(|(previous_arch, previous_path, _)| {
+                previous_arch == arch && file_paths_conflict(previous_path, &member.mirror_path)
+            });
+            if let Some((_, path, owner)) = conflict {
+                return Err(format!(
+                    "{}: resolver paths programs/{arch}/{path} and programs/{arch}/{} conflict between packages {owner:?} and {package:?}",
+                    root.display(),
+                    member.mirror_path,
+                ));
+            }
+            claimed.push((arch.clone(), member.mirror_path.clone(), package.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// What the resolver asks of the package registries. It reads every manifest,
+/// but hashes the build inputs of a package only when a lookup needs that
+/// package's cache key: hashing all of them takes about a second.
+///
+/// A registry's entry covers the registries after it too, as its index does.
+pub(crate) fn program_registry(registry: Registry) -> Result<ProgramRegistry<'static>, String> {
+    let inputs = BuildInputHashPass::enter();
+    let mut roots = Vec::new();
+    for (position, root) in registry.roots.iter().enumerate() {
+        if !path_entry_exists(root)? {
+            continue;
+        }
+        let context = Registry { roots: registry.roots[position..].to_vec() };
+        let mut claimed = Vec::new();
+        let mut packages = BTreeMap::new();
+        for (name, manifest) in context.walk_all()? {
+            if !manifest.projects_to_program_mirror() || manifest.uses_root_binary_mirror() {
+                continue;
+            }
+            let arches: Vec<_> =
+                manifest.target_arches.iter().map(|arch| arch.as_str().to_string()).collect();
+            let members = program_projection_members(&manifest)?;
+            claim_resolver_paths(&mut claimed, root, &name, &arches, &members)?;
+            packages.insert(name, DeclaredPackage { arches, members });
+        }
+        roots.push(RegistryRoot { path: root.clone(), packages });
+    }
+    let memo = std::cell::RefCell::new(BTreeMap::new());
+    let cache_key = move |name: &str, arch: &str| {
+        // One view: an input is read once for all lookups.
+        let _inputs = &inputs;
+        let manifest = registry.load(name)?;
+        let arch = manifest
+            .target_arches
+            .iter()
+            .copied()
+            .find(|own| own.as_str() == arch)
+            .ok_or_else(|| format!("{name} is not built for {arch}"))?;
+        let policy = ResolvePolicy::Default;
+        let abi = current_abi_version();
+        compute_sha_for_policy(
+            &manifest, &registry, arch, abi, policy, &mut memo.borrow_mut(), &mut Vec::new(),
+        )
+        .map(|key| hex(&key))
+    };
+    Ok(ProgramRegistry { roots, cache_key: Box::new(cache_key) })
 }
 
 fn require_no_local_original_companions(manifest: &DepsManifest) -> Result<(), String> {
@@ -6259,11 +6241,7 @@ fn insert_projection_identity(
 }
 
 fn serialize_program_package_index(root: &Path, registry: &Registry) -> Result<String, String> {
-    program_package_index_json(&program_package_index_for_root(root, registry)?)
-}
-
-fn program_package_index_json(index: &ProgramPackageIndex) -> Result<String, String> {
-    let mut json = serde_json::to_string_pretty(index)
+    let mut json = serde_json::to_string_pretty(&program_package_index_for_root(root, registry)?)
         .map_err(|e| format!("serialize program package index: {e}"))?;
     json.push('\n');
     Ok(json)
@@ -6365,8 +6343,7 @@ where
     let output = parent.join(file_name);
     before_lock();
 
-    // All xtask index publishers (vitest global setup, every vitest worker's
-    // context ensure, build-programs.sh, and
+    // All xtask index publishers (vitest global setup, build-programs.sh and
     // local-build/bootstrap) coordinate through one durable lock inode. Take
     // it BEFORE snapshotting the target: the snapshot is the compare half of
     // a compare-and-swap, so a snapshot taken outside the lock goes stale the
@@ -6828,12 +6805,10 @@ fn check_program_package_indexes_in_context(
 /// registry context beginning at that root, exactly as the check variant
 /// validates. Writes only when the freshly serialized projection differs from
 /// what is on disk, so an already-current index is left untouched (no mtime
-/// churn that would disturb source-build content caches). Returns the indexes,
-/// first registry first.
+/// churn that would disturb source-build content caches).
 pub(crate) fn ensure_program_package_indexes_in_context(
     registry: &Registry,
-) -> Result<ProgramRegistry, String> {
-    let mut indexes = ProgramRegistry::default();
+) -> Result<(), String> {
     for (root_index, root) in registry.roots.iter().enumerate() {
         let root_metadata = match std::fs::metadata(root) {
             Ok(metadata) => metadata,
@@ -6856,15 +6831,13 @@ pub(crate) fn ensure_program_package_indexes_in_context(
         let suffix_registry = Registry {
             roots: registry.roots[root_index..].to_vec(),
         };
-        let projection = program_package_index_for_root(root, &suffix_registry)?;
-        let expected = program_package_index_json(&projection)?;
+        let expected = serialize_program_package_index(root, &suffix_registry)?;
         let current = std::fs::read_to_string(&index).ok();
         if current.as_deref() != Some(expected.as_str()) {
             cmd_program_package_index(root, &index, &suffix_registry)?;
         }
-        indexes.roots.push((root.clone(), projection));
     }
-    Ok(indexes)
+    Ok(())
 }
 
 fn parse_selected_program_package_names(value: &str) -> Result<Vec<String>, String> {
@@ -9388,8 +9361,7 @@ fn load_registry_manifest(dir: &Path) -> Result<DepsManifest, String> {
 /// WHY: one program-package projection pass recomputes every package's cache
 /// key, and each key recursively recomputes its dependencies' keys. On the
 /// full registry that was 14,844 hashes of 284 distinct inputs — 612 MB read
-/// for 17 MB of distinct content — and the host resolver runs that pass on
-/// every `resolveBinary` of a program. Nothing is built or written inside a
+/// for 17 MB of distinct content. Nothing is built or written inside a
 /// pass, so an input cannot change between two reads within it.
 ///
 /// The scope is deliberately one pass, not the whole projection:
@@ -18513,7 +18485,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             if target.is_some() || extra.is_some() {
                 return Err("build-deps program-index-context-ensure: takes no arguments".into());
             }
-            ensure_program_package_indexes_in_context(&registry).map(|_| ())
+            ensure_program_package_indexes_in_context(&registry)
         }
         "program-index-selected" => {
             let selected = target.ok_or_else(|| {
