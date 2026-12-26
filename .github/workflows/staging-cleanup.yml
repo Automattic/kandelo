@@ -47,8 +47,6 @@ jobs:
           github.event.pull_request.merged == true &&
           contains(github.event.pull_request.labels.*.name, 'retain-package-staging')
         run: |
-          # WHY: a durable package generation may validate the exact producer
-          # only after that producer is reachable from main.
           echo "Keeping PR #${{ github.event.pull_request.number }} staging evidence for post-merge package validation"
 
       - name: Delete writable PR staging releases

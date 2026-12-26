@@ -412,68 +412,15 @@ overlaying, or symlinking existing archives should be tested as materialization
 behavior. Rebuild package archives only when package archive inputs changed.
 
 Current `main` is the only authority that may admit package archives into
-production or mutate a durable generation, index, or
-release. Recheck its exact lowercase commit SHA immediately before each
-mutation. Normally the archives are rebuilt after their source changes land
-and record that exact `main` SHA.
+production or mutate a published index or release. Recheck its exact lowercase
+commit SHA immediately before each mutation. Archives are rebuilt after their
+source changes land and record that exact `main` SHA.
 
-The ordinary versioned compatibility path may preserve archives from a
-distinct immutable producer commit `S`: `kandelo-package-generation-v2` records
-`validated_against_main` commit `M` using `identical-git-tree-v1`. The trusted
-current-`main` implementation must independently bind the source release's
-direct tag anchor `R`, require every selected archive to identify the same
-producer `S`, and freshly prove `S^{tree} == M^{tree}`. It binds the release
-and direct tag at `R`, producer and main commits and trees, the ABI snapshot,
-release assets, selected projection, expected ledger, and archive bytes into
-`generation.json`, then targets the durable release at `M`. The tag is an
-independently rechecked asset-container locator, not archive provenance, so its
-tree need not equal either `S` or `M`. Archives truthfully retain
-`[build].commit = S`; do not rewrite their provenance. The producer checkout
-is inert data and must never supply executable workflow authority. Ancestry,
-reachability, a tag, a merge method, or equality of only selected files is not
-this proof. Existing v1 generations remain readable, but new preparation uses
-v2.
-
-The bounded `identical-package-cache-projection-v1` method may admit distinct
-trees only from a public, application-sealed preserved closure. Existing v1
-preservation records one PR-staging run and keeps its direct tag at producer
-`S`. V2 preservation records one completed, successful canonical
-`force-rebuild.yml` run, requires `S` to be an ancestor of current authority
-`M`, and targets its preservation release and tag at `M`. The seal binds the
-observed source release and direct tag, run ID and attempt, event, workflow,
-exact head, the unique successful selected-root job and its log, every selected
-same-run artifact, and equality between workflow-artifact and release-archive
-bytes. A preserved release must declare `admission = "none"`; it is evidence,
-never a resolver input.
-
-At admission, trusted current-main code must revalidate that public seal and
-derive byte-identical selected projections, expected ledgers, and canonical
-selected build-input component closures from inert `S` and `M`. That closure
-binds every selected manifest, parsed recipe, declared and Git input, direct
-dependency identity, global toolchain input, fork-instrument input when used,
-architecture, and ABI. A difference in any bound input fails closed. Complete,
-non-truncated Git tree IDs and the exact regular-file identities of both
-validator sources are recorded for audit; unrelated leaves may differ because
-they cannot affect the selected closure. Global program-index consumers and
-deployment still validate the complete index rather than this selected subset.
-For v2 canonical evidence, both admission jobs also prove that `S` is an
-ancestor of preservation authority `M0` and that `M0` is an ancestor of the
-current publishing `M`; the writer repeats that chain before every mutation.
-
-The selected-input comparison proves package-input equivalence. It does not
-prove whole-tree equality, ancestry, or reproducible payload bytes at `M`.
-`identical-git-tree-v1` remains the preferred ordinary route. V1 preservation
-remains valid only with its immutable PR semantics and cannot be reinterpreted
-as canonical Force evidence. V2 canonical preservation avoids GitHub's
-historical-workflow write restriction without changing the producer recorded
-in its seal. All selected archives must still identify one coherent `S`;
-mixed producers remain invalid.
-
-For a normal exact-main rebuild under the active v2 method, the selected
-archive's transitive buildable dependencies
-must come from the same producer closure: partition it into topological levels,
-consume only same-run artifacts across dependency edges, and fail rather than
-falling back to an older cache-equivalent archive. Resolve those overlays
+In an exact-main rebuild, the selected archive's transitive buildable
+dependencies must come from the same producer closure: partition it into
+topological levels, consume only same-run artifacts across dependency edges,
+and fail rather than falling back to an older cache-equivalent archive.
+Resolve those overlays
 through an empty job-local cache so prior runner state cannot satisfy an edge.
 Ordinary resolver/cache reuse outside this production path retains its existing
 semantics.
