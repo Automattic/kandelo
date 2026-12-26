@@ -1,4 +1,5 @@
 #include "kandelo-node/error-stack.h"
+#include "kandelo-node/node-diagnostic-policy.h"
 
 #include "mozilla/Assertions.h"
 #include "mozilla/Maybe.h"
@@ -715,6 +716,38 @@ bool ThrowNodeStackOverflow(JSContext* cx, JS::Handle<js::ErrorObject*> error,
   return false;
 }
 
+// SpiderMonkey reports a strict assignment to an undeclared name as
+// "assignment to undeclared variable <name>"; V8, whose text Node's code
+// and tests observe, says "<name> is not defined". Rewrite the new error's
+// message while it is being created, before any code sees it.
+bool NormalizeUndefinedBindingMessage(JSContext* cx, JS::HandleObject target,
+                                      JS::HandleObject captureMap) {
+  if (!target->is<js::ErrorObject>()) return true;
+  auto& error = target->as<js::ErrorObject>();
+  if (error.type() != JSEXN_REFERENCEERR) return true;
+  const auto* report = error.getErrorReport();
+  if (!report || report->errorNumber != JSMSG_UNDECLARED_VAR) return true;
+
+  // A stack recapture on an existing error must preserve the user's message.
+  JS::RootedValue key(cx, JS::ObjectValue(*target));
+  JS::RootedValue existing(cx);
+  if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
+  if (!existing.isUndefined()) return true;
+
+  // The strict assignment recorded the actual identifier in its operand.
+  // Node's unchanged module job adds any ESM-specific advice to this text.
+  jsbytecode* pc = nullptr;
+  JS::RootedScript script(cx, cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow));
+  if (!script || !pc) return true;
+  const auto op = JSOp(*pc);
+  if (op != JSOp::StrictSetName && op != JSOp::StrictSetGName) return true;
+  JS::RootedString name(cx, script->getName(pc));
+  js::JSStringBuilder builder(cx);
+  if (!builder.append(name) || !builder.append(diagnostics::kUndefinedBindingSuffix)) return false;
+  JS::RootedString message(cx, builder.finishString());
+  if (!message) return false;
+  return JS_DefineProperty(cx, target, "message", message, 0);
+}
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
@@ -730,6 +763,8 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   if (js::IsProxy(target)) {
     return Throw(cx, JSEXN_TYPEERR, nullptr, "Error stack capture does not accept Proxy targets");
   }
+  JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
+  if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;
   JS::RootedObject capture(cx, JS_NewObject(cx, &kCapture));
@@ -745,7 +780,6 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   // Publish after defining the real accessors; a refused re-capture keeps its
   // original trace/cache and exception. WeakMap ephemerons own capture edges.
   if (!JS_DefineProperty(cx, target, "stack", GetStack, SetStack, 0)) return false;
-  JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
   JS::RootedValue key(cx, JS::ObjectValue(*target)), value(cx, JS::ObjectValue(*capture));
   return JS::SetWeakMapEntry(cx, map, key, value);
 }
