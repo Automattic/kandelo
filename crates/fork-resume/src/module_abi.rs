@@ -13,7 +13,7 @@
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 5, all integers little-endian. It imports:
+//! version 7, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -28,10 +28,12 @@
 //!   `WPK_FORK_CAPABILITIES_SECTION`, followed by those of its
 //!   `WPK_FORK_RESUME_HEADER_SECTION` and its `WPK_FORK_RESUME_MAP_SECTION`;
 //!   0 on failure.
-//! - `fr_load(length) -> i32`: index the next program, `length` bytes,
-//!   through `fr_read`, with the sections written there. Programs are
-//!   numbered 0, 1, ... in load order. The activation count, or negative on
-//!   failure.
+//! - `fr_load(program, length) -> i32`: index a program of `length` bytes,
+//!   through `fr_read`, with the sections written there, as number
+//!   `program`: one that is not in use, at most the count of those that have
+//!   been. The activation count, or negative on failure.
+//! - `fr_unload(program)`: forget the program and free its index. Its number
+//!   may be used again.
 //! - `fr_stack(count) -> pointer`: room for the stack's `count` programs,
 //!   each the loaded program u32 in the order the stack first reaches it;
 //!   0 on failure. Two entries may name the same loaded program: two
@@ -128,7 +130,8 @@ mod module {
 
     /// The sections' bytes, and where the header and the map start.
     static SECTIONS: State<(Vec<u8>, [usize; 2])> = State(UnsafeCell::new((Vec::new(), [0; 2])));
-    static PROGRAMS: State<Vec<(Host, Program)>> = State(UnsafeCell::new(Vec::new()));
+    /// By program number; `None` where the program was unloaded.
+    static PROGRAMS: State<Vec<Option<(Host, Program)>>> = State(UnsafeCell::new(Vec::new()));
     static STACK: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static SITES: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
     static OUTPUT: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
@@ -182,12 +185,13 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn fr_load(length: usize) -> i32 {
+    pub extern "C" fn fr_load(program: u32, length: usize) -> i32 {
         let programs = PROGRAMS.get();
-        let host = Host {
-            program: programs.len() as u32,
-            length,
-        };
+        let number = program as usize;
+        if number > programs.len() || matches!(programs.get(number), Some(Some(_))) {
+            return fail(format!("program number {program} is not free"));
+        }
+        let host = Host { program, length };
         let (sections, split) = SECTIONS.get();
         let (capabilities, rest) = sections.split_at(split[0]);
         let (header, map) = rest.split_at(split[1] - split[0]);
@@ -196,10 +200,20 @@ mod module {
         match loaded {
             Ok(program) => {
                 let count = program.activation_count();
-                programs.push((host, program));
+                if number == programs.len() {
+                    programs.push(None);
+                }
+                programs[number] = Some((host, program));
                 i32::try_from(count).unwrap_or(i32::MAX)
             }
             Err(error) => fail(format!("{error:#}")),
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_unload(program: u32) {
+        if let Some(slot) = PROGRAMS.get().get_mut(program as usize) {
+            *slot = None;
         }
     }
 
@@ -247,9 +261,6 @@ mod module {
         let order: Vec<u32> = (0..stack.len() / STACK_PROGRAM)
             .map(|index| word(stack, index * STACK_PROGRAM))
             .collect();
-        if let Some(program) = order.iter().find(|&&program| program as usize >= loaded.len()) {
-            return fail(format!("the stack names unloaded program {program}"));
-        }
         // The module numbers programs as the stack list does, which must be
         // the order the sites first reach them.
         let mut reached = 0usize;
@@ -275,13 +286,13 @@ mod module {
         if reached != order.len() {
             return fail(format!("the stack lists {} programs but its sites reach {reached}", order.len()));
         }
-        let programs: Vec<(&Program, &Host)> = order
-            .iter()
-            .map(|&program| {
-                let (host, program) = &loaded[program as usize];
-                (program, host)
-            })
-            .collect();
+        let mut programs: Vec<(&Program, &Host)> = Vec::with_capacity(order.len());
+        for number in &order {
+            let Some(Some((host, program))) = loaded.get(*number as usize) else {
+                return fail(format!("the stack names unloaded program {number}"));
+            };
+            programs.push((program, host));
+        }
         let generated = match (linked, programs.as_slice()) {
             (false, _) => generate(&programs, &sites),
             (true, &[(program, source)]) => generate_sites(program, source, &sites),

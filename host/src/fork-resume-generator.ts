@@ -27,6 +27,7 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
   WPK_FORK_RESUME_MODULE_EXPORT_STACK,
+  WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD,
   WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
   WPK_FORK_RESUME_MODULE_IMPORT_READ,
   WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
@@ -62,7 +63,8 @@ export interface ForkResumeGeneratorSite {
 type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS]: (capabilities: number, header: number, map: number) => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (length: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (program: number, length: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD]: (program: number) => void;
   [WPK_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
@@ -88,8 +90,10 @@ class GeneratorInstance {
   readonly maximum: number;
   /** Indexed programs by key; the value is the generator's program number. */
   readonly loaded = new Map<string, number>();
-  /** The bytes of each indexed program, by program number. */
-  readonly bytes: Uint8Array[] = [];
+  /** The bytes of each indexed program, by program number; a hole's number is free. */
+  readonly #bytes: (Uint8Array | undefined)[] = [];
+  /** A call trapped, which can leave its state half changed. */
+  trapped = false;
 
   constructor(module: WebAssembly.Module, maximum: number, label: string) {
     this.maximum = maximum;
@@ -98,7 +102,7 @@ class GeneratorInstance {
       maximum,
     });
     const read = (program: number, offset: number, length: number, destination: number): number => {
-      const bytes = this.bytes[program >>> 0];
+      const bytes = this.#bytes[program >>> 0];
       offset >>>= 0;
       length >>>= 0;
       destination >>>= 0;
@@ -132,6 +136,7 @@ class GeneratorInstance {
       return call();
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      this.trapped = true;
       const pages = this.memory.buffer.byteLength / WASM_PAGE;
       throw new Error(
         `${label}: fork resume generator trapped ${what} (${error.message}) ` +
@@ -169,18 +174,28 @@ class GeneratorInstance {
       new Uint8Array(this.memory.buffer, offset, section.byteLength).set(section);
       offset += section.byteLength;
     }
-    const number = this.bytes.length;
-    this.bytes.push(program.bytes);
+    const free = this.#bytes.indexOf(undefined);
+    const number = free === -1 ? this.#bytes.length : free;
+    this.#bytes[number] = program.bytes;
     const loaded = this.run(
       label,
       `indexing program ${program.key}`,
-      () => this.exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](program.bytes.byteLength),
+      () => this.exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](number, program.bytes.byteLength),
     );
     if (loaded < 0) {
-      this.bytes.pop();
+      this.#bytes[number] = undefined;
       throw new Error(`${label}: fork resume generator rejected program ${program.key}: ${this.error()}`);
     }
     this.loaded.set(program.key, number);
+  }
+
+  /** Forget the program with `key` and free its index. */
+  unload(key: string): void {
+    const number = this.loaded.get(key);
+    if (number === undefined) return;
+    this.loaded.delete(key);
+    this.#bytes[number] = undefined;
+    this.exports[WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD](number);
   }
 }
 
@@ -202,9 +217,11 @@ interface Held {
  * generator is replaced by one sized for it and the other programs it holds,
  * which indexes them again. When they would pass the cap together, or the
  * generator holds more than {@link ForkResumeGenerator.PROGRAMS} programs,
- * it drops the least recently used ones the stack does not cross. It keeps
- * a program's bytes only while it holds the program; a dropped one is asked
- * for again when a stack reaches it.
+ * it drops the least recently used ones the stack does not cross, which
+ * frees their indexes. It keeps a program's bytes only while it holds the
+ * program; a dropped one is asked for again when a stack reaches it. A
+ * generator that trapped is also replaced, and indexes what each later stack
+ * needs.
  */
 export class ForkResumeGenerator {
   /** At most this many programs held at once. */
@@ -261,14 +278,7 @@ export class ForkResumeGenerator {
 
   #drop(key: string): void {
     this.#held.delete(key);
-    const instance = this.#instance;
-    const number = instance?.loaded.get(key);
-    if (instance !== undefined && number !== undefined) {
-      // Its index stays in the generator's memory until the next
-      // replacement, but nothing reaches it: drop the bytes now.
-      instance.loaded.delete(key);
-      instance.bytes[number] = new Uint8Array(0);
-    }
+    this.#instance?.unload(key);
   }
 
   /**
@@ -283,6 +293,7 @@ export class ForkResumeGenerator {
       this.#held.delete(key);
       this.#held.set(key, held);
     }
+    if (this.#instance?.trapped) this.#instance = undefined;
     const current = this.#instance;
     const missing = [...keys].filter((key) => current?.loaded.get(key) === undefined);
     if (current !== undefined && missing.length === 0) return current;
