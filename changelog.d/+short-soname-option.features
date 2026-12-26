@@ -1,0 +1,1 @@
+**The C and C++ compilers accept `-Wl,-hNAME` and `-Wl,-RPATH`.** These are the older spellings, which GNU, BSD and Solaris linkers understand, of `-soname` for a shared library's name and `-rpath` for its run path. Python's build names its shared library this way and stopped with "unknown argument". [SDK guide](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md)

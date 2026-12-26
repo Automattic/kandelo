@@ -844,7 +844,7 @@ fn shared_library_linker_options(options: &[&str], library: bool) -> Vec<String>
         };
         match name {
             "soname" | "h" if library => kept.extend(["-soname", value]),
-            "rpath" => kept.extend(["-rpath", value]),
+            "rpath" | "R" => kept.extend(["-rpath", value]),
             "version-script" => kept.extend(["--version-script", value]),
             "z" if !IGNORED_EXACT.contains(&format!("-Wl,-z,{value}").as_str()) => {
                 kept.extend(["-z", value]);
@@ -857,14 +857,17 @@ fn shared_library_linker_options(options: &[&str], library: bool) -> Vec<String>
 
 /// Linker options this driver reads whose value may be the next word.
 const LINKER_OPTIONS_WITH_VALUES: &[&str] =
-    &["soname", "h", "rpath", "rpath-link", "version-script", "z"];
+    &["soname", "h", "rpath", "R", "rpath-link", "version-script", "z"];
 
 /// A linker option's name, and its value when both are one word: `-soname=x`,
-/// `-znodelete`.
+/// `-znodelete`, `-hlibpython3.15.so.1.0`.
 fn linker_option(option: &str) -> (&str, Option<&str>) {
     let name = option.trim_start_matches('-');
-    if let Some(value) = option.strip_prefix("-z").filter(|value| !value.is_empty()) {
-        return ("z", Some(value));
+    for (letter, prefix) in [("z", "-z"), ("h", "-h"), ("R", "-R")] {
+        let value = option.strip_prefix(prefix).filter(|value| !value.is_empty());
+        if value.is_some() && option != "-help" {
+            return (letter, value);
+        }
     }
     name.split_once('=').map_or((name, None), |(name, value)| (name, Some(value)))
 }
@@ -1466,5 +1469,19 @@ mod tests {
         assert!(link(&["-shared"]).contains(&"-Wl,-soname,libncursesw.so.6".to_string()));
         // A program's own request for libc stays.
         assert_eq!(link(&[]), strings(&["-Wl,-lc"]));
+    }
+
+    #[test]
+    fn short_names_of_the_soname_and_run_path_options_are_understood() {
+        // Python joins the name to the letter; `-h` and `-R` are ELF linkers'
+        // older spellings of -soname and -rpath.
+        let link = |arg: &str| filter_args(&strings(&["-shared", arg]), WasmArch::Wasm32).filtered;
+        for arg in ["-Wl,-hlibpython3.15.so.1.0", "-Wl,-h,libpython3.15.so.1.0"] {
+            assert_eq!(link(arg)[1], "-Wl,-soname,libpython3.15.so.1.0");
+        }
+        for arg in ["-Wl,-R/usr/local/lib", "-Wl,-R,/usr/local/lib"] {
+            assert_eq!(link(arg)[1], "-Wl,-rpath,/usr/local/lib");
+        }
+        assert_eq!(link("-Wl,-help")[1], "-Wl,-help");
     }
 }
