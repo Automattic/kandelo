@@ -22,6 +22,7 @@
 #include "js/friend/ErrorMessages.h"
 #include "js/friend/WindowProxy.h"
 #include "js/Object.h"
+#include "js/Principals.h"
 #include "js/PropertyAndElement.h"
 #include "js/PropertyDescriptor.h"
 #include "js/Proxy.h"
@@ -118,17 +119,41 @@ JSObject* Frame(JSContext* cx, JS::HandleValue receiver) {
   }
   return &JS::GetReservedSlot(&receiver.toObject(), SiteFrame).toObject();
 }
-bool Position(JSContext* cx, JS::HandleObject frame, uint32_t* line, uint32_t* column) {
+// The caller-visible position, mapped through the frame's compilation origin.
+bool Position(JSContext* cx, JS::HandleObject frame, v8::NativeSourcePosition* position) {
   JS::TaggedColumnNumberOneOrigin value;
+  uint32_t line;
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
-  if (JS::GetSavedFrameLine(cx, principals, frame, line, kVisible) != JS::SavedFrameResult::Ok ||
+  if (JS::GetSavedFrameLine(cx, principals, frame, &line, kVisible) != JS::SavedFrameResult::Ok ||
       JS::GetSavedFrameColumn(cx, principals, frame, &value, kVisible) != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return false;
   }
   if (!value.isLimitedColumnNumber()) return Missing(cx, "Wasm CallSite metadata is not implemented");
-  *column = value.oneOriginValue();
-  auto* raw=js::CheckedUnwrapDynamic(frame,cx,false);
-  if(raw&&raw->is<js::SavedFrame>())NativeFunctionBodyLocation(NativeFrameSourceRecord(raw->as<js::SavedFrame>()),line,column);
+  auto* raw = js::CheckedUnwrapDynamic(frame, cx, false);
+  const auto* record = raw && raw->is<js::SavedFrame>()
+      ? NativeFrameSourceRecord(raw->as<js::SavedFrame>()) : nullptr;
+  *position = MapNativeSourcePosition(record, line, value.oneOriginValue());
+  return true;
+}
+// The start of the function running in the first frame visible to this
+// realm, the frame Position reports, or Nothing when that is unknown.
+bool EnclosingPosition(JSContext* cx, JS::HandleObject frame,
+                       mozilla::Maybe<v8::NativeSourcePosition>* result) {
+  JS::RootedObject visible(cx, js::CheckedUnwrapDynamic(frame, cx, false));
+  if (!visible || !visible->is<js::SavedFrame>()) return true;
+  const auto* security = JS_GetSecurityCallbacks(cx);
+  if (security && security->subsumes) {
+    auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
+    visible = js::GetFirstSubsumedSavedFrame(cx, principals, visible, kVisible);
+  } else {
+    while (visible && visible->as<js::SavedFrame>().isSelfHosted(cx))
+      visible = visible->as<js::SavedFrame>().getParent();
+  }
+  if (!visible) return true;
+  auto* record = NativeFrameSourceRecord(visible->as<js::SavedFrame>());
+  if (!record) return true;
+  if (!ReadNativeEnclosingPosition(cx, *record)) return false;
+  *result = record->enclosingPosition;
   return true;
 }
 bool IsAwaitedFrame(JSContext* cx, JS::HandleObject frame, bool* result) {
@@ -415,8 +440,10 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
   }
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
   JS::RootedString name(cx), file(cx);
-  uint32_t line, column;
-  if (!Position(cx, frame, &line, &column)) return nullptr;
+  v8::NativeSourcePosition position;
+  if (!Position(cx, frame, &position)) return nullptr;
+  const int32_t line = NativeSourceApiCoordinate(position.line);
+  const int32_t column = NativeSourceApiCoordinate(position.column);
   if (JS::GetSavedFrameSource(cx, principals, frame, &file, kVisible) != JS::SavedFrameResult::Ok ||
       JS::GetSavedFrameFunctionDisplayName(cx, principals, frame, &name, kVisible) != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return nullptr;
@@ -429,9 +456,11 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
   bool named = (name && name->length()) || names.type || names.constructing;
   if ((awaited && !text.append("async ")) ||
       (named && (!AppendCallName(cx, text, name, names) || !text.append(" ("))) ||
-      !text.append(file) || !text.append(':') ||
-      !js::NumberValueToStringBuilder(JS::NumberValue(line), text) ||
-      !text.append(':') || !js::NumberValueToStringBuilder(JS::NumberValue(column), text) ||
+      !text.append(file) ||
+      // V8 leaves out a zero line, and a zero column after it.
+      (line && (!text.append(':') || !js::NumberValueToStringBuilder(JS::Int32Value(line), text) ||
+                (column && (!text.append(':') ||
+                    !js::NumberValueToStringBuilder(JS::Int32Value(column), text))))) ||
       (named && !text.append(')'))) return nullptr;
   return text.finishString();
 }
@@ -444,7 +473,7 @@ bool SiteText(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!text) return false;
   args.rval().setString(text); return true;
 }
-enum SiteField { Filename, ScriptName, FunctionName, Line, Column };
+enum SiteField { Filename, ScriptName, FunctionName, Line, Column, EnclosingLine, EnclosingColumn };
 bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field) {
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject frame(cx, Frame(cx, args.thisv()));
@@ -469,10 +498,22 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
     args.rval().set(value); return true;
   }
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
+  if (field == EnclosingLine || field == EnclosingColumn) {
+    mozilla::Maybe<v8::NativeSourcePosition> position;
+    if (!EnclosingPosition(cx, frame, &position)) return false;
+    // V8 reports an unknown position, or one below 1, as null.
+    const int32_t value = position
+        ? NativeSourceApiCoordinate(field == EnclosingLine ? position->line : position->column) : 0;
+    if (value > 0) args.rval().setInt32(value); else args.rval().setNull();
+    return true;
+  }
   if (field == Line || field == Column) {
-    uint32_t line, column;
-    if (!Position(cx, frame, &line, &column)) return false;
-    args.rval().setNumber(field == Line ? line : column); return true;
+    v8::NativeSourcePosition position;
+    if (!Position(cx, frame, &position)) return false;
+    // V8 reports a position below 1 as null.
+    const int32_t value = NativeSourceApiCoordinate(field == Line ? position.line : position.column);
+    if (value > 0) args.rval().setInt32(value); else args.rval().setNull();
+    return true;
   }
   JS::RootedString text(cx);
   auto result = field == ScriptName
@@ -489,6 +530,18 @@ bool SiteScriptName(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFi
 bool SiteFunctionName(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFieldCall(cx, argc, vp, FunctionName); }
 bool SiteLine(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFieldCall(cx, argc, vp, Line); }
 bool SiteColumn(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFieldCall(cx, argc, vp, Column); }
+bool SiteEnclosingLine(JSContext* cx, unsigned argc, JS::Value* vp) {
+  return SiteFieldCall(cx, argc, vp, EnclosingLine);
+}
+bool SiteEnclosingColumn(JSContext* cx, unsigned argc, JS::Value* vp) {
+  return SiteFieldCall(cx, argc, vp, EnclosingColumn);
+}
+bool SiteIsConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  if (!Frame(cx, args.thisv())) return false;
+  args.rval().set(JS::GetReservedSlot(&args.thisv().toObject(), SiteConstructing));
+  return true;
+}
 bool MissingSite(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject frame(cx, Frame(cx, args.thisv()));
@@ -812,11 +865,13 @@ JSObject* CreateErrorStackState(JSContext* cx) {
       JS_FN("getScriptNameOrSourceURL", SiteScriptName, 0, 0),
       JS_FN("getFunctionName", SiteFunctionName, 0, 0),
       JS_FN("getLineNumber", SiteLine, 0, 0), JS_FN("getColumnNumber", SiteColumn, 0, 0),
+      JS_FN("getEnclosingLineNumber", SiteEnclosingLine, 0, 0),
+      JS_FN("getEnclosingColumnNumber", SiteEnclosingColumn, 0, 0),
       JS_FN("getThis", MissingSite, 0, 0), JS_FN("getFunction", MissingSite, 0, 0),
       JS_FN("getTypeName", SiteTypeName, 0, 0), JS_FN("getMethodName", SiteMethodName, 0, 0),
       JS_FN("getEvalOrigin", MissingSite, 0, 0), JS_FN("isToplevel", MissingSite, 0, 0),
       JS_FN("isEval", MissingSite, 0, 0), JS_FN("isNative", MissingSite, 0, 0),
-      JS_FN("isConstructor", MissingSite, 0, 0), JS_FN("isAsync", SiteIsAsync, 0, 0),
+      JS_FN("isConstructor", SiteIsConstructor, 0, 0), JS_FN("isAsync", SiteIsAsync, 0, 0),
       JS_FN("isPromiseAll", SiteIsPromiseAll, 0, 0), JS_FN("getPromiseIndex", SitePromiseIndex, 0, 0),
       JS_FS_END};
   if (!JS_DefineFunctions(cx, sitePrototype, methods)) return nullptr;

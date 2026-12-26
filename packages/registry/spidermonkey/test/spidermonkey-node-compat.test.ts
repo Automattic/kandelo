@@ -620,6 +620,80 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 accepts any signed 32-bit line and column offset and reports positions
+  // in 32-bit arithmetic. Node's upstream test compiles at both limits:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-vm-compile-function-lineoffset.js
+  // The expected positions are those V8 reports for the same calls: a
+  // position below 1 is null from getLineNumber and getColumnNumber, and
+  // toString leaves out only a zero line or column.
+  it("maps signed compilation offsets to V8's reported positions", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const report = (label, run) => {",
+        "  Error.prepareStackTrace = (e, frames) => frames.filter((f) => f.getFileName() === label)",
+        "    .map((f) => [f.getLineNumber(), f.getColumnNumber(), String(f)])",
+        "  try { run(label) } catch (e) { console.log(JSON.stringify([label, ...e.stack])) }",
+        "}",
+        "const fn = (lineOffset, columnOffset) => (filename) =>",
+        "  vm.compileFunction('throw new Error()', [], { filename, lineOffset, columnOffset })()",
+        "report('negative-line', fn(-2, 0))",
+        "report('negative-column', fn(0, -2))",
+        "report('zero-column', fn(0, -7))",
+        "report('minimum', fn(-2147483648, -2147483648))",
+        "report('maximum', fn(2147483647, 2147483647))",
+        "report('script', (filename) => new vm.Script('\\n  throw new Error()', { filename, lineOffset: -2 }).runInThisContext())",
+        "Error.prepareStackTrace = undefined",
+        "try { vm.compileFunction('const = 1', [], { filename: 'syntax.js', lineOffset: -2 }) }",
+        "catch (e) { console.log(JSON.stringify(e.stack.split('\\n')[0])) }",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      ["negative-line", [null, 7, "negative-line:-1:7"]],
+      ["negative-column", [1, 5, "negative-column:1:5"]],
+      ["zero-column", [1, null, "zero-column:1"]],
+      ["minimum", [null, null, "minimum:-2147483647:-2147483641"]],
+      ["maximum", [null, null, "maximum:-2147483648:-2147483642"]],
+      ["script", [null, 9, "script"]],
+      "syntax.js:-1",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // V8's CallSite reports where each frame's function starts, and an explicit
+  // class constructor starts at its constructor member. Node's source-mapped
+  // stack traces name frames through these methods:
+  // https://github.com/nodejs/node/blob/v26.13.0/lib/internal/source_map/prepare_stack_trace.js#L105-L109
+  // The expected positions are those V8 reports for the same program; the
+  // cached script must report the same positions as the fresh one.
+  it("reports enclosing function positions on CallSites as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const filename = 'enclosing.js'",
+        "const source = ['function ordinary', '() { return capture() }', 'class Explicit {', '  /*\ud83d\ude00*/ constructor', '  () { this.frames = capture() }', '}', 'async function resumed', '() { return await leaf() }', 'async function leaf() { await 0; return capture() }', 'Promise.all([ordinary(), new Explicit().frames, resumed()])'].join('\\r\\n')",
+        "function capture() { const error = {}; Error.captureStackTrace(error, capture); return error.stack }",
+        "Error.prepareStackTrace = (error, frames) => frames.filter((f) => f.getFileName() === filename).map((f) => [f.getFunctionName(), f.getEnclosingLineNumber(), f.getEnclosingColumnNumber(), f.isConstructor()])",
+        "const options = { filename, lineOffset: 11, columnOffset: 4 }",
+        "const fresh = new vm.Script(source, options)",
+        "const cached = new vm.Script(source, { ...options, cachedData: fresh.createCachedData() })",
+        "fresh.runInContext(vm.createContext({ capture })).then((frames) => { console.log(JSON.stringify(frames)); return cached.runInContext(vm.createContext({ capture })) }).then((frames) => console.log(JSON.stringify([cached.cachedDataRejected, frames])))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const frames = [
+      [["ordinary", 12, 5, false], [null, 12, 5, false]],
+      [["Explicit", 15, 10, true], [null, 12, 5, false]],
+      [["leaf", 20, 1, false], ["resumed", 18, 1, false]],
+    ];
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      frames,
+      [false, frames],
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("loads CommonJS files with relative require, JSON, and package main resolution", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-cjs-"));
     writeFileSync(join(tempDir, "data.json"), JSON.stringify({ value: 41 }));
