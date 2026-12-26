@@ -803,6 +803,7 @@ describe("fork imported-global provider planning", () => {
       maximum: 4,
     });
     const instances = new Map<number, WebAssembly.Instance>();
+    let exportReads = 0;
     for (const activationId of planner.instantiationOrder()) {
       const instance = new WebAssembly.Instance(
         module,
@@ -811,7 +812,9 @@ describe("fork imported-global provider planning", () => {
         }) as WebAssembly.Imports,
       );
       instances.set(activationId, instance);
-      planner.registerInstance(activationId, instance);
+      planner.registerInstance(activationId, {
+        get exports() { exportReads += 1; return instance.exports; },
+      });
     }
     const childTrackers = new Map([
       [1, new ForkTableDirtyTracker()],
@@ -820,6 +823,12 @@ describe("fork imported-global provider planning", () => {
     childTrackers.get(1)!.markPages(1, 3n, 1n);
     childTrackers.get(2)!.markPages(1, 9n, 1n);
     planner.bindTableDirtyTrackers(childTrackers);
+    // Each library a program loads binds every journal again, so a bind must
+    // not list the exports of the libraries before it.
+    const firstReads = exportReads;
+    planner.bindTableDirtyTrackers(childTrackers);
+    expect(firstReads).toBeGreaterThan(0);
+    expect(exportReads).toBe(firstReads);
     expect(childTrackers.get(1)!.ownsState(1)).toBe(true);
     expect(childTrackers.get(2)!.ownsState(1)).toBe(false);
     childTrackers.get(2)!.markPages(1, 12n, 1n);

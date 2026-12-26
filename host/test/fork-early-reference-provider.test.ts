@@ -1,5 +1,5 @@
 import { groupMemoryLayout } from './support/group-memory-layout';
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
@@ -322,6 +322,10 @@ describe("early child reference provider", () => {
     const provider = new ForkEarlyChildReferenceProvider(options);
     const functionReads: number[] = [];
     const staticReads: number[] = [];
+    // One library after another registers, so registering must not walk every
+    // recipe of the process.
+    const walks = vi.spyOn(options.transaction.graph.nodes, Symbol.iterator);
+    expect(() => provider.registerActivation({ activationId: 1 })).toThrow("has no function provider");
     provider.registerActivation({
       activationId: 1,
       functions: {
@@ -340,6 +344,7 @@ describe("early child reference provider", () => {
         },
       },
     });
+    expect(walks).not.toHaveBeenCalled();
 
     expect(provider.ownerActivation(
       1,
