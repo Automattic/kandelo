@@ -449,8 +449,9 @@ main: error while loading shared libraries: symbol not found: greet
   declares weak (`__attribute__((weak))`) and exports. If a library
   built with `-fkandelo-shared-libraries` takes the address of such a function,
   it still gets its own.
-- A program cannot name a library's thread-local variable. The library must
-  offer a function for it. `errno` works.
+- A thread-local variable that another module defines costs a function call at
+  each use, in a program or a library. libc finds it the first time a thread
+  uses it, so a missing one stops the program then, not at start or `dlopen`.
 - Libraries cannot depend on each other in a cycle.
 - `-Wl,--version-script` hides the symbols the script lists as `local`, but
   Wasm has no symbol versions, so the version names mean nothing.

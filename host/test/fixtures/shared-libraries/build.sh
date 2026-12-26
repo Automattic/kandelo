@@ -45,6 +45,15 @@ for name in plain plain-user; do
 done
 program "$OUT/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" -L"$OUT/link" -lplain-user -lplain
 program "$OUT/static/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" "$SRC/plain.c" "$SRC/plain-user.c"
+# The same for a library's thread-local variables.
+for name in local local-user; do
+    $STATIC_CC -O2 -fPIC -shared "$SRC/$name.c" -L"$OUT/link" $([ $name = local ] || echo -llocal) \
+        -Wl,-soname,"lib$name.so.1" -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
+done
+program "$OUT/program-local" $STATIC_CC -O2 "$SRC/program-local.c" -L"$OUT/link" -llocal-user -llocal
+program "$OUT/static/program-local" $STATIC_CC -O2 -DSTATIC_LIBRARIES "$SRC/program-local.c" "$SRC/local.c" \
+    "$SRC/local-user.c"
 # What a library's link options ask for. The version script comes in an
 # argument of its own, as krb5 names it.
 value=0

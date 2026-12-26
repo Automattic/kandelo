@@ -105,9 +105,8 @@ beforeAll(() => {
   const include = ['-I', join(libcxx, 'include/c++/v1'), '-I', fixtures];
   // The side module imports the main executable's classes. A module with a
   // catch handler links its own C++ runtime and unwinder: the Wasm unwinder's
-  // landing-pad context is a thread-local variable, and a TLS relocation
-  // cannot refer to another module (wasm-ld refuses
-  // R_WASM_MEMORY_ADDR_TLS_SLEB against an undefined __wasm_lpad_context).
+  // landing-pad context is a thread-local variable, which wasm-ld could not
+  // reach in another module when this was written.
   // fork-dlopen-replay-e2e.test.ts builds its C++ side module the same way.
   const library = join(build, 'libgrouped-side.so');
   execFileSync(cxx, ['-shared', '-fPIC', '-O2', ...include, '-Wl,--export=__tls_base',

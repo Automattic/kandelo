@@ -217,12 +217,11 @@ LOADER_PUBLIC void *dlsym(void *handle, const char *name)
         uintptr_t address = 0;
         uint32_t kind;
         int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, 0);
-        if (found == 1 && kind != 3) return (void *)address;
+        /* The calling thread's instance of a thread-local variable. */
+        if (found == 1 && kind == 3) address += (uintptr_t)__builtin_wasm_tls_base();
+        if (found == 1) return (void *)address;
         if (found != 0) {
-            /* The executable's own thread-local symbols are not yet named
-             * by dlsym (docs/posix-status.md). */
-            __kandelo_loader_set_error(found == 1 ?
-                "executable TLS symbol lookup is unavailable: " : "invalid executable symbol index: ", name);
+            __kandelo_loader_set_error("invalid executable symbol index: ", name);
             return 0;
         }
     }
