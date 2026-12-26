@@ -1,0 +1,10 @@
+[package]
+name = "process-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The state and the order of steps of fork on the side of one guest thread"
+
+[dependencies]
+wasm-posix-shared = { path = "../shared" }

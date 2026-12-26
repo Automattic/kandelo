@@ -423,6 +423,7 @@ layer whose platform behavior is wrong.
 | `crates/program-abi/` | Program ABI version and artifact declarations |
 | `crates/shared/` | Shared ABI constants, syscall/interface definitions, host/kernel contract types |
 | `crates/fork-instrument/` | Wasm fork continuation instrumentation |
+| `crates/process-runtime/` | State and steps of `fork` on the side of one guest thread |
 | `abi/` | Committed ABI snapshot and generated ABI evidence |
 | `host/src/` | Node.js and browser adapters for the Wasm engine, transport, and platform I/O |
 | `host/test/` | Host/kernel runtime behavior tests |

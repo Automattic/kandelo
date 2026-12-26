@@ -1311,6 +1311,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "process-runtime"
+version = "0.1.0"
+dependencies = [
+ "wasm-posix-shared",
+]
+
+[[package]]
 name = "pulley-interpreter"
 version = "48.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
