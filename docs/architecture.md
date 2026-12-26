@@ -361,7 +361,6 @@ Key host components:
 | NodePlatformIO | `vfs/host-fs.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `VirtualPlatformIO` with one `HostFileSystem` |
 | VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
 | HostFileSystem | `vfs/host-fs.ts` | Backend that proxies to a Node host directory |
-| OpfsFileSystem | `vfs/opfs.ts` | Origin Private File System (browser persistence) |
 | Image transport | `vfs/vfs-image-transport.ts`, `vfs/rootfs-lazy-archives.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
 | Default mount spec | `vfs/default-mounts.ts` (+ `default-mounts-node.ts`) | Canonical mount layout + per-host resolvers |
@@ -3211,11 +3210,6 @@ revalidated through that live handle, never by reopening its remembered path.
 Node uses native device/inode identity; VFS backends scope device/inode identity
 to the handle's backend object, so hard links and the same backend mounted at
 more than one path alias correctly without colliding with a different backend.
-OPFS assigns session-scoped inode tokens in its worker and uses
-`FileSystemHandle.isSameEntry()` to unify simultaneous opens. The token remains
-attached to a live file object across rename and unlink, while unlink followed
-by recreation receives a different token. OPFS stat transport carries device
-and inode as integer `u64` values rather than JavaScript `number`/float64.
 Dirty mapped data is published before
 direct file reads or writes and before a private mapping takes its snapshot;
 successful direct writes, truncation, allocation, splice, and copy operations
@@ -3720,7 +3714,7 @@ kernel accounting as volumes hosted by a Node file. OPFS exposes the backing
 file's length but has no per-file block allocation query. The virtual
 filesystem's accounting covers the KIFS data it owns. Browser storage quota,
 compression, physical pages, and journal or checkpoint copies remain outside
-that accounting. A directly hosted OPFS object has unknown physical allocation.
+that accounting.
 
 The size choices and package consumers are recorded in the
 [file block metadata measurements](measurements/file-block-metadata.md).
@@ -3798,8 +3792,7 @@ at most 64 recently used 4 KiB blocks (256 KiB) in a cache. The metadata and
 block-location maps share the admission budget described below, while indexed
 checkpoints remain on storage with bounded page caches. This does not bound
 all namespace, cache and recovery memory. `host/src/vfs/overlay-storage.ts`
-supplies an exact, positioned I/O adapter over the existing Node and OPFS
-filesystem backends. `crates/overlay-prototype` is a separate Wasm harness that
+supplies exact, positioned I/O over a Node file or an OPFS access handle. `crates/overlay-prototype` is a separate Wasm harness that
 connects the Rust journal to this OPFS adapter. Its browser test creates a
 named file, writes across base-image blocks and at an 8 GiB sparse offset,
 restarts both workers, and checks namespace recovery and wrong-base rejection

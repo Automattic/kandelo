@@ -103,24 +103,6 @@ export function hostFilePositionToSafeNumber(
 }
 
 /**
- * Adapt an optional file-size ceiling for a backend whose complete position
- * domain is the JavaScript safe-integer range.
- *
- * A larger positive ceiling is indistinguishable from no ceiling to such a
- * backend. Negative and otherwise invalid values remain errors.
- */
-export function hostFileLimitForNumberBackend(
-  value: HostFileOffset | null,
-): number | null {
-  if (value === null) return null;
-  const exact = exactI64(value);
-  if (exact < 0n) {
-    throw offsetError("EINVAL", "negative file-size limit");
-  }
-  return exact > MAX_SAFE_INTEGER ? null : intrinsicNumber(exact);
-}
-
-/**
  * Add a seek delta without losing precision. Existing number-only callers
  * keep their prior overflow behavior; a bigint operand opts into exact i64
  * arithmetic and a bigint result.

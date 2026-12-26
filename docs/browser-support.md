@@ -783,24 +783,8 @@ pipe pair.
   be evicted, full-process crash recovery has only narrow Chromium shell and
   WordPress coverage, power-loss recovery is unproven, and valuable data must
   not be entrusted to it.
-- `OpfsFileSystem` — Origin Private File System for browser persistence. Its
-  worker assigns session-scoped inode tokens to regular files and uses
-  `FileSystemHandle.isSameEntry()` to unify simultaneous opens. Tokens remain
-  stable for live handles across supported rename and unlink; unlink followed
-  by recreation is a different identity. Device and inode cross the OPFS
-  channel as exact unsigned 64-bit integers. A browser that lacks the required
-  identity or move primitive reports the unsupported boundary rather than
-  substituting a pathname identity. The OPFS proxy owns namespace mutation for
-  its origin during a session and sweeps its hidden unlink-while-open orphan
-  directory at startup; running multiple independent proxy workers against the
-  same origin concurrently is not a supported coherence model. Regular-file
-  `fsync()` calls the browser's file-handle `flush()` operation. Directory
-  `fsync()` succeeds after already-completed directory operations because the
-  File System API exposes no directory flush primitive; it is not an
-  additional crash-durability barrier.
 - `DeviceFileSystem` — `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx`
-- Stable-identity regular files, including OPFS regular files on supported
-  browsers, can be shared across process memories through the host mapping
+- Regular files with a stable identity can be shared across process memories through the host mapping
   cache, but updates become visible at syscall boundaries rather than
   immediately on direct loads/stores. Cross-process futex waits/wakes remain
   unsupported; see [architecture.md](architecture.md#shared-mapping-coherence).
@@ -5216,11 +5200,6 @@ while guests make requests, and grows to at most 500 ms while they do not.
 The timer stops when every guest thread waits for the kernel, as when a shell
 sits at its prompt, because no request can arrive then. Other engines get no
 timer.
-
-The OPFS proxy worker (`host/src/vfs/opfs-worker.ts`) waits for its
-requests the same way, with no bound of its own. The turns described in the
-next section deliver a lost wake only for a while after a request. Whether it
-meets the defect has not been tested.
 
 ### WebKit idle workers ignore messages for a second
 

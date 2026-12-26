@@ -33,7 +33,6 @@ export default defineConfig({
     "src/kgpu/gpu-worker-node.ts",
     "src/kgpu/gpu-worker.ts",
     "src/vfs/index.ts",
-    "src/vfs/opfs-worker.ts",
     "src/networking/index.ts",
     "src/framebuffer/index.ts",
   ],

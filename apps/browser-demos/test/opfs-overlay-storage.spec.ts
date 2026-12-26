@@ -5,7 +5,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
-const proxyWorkerPath = resolve(testDirectory, "../../../host/src/vfs/opfs-worker.ts");
 const clientWorkerPath = resolve(
   testDirectory,
   "fixtures/opfs-overlay-storage-client-worker.ts",
@@ -36,17 +35,11 @@ test("overlay storage reopens flushed OPFS bytes and truncates", async ({
     );
     try {
       const page = context.pages()[0] ?? (await context.newPage());
-      const proxyWorkerUrl = new URL(`/@fs/${proxyWorkerPath}`, baseURL).href;
       const clientWorkerUrl = new URL(`/@fs/${clientWorkerPath}`, baseURL).href;
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-      const probe = await page.evaluate(async (url) => {
-        const response = await fetch(url);
-        return { status: response.status, body: (await response.text()).slice(0, 400) };
-      }, proxyWorkerUrl);
-      expect(probe.status, probe.body).toBe(200);
       const result = await page.evaluate(
-        async ({ proxyWorkerUrl, clientWorkerUrl }) => {
-          const path = `/kandelo-overlay-${crypto.randomUUID()}`;
+        async ({ clientWorkerUrl }) => {
+          const name = `kandelo-overlay-${crypto.randomUUID()}`;
           const receive = <T>(worker: Worker, expectedType: string): Promise<T> =>
             new Promise((resolveResult, reject) => {
               const timeout = setTimeout(
@@ -74,19 +67,13 @@ test("overlay storage reopens flushed OPFS bytes and truncates", async ({
             mode: "write" | "verify",
             expectedType: string,
           ): Promise<T> => {
-            const buffer = new SharedArrayBuffer(4 * 1024 * 1024);
-            const proxy = new Worker(proxyWorkerUrl, { type: "module" });
             const client = new Worker(clientWorkerUrl, { type: "module" });
             try {
-              const ready = receive<{ type: "ready" }>(proxy, "ready");
-              proxy.postMessage({ type: "init", buffer });
-              await ready;
               const pending = receive<T>(client, expectedType);
-              client.postMessage({ buffer, path, mode });
+              client.postMessage({ name, mode });
               return await pending;
             } finally {
               client.terminate();
-              proxy.terminate();
             }
           };
           await runPhase<{ type: "written" }>("write", "written");
@@ -98,7 +85,7 @@ test("overlay storage reopens flushed OPFS bytes and truncates", async ({
             tail: number[];
           }>("verify", "result");
         },
-        { proxyWorkerUrl, clientWorkerUrl },
+        { clientWorkerUrl },
       );
       expect(result).toEqual({
         type: "result",
