@@ -31,7 +31,7 @@ pub(super) struct LazyState {
 }
 
 // This is the runtime's live inventory, also used by the image module's
-// sm_lazy_entries export. The disk format has its own typed SDEF reader.
+// sm_lazy_entries export.
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {

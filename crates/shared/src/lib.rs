@@ -281,20 +281,13 @@ pub mod disk_contract {
     pub const OPEN_INSTALL: u32 = 1;
     pub const OPEN_WITHOUT_IMAGE: u32 = 2;
     pub const OPEN_REQUIRE_EXISTING: u32 = 4;
-    pub const OPEN_CONVERT_IMAGE: u32 = 8;
-    pub const OPEN_HAS_BASE: u32 = 16;
-    pub const OPEN_NOSUID: u32 = 32;
-    /// Keep changes in the older journal that never changes what files exist.
-    pub const OPEN_FIXED: u32 = 64;
-    /// Make a disk of an older journal; with the default size at least, and
-    /// with a redo journal when the computer is new.
-    pub const OPEN_UPGRADE: u32 = 128;
-    pub const OPEN_UPGRADE_DEVELOPMENT: u32 = 256;
-    pub const OPEN_UPGRADE_JOURNALED: u32 = 512;
+    pub const OPEN_HAS_BASE: u32 = 8;
+    pub const OPEN_NOSUID: u32 = 16;
 
     /// How an operation ended, for `host_disk_done`.
     pub const DONE_MOUNTED: u32 = 0;
-    pub const DONE_JOURNAL: u32 = 1;
+    /// The computer is from before KIFS v3, and nothing of it was changed.
+    pub const DONE_OLDER_FORMAT: u32 = 1;
     pub const DONE_NO_GENERATION: u32 = 2;
     pub const DONE_UNFINISHED: u32 = 3;
     pub const DONE_UNCONFIRMED: u32 = 4;
@@ -307,15 +300,10 @@ pub mod disk_contract {
         ("OPEN_INSTALL", OPEN_INSTALL),
         ("OPEN_WITHOUT_IMAGE", OPEN_WITHOUT_IMAGE),
         ("OPEN_REQUIRE_EXISTING", OPEN_REQUIRE_EXISTING),
-        ("OPEN_CONVERT_IMAGE", OPEN_CONVERT_IMAGE),
         ("OPEN_HAS_BASE", OPEN_HAS_BASE),
         ("OPEN_NOSUID", OPEN_NOSUID),
-        ("OPEN_FIXED", OPEN_FIXED),
-        ("OPEN_UPGRADE", OPEN_UPGRADE),
-        ("OPEN_UPGRADE_DEVELOPMENT", OPEN_UPGRADE_DEVELOPMENT),
-        ("OPEN_UPGRADE_JOURNALED", OPEN_UPGRADE_JOURNALED),
         ("DONE_MOUNTED", DONE_MOUNTED),
-        ("DONE_JOURNAL", DONE_JOURNAL),
+        ("DONE_OLDER_FORMAT", DONE_OLDER_FORMAT),
         ("DONE_NO_GENERATION", DONE_NO_GENERATION),
         ("DONE_UNFINISHED", DONE_UNFINISHED),
         ("DONE_UNCONFIRMED", DONE_UNCONFIRMED),

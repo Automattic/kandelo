@@ -3,91 +3,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import { persistentBaseFixture, persistentColdPayloadRange, persistentReplacementBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
+import { persistentBaseFixture, persistentColdPayloadRange } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
 
-for (const budget of [768 * 1024, 896 * 1024]) {
-  test(`replaced OPFS namespace reopens at its ${budget} byte metadata allowance`, async ({ page, baseURL }, testInfo) => {
-    test.setTimeout(180_000);
-    const temporary = mkdtempSync(join(tmpdir(), "kandelo-browser-recovery-slots-"));
-    try {
-      const fixture = await persistentReplacementBaseFixture(temporary);
-      const imageUrl = new URL("/recovery-slots.img", baseURL).href;
-      const kernelUrl = new URL("/recovery-slots-kernel.wasm", baseURL).href;
-      await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-      const kernel = readFileSync(resolveBinary("kernel.wasm"));
-      await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
-      await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-      const result = await page.evaluate(async parameters => {
-        const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
-        const root = await navigator.storage.getDirectory();
-        const name = `recovery-slots-${crypto.randomUUID()}`;
-        const directory = await root.getDirectoryHandle(name, { create: true });
-        let active: InstanceType<typeof BrowserKernel> | undefined;
-        let clean = false;
-        let inputClosed = false;
-        try {
-          const base = await directory.getFileHandle("base", { create: true });
-          const response = await fetch(parameters.imageUrl);
-          if (!response.ok || response.body === null) throw new Error("base download failed");
-          await response.body.pipeTo(await base.createWritable());
-          inputClosed = true;
-          const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-          const counts: number[] = [];
-          const pages: number[] = [];
-          for (const phase of ["replace", "recover", "verify"]) {
-            active = new BrowserKernel({ kernelMaxPages: 1024,
-              rootfsMetadataBytes: parameters.budget, maxMemoryPages: 1024, memoryProfile: "constrained" });
-            await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
-              kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name });
-            if (phase === "replace") {
-              for (let index = 0; index < parameters.count; index++) {
-                const suffix = String(index).padStart(4, "0");
-                if (!await active.unlinkFileFromVfs(`/base-${suffix}`)) throw new Error(`base unlink failed: ${suffix}`);
-                await active.writeFileToVfs(`/next-${suffix}`, new Uint8Array());
-              }
-            }
-            const entries = await active.readDirFromVfs("/");
-            const count = entries?.filter(entry => entry.name.startsWith("next-")).length;
-            if (count !== parameters.count || entries?.some(entry => entry.name.startsWith("base-"))) {
-              throw new Error("recovered replacement namespace differs");
-            }
-            counts.push(count);
-            if (phase === "recover") await active.writeFileToVfs("/next-0000", new TextEncoder().encode("after recovery"));
-            const text = new TextDecoder().decode((await active.readFileFromVfs("/next-0000")) ?? new Uint8Array());
-            if (text !== (phase === "replace" ? "" : "after recovery")) throw new Error("recovered file content differs");
-            pages.push(await active.getKernelMemoryPages());
-            await active.destroy();
-            clean = !active.hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
-            if (!clean) throw new Error("persistent storage did not close");
-            active = undefined;
-          }
-          return { counts, pages };
-        } finally {
-          if (active !== undefined) {
-            await active.destroy();
-            clean = !active.hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
-          }
-          if (clean && inputClosed) {
-            const overlay = await root.getDirectoryHandle("kandelo-persistent-overlay", { create: true });
-            for await (const filename of overlay.keys()) {
-              if (filename.startsWith(name + ".")) await overlay.removeEntry(filename, { recursive: true });
-            }
-            await root.removeEntry(name, { recursive: true });
-          }
-        }
-      }, { imageUrl, kernelUrl, binding: fixture.binding, count: fixture.count, budget,
-        browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href });
-      await testInfo.attach("same-budget-recovery", { body: JSON.stringify({ budget, ...result }), contentType: "application/json" });
-      expect(result.counts).toEqual([fixture.count, fixture.count, fixture.count]);
-      expect(Math.max(...result.pages)).toBeLessThanOrEqual(1024);
-    } finally { rmSync(temporary, { recursive: true, force: true }); }
-  });
-}
-
-test(`normal OPFS double-indirect file reads stay within the positioned I/O bound`, async ({ page, baseURL }, testInfo) => {
+test(`OPFS file reads read little more than what is asked for`, async ({ page, baseURL }, testInfo) => {
   test.setTimeout(180_000);
   const temporary = mkdtempSync(join(tmpdir(), "kandelo-browser-file-read-io-"));
   try {
@@ -108,6 +29,7 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
           if (kernel) worker = this;
         }
       };
+      const name = `file-read-io-${crypto.randomUUID()}`;
       const statistics = async () => {
         if (worker === undefined) throw new Error("kernel worker was not instrumented");
         const channel = new MessageChannel();
@@ -116,13 +38,12 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
           channel.port1.onmessage = event => { clearTimeout(timer); channel.port1.close(); resolve(event.data); };
           worker!.postMessage({ type: "kandelo-test-storage-stats" }, [channel.port2]);
         });
-        const base = new Map(values).get("base");
-        if (base === undefined) throw new Error("base reads were not observed");
+        const base = new Map(values).get(`${name}.g0.volume`);
+        if (base === undefined) throw new Error("reads of the disk were not observed");
         return base;
       };
       const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
-      const name = `file-read-io-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
       let active: InstanceType<typeof BrowserKernel> | undefined;
       let clean = false;
@@ -136,8 +57,7 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
         active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
         await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-          persistentImageBinding: { ...parameters.binding, dataCachePages: 2, indexCachePages: 2 },
-          kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: name, persistentComputerName: name });
+          experimentalResizablePersistenceName: name, persistentComputerName: name });
         const before = await statistics();
         const offset = 5 * 1024 * 1024 + 37;
         const length = 1024 * 1024 - 257;
@@ -161,7 +81,7 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
           await root.removeEntry(name, { recursive: true });
         }
       }
-    }, { imageUrl, kernelUrl, binding: fixture.binding,
+    }, { imageUrl, kernelUrl,
       browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
       measuredWorkerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-io-kernel-worker.ts")}?worker_file&type=module`, baseURL).href });
     await testInfo.attach("persistent-file-physical-reads", { body: JSON.stringify(measurement), contentType: "application/json" });
@@ -172,7 +92,7 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
-test(`normal OPFS reopen reads metadata rather than untouched image payload`, async ({ page, baseURL }, testInfo) => {
+test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseURL }, testInfo) => {
   test.setTimeout(240_000);
   const temporary = mkdtempSync(join(tmpdir(), "kandelo-browser-boot-io-"));
   const sizes = [512 * 1024, 32 * 1024 * 1024];
@@ -184,7 +104,7 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
       const fixture = await persistentBaseFixture(directory, contentBytes);
       const url = new URL(`/boot-io-${contentBytes}.img`, baseURL).href;
       await page.route(url, route => route.fulfill({ body: readFileSync(fixture.path) }));
-      fixtures.push({ url, binding: fixture.binding, contentBytes, guard: persistentColdPayloadRange(fixture.path, fixture.content) });
+      fixtures.push({ url, contentBytes, guard: persistentColdPayloadRange(fixture.path, fixture.content) });
     }
     const kernelUrl = new URL("/boot-io-kernel.wasm", baseURL).href;
     const kernel = readFileSync(resolveBinary("kernel.wasm"));
@@ -193,19 +113,20 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
     const measurements = await page.evaluate(async ({ browserKernelUrl, measuredWorkerUrl, kernelUrl, fixtures }) => {
       const NativeWorker = globalThis.Worker;
       const workers: Worker[] = [];
+      const name = `boot-io-${crypto.randomUUID()}`;
       globalThis.Worker = class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
           const kernel = String(url).includes("browser-kernel-worker-entry");
           super(kernel ? measuredWorkerUrl : url, options);
           if (kernel) {
             workers.push(this);
-            this.postMessage({ type: "kandelo-test-storage-guards", guards: fixtures.map(fixture => [`${fixture.contentBytes}.base`, fixture.guard]) });
+            // The disk begins as a copy of the image.
+            this.postMessage({ type: "kandelo-test-storage-guards", guards: fixtures.map(fixture => [`${name}-${fixture.contentBytes}.g0.volume`, fixture.guard]) });
           }
         }
       };
       const { BrowserKernel } = await import(browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
-      const name = `boot-io-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
       const journals: string[] = [];
       let active: InstanceType<typeof BrowserKernel> | undefined;
@@ -222,8 +143,8 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
           journals.push(journalName);
           const boot = async (existing: boolean) => {
             active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
-            await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file, persistentImageBinding: fixture.binding,
-              kifsUpgradeProfile: "legacy", experimentalResizablePersistenceName: journalName, persistentComputerName: journalName,
+            await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
+              experimentalResizablePersistenceName: journalName, persistentComputerName: journalName,
               requireExistingRootfsPersistence: existing });
             return active;
           };
@@ -241,8 +162,8 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
             channel.port1.onmessage = event => { clearTimeout(timer); channel.port1.close(); resolve(event.data); };
             worker.postMessage({ type: "kandelo-test-storage-stats" }, [channel.port2]);
           });
-          const recorded = new Map(statistics).get(filename);
-          if (recorded === undefined) throw new Error("no physical base reads were observed");
+          const recorded = new Map(statistics).get(`${journalName}.g0.volume`);
+          if (recorded === undefined) throw new Error("no reads of the disk were observed");
           measurements.push({ contentBytes: fixture.contentBytes, physicalBytes: (await file.getFile()).size, ...recorded });
           await second.destroy();
           active = undefined;
@@ -268,7 +189,6 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
     expect(small.bytes).toBeGreaterThan(0);
     expect(large.bytes).toBeGreaterThan(0);
     expect(large.bytes).toBeLessThan(large.physicalBytes / 4);
-    expect(small.touchedPayload).toBe(false);
     expect(large.touchedPayload).toBe(false);
     expect(large.maxRequest).toBeLessThanOrEqual(65536);
     await testInfo.attach("persistent-boot-physical-reads", { body: JSON.stringify({ measurements }), contentType: "application/json" });

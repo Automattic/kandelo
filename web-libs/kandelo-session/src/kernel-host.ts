@@ -985,10 +985,6 @@ export interface FilesystemConfiguration {
   computerId?: string;
   format?: string;
   directory?: string;
-  mode?: "fixed" | "resizable";
-  baseFile?: string;
-  baseGeneration?: number;
-  baseBytes?: number;
   verification?: "crc32c";
   journalNamespace?: string;
 }
@@ -3330,7 +3326,7 @@ export class LiveKernelHost implements KernelHost {
     if (fromDesc.length > 0) {
       const filesystem = this.filesystemConfiguration;
       return fromDesc.map(mount => mount.target === "/" && filesystem?.storage === "opfs"
-        ? { ...mount, source: `opfs:${filesystem.directory ?? ""}${filesystem.baseFile ? `/${filesystem.baseFile}` : ""}`, opts: `${mount.opts},journaled` }
+        ? { ...mount, source: `opfs:${filesystem.directory ?? ""}`, opts: `${mount.opts},journaled` }
         : mount);
     }
     const text = await this.readFileText("/proc/mounts").catch(() => "");

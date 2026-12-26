@@ -312,19 +312,10 @@ pub fn decode_ref(bytes: &[u8]) -> Result<ArchivePayloadRef<'_>, Errno> {
 /// Decode an archive payload.
 ///
 /// An EMPTY payload is not an error: an archive with no fetch description is a
-/// representable state, and one described by `KLZY` always has exactly that,
-/// because `KLZY` carries no descriptor field at all.
+/// representable state.
 pub fn decode(bytes: &[u8]) -> Result<ArchivePayload, Errno> {
     // AN EMPTY PAYLOAD IS THE ABSENCE OF A DESCRIPTION, not a malformed one,
     // and this early return is the whole of that rule.
-    //
-    // It matters more since `rootfs::load_image` began authenticating cohorts:
-    // `KLZY` has no payload field at all, so an image described that way
-    // reaches the verifier with an empty vector for every archive, and a
-    // loader that refused it would refuse every pre-`SDEF` image for not
-    // saying something its carrier cannot say. A second emptiness check in
-    // `verify_cohorts` was written and then deleted — it could not fail,
-    // because this decided first.
     //
     // It does not weaken the check. Blanking a member's payload does not hide
     // it from a cohort: the members that remain still declare the count, and a
@@ -733,7 +724,7 @@ mod tests {
             ArchivePayload { descriptor: b"{\"url\":\"https://x/y.zip\"}".to_vec(), seal: SealState::None },
             sealed(b"group-1", b"tools", 2, b"{\"url\":\"https://x/y.zip\"}"),
             // Empty everything is still a payload: an archive may carry no
-            // description, which is what a KLZY-described image always yields.
+            // description.
             ArchivePayload { descriptor: Vec::new(), seal: SealState::None },
         ] {
             let bytes = encode(&payload).expect("encode");
@@ -743,8 +734,7 @@ mod tests {
 
     #[test]
     fn an_absent_payload_is_not_an_error() {
-        // `KLZY` carries no descriptor field, so every archive from such an
-        // image arrives here empty. That is a state, not a fault.
+        // An archive with no description is a state, not a fault.
         assert_eq!(
             decode(&[]).expect("decode"),
             ArchivePayload { descriptor: Vec::new(), seal: SealState::None },
@@ -975,9 +965,9 @@ mod tests {
     #[test]
     fn an_unsealed_archive_is_carried_rather_than_refused() {
         // Whether a seal is REQUIRED is policy, and not this module's to
-        // decide. An image whose archives carry none is a real state — every
-        // KLZY-described image is one — and refusing it here would make a
-        // format capability into a requirement by accident.
+        // decide. An image whose archives carry none is a real state, and
+        // refusing it here would make a format capability into a requirement by
+        // accident.
         let unsealed = encode(&ArchivePayload {
             descriptor: b"{\"url\":\"https://x/y.zip\"}".to_vec(),
             seal: SealState::None,

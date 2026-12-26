@@ -1288,7 +1288,7 @@ fn closes_here(kind: FdKind) -> bool {
         FdKind::Stream(StreamPipes { recv, send, host_peer }) => {
             !host_peer && !carries_rights(recv) && !carries_rights(send)
         }
-        FdKind::RootfsFile => crate::rootfs::stats_through_page_cache() && !crate::rootfs::is_kifs_root(),
+        FdKind::RootfsFile => !crate::rootfs::is_kifs_root(),
         FdKind::Listener(_) | FdKind::Other => false,
     }
 }
@@ -1298,7 +1298,7 @@ fn closes_here(kind: FdKind) -> bool {
 fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
-        FdKind::RootfsFile => crate::rootfs::stats_through_page_cache(),
+        FdKind::RootfsFile => true,
         FdKind::Pipe(_)
         | FdKind::Stream(_)
         | FdKind::EventFd(_)
@@ -1348,7 +1348,7 @@ fn fstat_here(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> bool {
         }
         // The rest are the same for every one of their kind.
         FdKind::EventFd(_) | FdKind::Stream(_) | FdKind::Listener(_) => true,
-        kind => fstats_here(kind) || (kernel_directory(ofd) && crate::rootfs::stats_through_page_cache()),
+        kind => fstats_here(kind) || kernel_directory(ofd),
     }
 }
 

@@ -1639,7 +1639,7 @@ describe("BrowserKernel", () => {
     await expect(kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
-      experimentalFixedPersistenceName: "unnamed-computer-journal",
+      experimentalResizablePersistenceName: "unnamed-computer-journal",
     })).rejects.toThrow("requires a computer name or lease");
     expect(MockWorker.instances).toHaveLength(0);
   });
@@ -1650,14 +1650,14 @@ describe("BrowserKernel", () => {
     const options = {
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
-      experimentalFixedPersistenceName: "journal-lease-probe",
+      experimentalResizablePersistenceName: "journal-lease-probe",
       persistentComputerName: "journal-lease-probe",
     };
     const first = new BrowserKernel();
     const initialBoot = first.initFromOpfsImage(options);
     await expect(first.initFromOpfsImage({
       ...options,
-      experimentalFixedPersistenceName: "other-journal-lease-probe",
+      experimentalResizablePersistenceName: "other-journal-lease-probe",
     })).rejects.toThrow("already running");
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     const firstWorker = MockWorker.instances[0]!;
@@ -1711,20 +1711,19 @@ describe("BrowserKernel", () => {
     expect(held.size).toBe(2);
   });
 
-  it.each(["fixed", "resizable"] as const)("retains %s initialization ownership without assuming partial storage is closed", async (mode) => {
+  it("retains initialization ownership without assuming partial storage is closed", async () => {
     for (const outcome of ["ordinary", "fatal"] as const) {
       const held = stubPersistenceWebLocks();
       const BrowserKernel = await loadBrowserKernel();
-      const name = `failed-init-${mode}-${outcome}`;
+      const name = `failed-init-${outcome}`;
       const kernel = new BrowserKernel();
       const initialization = kernel.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
         persistentComputerName: name,
-        ...(mode === "fixed" ? { experimentalFixedPersistenceName: name } : { experimentalResizablePersistenceName: name }),
+        experimentalResizablePersistenceName: name,
       });
       const rejection = expect(initialization).rejects.toThrow(outcome === "fatal" ? "injected fatal init" : "injected partial init");
       await vi.waitFor(() => expect(MockWorker.instances.some(worker => worker.lastMessage("init")?.persistentComputerName === name
-        || worker.lastMessage("init")?.experimentalFixedPersistenceName === name
         || worker.lastMessage("init")?.experimentalResizablePersistenceName === name)).toBe(true));
       const worker = MockWorker.instances[MockWorker.instances.length - 1]!;
       expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
@@ -1740,25 +1739,25 @@ describe("BrowserKernel", () => {
       expect(held.size).toBe(2);
       await expect(kernel.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
-        persistentComputerName: name, experimentalFixedPersistenceName: name,
+        persistentComputerName: name, experimentalResizablePersistenceName: name,
       })).rejects.toThrow("already running");
       const competing = new BrowserKernel();
       await expect(competing.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
-        persistentComputerName: `${name}-other`, experimentalFixedPersistenceName: name,
+        persistentComputerName: `${name}-other`, experimentalResizablePersistenceName: name,
       })).rejects.toThrow("journal is already open");
     }
   });
 
-  it.each(["fixed", "resizable"] as const)("releases %s failed-init ownership only after acknowledged storage closure", async (mode) => {
+  it("releases failed-init ownership only after acknowledged storage closure", async () => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
-    const name = `acknowledged-init-${mode}`;
+    const name = "acknowledged-init";
     const options = {
       kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
       persistentComputerName: name,
-      ...(mode === "fixed" ? { experimentalFixedPersistenceName: name } : { experimentalResizablePersistenceName: name }),
+      experimentalResizablePersistenceName: name,
     };
     const initialization = kernel.initFromOpfsImage(options);
     const rejected = expect(initialization).rejects.toThrow("injected initialization refusal");
@@ -1790,15 +1789,15 @@ describe("BrowserKernel", () => {
     expect(held.size).toBe(0);
   });
 
-  it.each(["fixed", "resizable"] as const)("retains %s failed-init ownership after a malformed close acknowledgement", async (mode) => {
+  it("retains failed-init ownership after a malformed close acknowledgement", async () => {
     const held = stubPersistenceWebLocks();
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
-    const name = `malformed-init-${mode}`;
+    const name = "malformed-init";
     const initialization = kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
       persistentComputerName: name,
-      ...(mode === "fixed" ? { experimentalFixedPersistenceName: name } : { experimentalResizablePersistenceName: name }),
+      experimentalResizablePersistenceName: name,
     });
     const rejected = expect(initialization).rejects.toThrow("injected initialization refusal");
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
@@ -1811,17 +1810,17 @@ describe("BrowserKernel", () => {
     expect(held.size).toBe(2);
   });
 
-  it.each(["fixed", "resizable"] as const)("retains %s failed-init ownership after timeout and a late close acknowledgement", async (mode) => {
+  it("retains failed-init ownership after timeout and a late close acknowledgement", async () => {
     vi.useFakeTimers();
     try {
       const held = stubPersistenceWebLocks();
       const BrowserKernel = await loadBrowserKernel();
       const kernel = new BrowserKernel();
-      const name = `timed-out-init-${mode}`;
+      const name = "timed-out-init";
       const initialization = kernel.initFromOpfsImage({
         kernelWasm: new ArrayBuffer(8), vfsImageFile: {} as FileSystemFileHandle,
         persistentComputerName: name,
-        ...(mode === "fixed" ? { experimentalFixedPersistenceName: name } : { experimentalResizablePersistenceName: name }),
+        experimentalResizablePersistenceName: name,
       });
       const rejected = expect(initialization).rejects.toThrow("injected initialization refusal");
       await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
@@ -1845,7 +1844,7 @@ describe("BrowserKernel", () => {
     const options = {
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
-      experimentalFixedPersistenceName: "timed-out-journal",
+      experimentalResizablePersistenceName: "timed-out-journal",
       persistentComputerName: "timed-out-journal",
     };
     const kernel = new BrowserKernel();
@@ -1917,7 +1916,7 @@ describe("BrowserKernel", () => {
     const options = {
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
-      experimentalFixedPersistenceName: "first-computer-journal",
+      experimentalResizablePersistenceName: "first-computer-journal",
       persistentComputerName: "shared-computer",
       persistenceComputerLease: lease,
     };
@@ -1929,7 +1928,7 @@ describe("BrowserKernel", () => {
     await expect(lease()).rejects.toThrow("still owned by a kernel");
 
     const competing = new BrowserKernel();
-    const otherJournal = { ...options, experimentalFixedPersistenceName: "second-computer-journal", persistenceComputerLease: undefined };
+    const otherJournal = { ...options, experimentalResizablePersistenceName: "second-computer-journal", persistenceComputerLease: undefined };
     await expect(competing.initFromOpfsImage(otherJournal)).rejects.toThrow("computer is already running");
     expect(MockWorker.instances).toHaveLength(1);
     (first as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
@@ -1970,7 +1969,7 @@ describe("BrowserKernel", () => {
     const initialization = kernel.initFromOpfsImage({
       kernelWasm: new ArrayBuffer(8),
       vfsImageFile: {} as FileSystemFileHandle,
-      experimentalFixedPersistenceName: "acknowledged-journal",
+      experimentalResizablePersistenceName: "acknowledged-journal",
       persistentComputerName: "acknowledged-journal",
     });
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));

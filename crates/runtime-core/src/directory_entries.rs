@@ -144,22 +144,14 @@ pub(crate) struct PreparedDirectoryName<'a> {
 
 impl<'a> PreparedDirectoryName<'a> {
     pub(crate) fn new(budget: &'a MetadataBudget, name: &[u8]) -> Result<Self, Errno> {
-        Self::prepare(budget, name, false)
+        Self::prepare_with_allocator(budget, name, allocate_directory_memory)
     }
 
-    pub(crate) fn new_temporary(budget: &'a MetadataBudget, name: &[u8]) -> Result<Self, Errno> {
-        Self::prepare(budget, name, true)
-    }
-
-    fn prepare(budget: &'a MetadataBudget, name: &[u8], temporary: bool) -> Result<Self, Errno> {
-        Self::prepare_with_allocator(budget, name, temporary, allocate_directory_memory)
-    }
-
-    fn prepare_with_allocator(budget: &'a MetadataBudget, name: &[u8], temporary: bool,
+    fn prepare_with_allocator(budget: &'a MetadataBudget, name: &[u8],
         allocator: unsafe fn(Layout) -> *mut u8) -> Result<Self, Errno> {
         let bytes = name.len().checked_mul(2).and_then(|bytes| bytes.checked_add(DIRENT_MODEL_BYTES))
             .ok_or(Errno::ENOMEM)?;
-        let mut reservation = if temporary { budget.reserve_temporary(bytes)? } else { budget.reserve(bytes)? };
+        let mut reservation = budget.reserve(bytes)?;
         let mut owned = Vec::new();
         owned.try_reserve_exact(name.len()).map_err(|_| Errno::ENOMEM)?;
         owned.extend_from_slice(name);
@@ -177,9 +169,6 @@ impl<'a> PreparedDirectoryName<'a> {
         Ok(Self { node, cookie_node, reservation })
     }
 
-    pub(crate) fn name(&self) -> &[u8] { &self.node.name }
-
-    pub(crate) fn reservation_mut(&mut self) -> &mut MetadataReservation<'a> { &mut self.reservation }
 }
 
 pub(crate) struct DirectoryEntries<'a> {
@@ -275,10 +264,6 @@ impl<'a> DirectoryEntries<'a> {
             emit);
     }
 
-    pub(crate) fn keys(&self) -> impl DoubleEndedIterator<Item = &Vec<u8>> + ExactSizeIterator {
-        self.iter().map(|(name, _)| name)
-    }
-
     pub(crate) fn values(&self) -> impl DoubleEndedIterator<Item = &u32> + ExactSizeIterator {
         self.iter().map(|(_, inode)| inode)
     }
@@ -330,57 +315,6 @@ impl<'a> DirectoryEntries<'a> {
         Some(prior)
     }
 
-    pub(crate) fn replace_existing(&mut self, name: &[u8], inode: u32) {
-        let mut current = self.root.as_deref_mut();
-        while let Some(node) = current {
-            match name.cmp(&node.name) {
-                Ordering::Less => current = node.left.as_deref_mut(),
-                Ordering::Greater => current = node.right.as_deref_mut(),
-                Ordering::Equal => {
-                    node.inode = inode;
-                    let cookie = node.cookie;
-                    let mut current = self.cookie_root.as_deref_mut();
-                    while let Some(node) = current {
-                        match cookie.cmp(&node.cookie) {
-                            Ordering::Less => current = node.left.as_deref_mut(),
-                            Ordering::Greater => current = node.right.as_deref_mut(),
-                            Ordering::Equal => {
-                                node.inode = inode;
-                                self.watch_version.changed();
-                                return;
-                            }
-                        }
-                    }
-                    panic!("prepared directory cookie missing");
-                }
-            }
-        }
-        panic!("prepared directory key missing");
-    }
-
-    pub(crate) fn extract_name_credit(&mut self, name: &[u8]) -> MetadataReservation<'a> {
-        let stored = &self.find(name).expect("prepared directory key missing").name;
-        self.reservation.split(DIRENT_MODEL_BYTES + stored.capacity() * 2)
-    }
-
-    pub(crate) fn restore_name_credit(&mut self, reservation: MetadataReservation<'a>) {
-        self.reservation.merge(reservation);
-    }
-
-    pub(crate) fn remove_prepared(&mut self, name: &[u8], reservation: MetadataReservation<'a>) {
-        let stored = &self.find(name).expect("prepared directory key missing").name;
-        assert_eq!(reservation.bytes(), DIRENT_MODEL_BYTES + stored.capacity() * 2);
-        let cookie = self.find(name).expect("directory removal missing key").cookie;
-        let (cookies, removed_cookie) = remove(self.cookie_root.take(), name, Some(cookie));
-        self.cookie_root = cookies;
-        assert!(removed_cookie.is_some());
-        let (root, removed) = remove(self.root.take(), name, None);
-        self.root = root;
-        assert!(removed.is_some());
-        self.length -= 1;
-        self.watch_version.changed();
-        drop(reservation);
-    }
 }
 
 #[derive(Clone)]
@@ -560,7 +494,7 @@ mod tests {
         }
         CALLS.store(0, Ordering::SeqCst);
         let budget = MetadataBudget::new(4096);
-        assert!(matches!(PreparedDirectoryName::prepare_with_allocator(&budget, b"entry", false, allocate), Err(Errno::ENOMEM)));
+        assert!(matches!(PreparedDirectoryName::prepare_with_allocator(&budget, b"entry", allocate), Err(Errno::ENOMEM)));
         assert_eq!(budget.usage().0, 0);
     }
 
@@ -611,10 +545,6 @@ mod tests {
             let name = (random % 256).to_be_bytes();
             match random % 4 {
                 0 => assert_eq!(entries.remove(&name), expected.remove(name.as_slice())),
-                1 if expected.contains_key(name.as_slice()) => {
-                    entries.replace_existing(&name, step);
-                    expected.insert(name.to_vec(), step);
-                }
                 _ => assert_eq!(entries.try_insert(&name, step), Ok(expected.insert(name.to_vec(), step))),
             }
             verify(&entries.root, None, None);
@@ -627,35 +557,15 @@ mod tests {
     }
 
     #[test]
-    fn node_allocation_failure_releases_name_and_both_admission_classes() {
+    fn node_allocation_failure_releases_the_name_and_its_admission() {
         unsafe fn exhausted(_: Layout) -> *mut u8 { core::ptr::null_mut() }
         let budget = MetadataBudget::new(4096);
         let mut entries = DirectoryEntries::with_budget(&budget);
         entries.try_insert(b"existing", 3).unwrap();
         let before = budget.usage().0;
-        for temporary in [false, true] {
-            assert!(matches!(PreparedDirectoryName::prepare_with_allocator(&budget, b"new", temporary, exhausted), Err(Errno::ENOMEM)));
-            assert_eq!(budget.usage().0, before);
-            assert_eq!(budget.temporary_usage(), 0);
-            assert_eq!(entries.iter().collect::<Vec<_>>(), alloc::vec![(&b"existing".to_vec(), &3)]);
-        }
-    }
-
-    #[test]
-    fn prepared_nodes_exchange_removed_credits_without_a_publication_allocation() {
-        let charge = DIRENT_MODEL_BYTES + 6;
-        let budget = MetadataBudget::new(charge);
-        let mut entries = DirectoryEntries::with_budget(&budget);
-        entries.try_insert(b"old", 1).unwrap();
-        let mut prepared = PreparedDirectoryName::new_temporary(&budget, b"new").unwrap();
-        let mut removed = entries.extract_name_credit(b"old");
-        budget.exchange(&mut [prepared.reservation_mut()], &mut [&mut removed]).unwrap();
-        entries.remove_prepared(b"old", removed);
-        entries.insert_prepared(prepared, 2);
-        assert_eq!(entries.get(b"old"), None);
-        assert_eq!(entries.get(b"new"), Some(&2));
-        assert_eq!(budget.usage(), (charge, charge));
-        assert_eq!(budget.temporary_usage(), 0);
+        assert!(matches!(PreparedDirectoryName::prepare_with_allocator(&budget, b"new", exhausted), Err(Errno::ENOMEM)));
+        assert_eq!(budget.usage().0, before);
+        assert_eq!(entries.iter().collect::<Vec<_>>(), alloc::vec![(&b"existing".to_vec(), &3)]);
     }
 
     #[test]
@@ -682,7 +592,7 @@ mod tests {
         entries.try_insert(b"z", 9).unwrap();
         entries.try_insert(b"a", 1).unwrap();
         assert_eq!(entries.try_insert(b"b", 2), Err(Errno::ENOMEM));
-        assert_eq!(entries.keys().map(Vec::as_slice).collect::<Vec<_>>(), [b"a", b"z"]);
+        assert_eq!(entries.iter().map(|(name, _)| name.as_slice()).collect::<Vec<_>>(), [b"a", b"z"]);
         entries.remove(b"z");
         entries.try_insert(b"b", 2).unwrap();
         assert_eq!(entries.get(b"a".as_slice()), Some(&1));

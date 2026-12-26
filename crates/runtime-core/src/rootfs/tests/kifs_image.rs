@@ -1,4 +1,4 @@
-//! A `/` image that is a KIFS v3 volume.
+//! The `/` image, a KIFS v3 volume.
 use super::*;
 use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, SYMLINK_TARGET,
@@ -48,8 +48,8 @@ pub(super) fn describe(path: &[u8]) -> String {
 
 /// One of each thing an image can hold.
 pub(super) fn build_every_kind_of_entry() -> Vec<u8> {
-    let older = sdef_only_image(b"https://example.invalid/big.bin", 777);
-    load_image_for_composition(older.len() as u64, image_host(&older)).unwrap();
+    let base = image_with_deferred_files(b"https://example.invalid/big.bin", 777);
+    load_image_for_composition(base.len() as u64, image_host(&base)).unwrap();
     mkdir(b"/dir", 0o1777, 7, 8).unwrap();
     mkdir(b"/dir/sub", 0o750, 0, 0).unwrap();
     let dense: Vec<u8> = (0..10_000u32).map(|byte| byte as u8).collect();
@@ -68,13 +68,13 @@ pub(super) fn build_every_kind_of_entry() -> Vec<u8> {
     ROOTFS.with(|state| {
         state.image_metadata = Some(own_metadata(metadata.as_bytes()).unwrap());
     });
-    older
+    base
 }
 
 #[test]
-fn a_v3_image_loads_the_tree_its_source_image_describes() {
+fn an_image_loads_the_tree_it_was_written_from() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     let before = [
         &b"/"[..],
         b"/dir",
@@ -86,7 +86,7 @@ fn a_v3_image_loads_the_tree_its_source_image_describes() {
         b"/big.bin",
     ]
     .map(|path| (path, describe(path)));
-    let image = stage(image_host(&older));
+    let image = stage(image_host(&base));
 
     // `/`, two directories, four regular files, one more name for a file, two
     // symlinks, a FIFO and two files whose bytes are elsewhere.
@@ -95,7 +95,7 @@ fn a_v3_image_loads_the_tree_its_source_image_describes() {
     for (path, stat) in before {
         assert_eq!(describe(path), stat);
     }
-    assert_eq!(loaded_image_capacity_bytes(), Some(CAPACITY_BLOCKS * 4096));
+    assert_eq!(ROOTFS.with(|state| state.image_capacity_bytes), Some(CAPACITY_BLOCKS * 4096));
 
     // Bytes that are elsewhere are still asked for by address.
     let asked = core::cell::RefCell::new(Vec::new());
@@ -111,8 +111,8 @@ fn a_v3_image_loads_the_tree_its_source_image_describes() {
 #[test]
 fn restaging_a_loaded_v3_image_is_byte_identical() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    let image = stage(image_host(&older));
+    let base = build_every_kind_of_entry();
+    let image = stage(image_host(&base));
     load(&image).unwrap();
     assert!(stage(image_host(&image)) == image);
 }
@@ -120,8 +120,8 @@ fn restaging_a_loaded_v3_image_is_byte_identical() {
 #[test]
 fn a_v3_image_serves_file_reads_at_any_offset() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    let image = stage(image_host(&older));
+    let base = build_every_kind_of_entry();
+    let image = stage(image_host(&base));
     load(&image).unwrap();
 
     let dense = open(b"/dir/dense", O_RDONLY, 0, 0, 0).unwrap();
@@ -179,49 +179,14 @@ fn a_v3_image_keeps_the_holes_in_a_file() {
     release_handle(file);
 }
 
-/// The older export has to size its image before writing it, and the two
-/// formats count a file's blocks differently.
-#[test]
-fn a_loaded_v3_image_exports_in_the_older_format() {
-    let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    // Past the direct blocks, where the older format adds a pointer block.
-    let big: Vec<u8> = (0..300_000u32).map(|byte| (byte / 7) as u8).collect();
-    write_file_at(b"/dir/big", 0, &big, 0o644, true, &mut no_bytes()).unwrap();
-    let image = stage(image_host(&older));
-    load(&image).unwrap();
-    let exported = drain_container(64 * 1024, &mut image_host(&image));
-
-    load(&exported).unwrap();
-    let handle = open(b"/dir/big", O_RDONLY, 0, 0, 0).unwrap();
-    let mut content = Vec::new();
-    let mut bytes = [0; 8192];
-    loop {
-        let count = read(
-            handle,
-            content.len() as i64,
-            &mut bytes,
-            image_host(&exported),
-        )
-        .unwrap();
-        if count == 0 {
-            break;
-        }
-        content.extend_from_slice(&bytes[..count]);
-    }
-    release_handle(handle);
-    assert!(content == big);
-    assert_eq!(lstat(b"/dir/dense").unwrap().st_nlink, 2);
-}
-
 #[test]
 fn a_v3_image_for_another_abi_is_refused() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     ROOTFS.with(|state| {
         state.image_metadata = Some(own_metadata(br#"{"version":1,"kernelAbi":1}"#).unwrap());
     });
-    let image = stage(image_host(&older));
+    let image = stage(image_host(&base));
     assert_eq!(load(&image), Err(Errno::EPROTO));
     assert!(!is_enabled());
 }
@@ -229,25 +194,12 @@ fn a_v3_image_for_another_abi_is_refused() {
 #[test]
 fn a_v3_image_does_not_grant_setuid_to_bytes_it_cannot_name() {
     let _guard = TestGuard::acquire();
-    let older = url_backed_image(b"https://example.invalid/big.bin", 777);
-    load(&older).unwrap();
+    let base = url_backed_image(b"https://example.invalid/big.bin", 777);
+    load(&base).unwrap();
     chmod(b"/big.bin", 0o4755).unwrap();
-    let image = stage(image_host(&older));
+    let image = stage(image_host(&base));
     load(&image).unwrap();
     assert_eq!(lstat(b"/big.bin").unwrap().st_mode & 0o7777, 0o755);
-}
-
-#[test]
-fn the_retired_overlay_journal_refuses_a_v3_image() {
-    let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
-    let image = stage(image_host(&older));
-    load(&image).unwrap();
-    let digest = Sha256::digest(&image).into();
-    assert_eq!(
-        enable_resizable_persistence(Box::new(memory()), digest, &mut image_host(&image)).err(),
-        Some(Errno::EOPNOTSUPP),
-    );
 }
 
 /// A volume built record by record, so that its checksums and its space
@@ -628,13 +580,13 @@ fn loading_a_v3_image_does_not_read_file_blocks() {
 #[test]
 fn a_saved_computers_volume_is_not_an_image() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     let storage = memory();
     stage_kifs_v3(
         storage.clone(),
         CAPACITY_BLOCKS,
         [3; 32],
-        image_host(&older),
+        image_host(&base),
     )
     .unwrap();
     let image = storage.0.lock().clone();
@@ -716,16 +668,16 @@ fn change_live_files(image: &[u8]) {
 #[test]
 fn saving_an_image_again_gives_the_same_bytes() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     set_image_capacity(32 * 1024 * 1024).unwrap();
     set_export_timestamp(Some(1_234)).unwrap();
     declare_archive(9, 1).unwrap();
-    assert_eq!(export_capacity_bytes(image_host(&older)), Ok(32 * 1024 * 1024));
-    let image = export(None, image_host(&older));
+    assert_eq!(export_capacity_bytes(image_host(&base)), Ok(32 * 1024 * 1024));
+    let image = export(None, image_host(&base));
 
     load(&image).unwrap();
     assert_eq!(archive_ids(), [3], "no file is in archive 9");
-    assert_eq!(loaded_image_capacity_bytes(), Some(32 * 1024 * 1024));
+    assert_eq!(ROOTFS.with(|state| state.image_capacity_bytes), Some(32 * 1024 * 1024));
     let stat = lstat(b"/dir/dense").unwrap();
     assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (1, 234_000_000));
     set_export_timestamp(Some(1_234)).unwrap();
@@ -735,51 +687,23 @@ fn saving_an_image_again_gives_the_same_bytes() {
 #[test]
 fn an_image_has_room_for_its_files_when_less_was_asked_for() {
     let _guard = TestGuard::acquire();
-    let older = build_every_kind_of_entry();
+    let base = build_every_kind_of_entry();
     write_file_at(b"/large", 0, &[5; 1 << 20], 0o644, true, &mut no_bytes()).unwrap();
     set_image_capacity(4096).unwrap();
     let bounds = |bytes, inodes| crate::image_policy::Headroom {
         minimum_free_bytes: bytes,
         minimum_free_inodes: inodes,
     };
-    let check = |bounds| check_export_headroom(&bounds, image_host(&older)).unwrap();
+    let check = |bounds| check_export_headroom(&bounds, image_host(&base)).unwrap();
     let found = check(bounds(64 * 4096, 1));
     assert!(found.met);
     assert_eq!(found.free_bytes, 64 * 4096);
     assert!(!check(bounds(64 * 4096 + 1, 1)).met);
     assert!(!check(bounds(1, found.free_inodes + 1)).met);
 
-    let image = export(None, image_host(&older));
+    let image = export(None, image_host(&base));
     load(&image).unwrap();
     assert_eq!(read_all(b"/large", &image), [5; 1 << 20]);
-}
-
-#[test]
-fn a_computer_saved_before_v3_exports_what_it_wrote() {
-    let _guard = TestGuard::acquire();
-    let older = sdef_only_image(b"https://example.invalid/big.bin", 777);
-    load(&older).unwrap();
-    enable_resizable_persistence(Box::new(memory()), [4; 32], &mut image_host(&older)).unwrap();
-    mkdir(b"/dir", 0o755, 0, 0).unwrap();
-    write_file_at(b"/dir/dense", 0, &[6; 10_000], 0o644, true, &mut no_bytes()).unwrap();
-    sync_persistence().unwrap();
-    change_live_files(&older);
-    let unwritten = |mount: &PersistentMount| mount.journal.has_pending_writeback();
-    assert!(PERSISTENT_ROOTFS.lock().as_ref().is_some_and(unwritten));
-    for resolve in [None, Some(&absolute as &ExportLazyUrlResolver)] {
-        let exported = export(resolve, image_host(&older));
-        let volume = SharedJournalStorage(Arc::new(Mutex::new(exported)));
-        let volume = KifsVolume::open(volume, IDENTITY).unwrap();
-        let mut disk = crate::kifs_v3::KifsNamespace::open(volume).unwrap();
-        let mut read = |path: &[u8], offset, length| {
-            let (inode, _) = disk.lookup_path(path).unwrap();
-            let mut bytes = vec![0; length];
-            assert_eq!(disk.read_file(inode, offset, &mut bytes).unwrap(), length);
-            bytes
-        };
-        assert_eq!(read(b"/dir/dense", 4998, 9), b"\x06\x06later\x06\x06");
-        assert_eq!(read(b"/added", 0, 3), b"new");
-    }
 }
 
 #[test]
@@ -787,23 +711,23 @@ fn a_live_computer_exports_an_image_that_starts_elsewhere() {
     let _guard = TestGuard::acquire();
     for saved in [None, Some(false), Some(true)] {
         reset();
-        let older = build_every_kind_of_entry();
+        let base = build_every_kind_of_entry();
         declare_sealed_archives();
         unlink(b"/docs").unwrap();
         declare_archive(9, 1).unwrap();
         let exported = if let Some(journaled) = saved {
             let identity = [21; 32];
             let disk = memory();
-            stage_kifs_v3(disk.clone(), 1 << 18, identity, image_host(&older)).unwrap();
+            stage_kifs_v3(disk.clone(), 1 << 18, identity, image_host(&base)).unwrap();
             reset();
             if journaled {
                 let redo = memory();
-                initialize_saved_kifs_journal(disk.clone(), redo.clone(), identity).unwrap();
+                create_journal(&disk, &redo, identity);
                 mount_kifs_v3_journaled(Box::new(disk), Box::new(redo), identity, false).unwrap();
             } else {
                 mount_kifs_v3(Box::new(disk), identity).unwrap();
             }
-            change_live_files(&older);
+            change_live_files(&base);
             let gone = open(b"/gone", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
             write(gone, 0, &[8; 9000], no_bytes()).unwrap();
             unlink(b"/gone").unwrap();
@@ -818,8 +742,8 @@ fn a_live_computer_exports_an_image_that_starts_elsewhere() {
             release_handle(gone);
             image
         } else {
-            change_live_files(&older);
-            export(Some(&absolute), image_host(&older))
+            change_live_files(&base);
+            export(Some(&absolute), image_host(&base))
         };
 
         load(&exported).unwrap();

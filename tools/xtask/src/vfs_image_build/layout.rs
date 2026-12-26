@@ -7,7 +7,7 @@
 
 use runtime_core::image_policy::{LayoutInspectError, LayoutScope, layout_violations};
 use runtime_core::image_reader::ImageReader;
-use runtime_core::kandelo_image_fs::BlockSource;
+use runtime_core::block_source::BlockSource;
 use std::path::Path;
 
 const USAGE: &str = "usage: xtask vfs-image check-layout [--general-purpose] <image>...\n\

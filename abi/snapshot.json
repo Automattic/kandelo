@@ -5652,16 +5652,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_journal_state_memory_pressure",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_journal_state_used_bytes",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_lazy_resource_limits",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5669,11 +5659,6 @@
       "kind": "func",
       "name": "kernel_rootfs_load_image",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_load_persistent_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5708,11 +5693,6 @@
     {
       "kind": "func",
       "name": "kernel_rootfs_set_io_budget_bytes",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_set_journal_state_budget_bytes",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -6293,7 +6273,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_disk_note",
-      "signature": "(i32,i32,i32) -> ()"
+      "signature": "(i32,i32) -> ()"
     },
     {
       "kind": "func",

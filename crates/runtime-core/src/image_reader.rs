@@ -1,4 +1,4 @@
-//! Read a finished `/` image without loading it, whichever format it is in.
+//! Read a finished `/` image without loading it.
 //!
 //! The build tools and the image policy checks look inside images they just
 //! wrote or were given. They ask for inodes, names and bytes; how the format
@@ -8,7 +8,7 @@ use core::cell::RefCell;
 
 use wasm_posix_shared::Errno;
 
-use crate::kandelo_image_fs::{self, BlockSource, KandeloImageFs, file_type};
+use crate::block_source::BlockSource;
 use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, Key, KifsNamespace, KifsVolume, ROOT_INODE,
     deferred::AssembledDescriptor,
@@ -21,19 +21,6 @@ use crate::positioned_storage::PositionedStorage;
 pub const IMAGE_IDENTITY: [u8; 32] = [0; 32];
 
 const MAX_SYMLINK_HOPS: u32 = 8;
-
-/// Whether an image is a KIFS v3 volume. The older formats keep their
-/// filesystem inside a VFSI container.
-pub fn is_volume(source: &impl BlockSource) -> Result<bool, Errno> {
-    let mut header = [0; 8];
-    if source.len() < header.len() as u64 {
-        return Ok(false);
-    }
-    source
-        .read_exact_at(0, &mut header)
-        .map_err(kandelo_image_fs::container_errno)?;
-    Ok(crate::kifs_v3::is_volume_header(header))
-}
 
 /// A read-only view of an image for the volume reader.
 pub(crate) struct ImageStorage<'a, S>(pub &'a S);
@@ -60,11 +47,26 @@ impl<S: BlockSource> PositionedStorage for ImageStorage<'_, S> {
     }
 }
 
+pub fn file_type(mode: u32) -> u32 {
+    mode & 0xf000
+}
+
 /// Open the volume an image is. An image ends where its volume does: more
 /// bytes mean this is not the file that was built, and `open` refuses fewer.
+///
+/// `EOPNOTSUPP` for an image in a format from before KIFS v3, which starts
+/// with `VFSI`. Such an image has to be built again.
 pub(crate) fn open_volume<S: BlockSource>(
     source: &S,
 ) -> Result<KifsVolume<ImageStorage<'_, S>>, Errno> {
+    let mut magic = [0; 4];
+    if source.len() < magic.len() as u64 {
+        return Err(Errno::EINVAL);
+    }
+    source.read_exact_at(0, &mut magic)?;
+    if magic == *b"VFSI" {
+        return Err(Errno::EOPNOTSUPP);
+    }
     let volume = KifsVolume::open(ImageStorage(source), IMAGE_IDENTITY)?;
     if volume.committed_bytes()? != source.len() {
         return Err(Errno::EIO);
@@ -105,17 +107,8 @@ pub struct ImageArchive {
     pub uri: Vec<u8>,
 }
 
-enum Format<'a, S: BlockSource> {
-    Container {
-        fs: KandeloImageFs<crate::rootfs::SubSource<'a, S>>,
-        version: u32,
-        flags: u32,
-    },
-    Volume(RefCell<KifsNamespace<ImageStorage<'a, S>>>),
-}
-
 pub struct ImageReader<'a, S: BlockSource> {
-    format: Format<'a, S>,
+    volume: RefCell<KifsNamespace<ImageStorage<'a, S>>>,
     metadata: Option<Vec<u8>>,
     /// Sorted by inode.
     deferred: Vec<DeferredFile>,
@@ -124,57 +117,6 @@ pub struct ImageReader<'a, S: BlockSource> {
 
 impl<'a, S: BlockSource> ImageReader<'a, S> {
     pub fn open(source: &'a S) -> Result<Self, Errno> {
-        if is_volume(source)? {
-            Self::open_volume(source)
-        } else {
-            Self::open_container(source)
-        }
-    }
-
-    fn open_container(source: &'a S) -> Result<Self, Errno> {
-        // The kernel refuses these too; see `rootfs::load_image`.
-        if kandelo_image_fs::kernel_lazy_span(source)?.is_some() {
-            return Err(Errno::EOPNOTSUPP);
-        }
-        let (offset, len) = kandelo_image_fs::kandelo_image_span(source)?;
-        let fs = KandeloImageFs::mount(crate::rootfs::SubSource { inner: source, offset, len })?;
-        let metadata = kandelo_image_fs::metadata_span(source)?
-            .map(|(offset, length)| {
-                let mut bytes = alloc::vec![0; usize::try_from(length).map_err(|_| Errno::EINVAL)?];
-                source.read_exact_at(offset, &mut bytes)?;
-                Ok::<_, Errno>(bytes)
-            })
-            .transpose()?;
-        let section = fs.deferred_section()?.unwrap_or_default();
-        let mut deferred: Vec<_> = section
-            .records
-            .into_iter()
-            .map(|record| DeferredFile {
-                inode: u64::from(record.ino),
-                size: record.size,
-                archive: record.archive_id,
-                path: record.source_path,
-                uri: record.uri,
-                digest: record.digest,
-                payload: record.payload,
-            })
-            .collect();
-        deferred.sort_unstable_by_key(|file| file.inode);
-        let archives = section
-            .archives
-            .into_iter()
-            .map(|archive| ImageArchive {
-                id: archive.archive_id,
-                size: archive.bytes,
-                uri: archive.uri,
-            })
-            .collect();
-        let version = fs.geometry().version;
-        let flags = kandelo_image_fs::container_flags(source)?;
-        Ok(Self { format: Format::Container { fs, version, flags }, metadata, deferred, archives })
-    }
-
-    fn open_volume(source: &'a S) -> Result<Self, Errno> {
         #[derive(Clone, Copy, PartialEq)]
         enum Owner {
             Attribute(u64, u32),
@@ -223,26 +165,11 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
             }
         }
         Ok(Self {
-            format: Format::Volume(RefCell::new(namespace)),
+            volume: RefCell::new(namespace),
             metadata,
             deferred,
             archives,
         })
-    }
-
-    pub fn format_version(&self) -> u32 {
-        match &self.format {
-            Format::Container { version, .. } => *version,
-            Format::Volume(_) => crate::kifs_v3::VERSION,
-        }
-    }
-
-    /// The flags word of the older container. A volume has none.
-    pub fn container_flags(&self) -> u32 {
-        match &self.format {
-            Format::Container { flags, .. } => *flags,
-            Format::Volume(_) => 0,
-        }
     }
 
     pub fn metadata(&self) -> Option<&[u8]> {
@@ -266,39 +193,22 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
 
     /// The size the image may grow to.
     pub fn capacity_bytes(&self) -> Result<u64, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => fs.growth_ceiling_bytes(),
-            Format::Volume(namespace) => namespace
-                .borrow()
-                .usage()
-                .capacity_blocks
-                .checked_mul(BLOCK_BYTES as u64)
-                .ok_or(Errno::EIO),
-        }
+        self.volume
+            .borrow()
+            .usage()
+            .capacity_blocks
+            .checked_mul(BLOCK_BYTES as u64)
+            .ok_or(Errno::EIO)
     }
 
     pub fn stat(&self, inode: u64) -> Result<ImageStat, Errno> {
-        let mut stat = match &self.format {
-            Format::Container { fs, .. } => {
-                let stat = fs.stat_ino(container_inode(inode)?)?;
-                ImageStat {
-                    mode: stat.mode,
-                    links: stat.nlink,
-                    uid: stat.uid,
-                    gid: stat.gid,
-                    size: stat.size,
-                }
-            }
-            Format::Volume(namespace) => {
-                let record = namespace.borrow_mut().inode(inode)?.ok_or(Errno::ENOENT)?;
-                ImageStat {
-                    mode: record.mode,
-                    links: record.links,
-                    uid: record.uid,
-                    gid: record.gid,
-                    size: record.size,
-                }
-            }
+        let record = self.volume.borrow_mut().inode(inode)?.ok_or(Errno::ENOENT)?;
+        let mut stat = ImageStat {
+            mode: record.mode,
+            links: record.links,
+            uid: record.uid,
+            gid: record.gid,
+            size: record.size,
         };
         if file_type(stat.mode) == 0x4000 {
             stat.size = 0;
@@ -310,44 +220,26 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
 
     /// A directory's entries, without `.` and `..`.
     pub fn read_dir(&self, inode: u64) -> Result<Vec<ImageEntry>, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => Ok(fs
-                .read_dir(container_inode(inode)?)?
-                .into_iter()
-                .filter(|entry| !matches!(entry.name.as_slice(), b"." | b".."))
-                .map(|entry| ImageEntry { inode: u64::from(entry.ino), name: entry.name })
-                .collect()),
-            Format::Volume(namespace) => {
-                let mut entries = Vec::new();
-                namespace.borrow_mut().for_directory(inode, None, |name, inode| {
-                    entries.push(ImageEntry { inode, name: name.to_vec() });
-                    Ok(())
-                })?;
-                Ok(entries)
-            }
-        }
+        let mut entries = Vec::new();
+        self.volume.borrow_mut().for_directory(inode, None, |name, inode| {
+            entries.push(ImageEntry { inode, name: name.to_vec() });
+            Ok(())
+        })?;
+        Ok(entries)
     }
 
     pub fn read_at(&self, inode: u64, offset: u64, output: &mut [u8]) -> Result<usize, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => fs.read_at(container_inode(inode)?, offset, output),
-            Format::Volume(namespace) => namespace.borrow_mut().read_file(inode, offset, output),
-        }
+        self.volume.borrow_mut().read_file(inode, offset, output)
     }
 
     pub fn read_link(&self, inode: u64) -> Result<Vec<u8>, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => fs.read_link(container_inode(inode)?),
-            Format::Volume(namespace) => {
-                let size = self.stat(inode)?.size;
-                if size > wasm_posix_shared::platform_limits::PATH_MAX_BYTES as u64 {
-                    return Err(Errno::EIO);
-                }
-                let mut target = alloc::vec![0; size as usize];
-                namespace.borrow_mut().read_link(inode, &mut target)?;
-                Ok(target)
-            }
+        let size = self.stat(inode)?.size;
+        if size > wasm_posix_shared::platform_limits::PATH_MAX_BYTES as u64 {
+            return Err(Errno::EIO);
         }
+        let mut target = alloc::vec![0; size as usize];
+        self.volume.borrow_mut().read_link(inode, &mut target)?;
+        Ok(target)
     }
 
     /// The inode an absolute path names.
@@ -396,19 +288,6 @@ impl<'a, S: BlockSource> ImageReader<'a, S> {
     }
 
     fn lookup(&self, directory: u64, name: &[u8]) -> Result<u64, Errno> {
-        match &self.format {
-            Format::Container { fs, .. } => {
-                fs.lookup(container_inode(directory)?, name).map(u64::from)
-            }
-            Format::Volume(namespace) => Ok(namespace
-                .borrow_mut()
-                .lookup(directory, name)?
-                .ok_or(Errno::ENOENT)?
-                .0),
-        }
+        Ok(self.volume.borrow_mut().lookup(directory, name)?.ok_or(Errno::ENOENT)?.0)
     }
-}
-
-fn container_inode(inode: u64) -> Result<u32, Errno> {
-    u32::try_from(inode).map_err(|_| Errno::ENOENT)
 }

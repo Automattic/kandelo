@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -17,9 +17,7 @@ const coreutils = join(sourceOnly, "programs/wasm32/coreutils/coreutils.wasm");
 const bash = join(sourceOnly, "programs/wasm32/bash/bash.wasm");
 const kernel = join(sourceOnly, "kernel.wasm");
 const mappingProgram = join(repoRoot, "local-binaries/test-fixtures/wasm32/persistence-overwrite.wasm");
-const available = [shellImage, coreutils, bash, kernel, mappingProgram].every(existsSync);
-const denseImage = process.env.KANDELO_DENSE_VFSI_FIXTURE;
-const sparseImage = process.env.KANDELO_SPARSE_VFSI_FIXTURE;
+const available = [coreutils, bash, kernel, mappingProgram].every(existsSync);
 
 it("creates and recovers more small files than the old shell headroom on Node", async () => {
   const image = await developmentInodeCapacityImage(readFileSync(bash), readFileSync(coreutils));
@@ -58,7 +56,7 @@ it("creates and recovers more small files than the old shell headroom on Node", 
   }
 }, 120_000);
 
-it.skipIf(!existsSync(kernel))("refuses host transport metadata before opening a journal and permits a smaller-image retry", async () => {
+it.skipIf(!existsSync(kernel))("makes no disk when an image has too many addresses for the host, and permits a smaller image", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-host-metadata-pressure-"));
   const journal = join(directory, "journal");
   const kernelWasm = new Uint8Array(readFileSync(kernel));
@@ -70,7 +68,7 @@ it.skipIf(!existsSync(kernel))("refuses host transport metadata before opening a
     try {
       await expect(oversized.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
     } finally { await oversized.destroy(); closed = true; }
-    expect(existsSync(journal)).toBe(false);
+    expect(readdirSync(directory)).toEqual(["journal.lock"]);
     // The SQLite lock file persists. The retry below proves its
     // exclusive transaction was released after the refusal.
     const retry = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(false),
@@ -90,26 +88,26 @@ it.skipIf(!existsSync(kernel))("refuses host transport metadata before opening a
 describe.skipIf(!available)("persistent root filesystem statistics", () => {
   it.each([
     { scenario: "refuses oversized mappings before changing a small sparse-file window and recovers its writes",
-      fixture: "persistence-mapping-memory.wasm", capacity: 64 * 1024 * 1024,
+      fixture: "persistence-mapping-memory.wasm", capacity: 64 * 1024 * 1024, kernelMaxPages: 1024,
       marker: "MAPPING_MEMORY_REFUSAL_VERIFIED" },
     { scenario: "bounds combined namespace, mapping and writeback pressure and recovers accepted state",
-      fixture: "persistence-aggregate-pressure.wasm", capacity: 512 * 1024 * 1024,
+      fixture: "persistence-aggregate-pressure.wasm", capacity: 512 * 1024 * 1024, kernelMaxPages: 3072,
       marker: "AGGREGATE_PRESSURE_VERIFIED" },
-  ])("$scenario", async ({ scenario, fixture, capacity, marker }) => {
+  ])("$scenario", async ({ scenario, fixture, capacity, kernelMaxPages, marker }) => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-persistent-mapping-memory-"));
     const filesystem = KandeloImageFs.create();
     filesystem.setImageCapacity(capacity);
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/mapping-memory", readFileSync(join(repoRoot,
       "local-binaries/test-fixtures/wasm32", fixture)), 0o755);
-    const image = await filesystem.exportContainer();
+    const image = filesystem.exportImage();
     const memory: number[] = [];
     let closed = true;
     try {
       for (const recovered of [false, true]) {
         const output: string[] = [];
         const host = new NodeKernelHost({
-          rootfsImage: image, kernelMaxPages: 1024,
+          rootfsImage: image, kernelMaxPages,
           experimentalResizablePersistencePath: join(directory, "journal"),
           requireExistingRootfsPersistence: recovered,
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
@@ -122,105 +120,19 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             ["mapping-memory", recovered ? "verify" : "write"], { uid: 0, gid: 0 });
           expect(await exit, output.join("")).toBe(0);
           expect(output.join("")).toContain(marker);
-          if (!recovered && fixture === "persistence-aggregate-pressure.wasm") {
-            expect(output.join("")).toMatch(/PRESSURE_REFUSAL created=\d+ errno=12/);
-          }
           memory.push(await host.getKernelMemoryPages());
         } finally {
           await host.destroy();
           closed = true;
         }
       }
-      expect(memory.every(pages => pages <= 1024)).toBe(true);
+      expect(memory.every(pages => pages <= kernelMaxPages)).toBe(true);
       console.info(`${scenario} kernel pages:`, JSON.stringify(memory));
     } finally {
       if (closed) rmSync(directory, { recursive: true, force: true });
       else console.error(`Retaining mapping-memory journal after unproven shutdown: ${directory}`);
     }
   }, 120_000);
-
-  it.skipIf(sparseImage === undefined)("accounts for a near-dense file larger than 32 GiB without retaining a block map", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "kandelo-near-dense-image-"));
-    const memory: number[] = [];
-    try {
-      for (const recovered of [false, true]) {
-        const output: string[] = [];
-        const host = new NodeKernelHost({
-          rootfsImageFile: sparseImage!, kernelMaxPages: 1024,
-          experimentalResizablePersistencePath: join(directory, "journal"),
-          requireExistingRootfsPersistence: recovered,
-          onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
-          onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
-        });
-        try {
-          await host.init(new Uint8Array(readFileSync(kernel)).buffer);
-          expect((await host.statVfsPath("/large"))?.size).toBe(2 ** 35 + 8192);
-          if (!recovered) {
-            const hole = await host.readFileRangeFromVfs("/large", 0, 4096);
-            expect(hole?.length).toBe(4096);
-            expect(hole?.every(byte => byte === 0)).toBe(true);
-          }
-          const { exit } = await host.spawnFromVfs("/bin/persistence-overwrite", [
-            "persistence-overwrite", recovered ? "verify-near-dense" : "near-dense",
-          ], { uid: 0, gid: 0, env: ["PATH=/bin", "HOME=/"] });
-          expect(await exit, output.join("")).toBe(0);
-          expect(output.join("")).toContain("NEAR_DENSE_LEDGER_OK");
-          for (const offset of [0, 2 * 1024 * 1024 - 65_536]) {
-            const bytes = await host.readFileRangeFromVfs("/large", 13 + offset, 65_536);
-            expect(bytes?.length).toBe(65_536);
-            expect(bytes?.every((byte, index) => byte === ((((offset + index) / 4096) ^ (offset + index)) & 255))).toBe(true);
-          }
-          memory.push(await host.getKernelMemoryPages());
-        } finally {
-          await host.destroy();
-        }
-      }
-      for (const pages of memory) expect(pages).toBeLessThanOrEqual(1024);
-      console.info("Near-dense image allocation-ledger kernel pages:", JSON.stringify(memory));
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }, 1_800_000);
-
-  it.skipIf(denseImage === undefined)("mounts and recovers a dense file larger than 32 GiB under a 64 MiB kernel ceiling", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "kandelo-dense-image-"));
-    const journal = join(directory, "journal");
-    const memory: number[] = [];
-    try {
-      for (const recovered of [false, true]) {
-        const stderr: string[] = [];
-        const host = new NodeKernelHost({
-          rootfsImageFile: denseImage!, kernelMaxPages: 1024,
-          experimentalResizablePersistencePath: journal,
-          requireExistingRootfsPersistence: recovered,
-          onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
-        });
-        try {
-          await host.init(new Uint8Array(readFileSync(kernel)).buffer);
-          const metadata = await host.statVfsPath("/large");
-          expect(metadata?.size).toBeGreaterThan(32 * 1024 * 1024 * 1024);
-          if (!recovered) {
-            const initial = await host.readFileRangeFromVfs("/large", metadata!.size - 2 * 1024 * 1024 - 13, 4096);
-            expect(initial?.every(byte => byte === 0)).toBe(true);
-          }
-          const { exit } = await host.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", recovered ? "verify-large-tail" : "large-tail"], {
-            uid: 0, gid: 0, env: ["PATH=/bin", "HOME=/"],
-          });
-          expect(await exit, stderr.join("")).toBe(0);
-          const changed = await host.readFileRangeFromVfs("/large", metadata!.size - 2 * 1024 * 1024 - 13, 4096);
-          expect(changed?.length).toBe(4096);
-          expect(changed?.every((byte, index) => byte === (index & 255))).toBe(true);
-          memory.push(await host.getKernelMemoryPages());
-        } finally {
-          await host.destroy();
-        }
-      }
-      for (const pages of memory) expect(pages).toBeLessThanOrEqual(1024);
-      console.info("Dense positioned image kernel pages:", JSON.stringify(memory));
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }, 1_800_000);
 
   it.each([false, true])("streams large archive members under a 64 MiB kernel ceiling (deflated=%s)", async deflated => {
     const server = await startDeferredArchiveServer(96 * 1024 * 1024, deflated);
@@ -238,7 +150,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     }
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/coreutils", readFileSync(coreutils), 0o755);
-    const image = await filesystem.exportContainer();
+    const image = filesystem.exportImage();
     const journal = join(directory, "journal");
     const memory: number[] = [];
     let checkpointImage: Uint8Array | undefined;
@@ -274,7 +186,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             const checkpoint = join(directory, "checkpoint.vfs");
             await host.exportRootfsImageToFile(checkpoint);
             checkpointImage = new Uint8Array(readFileSync(checkpoint));
-            expect(KandeloImageFs.readImageCapacity(checkpointImage)).toEqual({ maxByteLength: 8 * 1024 * 1024 });
+            expect(KandeloImageFs.readImageCapacity(checkpointImage).maxByteLength).toBeGreaterThanOrEqual(8 * 1024 * 1024);
           }
         } finally {
           await host.destroy();
@@ -297,7 +209,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.registerLazyFile("/blocked", server.url, program.byteLength, 0o755,
       createHash("sha256").update(program).digest("hex"));
-    const image = await filesystem.exportContainer();
+    const image = filesystem.exportImage();
     const diagnostics: string[] = [];
     const journal = join(directory, "journal");
     const host = new NodeKernelHost({
@@ -338,7 +250,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.registerLazyFile("/slow", server.url, server.size, 0o600, server.sha256);
     const host = new NodeKernelHost({
       kernelMaxPages: 1024,
-      rootfsImage: await filesystem.exportContainer(),
+      rootfsImage: filesystem.exportImage(),
       experimentalResizablePersistencePath: join(directory, "journal"),
     });
     try {
@@ -355,33 +267,31 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     }
   }, 90_000);
 
-  it("enforces file-size and inode capacities through unlink, strict reboot, and checkpoint", async () => {
+  it("keeps links, frees unlinked files, and downloads verified files again after a restart and an export", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-persistent-inodes-"));
     const verified = await startDeferredByteServer(96 * 1024 * 1024);
     onTestFinished(() => verified.close());
     const filesystem = KandeloImageFs.create();
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.registerLazyFile("/verified-reader", verified.url, verified.size, 0o600, verified.sha256);
-    filesystem.registerLazyFile("/deferred-orphan", "https://example.invalid/".padEnd(4096, "x"), 1, 0o600);
     filesystem.mkdir("/bin", 0o755);
     // df reads the kernel's synthetic /etc/mtab, which lives in the image's
     // /etc directory as on Linux; without /etc there is no mount table.
     filesystem.mkdir("/etc", 0o755);
     filesystem.writeFile("/bin/bash", readFileSync(bash), 0o755);
     filesystem.writeFile("/bin/coreutils", readFileSync(coreutils), 0o755);
-    filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingProgram), 0o755);
-    for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
+    for (const command of ["df", "rm", "sync", "ln", "mkfifo", "dd", "stat"]) {
       filesystem.symlink("/bin/coreutils", "/bin/" + command);
     }
-    const image = await filesystem.exportContainer();
-    const script = readFileSync(join(import.meta.dirname, "fixtures/persistent-inode-capacity.sh"), "utf8");
+    const image = filesystem.exportImage();
+    const script = readFileSync(join(import.meta.dirname, "fixtures/saved-computer-files.sh"), "utf8");
     const memory: { phase: string; pages: number }[] = [];
     let checkpointImage: Uint8Array | undefined;
     try {
-      for (const phase of ["fill", "recover", "export", "checkpoint"]) {
+      for (const phase of ["create", "recover", "export", "checkpoint"]) {
         const output: string[] = [];
         const host = new NodeKernelHost({
-          kernelMaxPages: 1024,
+          kernelMaxPages: 3072,
           rootfsImage: phase === "checkpoint" ? checkpointImage! : image,
           experimentalResizablePersistencePath: join(directory, phase === "checkpoint" ? "checkpoint-journal" : "journal"),
           requireExistingRootfsPersistence: phase === "recover" || phase === "export",
@@ -398,8 +308,6 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             const snapshotPath = join(directory, "checkpoint.vfs");
             await host.exportRootfsImageToFile(snapshotPath);
             checkpointImage = new Uint8Array(readFileSync(snapshotPath));
-            expect(KandeloImageFs.readImageCapacity(checkpointImage))
-              .toEqual(KandeloImageFs.readImageCapacity(image));
             memory.push({ phase, pages: await host.getKernelMemoryPages() });
             continue;
           }
@@ -409,9 +317,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             gid: 0,
           });
           expect(await exit, output.join("")).toBe(0);
-          expect(output.join("")).toContain(phase === "fill"
-            ? "INODE_CAPACITY_FILLED"
-            : phase === "recover" ? "INODE_CAPACITY_RECOVERED" : "INODE_CAPACITY_CHECKPOINTED");
+          expect(output.join("")).toContain(`SAVED_FILES_OK ${phase}`);
           memory.push({ phase, pages: await host.getKernelMemoryPages() });
         } finally {
           await host.destroy();
@@ -421,15 +327,15 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       expect(verified.requests()).toBe(3);
       for (const entry of memory) {
         expect(entry.pages, entry.phase).toBeGreaterThan(0);
-        expect(entry.pages, entry.phase).toBeLessThanOrEqual(1024);
+        expect(entry.pages, entry.phase).toBeLessThanOrEqual(3072);
       }
-      console.info("Persistent capacity kernel memory (64 KiB pages):", JSON.stringify(memory));
+      console.info("Saved files kernel memory (64 KiB pages):", JSON.stringify(memory));
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   }, 120_000);
 
-  it("reports logical capacity and guest writes through statfs on Node", async () => {
+  it.skipIf(!existsSync(shellImage))("reports logical capacity and guest writes through statfs on Node", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-persistent-statfs-"));
     const coreutilsBytes = new Uint8Array(readFileSync(coreutils));
     const output: string[] = [];

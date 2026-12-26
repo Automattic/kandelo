@@ -43,10 +43,16 @@ const SUPERBLOCK_BYTES: usize = 168;
 const CHECKSUM_START: usize = 136;
 const MAGIC: &[u8; 4] = b"KIFS";
 pub(crate) const VERSION: u32 = 3;
+
+/// `f_type` of a mounted volume: "KIFS" in ASCII.
+///
+/// `host/src/statfs.ts` reports the same value, so a program sees one
+/// filesystem type whichever side answers `statfs`.
+pub const SUPER_MAGIC: u32 = 0x5346_494B;
 const LIVE_BLOCK_DIGEST: [u8; 32] = [0; 32];
 
 fn metadata_cache_budget() -> usize {
-    (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(crate::positioned_storage::READ_CACHE_MAX_BYTES)
+    (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(128 * 1024)
 }
 
 fn record_cache_budget() -> usize {
@@ -111,12 +117,6 @@ struct Superblock {
 /// between reads, so each one starts at the tree and not at the superblocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct KifsVolumeRoot(Superblock);
-
-/// Whether these are the first bytes of a KIFS v3 volume. The older formats
-/// use the same magic inside a container, with version 1 or 2.
-pub(crate) fn is_volume_header(bytes: [u8; 8]) -> bool {
-    bytes[..4] == *MAGIC && u32::from_le_bytes(bytes[4..].try_into().unwrap()) >= VERSION
-}
 
 impl Superblock {
     fn encode(self) -> [u8; SUPERBLOCK_BYTES] {

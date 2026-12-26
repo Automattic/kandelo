@@ -1,15 +1,12 @@
-import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
 
-import { compareSavedShell, requireSavedShellSpeedTarget, savedShellComputer, type ShellBootPhase } from "./fixtures/kifs-saved-shell-workload";
-import { readSavedShellPrograms, savedLibraryKifsFormat, shellMeasurementFormat, shellWatchComparison,
-  shellWorkloadCount, shellWorkloadFocus, stagePartialShell, writeCheckedPartialShell } from "./fixtures/kifs-v3-shell";
-import { compareWarmSavedStat } from "./fixtures/kifs-warm-stat-workload";
+import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell } from "./fixtures/kifs-v3-shell";
 
 it("boots a Kandelo disk exported from a positioned KIFS v3 volume", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-portable-"));
@@ -190,86 +187,3 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
     rmSync(directory, { recursive: true, force: true });
   }
 }, 40 * 60_000);
-
-it.skipIf(process.env.KANDELO_KIFS_COMPARE !== "1")("compares a saved package shell before and after shared KIFS upgrade", async () => {
-  const reverseOrder = process.env.KANDELO_KIFS_V3_FIRST === "1";
-  const warmStat = process.env.KANDELO_KIFS_WARM_STAT === "1";
-  const requireSpeed = process.env.KANDELO_KIFS_REQUIRE_SPEED_TARGET === "1";
-  const profileCpu = Boolean(process.env.KANDELO_KIFS_CPU_PROFILE_DIR);
-  const measureWatchers = shellWatchComparison();
-  const measureOnly = shellMeasurementFormat();
-  const library = savedLibraryKifsFormat();
-  if (library && measureOnly !== "v3") throw new Error("Library timing uses one saved v3 volume");
-  const focus = shellWorkloadFocus();
-  const entries = shellWorkloadCount();
-  if (measureOnly && (warmStat || requireSpeed || entries !== undefined)) {
-    throw new Error("Single-format timing uses the ordinary saved-shell workloads");
-  }
-  if (warmStat && requireSpeed) throw new Error("Warm stat diagnostic cannot qualify the saved-shell speed target");
-  if (profileCpu && (warmStat || requireSpeed || !measureWatchers || process.env.KANDELO_KIFS_IO_PROFILE !== "1")) {
-    throw new Error("Node CPU profiling requires the repeated-write and positioned I/O observers");
-  }
-  const directory = mkdtempSync(join(tmpdir(), "kifs-saved-shell-"));
-  const controlDirectory = join(directory, basename(directory) + "-control");
-  const stateDirectory = (phase: ShellBootPhase) =>
-    savedShellComputer(phase) === "control" ? controlDirectory : directory;
-  try {
-    mkdirSync(controlDirectory);
-    const checked = await writeCheckedPartialShell(directory);
-    const controlBase = join(controlDirectory, "base.img");
-    if (warmStat) copyFileSync(checked.path, controlBase);
-    const inputs = readSavedShellPrograms(capacityProgram);
-    const kernel = Uint8Array.from(inputs.kernel).buffer;
-    const program = Uint8Array.from(inputs.guest).buffer;
-    const boot = async (phase: ShellBootPhase, write: (bytes: Uint8Array) => void) => {
-      const seeding = phase === "seed" || phase === "seed-control";
-      const host = new NodeKernelHost({
-        rootfsImageFile: warmStat && savedShellComputer(phase) === "control" ? controlBase : checked.path,
-        rootfsPersistentImageBinding: { identitySha256: checked.identity, dataCachePages: 1, indexCachePages: 1 },
-        experimentalResizablePersistencePath: join(stateDirectory(phase), "computer"),
-        requireExistingRootfsPersistence: !seeding,
-        kifsUpgradeProfile: phase === "upgrade" || library && seeding
-          ? "development" : seeding || phase === "legacy" ? "legacy" : undefined,
-        journalEnabled: library === "journaled" && seeding,
-        exchange: { activation: "off" }, onStdout: (_pid, bytes) => write(bytes), onStderr: (_pid, bytes) => write(bytes),
-        onHostDiagnostic(diagnostic) {
-          if (diagnostic.source === "Persistent rootfs") console.info(`KIFS host diagnostic: ${diagnostic.message}`);
-        } });
-      try { await host.init(kernel); return host; }
-      catch (error) { await host.destroy(); throw error; }
-    };
-    const observer = process.env.KANDELO_KIFS_IO_PROFILE === "1" ? (phase: ShellBootPhase) => basename(stateDirectory(phase)) : undefined;
-    if (warmStat) {
-      const result = await compareWarmSavedStat(program, boot, reverseOrder, observer);
-      console.info("KIFS warm saved stat " + JSON.stringify({ source: checked.source, ...inputs.digests, ...result }));
-      return;
-    }
-    const rounds = await compareSavedShell(program, boot, async phase => {
-      const dir = stateDirectory(phase);
-      const bytes = (name: string) => statSync(join(dir, name)).size;
-      const backing = readdirSync(dir)
-        .filter(name => name === "computer" || name.startsWith("computer.") && !name.endsWith(".lock"))
-        .filter(name => statSync(join(dir, name)).isFile());
-      const total = backing.reduce((sum, name) => sum + bytes(name), 0);
-      if (library) {
-        const sum = (suffix: string) => backing.filter(name => name.endsWith(suffix))
-          .reduce((size, name) => size + bytes(name), 0);
-        const journal = sum(".volume-redo");
-        expect(journal > 0).toBe(library === "journaled");
-        return { total, checkpoint: sum(".volume"), journal };
-      }
-      return total;
-    }, entries, process.memoryUsage.rss,
-      observer,
-      process.env.KANDELO_KIFS_TMPFS_CONTROL === "1", process.env.KANDELO_KIFS_PROFILE_READS === "1", reverseOrder,
-      measureWatchers, profileCpu, Boolean(process.env.KANDELO_KIFS_BURST_TRACE_DIR), Boolean(library), measureOnly, focus);
-    console.info("KIFS saved shell IO " + JSON.stringify({ source: checked.source, ...inputs.digests,
-      ...(measureOnly ? { measureOnly } : {}),
-      ...(focus ? { focus } : {}),
-      ...(library ? { format: library, authority: "library" } : {}),
-      peakProcessRssBytes: process.resourceUsage().maxRSS * 1024, rounds }));
-    if (requireSpeed) requireSavedShellSpeedTarget(rounds, measureWatchers === "all");
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}, shellWorkloadCount() === undefined ? 900_000 : 3_600_000);

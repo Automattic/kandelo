@@ -3371,7 +3371,7 @@ fn open_prepared_exec_target_kernel_fs(proc: &mut Process, resolved: &[u8], flag
         let result = (|| {
             let stat = match fs { KernelExecFs::Rootfs => crate::rootfs::fstat(handle)?, KernelExecFs::Tmpfs => crate::tmpfs::fstat(handle)? };
             check_prepared_exec_stat(proc, &stat)?;
-            let statfs = match fs { KernelExecFs::Rootfs => crate::rootfs::statfs_for_exec(resolved)?, KernelExecFs::Tmpfs => crate::tmpfs::statfs(resolved)? };
+            let statfs = match fs { KernelExecFs::Rootfs => crate::rootfs::statfs(resolved)?, KernelExecFs::Tmpfs => crate::tmpfs::statfs(resolved)? };
             Ok((handle, stat, statfs))
         })();
         if result.is_err() { crate::descriptor_backing::release_for_ofd(FileType::Regular, handle); }
@@ -24212,7 +24212,7 @@ pub(crate) mod tests {
         let length = inspect_namespace_read_file(inspector, &mut host, b"/proc/kandelo/fs_memory", 0, &mut bytes).unwrap();
         let text = core::str::from_utf8(&bytes[..length]).unwrap();
         assert!(text.starts_with("version 1\nunits admission_credits\nlifetime kernel\n"));
-        assert!(text.contains("journal_writeback live="));
+        assert!(text.contains("io_writeback live="));
         let mounts = crate::procfs::generate_mounts(false).unwrap();
         let length = inspect_namespace_read_file(inspector, &mut host, b"/proc/self/mounts", 7, &mut bytes[..13]).unwrap();
         assert_eq!(&bytes[..length], &mounts[7..20]);

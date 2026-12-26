@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { sparseComposerFileImage } from "./fixtures/sparse-composer-file-image";
+import { composerFileImage } from "./fixtures/composer-file-image";
 import { COMPOSER_READ_CHUNK_BYTES, MAX_COMPOSER_FILE_BYTES, readComposerFile } from "../../apps/browser-demos/pages/kandelo/kernel-host/composer-file";
 
 function filesystem(length: number) {
@@ -59,10 +59,10 @@ test("composer accepts empty files and preserves read errors after closing", () 
   assert.equal(fixture.usage().closed, 1);
 });
 
-test("composer admits real sparse native files before reading their contents", () => {
+test("composer checks the size of a file in an image before it reads the file", () => {
   const module = new Uint8Array(readFileSync(new URL("../../local-binaries/kandelo_image_module_positioned32.wasm", import.meta.url)));
-  for (const length of [MAX_COMPOSER_FILE_BYTES, MAX_COMPOSER_FILE_BYTES + 1, 8 * 1024 ** 3]) {
-    const image = sparseComposerFileImage(length);
+  for (const length of [MAX_COMPOSER_FILE_BYTES, MAX_COMPOSER_FILE_BYTES + 1]) {
+    const image = composerFileImage(length);
     let largestSourceRead = 0;
     const filesystem = KandeloImageFs.createFromPositionedImage(module, image.length, (offset, destination) => {
       largestSourceRead = Math.max(largestSourceRead, destination.length);

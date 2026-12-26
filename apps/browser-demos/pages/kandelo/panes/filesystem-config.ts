@@ -5,10 +5,7 @@ export function filesystemConfigRows(
   configuration: FilesystemConfiguration,
   library: ComputerLibrarySnapshot | null,
 ): Array<{ label: string; value: string }> {
-  const standalone = configuration.version === 3;
-  const storage = configuration.storage !== "opfs" ? "Runtime memory"
-    : standalone ? "OPFS-backed volume" : "OPFS-backed journaled image";
-  const rows = [{ label: "Storage", value: storage }];
+  const rows = [{ label: "Storage", value: configuration.storage === "opfs" ? "OPFS-backed volume" : "Runtime memory" }];
   if (configuration.version !== undefined) {
     rows.push({ label: "Filesystem version", value: `KIFS v${configuration.version}` });
   }
@@ -19,16 +16,11 @@ export function filesystemConfigRows(
   }
   if (configuration.format) rows.push({ label: "Storage format", value: configuration.format });
   if (configuration.directory) rows.push({ label: "OPFS directory", value: configuration.directory });
-  if (configuration.baseFile) rows.push({ label: standalone ? "Source image file" : "Mounted base file", value: configuration.baseFile });
-  if (configuration.baseGeneration !== undefined) rows.push({ label: "Base generation", value: String(configuration.baseGeneration) });
-  if (configuration.baseBytes !== undefined) rows.push({ label: "Base file size", value: `${configuration.baseBytes.toLocaleString()} bytes` });
-  if (configuration.verification) rows.push({ label: "Base checking", value: "CRC32C accidental-corruption checks, on demand" });
-  if (configuration.mode && !standalone) rows.push({ label: "Journal mode", value: configuration.mode === "resizable" ? "Resizable filesystem" : "Fixed overwrite" });
+  if (configuration.verification) rows.push({ label: "Checking", value: "CRC32C accidental-corruption checks, on demand" });
   if (configuration.journalNamespace) rows.push({ label: "Journal namespace", value: configuration.journalNamespace });
   if (configuration.storage === "opfs") {
     rows.push({ label: "Data access", value: "On-demand blocks with bounded Rust read/writeback caches" });
-    rows.push({ label: "Write durability", value: standalone ? "Grouped writeback with fsync/sync"
-      : "Journaled writeback; fsync/sync commits pending writes" });
+    rows.push({ label: "Write durability", value: "Grouped writeback with fsync/sync" });
   }
   return rows;
 }

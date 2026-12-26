@@ -25,6 +25,8 @@ host/test/browser-current-image-module.test.ts	source-only
 host/test/browser-demo-cors-proxy.test.ts	source-only
 host/test/browser-engine-detection.test.ts	source-only
 host/test/browser-image-composer-client.test.ts	source-only
+host/test/browser-image-stager-worker.test.ts	source-only
+host/test/browser-image-stager.test.ts	source-only
 host/test/browser-immediate-polyfill.test.ts	source-only
 host/test/browser-input-capture-gate.test.ts	source-only
 host/test/browser-input-source.test.ts	source-only
@@ -33,8 +35,6 @@ host/test/browser-lazy-fetcher.test.ts	source-only
 host/test/browser-linux-distro-image.test.ts	source-only
 host/test/browser-mitm-ca-env.test.ts	source-only
 host/test/browser-pcm-driver.test.ts	source-only
-host/test/browser-persistent-image-codec-worker.test.ts	source-only
-host/test/browser-persistent-image-codec.test.ts	source-only
 host/test/browser-process-memory-factory.test.ts	source-only
 host/test/browser-source-staging.test.ts	source-only
 host/test/browser-wasm-fetch.test.ts	source-only
@@ -95,6 +95,7 @@ host/test/direct-kernel-release.test.ts	source-only
 host/test/direct-shared-memory.test.ts	prepared-product
 host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
+host/test/disk-machine.test.ts	source-only
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
 host/test/dlopen-loader-v2.test.ts	source-only
@@ -142,7 +143,6 @@ host/test/file-read-buffer.test.ts	source-only
 host/test/file-shared-memory.test.ts	source-only
 host/test/filesystem-layout.test.ts	prepared-product
 host/test/filesystem-memory.test.ts	source-only
-host/test/fixed-rootfs-persistence.test.ts	prepared-product
 host/test/fontstack-smoke.test.ts	prepared-product
 host/test/foot-smoke.test.ts	prepared-product
 host/test/fork-abort-unwind.test.ts	source-only
@@ -439,12 +439,6 @@ host/test/pcm-audio-worklet.test.ts	source-only
 host/test/pcm-transport.test.ts	source-only
 host/test/pcm-wake-observer.test.ts	source-only
 host/test/persistent-boot-io.test.ts	prepared-product
-host/test/persistent-boot-metadata.test.ts	source-only
-host/test/persistent-checked-pressure.test.ts	prepared-product
-host/test/persistent-image-base.test.ts	prepared-product
-host/test/persistent-image-binding.test.ts	source-only
-host/test/persistent-image-writer.test.ts	prepared-product
-host/test/persistent-large-checked-base.test.ts	prepared-product
 host/test/persistent-statfs.test.ts	prepared-product
 host/test/persistent-tail-pressure.test.ts	prepared-product
 host/test/persistent-wordpress-workload.test.ts	prepared-product
@@ -554,6 +548,9 @@ host/test/rust-sdk-upgrade.test.ts	prepared-product
 host/test/rust-std-spawn.test.ts	prepared-product
 host/test/rust-std.test.ts	prepared-product
 host/test/rustc-in-guest.test.ts	prepared-product
+host/test/saved-computer-host-files.test.ts	prepared-product
+host/test/saved-computer-pressure.test.ts	prepared-product
+host/test/saved-computer.test.ts	prepared-product
 host/test/sched-getaffinity.test.ts	prepared-product
 host/test/scm-rights-pipe-lifetime.test.ts	prepared-product
 host/test/scm-rights-semantics.test.ts	prepared-product

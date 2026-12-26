@@ -8,14 +8,9 @@
 
 import type { ComposeImageJob, ComposeImageResult } from "./image-composer";
 
-export type MainToComposerMessage =
-  | { job: ComposeImageJob }
-  | { type: "persistent-ack" | "persistent-ready" };
+export interface MainToComposerMessage { job: ComposeImageJob }
 
 export type ComposerToMainMessage =
   | { type: "tick"; message: string }
-  | { type: "persistent-start"; payloadLength: number; composition: Pick<ComposeImageResult, "imageConfig" | "profileId" | "terminalSession" | "requiredServices"> }
-  | { type: "persistent-chunk"; bytes: Uint8Array }
-  | { type: "persistent-end" }
-  | ({ type: "done"; sourceClosed?: boolean } & ComposeImageResult)
-  | { type: "error"; message: string; stack?: string; sourceClosed?: boolean; errno?: number };
+  | ({ type: "done" } & ComposeImageResult)
+  | { type: "error"; message: string; stack?: string; errno?: number };

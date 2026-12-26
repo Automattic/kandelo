@@ -10,10 +10,10 @@ function ignoreFailure(action: () => void): void {
 
 self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "verify" }>) => {
   const { name, mode } = event.data;
-  const remove = () => opfsDiskDirectory(name).remove("journal");
+  const remove = () => opfsDiskDirectory(name).remove("g0.volume");
   let storage: OpfsOverlayStorageFile | null = null;
   try {
-    storage = await OpfsOverlayStorageFile.open(name);
+    storage = (await OpfsOverlayStorageFile.openEntry(name, "g0.volume", true))!;
     if (mode === "write") {
       storage.writeAllAt(0, Uint8Array.of(1, 2, 3, 4));
       storage.writeAllAt(8192, Uint8Array.of(5, 6, 7));
@@ -30,7 +30,7 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "ver
     storage.truncate(4);
     storage.flush();
     storage.close();
-    storage = await OpfsOverlayStorageFile.open(name);
+    storage = (await OpfsOverlayStorageFile.openEntry(name, "g0.volume", true))!;
     const truncatedSize = storage.len();
     storage.close();
     storage = null;

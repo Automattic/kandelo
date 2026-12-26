@@ -514,7 +514,7 @@ fn compose(
     let materialized = inputs.materialize_lazy.is_some();
     let product_overlay = matches!(output.metadata, Metadata::ProductOverlay);
     let eager_product = matches!(output.metadata, Metadata::EagerProduct(_));
-    let inherited_capacity = rootfs::loaded_image_capacity_bytes();
+    let inherited_capacity = rootfs::image_capacity_bytes();
     let capacity = if product_overlay {
         output.capacity.max(inherited_capacity)
     } else {
@@ -1825,7 +1825,7 @@ mod tests {
         )
         .unwrap();
         rootfs::load_image_for_composition(image.len() as u64, image_source(&image)).unwrap();
-        assert_eq!(rootfs::loaded_image_capacity_bytes(), Some(4 << 20));
+        assert_eq!(rootfs::image_capacity_bytes(), Some(4 << 20));
         assert_eq!(
             rootfs::lstat(b"/inherited").unwrap().st_mtime_sec,
             base_timestamp as i64

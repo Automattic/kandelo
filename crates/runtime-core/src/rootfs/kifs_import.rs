@@ -1,5 +1,4 @@
-//! Write the in-memory tree as a KIFS v3 volume: an image, or the disk of a
-//! saved computer whose old journal is being upgraded. [`stage`] compares the
+//! Write the in-memory tree as an image, a KIFS v3 volume. [`stage`] compares the
 //! finished volume with the tree before the caller gets it. The tree must not
 //! change meanwhile.
 use super::*;
@@ -347,7 +346,7 @@ fn source_inodes() -> Result<(IoBuffer<SourceInode>, u64), Errno> {
             return Err(Errno::EIO);
         }
         let mut nodes = IoBuffer::new();
-        // Each live inode in a legacy mount is already resident. The sort
+        // Each live inode is already resident. The sort
         // uses bounded admission and retains only numbers and arena slots.
         for (index, inode) in state
             .inodes
@@ -419,57 +418,64 @@ fn visit_file_blocks<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    use crate::kandelo_image_write::ContentSource;
     let Some((size, content)) = content_for_inode(node)? else {
         return Ok(());
     };
-    let contents = [content];
-    let reader = ExportContentSource {
-        contents: &contents,
-        byte_source: core::cell::RefCell::new(source),
-        image_read: core::cell::RefCell::new(ImageReadCursor::new()),
-    };
-    let mut save = |number: u32, reader: &ExportContentSource<'_, F>| {
-        let offset = u64::from(number) * BLOCK_BYTES as u64;
-        let length = (size - offset).min(BLOCK_BYTES as u64) as usize;
-        block.fill(0);
-        reader.read_exact_at(0, offset, &mut block[..length])?;
-        visit(u64::from(number), (&*block).try_into().unwrap())
-    };
-    each_block_batch(node, &contents[0], size, &reader.byte_source, |numbers| {
+    let source = core::cell::RefCell::new(source);
+    each_block_batch(node, &content, size, &source, |numbers| {
         for number in numbers {
-            save(*number, &reader)?;
+            let offset = u64::from(*number) * BLOCK_BYTES as u64;
+            let length = (size - offset).min(BLOCK_BYTES as u64) as usize;
+            block.fill(0);
+            content.read_exact_at(offset, &mut block[..length], &mut **source.borrow_mut())?;
+            visit(u64::from(*number), (&*block).try_into().unwrap())?;
         }
         Ok(())
     })
 }
 
+/// Where a file's bytes are.
+enum ImageContent {
+    /// In this inode of the loaded `/` image.
+    Image(u64),
+    /// In memory, at this index of the inode arena.
+    Memory(u32),
+}
+
+impl ImageContent {
+    fn read_exact_at<F>(&self, offset: u64, bytes: &mut [u8], byte_source: &mut F) -> Result<(), Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        match *self {
+            Self::Image(inode) => {
+                let count = read_image_bytes(inode, offset, bytes, byte_source)?;
+                (count == bytes.len()).then_some(()).ok_or(Errno::EIO)
+            }
+            Self::Memory(index) => ROOTFS.with(|state| {
+                let InodeKind::Regular(data) = &state.get(index).ok_or(Errno::EIO)?.kind else {
+                    return Err(Errno::EIO);
+                };
+                let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+                let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+                bytes.copy_from_slice(data.get(start..end).ok_or(Errno::EIO)?);
+                Ok(())
+            }),
+        }
+    }
+}
+
 fn content_for_inode(node: &SourceInode) -> Result<Option<(u64, ImageContent)>, Errno> {
-    let mounted = PERSISTENT_ROOTFS.lock().is_some();
     ROOTFS.with(|state| {
         let inode = state.get(node.index).ok_or(Errno::EIO)?;
         let size = inode.apparent_size();
         let content = match inode.kind {
-            InodeKind::Regular(_) => ImageContent::Overlay(node.index),
-            InodeKind::BaseRegular {
-                blob_id,
-                size,
-                source: BaseSource::Image,
-            } if mounted => ImageContent::Persistent {
-                inode: inode.ino,
-                image_inode: Some(blob_id),
-                base_size: size,
-            },
+            InodeKind::Regular(_) => ImageContent::Memory(node.index),
             InodeKind::BaseRegular {
                 blob_id,
                 source: BaseSource::Image,
                 ..
             } => ImageContent::Image(blob_id),
-            InodeKind::PersistentRegular => ImageContent::Persistent {
-                inode: inode.ino,
-                image_inode: None,
-                base_size: 0,
-            },
             _ => return Ok::<_, Errno>(None),
         };
         Ok(Some((size, content)))
@@ -522,23 +528,9 @@ where
         count += 1;
         Ok(count < batch.len())
     };
-    let mut persistent = PERSISTENT_ROOTFS.lock();
     ROOTFS.with(|state| {
         let inode = state.get(node.index).ok_or(Errno::EIO)?;
         match *content {
-            ImageContent::Persistent { base_size, .. } => {
-                let mount = persistent.as_mut().ok_or(Errno::EIO)?;
-                visit_composed_inode_allocations(
-                    &mut mount.journal,
-                    inode,
-                    state.image,
-                    base_size,
-                    inode.apparent_size(),
-                    range,
-                    source,
-                    visit,
-                )?;
-            }
             ImageContent::Image(image) if !inode.base_dense => {
                 with_image_file_allocations(
                     state.image.ok_or(Errno::EIO)?,
@@ -555,7 +547,7 @@ where
                     },
                 )?;
             }
-            ImageContent::Image(_) | ImageContent::Overlay(_) => {
+            ImageContent::Image(_) | ImageContent::Memory(_) => {
                 for block in range {
                     if !visit(u32::try_from(block).map_err(|_| Errno::EFBIG)?)? {
                         break;

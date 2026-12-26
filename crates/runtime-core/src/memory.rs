@@ -2342,9 +2342,8 @@ mod tests {
 pub const FILE_PAGE_SIZE: usize = 4096;
 
 /// Dirty pages a write-through publication persists together once the I/O
-/// budget is half used: one persistent-journal batch.
-const PUBLICATION_WRITEBACK_PAGES: usize =
-    crate::persistent_overlay::CACHE_BLOCKS * crate::persistent_overlay::FILE_BLOCK_BYTES / FILE_PAGE_SIZE;
+/// budget is half used.
+const PUBLICATION_WRITEBACK_PAGES: usize = 64;
 
 fn io_memory_half_used() -> bool {
     let (used, limit) = crate::io_buffer::IO_MEMORY.usage();

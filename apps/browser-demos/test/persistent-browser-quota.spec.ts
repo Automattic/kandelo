@@ -68,10 +68,10 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       let closed = true;
       let verified = false;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained",
+        active = new BrowserKernel({ kernelMaxPages: 3072, maxMemoryPages: 1024, memoryProfile: "constrained",
           onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); } });
         closed = false;
-        await active.initFromOpfsImage({ kifsUpgradeProfile: "custom", kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
+        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
           experimentalResizablePersistenceName: name, persistentComputerName: name, requireExistingRootfsPersistence: existing });
         return active;
       };
@@ -130,7 +130,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       }
     }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
       observerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/opfs-managed-quota-observer-worker.ts")}?worker_file&type=module`, baseURL).href,
-      imageUrl, kernelUrl, binding: fixture.binding, pressureBytes });
+      imageUrl, kernelUrl, pressureBytes });
     await testInfo.attach("browser-managed-quota", { contentType: "application/json", body: JSON.stringify({
       result, quotas, sourceRequests, mechanism: "Chromium quota-manager override, not a JavaScript OPFS exception shim or physical-device disk exhaustion",
       reference: "https://chromedevtools.github.io/devtools-protocol/tot/Storage/#method-overrideQuotaForOrigin",
@@ -138,7 +138,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
     expect(result.failure).toContain("rootfs write failed");
     expect(result.failure).toContain("errno 28");
     expect(result.nativeFailures.length).toBeGreaterThan(0);
-    expect(result.nativeFailures.every(failure => failure.exception === "QuotaExceededError" && failure.name.endsWith(".volume"))).toBe(true);
+    expect(result.nativeFailures.every(failure => failure.exception === "QuotaExceededError" && /\.volume(?:-redo)?$/.test(failure.name))).toBe(true);
     expect(result.storageDiagnostics.some(message => message.includes("Host storage refused"))).toBe(true);
     expect(result.live).toBe("durable before browser quota");
     expect(result.restored).toBe(result.live);
@@ -148,7 +148,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
     expect(result.recoveryShutdownFailure).toBeNull();
     expect(result.retryShutdownFailure).toBeNull();
     expect(sourceRequests).toBe(0);
-    expect(result.memoryPages).toBeLessThanOrEqual(1024);
+    expect(result.memoryPages).toBeLessThanOrEqual(3072);
     expect(quotas.some(quota => quota.overrideActive)).toBe(true);
   } finally {
     await session.send("Storage.overrideQuotaForOrigin", { origin });

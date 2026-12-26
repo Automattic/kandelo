@@ -572,7 +572,7 @@ become a new prerequisite for delivering the persistent demo.
 
 The storage-specific implementation and regression examples are
 `host/src/storage-close-ledger.ts`, `host/test/storage-close-ledger.test.ts`
-and `apps/browser-demos/test/fixed-rootfs-persistence.spec.ts`. Use them as
+and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 

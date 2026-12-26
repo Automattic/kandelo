@@ -637,7 +637,7 @@ const ConfigTab: React.FC = () => {
           <table className="ktable" aria-label="Filesystem configuration"><tbody>{rows.map(row => <tr key={row.label}>
             <th scope="row">{row.label}</th><td style={{ overflowWrap: "anywhere" }}>{row.value}</td>
           </tr>)}</tbody></table>
-          <p style={{ padding: "0 10px" }}>Base file size is not disk capacity or total OPFS usage. Temporary computers also use OPFS.</p>
+          <p style={{ padding: "0 10px" }}>Temporary computers also use OPFS.</p>
         </>}
       </ConfigSection>
       <ConfigSection title="Filesystem memory admission">

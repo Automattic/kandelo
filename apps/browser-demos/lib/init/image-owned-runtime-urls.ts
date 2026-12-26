@@ -4,7 +4,7 @@
 // where this deployment serves them. So binding a deployment is a function
 // applied when bytes are fetched, never a mutation of the image.
 //
-// Why not rewrite the image: its deferred entries (the SDEF section) are
+// Why not rewrite the image: its deferred entries are
 // written and sealed by the Rust image writer, and rewriting their addresses
 // host-side would mean enumerating and re-registering every one of them, which
 // is how a deferred tree gets lost or a seal broken. Mapping at fetch time

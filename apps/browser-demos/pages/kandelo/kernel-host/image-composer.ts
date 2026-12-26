@@ -14,8 +14,8 @@
  * so every boot's staging memory accumulates until Safari throws
  * `Out of memory`. Running composition inside
  * a disposable worker makes the staging filesystem die with its realm, and
- * hands the main thread only plain transferable bytes or bounded chunks. A
- * computer in the Library needs none of this: its kernel mounts the image as
+ * hands the main thread only plain transferable bytes. A
+ * saved computer needs none of this: its kernel mounts the image as
  * the computer's own disk, and the page reads the machine from there. (This replaced
  * the `trackTransientImageBuffer`/`settleWebKitReclaim` GC nudge, which was
  * best-effort with a deadline; terminating a realm is not.)
@@ -28,14 +28,8 @@
  */
 
 import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
-import type { StorageMemoryUsage } from "../../../../../host/src/vfs/storage-memory-budget";
 import { readComposerFile } from "./composer-file";
-import { OpfsImageReader } from "../../../../../host/src/vfs/opfs-image-reader";
-import { isImageIntegrity, type ImageIntegrity } from "../../../../../host/src/vfs/image-integrity";
-import { StorageCloseLedger } from "../../../../../host/src/storage-close-ledger";
-import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-runtime-urls";
-import type { FixedPersistenceImageHandle } from "./fixed-persistence-image";
-import { ensureImageWriterInstalled, loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
+import { ensureImageWriterInstalled } from "../../../lib/kernel-owned-boot";
 import { ensureDirRecursive } from "../../../../../images/vfs/lib/image-helpers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
@@ -70,12 +64,9 @@ import type { BootDescriptor } from "../../../../../web-libs/kandelo-session/src
 import {
   SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
   SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
-  assertVfsImageCapacityMetadata,
   assertVfsImageFitsProfile,
   declaredVfsMaxByteLength,
 } from "../../../../../web-libs/kandelo-session/src/vfs-capacity";
-import { MAX_STAGED_VFS_IMAGE_BYTES } from "./opfs-source-image";
-import { openOpfsFileReference, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 import { ABI_VERSION, ERRNO } from "../../../../../host/src/generated/abi";
 
 /**
@@ -83,20 +74,8 @@ import { ABI_VERSION, ERRNO } from "../../../../../host/src/generated/abi";
  * survives `postMessage`.
  */
 export interface ComposeImageJob {
-  /** Raw fetched bytes, or empty when positionedSource supplies OPFS reads. */
+  /** Raw fetched bytes. */
   imageBytes: Uint8Array;
-  positionedSource?: {
-    file: OpfsFileReference;
-    integrity: ImageIntegrity;
-  };
-  frozenImageBytes?: Uint8Array;
-  persistentImage?: {
-    name: string;
-    identity: string;
-    journalName?: string;
-    lazyAssets?: ImageOwnedRuntimeLazyAssets;
-    lazyUrlBase?: string;
-  };
   /** Host filesystem budget; the image's own capacity still governs. */
   maxVfsByteLength: number;
   /** Human-readable image name for error messages. */
@@ -110,10 +89,8 @@ export interface ComposeImageJob {
 }
 
 export interface ComposeImageResult {
-  memoryUsage?: { wasmPages: number; sourceBytes: number; frozenSourceBytes: number; returnedBytes: number; manifest?: StorageMemoryUsage };
-  /** Serialized image for nonpersistent boots; persistent boots return no bytes. */
+  /** The serialized image. */
   imageBytes: Uint8Array;
-  imageFile?: FixedPersistenceImageHandle;
   /** Image-declared demo config; composition fails when the image has none. */
   imageConfig: KandeloDemoConfig;
   /** The profile actually selected (requested, or the image's default). */
@@ -170,9 +147,7 @@ export function machineProfileFile(profileId: string): { path: string; bytes: Ui
 /**
  * Load the image in a filesystem this realm owns, then serialize it.
  *
- * The caller aborts by terminating the realm. Persistent chunks cross to the
- * page one at a time with acknowledgement; the page owns OPFS publication.
- * That is why there is no
+ * The caller aborts by terminating the realm. That is why there is no
  * supersession check threaded through the staging steps: the staged
  * filesystem is private to this worker and dies with it, so a superseded
  * composition cannot leak partially-staged state anywhere observable. On the
@@ -182,54 +157,13 @@ export function machineProfileFile(profileId: string): { path: string; bytes: Ui
 export async function composeKandeloImage(
   job: ComposeImageJob,
   tick: (message: string) => void,
-  persistImage?: (
-    chunks: Iterable<Uint8Array>,
-    composition: Pick<ComposeImageResult, "imageConfig" | "profileId" | "terminalSession" | "requiredServices">,
-    payloadLength: number,
-  ) => Promise<void>,
 ): Promise<ComposeImageResult> {
-  const sourceImage = job.frozenImageBytes ?? job.imageBytes;
-  const positionedSource = job.positionedSource;
-  if (positionedSource !== undefined && (
-    job.persistentImage === undefined ||
-    job.frozenImageBytes !== undefined ||
-    sourceImage.byteLength !== 0
-  )) {
-    throw new Error("positioned composition requires an empty source byte buffer and one persistent output");
-  }
   let vfsMetadata: ReturnType<typeof KandeloImageFs.readImageMetadata>;
   let buildFs: KandeloImageFs;
-  let sourceLength: number;
-  let positionedReader: OpfsImageReader | null = null;
-  const sourceStorage = new StorageCloseLedger();
-  let sourceFailure: { error: unknown } | undefined;
   try {
-  try {
-    if (positionedSource !== undefined) {
-      if (!isImageIntegrity(positionedSource.integrity)) throw new Error("Positioned source integrity is invalid");
-      const sourceSha256 = positionedSource.integrity.imageSha256;
-      const file = await sourceStorage.run(() => openOpfsFileReference(positionedSource.file));
-      positionedReader = await sourceStorage.run(() => OpfsImageReader.open(file, sourceStorage));
-      if (positionedReader.length !== positionedSource.integrity.length) throw new Error("Positioned source length differs from its integrity");
-      const moduleBytes = await loadPositionedImageWriterModuleBytes();
-      buildFs = KandeloImageFs.createFromPositionedImage(
-        moduleBytes,
-        positionedReader.length,
-        (offset, destination) => positionedReader!.readAt(offset, destination),
-        undefined,
-        sourceSha256,
-      );
-      sourceLength = positionedReader.length;
-    } else {
-      if (job.persistentImage !== undefined) {
-        buildFs = KandeloImageFs.createPositioned(await loadPositionedImageWriterModuleBytes());
-      } else {
-        await ensureImageWriterInstalled();
-        buildFs = KandeloImageFs.create();
-      }
-      buildFs.loadImage(sourceImage);
-      sourceLength = sourceImage.byteLength;
-    }
+    await ensureImageWriterInstalled();
+    buildFs = KandeloImageFs.create();
+    buildFs.loadImage(job.imageBytes);
     // Use the same transient writer budget as the shell-derived builders.
     if (job.maxVfsByteLength === SHELL_DERIVED_VFS_PROFILE_MAX_BYTES) {
       buildFs.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
@@ -244,23 +178,15 @@ export async function composeKandeloImage(
     }
     throw error;
   }
-  const capacity = { byteLength: sourceLength, maxByteLength: buildFs.loadedImageCapacityBytes() };
-  if (positionedSource !== undefined) {
-    assertVfsImageCapacityMetadata(capacity, declaredVfsMaxByteLength(vfsMetadata), job.imageLabel);
-    if (sourceLength > MAX_STAGED_VFS_IMAGE_BYTES) {
-      throw new Error(`${job.imageLabel} exceeds the staged VFS image byte limit`);
-    }
-  } else {
-    assertVfsImageFitsProfile(
-      capacity,
-      job.maxVfsByteLength,
-      declaredVfsMaxByteLength(vfsMetadata),
-      job.imageLabel,
-    );
-  }
+  assertVfsImageFitsProfile(
+    { byteLength: job.imageBytes.byteLength, maxByteLength: buildFs.loadedImageCapacityBytes() },
+    job.maxVfsByteLength,
+    declaredVfsMaxByteLength(vfsMetadata),
+    job.imageLabel,
+  );
   // The image is in a TRANSIENT filesystem, read and
-  // written by the same module the image was BUILT with, so its SDEF section
-  // (deferred/lazy entries) survives the round trip unchanged. After
+  // written by the same module the image was BUILT with, so its deferred
+  // (lazy) entries survive the round trip unchanged. After
   // `saveImage()` the serialized bytes are transferred out and this whole
   // realm is terminated; the kernel worker rebuilds+owns the live FS from the
   // bytes.
@@ -268,11 +194,7 @@ export async function composeKandeloImage(
   // Seals are verified by the load itself: `loadImage` runs
   // `seal::verify_cohorts` and unloads the image if it fails, so an
   // unverified loaded image is unrepresentable.
-  if (job.frozenImageBytes === undefined) {
-    buildFs.setImageCapacity(positionedSource === undefined
-      ? job.maxVfsByteLength
-      : Math.max(job.maxVfsByteLength, buildFs.loadedImageCapacityBytes()));
-  }
+  buildFs.setImageCapacity(job.maxVfsByteLength);
   const terminalSession = readImageExperimentalTerminalSession(buildFs);
   if (terminalSession !== null) {
     assertImageTerminalProgram(buildFs, terminalSession.initial);
@@ -312,7 +234,7 @@ export async function composeKandeloImage(
   // continue without the input the link promised.
   let bootInputManifest: BootInputManifest | undefined;
   const bootInputFiles: NonNullable<ComposeImageResult["bootInputFiles"]> = [];
-  if (job.descriptor.boot.inputs?.length && job.frozenImageBytes === undefined) {
+  if (job.descriptor.boot.inputs?.length) {
     tick("materializing boot inputs...");
     bootInputManifest = await materializeBootInputs(job.descriptor, {
       resolvers: {},
@@ -330,24 +252,10 @@ export async function composeKandeloImage(
   // canonical addresses and the page hands the deployment's lazy-asset directory to the
   // kernel worker beside the image (see `imageOwnedLazyAssetDirectory`).
   tick("assembling kernel-owned VFS image...");
-  // Nonpersistent boots emit plain bytes; persistent boots stream bounded
-  // chunks to the page, which verifies and publishes the OPFS generation.
   // buildFs and its module memory die with this realm.
-  if (job.persistentImage !== undefined) {
-    if (persistImage === undefined) throw new Error("persistent image stream has no writer");
-    const payloadLength = buildFs.exportContainerLength();
-    await persistImage(
-      buildFs.exportContainerChunks(65536),
-      { imageConfig, profileId, terminalSession, requiredServices },
-      payloadLength,
-    );
-  }
-  const imageBytes = job.frozenImageBytes
-    ?? (job.persistentImage === undefined ? await buildFs.saveImage() : new Uint8Array());
+  const imageBytes = await buildFs.saveImage();
   return {
     imageBytes,
-    memoryUsage: { wasmPages: buildFs.getMemoryPages(), sourceBytes: job.imageBytes.byteLength,
-      frozenSourceBytes: job.frozenImageBytes?.byteLength ?? 0, returnedBytes: imageBytes.byteLength },
     imageConfig,
     profileId,
     terminalSession,
@@ -355,18 +263,6 @@ export async function composeKandeloImage(
     bootInputManifest,
     bootInputFiles,
   };
-  } catch (error) {
-    sourceFailure = { error };
-    throw error;
-  } finally {
-    try {
-      await sourceStorage.beginRetirement();
-      sourceStorage.closeAll();
-    } catch (error) {
-      throw Object.assign(new AggregateError(sourceFailure === undefined ? [error] : [sourceFailure.error, error],
-        "Image source handle cleanup is unproven; retain its staged source"), { retainSource: true });
-    }
-  }
 }
 
 export function noMachineMessage(source: string): string {

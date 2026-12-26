@@ -28,30 +28,22 @@ export const LAZY_FILE = {
 };
 
 /**
- * The same files as a boot image (`image`), a KIFS v3 volume (`volume`) and
- * the checked base a saved computer starts from (`checked`), in `directory`.
- * `olderImage` is the boot image in the format before KIFS v3.
+ * The same files as a boot image (`image`) and as a disposable volume
+ * (`volume`), in `directory`.
  */
 export async function buildDirectFileReadsStorage(directory: string, program: Uint8Array) {
   const created = KandeloImageFs.create();
   fillDirectFileReadsImage(created, program);
   const image = await created.saveImage();
-  const olderImage = created.exportContainer();
   writeFileSync(join(directory, "image"), image);
 
   const module = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
-  const write = async <Result>(name: string, stage: (filesystem: KandeloImageFs, target: OverlayStorageFile) => Result) => {
-    const filesystem = KandeloImageFs.createPositioned(module);
-    const target = OverlayStorageFile.open(nodeStorage(directory), `${name}`);
-    try { return await stage(filesystem, target); }
-    finally { target.close(); filesystem.reset(); }
-  };
   const volumeIdentity = Buffer.alloc(32, 0x51);
-  await write("volume", (filesystem, target) => {
+  const filesystem = KandeloImageFs.createPositioned(module);
+  const target = OverlayStorageFile.open(nodeStorage(directory), "volume");
+  try {
     fillDirectFileReadsImage(filesystem, program);
     filesystem.stageKifsV3To(target, 65536, volumeIdentity);
-  });
-  const checked = await write("checked", (filesystem, target) =>
-    filesystem.writePersistentImageTo(target, image.length, [image]));
-  return { image, olderImage, volumeIdentity: volumeIdentity.toString("hex"), checkedIdentity: checked.identitySha256 };
+  } finally { target.close(); filesystem.reset(); }
+  return { image, volumeIdentity: volumeIdentity.toString("hex") };
 }

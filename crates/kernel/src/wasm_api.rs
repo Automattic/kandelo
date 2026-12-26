@@ -48,7 +48,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
-use crate::saved_computer::{DiskHost, FileHost, Note, Operation, Options, Outcome, Refusal, SavedComputer, Upgrade};
+use crate::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer};
 use crate::syscalls;
 use crate::lifecycle::{
     self, Completion as LifecycleCompletion, Request as LifecycleRequest,
@@ -198,7 +198,7 @@ unsafe extern "C" {
     // Make the names durable; 0 also where the platform has no such call.
     fn host_disk_flush_names() -> i32;
     // A message for the operator; `upgrade` is 1 for one about an upgrade.
-    fn host_disk_note(upgrade: u32, text_ptr: *const u8, text_len: u32);
+    fn host_disk_note(text_ptr: *const u8, text_len: u32);
     // An operation ended: opening (0) or compacting (1). `how` is a
     // `disk_contract::DONE_*`. `detail` is the errno of a failure, and 1 for a
     // mounted disk with a journal. The host only records it.
@@ -2369,24 +2369,6 @@ pub extern "C" fn kernel_rootfs_metadata_used_bytes() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_set_journal_state_budget_bytes(limit: u32) -> i32 {
-    match crate::rootfs::set_journal_state_budget_bytes(limit as usize) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_journal_state_used_bytes() -> u32 {
-    crate::rootfs::journal_state_budget_usage().0 as u32
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_journal_state_memory_pressure() -> u32 {
-    u32::from(crate::rootfs::journal_state_memory_pressure())
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_take_compaction_request() -> u32 {
     u32::from(crate::rootfs::take_compaction_request())
 }
@@ -2411,8 +2393,8 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 /// Load the in-kernel rootfs overlay's base tree by parsing the `/` VFS image
 /// itself, instead of consuming a tree the host walked and re-encoded.
 ///
-/// `image_len` is the byte length of the whole image, a KIFS v3 volume or a
-/// VFSI container; the kernel pulls the bytes it needs through
+/// `image_len` is the byte length of the whole image, a KIFS v3 volume; the
+/// kernel pulls the bytes it needs through
 /// `env.host_image_read` as it walks. It reads the tree and the deferred-file
 /// records but no file contents, so a large image is never made resident in
 /// kernel memory.
@@ -2500,57 +2482,6 @@ fn volume_identity(words: [u32; 8]) -> [u8; 32] {
     identity
 }
 
-fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result<usize, Errno> {
-    WasmHostIO.image_read(destination, offset)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_load_persistent_image(
-    image_len_lo: u32,
-    image_len_hi: u32,
-    digest0: u32,
-    digest1: u32,
-    digest2: u32,
-    digest3: u32,
-    digest4: u32,
-    digest5: u32,
-    digest6: u32,
-    digest7: u32,
-    data_pages: u32,
-    index_pages: u32,
-) -> i32 {
-    let mut expected = [0; 32];
-    for (index, word) in [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7].into_iter().enumerate() {
-        expected[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    let cache = match crate::persistent_image::CacheConfig::from_host_limits(data_pages as usize, index_pages as usize) {
-        Ok(cache) => cache,
-        Err(error) => return -(error as i32),
-    };
-    let physical_length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
-    let mut host = WasmHostIO;
-    match crate::rootfs::load_persistent_image(
-        physical_length,
-        expected,
-        cache,
-        read_physical_persistent_image,
-        |request, bytes| match request {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, bytes, offset, size),
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(bytes, offset),
-        },
-    ) {
-        Ok(count) => {
-            crate::rootfs::record_root_image_loaded(&mut host, count);
-            i32::try_from(count).unwrap_or(i32::MAX)
-        }
-        Err(error) => -(error as i32),
-    }
-}
-
 /// A file the host holds open and owns.
 struct HostFile(u32);
 
@@ -2622,8 +2553,8 @@ impl FileHost for HostDisk {
     fn flush_names(&self) -> Result<(), Errno> {
         i32_to_result(unsafe { host_disk_flush_names() })
     }
-    fn note(&self, note: Note, text: &str) {
-        unsafe { host_disk_note(u32::from(note == Note::Upgrade), text.as_ptr(), text.len() as u32) }
+    fn note(&self, text: &str) {
+        unsafe { host_disk_note(text.as_ptr(), text.len() as u32) }
     }
 }
 
@@ -2644,12 +2575,12 @@ impl DiskHost for HostDisk {
     fn fence_mappings(&self) -> Result<(), Errno> {
         fence_all_mapped_files()
     }
-    fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
+    fn done(&self, operation: Operation, result: Result<Mounted, Refusal>) {
         use wasm_posix_shared::disk_contract as contract;
         let (how, detail) = match result {
-            Ok(Outcome::Mounted { journaled }) => (contract::DONE_MOUNTED, u32::from(journaled)),
-            Ok(Outcome::Journal) => (contract::DONE_JOURNAL, 0),
+            Ok(Mounted { journaled }) => (contract::DONE_MOUNTED, u32::from(journaled)),
             Err(Refusal::NoGeneration) => (contract::DONE_NO_GENERATION, 0),
+            Err(Refusal::OlderFormat) => (contract::DONE_OLDER_FORMAT, 0),
             Err(Refusal::Unfinished) => (contract::DONE_UNFINISHED, 0),
             Err(Refusal::Stopped) => (contract::DONE_STOPPED, 0),
             Err(Refusal::Unconfirmed(error)) => (contract::DONE_UNCONFIRMED, error as u32),
@@ -2685,14 +2616,8 @@ pub extern "C" fn kernel_disk_open(
         install: has(contract::OPEN_INSTALL),
         without_image: has(contract::OPEN_WITHOUT_IMAGE),
         require_existing: has(contract::OPEN_REQUIRE_EXISTING),
-        convert_image: has(contract::OPEN_CONVERT_IMAGE),
         base: has(contract::OPEN_HAS_BASE).then_some(base),
         nosuid: has(contract::OPEN_NOSUID),
-        fixed: has(contract::OPEN_FIXED),
-        upgrade: has(contract::OPEN_UPGRADE).then_some(Upgrade {
-            development: has(contract::OPEN_UPGRADE_DEVELOPMENT),
-            journaled: has(contract::OPEN_UPGRADE_JOURNALED),
-        }),
     })))
 }
 

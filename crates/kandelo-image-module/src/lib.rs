@@ -69,9 +69,7 @@ use runtime_core::rootfs;
 use wasm_posix_shared::Errno;
 
 #[cfg(feature = "positioned-image")]
-mod persistent_writer;
-#[cfg(feature = "positioned-image")]
-mod saved_computer;
+mod volume_target;
 mod saved_image;
 
 /// Hand the caller a buffer in this module's memory to write into.
@@ -122,8 +120,8 @@ pub extern "C" fn sm_alloc(len: usize) -> usize {
     ptr as usize
 }
 
-/// Decide on an image binding (19, 20) or digest bytes in pieces (6 to 8), from
-/// packed evidence. Returns the length of what is at `output`.
+/// Digest bytes in pieces (operations 6 to 8). Returns the length of what is at
+/// `output`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sm_image_policy(
     operation: u32, input: *const u8, input_length: u32, output: *mut u8, output_capacity: u32,
@@ -136,7 +134,6 @@ pub unsafe extern "C" fn sm_image_policy(
     let output = unsafe { core::slice::from_raw_parts_mut(output, output_capacity as usize) };
     let result = match operation {
         6..=8 => runtime_core::storage_digest::codec(operation, input, output),
-        19 | 20 => runtime_core::image_binding::codec(operation, input, output),
         _ => Err(Errno::EINVAL),
     };
     result.map_or_else(|error| -(error as i32), |length| length as i32)
@@ -381,7 +378,7 @@ pub extern "C" fn sm_check_image_positioned(
 ) -> i32 {
     let len = (u64::from(len_hi) << 32) | u64::from(len_lo);
     let words = [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7];
-    match runtime_core::storage_digest::digest(len, persistent_physical_read) {
+    match runtime_core::storage_digest::digest(len, read_host_image) {
         Ok(digest) => i32::from(digest.chunks_exact(4).zip(words).all(|(bytes, word)| *bytes == word.to_le_bytes())),
         Err(error) => err(error),
     }
@@ -406,10 +403,14 @@ pub extern "C" fn sm_load_image_positioned(len_lo: u32, len_hi: u32) -> i32 {
     }
 }
 
+/// The host serves at most this much of an image at a time.
 #[cfg(feature = "positioned-image")]
-fn persistent_physical_read(offset: u64, destination: &mut [u8]) -> Result<usize, Errno> {
+const MAX_READ_BYTES: usize = 64 * 1024;
+
+#[cfg(feature = "positioned-image")]
+fn read_host_image(offset: u64, destination: &mut [u8]) -> Result<usize, Errno> {
     let offset = i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-    let count = destination.len().min(runtime_core::persistent_image::DATA_BYTES);
+    let count = destination.len().min(MAX_READ_BYTES);
     let result = unsafe { host_image_read(offset, destination.as_mut_ptr(), count as u32) };
     if result < 0 {
         return Err(Errno::from_u32(result.unsigned_abs()).unwrap_or(Errno::EIO));
@@ -417,32 +418,6 @@ fn persistent_physical_read(offset: u64, destination: &mut [u8]) -> Result<usize
     let read = result as usize;
     if read > count { return Err(Errno::EIO) }
     Ok(read)
-}
-
-#[cfg(feature = "positioned-image")]
-#[unsafe(no_mangle)]
-pub extern "C" fn sm_load_persistent_image(
-    len_lo: u32, len_hi: u32,
-    digest0: u32, digest1: u32, digest2: u32, digest3: u32,
-    digest4: u32, digest5: u32, digest6: u32, digest7: u32,
-    data_pages: u32, index_pages: u32,
-) -> i32 {
-    let len = (u64::from(len_hi) << 32) | u64::from(len_lo);
-    let config = match runtime_core::persistent_image::CacheConfig::from_host_limits(data_pages as usize, index_pages as usize) {
-        Ok(config) => config,
-        Err(error) => return err(error),
-    };
-    let mut digest = [0u8; 32];
-    for (index, word) in [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7].into_iter().enumerate() {
-        digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    release_image();
-    use_reference_clock();
-    unsafe { *IMAGE.0.get() = None };
-    match rootfs::load_persistent_image(len, digest, config, persistent_physical_read, image_source) {
-        Ok(entries) => i32::try_from(entries).unwrap_or(i32::MAX),
-        Err(error) => err(error),
-    }
 }
 
 // ACCEPTED SURVIVING MUTANTS
@@ -1086,43 +1061,6 @@ pub unsafe extern "C" fn sm_export_image_read(offset: i64, out_ptr: usize, out_l
     }
 }
 
-/// Read the tree as an image in the format before KIFS v3, for the base of a
-/// saved computer's journal. Reading at 0 starts the export and later reads go
-/// on with it, so the tree must not change in between.
-///
-/// # Safety
-/// `out_ptr`/`out_len` must describe writable memory of the stated length.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sm_export_container_read(
-    offset: i64, out_ptr: usize, out_len: usize,
-) -> i32 {
-    if out_ptr == 0 {
-        return err(Errno::EINVAL);
-    }
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    if offset == 0 {
-        if let Err(error) = seal_export_archives() {
-            return err(error);
-        }
-    }
-    match rootfs::export_container_read(offset, out, &mut image_source) {
-        Ok(n) => n as i32,
-        Err(e) => err(e),
-    }
-}
-
-#[cfg(feature = "positioned-image")]
-#[unsafe(no_mangle)]
-pub extern "C" fn sm_export_container_length() -> i64 {
-    let mut output = [0u8; 1];
-    let result = unsafe { sm_export_container_read(0, output.as_mut_ptr() as usize, 0) };
-    if result < 0 { return i64::from(result) }
-    match rootfs::prepared_export_container_length().and_then(|length| i64::try_from(length).map_err(|_| Errno::EOVERFLOW)) {
-        Ok(length) => length,
-        Err(error) => i64::from(err(error)),
-    }
-}
-
 /// Read back the image metadata this filesystem currently carries.
 ///
 /// Returns the byte count written, or the record's length when `out_len` is 0 —
@@ -1190,7 +1128,7 @@ pub unsafe extern "C" fn sm_image_read(offset: i64, out_ptr: usize, out_len: usi
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_loaded_image_capacity() -> u64 {
-    rootfs::loaded_image_capacity_bytes().unwrap_or(0)
+    rootfs::image_capacity_bytes().unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -1269,9 +1207,8 @@ pub unsafe extern "C" fn sm_set_image_options(
 /// arrive this way. A bridge without it could build only trivial images.
 ///
 /// `size` is the file's REAL length, authoritative from the manifest. The body
-/// inode is a zero-length stub and the size rides in the deferred record --
-/// the SDEF contract -- so a reader knows how much to fetch without having
-/// fetched anything.
+/// inode is a zero-length stub and the size rides in the deferred record, so a
+/// reader knows how much to fetch without having fetched anything.
 ///
 /// # Safety
 /// Both ranges must describe readable memory.
@@ -1423,10 +1360,8 @@ pub unsafe extern "C" fn sm_register_lazy_file(
         }
         // An archive with nothing to say keeps an EMPTY payload rather than an
         // envelope describing nothing. Empty already means "no description" at
-        // every other layer -- it is what a `KLZY`-described image carries and
-        // what `decode` accepts early -- and encoding that same absence as
-        // nine bytes would put a deferred section into images that have no
-        // deferred anything to describe.
+        // every other layer -- `decode` accepts it early -- and nine bytes
+        // would say no more.
         let wrapped = if payload.descriptor.is_empty() && payload.seal == seal::SealStateRef::None {
             runtime_core::IoBuffer::new()
         } else {
@@ -1683,18 +1618,17 @@ mod tests {
     }
 
     #[test]
-    fn export_cancellation_releases_native_plan_credit_without_resetting_files() {
+    fn export_cancellation_drops_the_image_and_keeps_the_files() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_two(b"/value", b"kept", |path_pointer, path_length, data_pointer, data_length| unsafe {
             sm_write_file(path_pointer, path_length, 0o644, data_pointer, data_length)
         }), 0);
-        let baseline = rootfs::io_budget_usage().0;
         let output = sm_alloc(4096);
-        assert!(unsafe { sm_export_container_read(0, output, 4096) } > 0);
-        assert!(rootfs::io_budget_usage().0 > baseline);
+        assert!(sm_export_image() > 0);
+        assert_eq!(unsafe { sm_export_image_read(0, output, 4096) }, 4096);
         sm_export_image_cancel();
         sm_export_image_cancel();
-        assert_eq!(rootfs::io_budget_usage().0, baseline);
+        assert_eq!(unsafe { sm_export_image_read(0, output, 4096) }, err(Errno::EINVAL));
         assert_eq!(rootfs::lstat(b"/value").unwrap().st_size, 4);
         unsafe { sm_free(output, 4096) };
         assert!(!drain_export().is_empty());
@@ -2196,7 +2130,6 @@ mod tests {
         assert!(!image.is_empty(), "the export must produce bytes");
 
         let image = image.as_slice();
-        assert_eq!(runtime_core::image_reader::is_volume(&image), Ok(true));
         let fs = open_image(&image);
 
         // And the tree that comes back is the tree that was built.
@@ -3630,13 +3563,9 @@ mod tests {
     #[test]
     fn an_archive_with_no_description_carries_no_payload_at_all() {
         // "Nothing to say" is spelled the same way everywhere else in this
-        // format: an empty payload. A `KLZY`-described image carries exactly
-        // that, and `decode` accepts it early without reading a version word.
-        //
-        // Encoding the absence instead -- a version, a zero-length descriptor
-        // and a "no seal" byte -- would be nine bytes saying what zero bytes
-        // already say, and would put a deferred section into images that have
-        // no deferred description to carry.
+        // format: an empty payload. `decode` accepts it early without reading a
+        // version word. A version, a zero-length descriptor and a "no seal"
+        // byte would be nine bytes saying what zero bytes already say.
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_two(b"/opt", b"", |pp, pl, _c, _l| unsafe {
             sm_mkdir(pp, pl, 0o755, 0, 0)
@@ -3769,23 +3698,9 @@ mod tests {
         // honest producer emits. Reaching past the door is the only way to
         // stand up the artifact a tampered image actually is, and what is
         // under test here is the LOAD.
-        let image = {
-            let mut image: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-            let mut chunk = alloc::vec![0u8; 64 * 1024];
-            let mut source = image_source;
-            let mut offset = 0i64;
-            loop {
-                let n = rootfs::export_container_read(offset, &mut chunk, &mut source)
-                    .expect("emit the tampered container");
-                if n == 0 {
-                    break;
-                }
-                image.extend_from_slice(&chunk[..n]);
-                offset += n as i64;
-                assert!(image.len() <= 4 * 1024 * 1024, "the export is not advancing");
-            }
-            image
-        };
+        let mut image = super::saved_image::SavedImage::new();
+        rootfs::export_volume(&mut image, None, image_source).expect("write the tampered image");
+        let image = image.into_bytes();
 
         image
     }

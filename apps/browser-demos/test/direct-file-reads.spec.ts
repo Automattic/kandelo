@@ -30,16 +30,16 @@ test.afterAll(() => {
 });
 
 type Root = "image" | "image file" | "KIFS volume" | "journaled KIFS computer";
-const files: Record<Root, "image" | "volume" | "checked"> = {
-  image: "image", "image file": "image", "KIFS volume": "volume", "journaled KIFS computer": "checked",
+const files: Record<Root, "image" | "volume"> = {
+  image: "image", "image file": "image", "KIFS volume": "volume", "journaled KIFS computer": "image",
 };
 const modes = process.env.KANDELO_DIRECT_READS_BENCH === "1" ? ["bench"] : ["check", "warm", "churn"];
 
 for (const root of Object.keys(files) as Root[])
 for (const mode of modes)
 for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [true, false]) {
-  // Only a KIFS volume has anything to compact.
-  if (mode === "churn" && files[root] === "image") continue;
+  // Only a disk has anything to compact.
+  if (mode === "churn" && root.startsWith("image")) continue;
   test(`${mode}: files on ${root} with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }, testInfo) => {
     test.setTimeout(180_000);
     await page.route("**/__reads_kernel", route => route.fulfill({
@@ -50,7 +50,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
-    const result = await page.evaluate(async ({ url, root, mode, directSyscalls, volumeIdentity, checkedIdentity }) => {
+    const result = await page.evaluate(async ({ url, root, mode, directSyscalls, volumeIdentity }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernelWasm = await (await fetch("/__reads_kernel")).arrayBuffer();
@@ -60,10 +60,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
       const kernel = new BrowserKernel({ directSyscalls,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
-        onHostDiagnostic: (value: { source: string }) => {
-          // Making a new computer's first volume reports its steps.
-          if (value.source !== "Filesystem upgrade") state.diagnostics.push(value);
-        },
+        onHostDiagnostic: (value: unknown) => { state.diagnostics.push(value); },
       });
       try {
         if (root === "image") {
@@ -76,9 +73,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
           await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile,
             ...(root === "KIFS volume" ? { experimentalKifsV3Identity: volumeIdentity } : {}),
             ...(root === "journaled KIFS computer" ? {
-              persistentImageBinding: { identitySha256: checkedIdentity, dataCachePages: 1, indexCachePages: 1 },
               experimentalResizablePersistenceName: name, persistentComputerName: name,
-              requireExistingRootfsPersistence: false, kifsUpgradeProfile: "development", journalEnabled: true,
             } : {}) });
           if (root === "journaled KIFS computer" && !kernel.getRootfsJournalEnabled()) throw new Error("the journal is absent");
         }
@@ -94,7 +89,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
         if (root !== "image") await opfs.removeEntry(name);
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, root, mode, directSyscalls,
-      volumeIdentity: storage.volumeIdentity, checkedIdentity: storage.checkedIdentity });
+      volumeIdentity: storage.volumeIdentity });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stderr: "", diagnostics: [], shutdown: null });
     expect(errors).toEqual([]);
     if (mode === "bench") {

@@ -2,30 +2,24 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import type { PersistentImageReadBinding } from "../../src/vfs/image-integrity";
-import { resolveBinary } from "../../src/binary-resolver";
-import { nodeStorage } from "../../src/vfs/node-overlay-storage";
-import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
+import { writeImageFile } from "./write-image";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../src/networking/browser-mitm-ca-env";
 
 export const PERSISTENT_BOOTSTRAP_CERTIFICATE_URL = "https://example.invalid/old-platform-ca";
 
-export function preparePersistentBaseFixtures(): void {
-  resolveBinary("kandelo_image_module_positioned32.wasm");
-}
-
+/** Where 32 KiB from the middle of `content` are in a disk or image: an extent holds at least that much. */
 export function persistentColdPayloadRange(path: string, content: Uint8Array): { start: number; end: number } {
-  if (content.length < 4 * 65536) throw new Error("physical-read fixture needs a contiguous cold payload");
-  const position = readFileSync(path).indexOf(content.subarray(0, 4 * 65536));
-  if (position < 0) throw new Error("could not locate a metadata-free payload span");
-  return { start: position + 65536, end: position + 3 * 65536 };
+  const disk = readFileSync(path);
+  const start = disk.indexOf(content.subarray(32 * 4096, 40 * 4096), Math.floor(disk.length / 4));
+  if (start < 0) throw new Error("could not locate the contents of a file on its disk");
+  return { start, end: start + 8 * 4096 };
 }
 
 export async function persistentBaseFixture(directory: string, contentBytes = 512 * 1024 + 17,
   bootstrapSource?: "resident" | "deferred", capacityBytes?: number): Promise<{
-  path: string; binding: PersistentImageReadBinding; content: Uint8Array;
+  path: string; content: Uint8Array;
 }> {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
+  const filesystem = KandeloImageFs.create();
   if (capacityBytes !== undefined) filesystem.setImageCapacity(capacityBytes);
   filesystem.mkdir("/home", 0o755);
   filesystem.mkdirWithOwner("/home/maker", 0o755, 1000, 1000);
@@ -44,47 +38,6 @@ export async function persistentBaseFixture(directory: string, contentBytes = 51
       old.length, 0o444, createHash("sha256").update(old).digest("hex"));
   }
   const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
-  let result;
-  try { result = await filesystem.exportPersistentImageTo(target); }
-  finally { target.close(); filesystem.reset(); }
-  return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, content };
-}
-
-export async function persistentReplacementBaseFixture(directory: string) {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
-  filesystem.setImageCapacity(512 * 1024 * 1024);
-  const runtimeDirectories = ["/run", "/run/kandelo", "/run/kandelo/exchange"];
-  for (const path of runtimeDirectories) filesystem.mkdir(path, 0o755);
-  const count = 512 - 1 - runtimeDirectories.length;
-  for (let index = 0; index < count; index++) {
-    filesystem.writeFile(`/base-${String(index).padStart(4, "0")}`, new Uint8Array(), 0o644);
-  }
-  const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
-  let result;
-  try { result = await filesystem.exportPersistentImageTo(target); }
-  finally { target.close(); filesystem.reset(); }
-  return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, count };
-}
-
-export async function persistentNearlyFullBaseFixture(directory: string) {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
-  filesystem.setImageCapacity(1024 * 1024);
-  filesystem.ensureDirRecursive(BROWSER_MITM_CA_BUNDLE_PATH);
-  filesystem.writeFile("/full", new Uint8Array(), 0o600);
-  const free = filesystem.checkHeadroom(0, 0).freeBytes;
-  if (free <= 12 * 4096 || free >= 1034 * 4096) throw new Error("full-disk fixture requires single-indirect geometry");
-  filesystem.writeFile("/full", new Uint8Array(free - 4096).fill(65), 0o600);
-  const headroom = filesystem.checkHeadroom(0, 0);
-  const fillLimit = headroom.freeBytes / 4096 + 1;
-  if (!Number.isInteger(fillLimit) || fillLimit > 128 || headroom.freeInodes < fillLimit + 8) {
-    throw new Error("near-full fixture requires bounded data-block exhaustion before inode exhaustion");
-  }
-  const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
-  let result;
-  try { result = await filesystem.exportPersistentImageTo(target); }
-  finally { target.close(); filesystem.reset(); }
-  return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, fillLimit };
+  writeImageFile(filesystem, path);
+  return { path, content };
 }

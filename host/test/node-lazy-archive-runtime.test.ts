@@ -84,12 +84,9 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const unboundUrl =
       "https://github.com/example/project/releases/download/v1/unbound.zip";
 
-    // Built by `KandeloImageFs`, which writes the `SDEF` section. The format is
-    // load-bearing: under URI addressing the kernel fetches a deferred resource
-    // by the address its own image recorded, and `KLZY` has no field for one.
-    // A `KLZY`-only fixture would make BOTH
-    // archives EIO, which would pass the unbound half for the wrong reason and
-    // fail the bound half outright.
+    // The kernel fetches a deferred resource by the address its own image
+    // recorded. Without addresses BOTH archives would be EIO, which would pass
+    // the unbound half for the wrong reason.
     const fs = KandeloImageFs.create();
     // The bound archive's transport is `boundUrl`, which the closed-source
     // fetcher maps to the local `sourceUrl`; the unbound archive's transport is
@@ -183,9 +180,6 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const dataArchivePath = join(temp, "data.zip");
     writeFileSync(dataArchivePath, dataArchive);
 
-    // `KandeloImageFs`, for the same reason as the fixture above: the kernel
-    // fetches by the address the image recorded, and only `SDEF` has a field
-    // for one.
     const fs = KandeloImageFs.create();
     fs.registerLazyArchive({
       url: pathToFileURL(dataArchivePath).href,

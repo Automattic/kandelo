@@ -37,7 +37,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  *   await host.destroy();
  */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
-import { isImageIntegrity, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
+import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { DirectSyscallCount } from "./kernel-protocol-shared";
@@ -55,7 +55,7 @@ import {
 } from "node:worker_threads";
 import { BinaryNotFoundError, resolveBinary } from "./binary-resolver";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import { NoValidOverlayGenerationError } from "./vfs/saved-computer";
+import { NoValidOverlayGenerationError, OlderComputerError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import type {
   HostDiagnostic,
@@ -143,12 +143,8 @@ export interface NodeKernelHostOptions {
   displayPort?: MessagePort;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
-  /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
-  experimentalFixedPersistencePath?: string;
-  /** Opt-in resizable image-file persistence at this absolute journal path. */
+  /** Keep `/` on a disk of its own, in files whose names begin with this absolute path. */
   experimentalResizablePersistencePath?: string;
-  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Maximum concurrent workers (default: 4) */
   maxWorkers?: number;
@@ -301,7 +297,6 @@ export interface NodeKernelHostOptions {
   experimentalKifsV3Identity?: string;
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: ImageIntegrity;
-  rootfsPersistentImageBinding?: PersistentImageReadBinding;
   /** Ignore set-user-ID and set-group-ID mode bits on `/`. Requires an image. */
   rootfsNosuid?: boolean;
   /**
@@ -445,12 +440,6 @@ export class NodeKernelHost {
   async init(kernelWasmBytes?: ArrayBuffer): Promise<void> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.ownedJobLifetime.token.closed) throw new Error("Previous kernel worker namespace is still active");
-    const persistentImageBinding = this.options.rootfsPersistentImageBinding === undefined
-      ? undefined : snapshotPersistentImageReadBinding(this.options.rootfsPersistentImageBinding);
-    if (persistentImageBinding !== undefined
-      && (this.options.rootfsImageFile === undefined || this.options.rootfsImageIntegrity !== undefined)) {
-      throw new Error("persistent image binding requires an uncached file source without whole-image integrity metadata");
-    }
     if (this.options.rootfsImageFile !== undefined && this.options.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
     }
@@ -486,15 +475,8 @@ export class NodeKernelHost {
     if (this.options.rootfsNosuid !== undefined && !hasRootfsImage) {
       throw new Error("rootfsNosuid requires rootfsImage");
     }
-    if (this.options.experimentalFixedPersistencePath !== undefined && !hasRootfsImage) {
-      throw new Error("experimentalFixedPersistencePath requires rootfsImage");
-    }
     if (this.options.experimentalResizablePersistencePath !== undefined && !hasRootfsImage) {
       throw new Error("experimentalResizablePersistencePath requires rootfsImage");
-    }
-    if (this.options.experimentalFixedPersistencePath !== undefined
-      && this.options.experimentalResizablePersistencePath !== undefined) {
-      throw new Error("fixed and resizable persistence modes are mutually exclusive");
     }
     if (this.options.rootfsLazyUrlBase === "") {
       throw new Error("rootfsLazyUrlBase must not be empty");
@@ -645,6 +627,7 @@ export class NodeKernelHost {
             settle(() =>
               reject(msg.recovery === "no-valid-overlay-generation"
                 ? new NoValidOverlayGenerationError()
+                : msg.recovery === "older-computer" ? new OlderComputerError()
                 : new Error(`Kernel worker init failed: ${msg.error}`))
             );
           } else if (msg.type === "kernel_fatal") {
@@ -716,12 +699,8 @@ export class NodeKernelHost {
           rootfsImageFile: this.options.rootfsImageFile,
           experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
-          rootfsPersistentImageBinding: persistentImageBinding,
           rootfsNosuid: this.options.rootfsNosuid,
-          experimentalFixedPersistencePath: this.options.experimentalFixedPersistencePath,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
-          kifsUpgradeProfile: this.options.kifsUpgradeProfile,
-          journalEnabled: this.options.journalEnabled,
           requireExistingRootfsPersistence: this.options.requireExistingRootfsPersistence,
           rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
@@ -1399,10 +1378,8 @@ export class NodeKernelHost {
     if (options.rootfsImage === undefined && options.rootfsImageFile === undefined) {
       throw new Error("seedFromImage requires rootfsImage or rootfsImageFile");
     }
-    if (options.rootfsPersistentImageBinding !== undefined
-      || options.experimentalFixedPersistencePath !== undefined
-      || options.experimentalResizablePersistencePath !== undefined) {
-      throw new Error("seedFromImage cannot read a persistent image: a second machine would share its storage");
+    if (options.experimentalResizablePersistencePath !== undefined) {
+      throw new Error("seedFromImage cannot read a saved computer: a second machine would share its storage");
     }
     const reader = new NodeKernelHost({
       rootfsImage: options.rootfsImage,
@@ -1756,7 +1733,7 @@ export class NodeKernelHost {
       const requestId = this._nextRequestId++;
       const outcome = await awaitGracefulKernelRealmDestroyOutcome(
         () => this.request(requestId, { type: "destroy", requestId }),
-        this.options.experimentalFixedPersistencePath !== undefined || this.options.experimentalResizablePersistencePath !== undefined
+        this.options.experimentalResizablePersistencePath !== undefined
           ? PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS : DESTROY_REQUEST_TIMEOUT_MS,
       );
       gracefulDetachFailure = outcome.failure;

@@ -473,9 +473,9 @@ pipe pair.
   the KIFS v3 transaction journal by default. A new computer starts with at
   least 1 GiB of logical capacity. A downloaded KIFS v3 image becomes the disk
   itself, so the filesystem is written to browser storage once
-  ([files](persistence-durability.md#a-library-computers-files)). An image in
-  the older format is converted, which writes it a second time.
-  Existing computers reopen their saved filesystem format.
+  ([files](persistence-durability.md#a-library-computers-files)).
+  Computers from before KIFS v3
+  [are not opened](persistence-durability.md#computers-from-an-earlier-version).
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
   The app shows this warning when you choose to save a computer: in the
@@ -490,298 +490,79 @@ pipe pair.
   reload, without downloading its starting image again. **New computer** inside
   **Library** offers **Temporary** (default) and **Saved on this device**; Library
   reopens, renames, keeps, and deletes computers. Both retention modes use the
-  same live journal and bounded caches, not manual snapshots. See
+  same kind of disk, not manual snapshots. See
   [Computer library and retention](#computer-library-and-retention).
   The OPFS adapter reports a quota error when Chromium returns its
   unsigned no-space value from a positioned write.
   [Runtime reproduction](../tests/runtime-workarounds/CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT/entry.md)
-- The explicit experimental persistence controls remain available for
-  storage experiments. Their default mode is fixed-overwrite:
-  `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
-  `-`). Confirming the warning freezes that computer's composed base image
-  in OPFS and boots the existing kernel journal with the same name. Reloading
-  with the same image URL, profile, and name reuses the exact saved bytes;
-  a mismatched identity or damaged image fails boot instead of resetting it.
-  The OPFS manifest checks image length and per-MiB chunk digests, plus a
-  SHA-256 for saved lazy-asset transport metadata. The page refuses
-  boot-link inputs and scripts in this mode, rather than auto-running a
-  URL-supplied script against saved state. The default fixed-overwrite mode is
-  a developer smoke path, not a general persistent computer: only overwrites
-  inside existing regular image files persist; create, append, truncate,
-  rename, and metadata changes are unsupported. Restoring a newly saved custom
-  image does not re-fetch its
-  VFS source; the OPFS manifest also retains lazy-asset transport metadata.
-  Older manifests may re-fetch the source. Scoped Pages products authenticate
-  their compressed source digest while staging into OPFS. The app, kernel, and
-  lazy assets can still need
-  the network, so this is not an offline computer. There is no per-computer
-  reset or upgrade UI; clearing site data removes this origin's machines
-  and other site data. A newly composed base image is streamed into OPFS in
-  acknowledged 1 MiB chunks and published only by the current boot. Direct
-  VFS URLs and scoped Pages products stage source bytes incrementally in OPFS;
-  staging is capped at 64 GiB, independently of the roughly 1 GiB limit on
-  legacy in-memory image decoding and of the browser's available OPFS quota.
-  This is a transport safety bound, not a promise that the browser can store
-  or boot every image below it.
-  Positioned composition uses the staging limit, not the legacy resident
-  decoding limit. Decoded container bytes and the filesystem's logical block
-  ceiling are separate quantities: container framing may extend beyond a
-  fully sized filesystem body. Resident-image profiles still limit both
-  quantities independently. The Rust parser validates the filesystem and
-  supplies its authoritative ceiling. Cross-origin relays can impose smaller
-  response limits independently of persistence; same-origin image hosting
-  does not pass through that relay.
-  Zstd decoding uses at most a 16 MiB window. The image writer reads that
-  source through positioned calls rather than an image-sized staging buffer.
-  A restored image is read from OPFS in positioned pages with a
-  bounded 4 MiB cache, recycling the actual page backings rather than merely
-  dropping their map entries; boot reuses one 1 MiB digest window without a
-  whole-image JavaScript buffer.
-  A separate low-level checked-base API is now under integration:
-  `BrowserKernel.initFromOpfsImage({ persistentImageBinding })` accepts an
-  expected header identity and explicit data/index cache page counts. The
-  Rust reader validates the recorded CRC32C policy and checks
-  demanded blocks before returning their bytes; normal reopen does not scan
-  the entire base. Its host transport has no hashing or LRU, only one reusable
-  64 KiB ordinary OPFS bounce buffer. Real OPFS worker-restart tests pass
-  on Chromium, Firefox and WebKit, including journal replay and
-  wrong-root refusal without changing the journal. These are desktop-engine
-  tests, not actual-phone performance measurements. The source composer publishes this format through version 6 computer manifests.
-  CRC32C checks accidental damage; it does not cryptographically bind payload
-  content. The opt-in SHA-256 policy (`experimentalPersistenceIntegrity=sha256`)
-  was removed; a computer saved with it is refused when opened, and the URL
-  parameter is an error.
-  Small-image source integration tests cover composition, journal writes,
-  publication and reopening in all three engines.
-  The frozen WordPress checkpoint still uses its earlier whole-image checks
-  and 4 MiB host cache; a rebuilt application checkpoint remains outstanding.
-  The positioned Rust image module can now stream a new checked base directly
-  to a worker-owned OPFS handle, with separate write/readback progress.
-  Browser tests cover aborting unresolved input/progress callbacks, and kernel restart against
-  that output. The page wraps the worker's closed-output receipt in an atomic
-  saved-computer publication; normal reopen checks only the small header
-  before the kernel performs demand verification.
-  Common image/journal/index/compaction reads
-  reuse one cleared 64 KiB ordinary transport window. Larger requests still
-  allocate temporary buffers and are not covered by that fixed-window claim.
-  File export uses one factory-owned ordinary chunk destination rather than
-  accumulating payload-sized garbage; buffered exports retain owned chunks.
-  Snapshot/digest metadata and aggregate process memory still need admission
-  and measurement. The 256 KiB dirty-block cache holds
-  unsynced writes; `fsync`, `fdatasync`, eviction, and graceful
-  destroy flush it. Once initialized, a persistent browser kernel retains its
-  exclusive journal Web Lock until the worker acknowledges storage closure and
+- `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
+  `-`) saves a computer under a name instead of in the Library. It is for
+  storage experiments and shows a warning first. The disk is the same as a
+  Library computer's: it is made of the image once, and every kind of file
+  change is kept. Opening the same URL again opens the disk. The page refuses
+  boot-link inputs and scripts with this parameter, rather than auto-running a
+  URL-supplied script against saved state. `experimentalPersistenceMode` may
+  only be `resizable`, which is also the default, and
+  `experimentalPersistenceIntegrity=sha256` is an error. There is no
+  per-computer reset; clearing site data removes this origin's machines and
+  other site data. To try it, launch a computer from the gallery, append
+  `&experimentalPersistence=<new-name>` to its URL and confirm the warning.
+- Source images are staged in OPFS while they download. Scoped Pages products
+  authenticate their compressed source digest there. Staging is capped at
+  64 GiB, independently of the roughly 1 GiB limit on in-memory image decoding
+  and of the browser's available OPFS quota. This is a transport safety bound,
+  not a promise that the browser can store or boot every image below it.
+  Cross-origin relays can impose smaller response limits; same-origin image
+  hosting does not pass through that relay. Zstd decoding uses at most a
+  16 MiB window. The app, the kernel and files that load on demand can still
+  need the network, so a saved computer is not an offline computer.
+- CRC32C checks find accidental damage in a disk; they do not
+  cryptographically bind its content. See
+  [durability coverage](persistence-durability.md#release-acceptance-map).
+- `fsync`, `fdatasync` and graceful destroy flush a disk. Browser termination
+  loses unsynced writes without changing what was synced, and an abrupt crash
+  can do the same.
+- Once initialized, a persistent browser kernel retains its
+  exclusive Web Lock until the worker acknowledges storage closure and
   terminates; a timed-out destroy retains the lock until the tab closes.
-  Normal persistence has no manual checkpoint action. Image creation reports
-  bounded byte progress for writing and verification, and low-level export for
-  writing and hashing; unmeasured stages remain indeterminate. Automatic compaction retains its
-  journal ownership, verification and generation-publication checks.
   The page also leases the computer name across boot and kernel lifetime and
   passes that lease into BrowserKernel. Low-level callers can acquire the same
   computer lock by naming the computer. BrowserKernel refuses persistent boot
-  without a computer name or claimed page lease; callers that misname the
-  computer can still fork it across different journal names.
-  Larger guest writes are split into cache-sized chunks and
-  may return a short count after a later writeback failure. Browser termination
-  loses unsynced writes without changing
-  the last durable image; an abrupt crash can do the same. Image capacity,
-  runtime memory, and OPFS quota are distinct limits. Resizable creation returns
-  `ENOSPC` when the image's inode table is full. Unlinked files retain their
-  inode slots and remain charged in logical block statistics until their last
-  descriptor or shared mapping closes. Rust computes the composed block
-  footprint with bounded scratch rather than building a snapshot or a
-  file-sized list of allocated blocks for each statistics query. It includes
-  sparse pointer trees, packed directory records, and deferred-file metadata;
-  image loading preserves shared hard-link identities after checkpoints.
-  Embedded files now load through a positioned Rust allocation cursor with
-  three 4 KiB pointer-page slots. Dense and sparse files retain only a density
-  flag and scalar allocation count, not a per-data-block map. Recovery derives
-  composed counts before publishing replayed state; writes charge accepted
-  prefixes, and truncation precomputes the retained count before committing.
-  Cold statistics and namespace space checks use those scalars without image
-  reads. Export streams sparse allocations into the writer without temporary
-  output lists. Pointer pages retain compact arithmetic runs and fall back to
-  one 4 KiB page for fragmented or out-of-order entries; total pointer-page,
-  content-extent, namespace, and recovery budgets remain unfinished.
-  Shutdown also drains any live compaction task before closing journal/index
-  handles, so post-activation cleanup cannot leave it closing a retired
-  generation. Unacknowledged shutdown still retains the browser writer lease.
-  The current activation-control candidate also records which journal
-  generation became writable, separately from its immutable seal. Strict
-  recovery refuses a damaged activated generation instead of silently opening
-  an older retained journal. Source controls are repaired before target
-  mutation, and an unconfirmed activation synchronously stops kernel entry.
-  Checkpoint 1.18 includes these changes and remains under broader application
-  acceptance; checkpoint 1.17 is unchanged. Older unreleased ABI 51 prototype
-  hosts that ignore these records are
-  unsupported writers/downgrade targets. See the
-  [activation contract](architecture.md#filesystem) and
-  [durability coverage](persistence-durability.md#release-acceptance-map).
-  Persistent machines on both hosts allow up to 30 seconds for graceful
-  shutdown, including queued synchronous storage work, live compaction and
-  retirement, process teardown and final sync. This is a bounded wait, not a
+  without a computer name or claimed page lease.
+- Image capacity, runtime memory, and OPFS quota are distinct limits. Memory
+  limits report `ENOMEM`, a full disk `ENOSPC`, and growth past the per-file
+  size limit `EFBIG` before it accepts the growth.
+  [What the kernel charges to which budget](architecture.md#the-in-kernel-root-filesystem)
+- Persistent machines on both hosts allow up to 30 seconds for graceful
+  shutdown, including queued synchronous storage work, compaction, process
+  teardown and final sync. This is a bounded wait, not a
   durability acknowledgement: timeout still forces worker-realm termination
   and preserves unconfirmed browser ownership. Nonpersistent machines retain
-  their shorter existing deadlines. Storage sync failures remain errors even
+  their shorter deadlines. Storage sync failures remain errors even
   when the worker acknowledges shutdown.
-  Browser writer ownership is marked unproven before persistent initialization
+- Browser writer ownership is marked unproven before persistent initialization
   is dispatched, not just after `ready`. A settled `init_error` from the
-  exact current Worker now permits the bounded storage-close handshake
-  before readiness. Raw image and generation handles enter an ownership
-  ledger before validation or publication; failed closes remain unproven
-  even if generation cleanup logs their error. Already-admitted OPFS
-  snapshot operations drain before final closure, including handle
-  acquisition still pending when shutdown starts. Only acknowledged
+  exact current Worker permits the bounded storage-close handshake
+  before readiness. Only acknowledged
   storage closure followed by successful realm termination releases the
   leases. Fatal/transport failures, unknown initialization state and
   missing, rejected or malformed acknowledgements remain fail-closed;
   termination alone is not storage-close proof. Such an unconfirmed
   computer remains locked in the page until the tab closes.
-  `SDEF` metadata loading uses positioned reads of at most 4 KiB and an 8 MiB
-  charged model/field budget instead of allocating the declared section body.
-  The image writer admits deferred descriptions before creating output inodes;
-  `ENOMEM` identifies this memory policy, separately from disk `ENOSPC` and
-  malformed-input `EINVAL`. The budget does not bound namespace clones,
-  allocator overhead, other metadata carriers, or aggregate process peaks.
-  Rootfs directory loading borrows names from one 4 KiB Rust cursor and retains
-  ancestor positions rather than collecting/sorting whole listings or queuing
-  sibling paths. Node and all three engines accept a 10,241-node positioned
-  fixture through this path. Live namespace size, depth-dependent scratch,
-  publication-policy listings and whole-process peaks still need budgets;
-  this is not an aggregate memory-ceiling guarantee.
-  Post-load FIFO registration also streams borrowed namespace paths and skips
-  FIFO-free trees. Reset removes registrations by the backing pipe's rootfs
-  device identity rather than walking the tree, preserving foreign-mount
-  FIFOs and open endpoints while removing unreachable rootfs aliases. Idle
-  named FIFOs have no data buffer. An I/O open fallibly reserves its 64 KiB
-  buffer against the kernel's shared ordinary I/O admission pool before
-  publishing any endpoint/rendezvous; failure reports `ENOMEM` without leaking
-  an fd or false peer. Last I/O close releases buffer memory even while names
-  or `O_PATH` references remain; fork and in-flight descriptors retain it.
-  These volatile buffers do not consume logical disk blocks or survive a
-  reboot. Registry metadata, other pipe/socket buffers and pipe-table backing
-  also retain ordinary I/O credits; reset is not guaranteed allocation-free.
-  A real guest now creates 1,024 FIFO markers under a 64 MiB kernel ceiling,
-  reaches named-buffer `ENOMEM`, reclaims capacity despite a surviving
-  path-only fd, and verifies every FIFO after strict reboot and a base-only
-  checkpoint boot on all three engines. These checks use persistent profiles;
-  they are not whole-process memory or current WordPress-image acceptance.
-  Rust reserves inode and reclamation-vector capacity before persistent
-  creation commits its journal, and before replay changes the base tree.
-  Arena reservation errors report `ENOMEM`; logical inode exhaustion remains
-  `ENOSPC`. Final inode release needs no free-index-vector growth. Both hosts
-  now configure a shared Rust modeled metadata budget before loading the root
-  image: `rootfsMetadataBytes` defaults to the smaller of 64 MiB and one eighth
-  of the kernel ceiling, with smaller explicit limits allowed. Retained arena
-  capacities, owned names and variable metadata are charged; temporary work
-  has separate two-times-resident headroom. An admission failure reports
-  `ENOMEM` without a misleading format-rebuild hint or stale-generation
-  fallback. This does not yet bound all journal/recovery/FIFO resources or
-  whole-process memory. A new real-guest workflow passes on all three engines
-  with persistent profiles: a 512 MiB logical image, 64 MiB kernel ceiling and
-  64 KiB metadata budget, admission failure, reclamation, strict recovery at
-  the same budget, smaller-budget refusal without journal changes, and
-  checkpoint recovery. This is not arbitrary namespace or whole-process memory
-  acceptance; the broader current-ABI product-image release run remains open.
-  A Node integration test mounts a dense file larger
-  than 32 GiB, writes and syncs its tail through a guest, then strictly recovers
-  that change under a 64 MiB kernel ceiling. This is not a 32 GiB browser
-  installation or export result, nor an aggregate process-memory bound.
-  Sparse write reservations and partial-tail truncation now query the image's
-  positioned pointer metadata; Rust merges those allocations with indexed,
-  tail, and dirty journal blocks without collecting a base list for the query.
-  A source-read error refuses the mutation without changing its live or durable
-  state, while a fully truncated/fenced base is not read. Rust recovery and
-  export receive the existing image byte reader explicitly; no reader is
-  stored on an inode, and the host gains no new filesystem policy.
-  Rust's append-only image writer now synthesizes inode/block bitmap slices
-  from scalar allocation-prefix counts rather than retaining growing bitmap
-  buffers. This changes neither the on-disk format nor logical capacity.
-  Pointer pages, namespaces, inode metadata, and snapshot planning still need
-  their separate budgets; implicit bitmaps are not a complete export bound.
-  Ordinary writes enforce logical block capacity before accepting each
-  cache-sized chunk, including sparse data and indirect-pointer allocations.
-  They allow overwriting allocated blocks when full and return an accepted
-  prefix or `ENOSPC` for writes that need more space. This includes holes
-  inside fixed-overwrite files. Namespace transactions preflight packed
-  directory changes, new inode content, and final-reference reclamation before
-  publishing their journal records; the cached total changes only after the
-  live namespace update succeeds. Partial truncation preserves sparse holes
-  instead of allocating zero-filled blocks. On Node and all three browser
-  engines, mapped `msync`, `fsync`, and `fdatasync` now report logical `ENOSPC`,
-  preserve pending data, and succeed after another descriptor reclaims space;
-  the guest checks sparse bytes beyond 9 GiB after journal reboot and
-  checkpoint. Persistent verified reads preserve deferred descriptions rather
-  than embedding cached content in the next checkpoint. Rust bounds retained
-  verified data to four 1 MiB chunks and chunk-hash tables to 8 MiB across
-  64 files. ZIP reads use positioned directory indexes and incremental
-  DEFLATE decoding instead of whole-archive buffers; only ephemeral roots also
-  keep decoded members, within a limit (see `docs/architecture.md`). Raw
-  archive verification has its own 8 MiB hash-table and four 1 MiB chunk budgets;
-  directory indexes retain at most 4 MiB across 64 archives, with two bounded
-  incremental readers. Backward seeks outside decoder checkpoints can require
-  prefix decoding again. Closed-asset bundles, URI/namespace metadata, recovery,
-  and export still need aggregate budgets. Cold verification reads the complete
-  file, and evicting its hash table requires verification again. A 96 MiB
-  verified deferred file now survives read, strict reboot, and checkpoint under
-  a 64 MiB kernel ceiling
-  and an 8 MiB logical disk on Node and all three browser engines; host buffers
-  are outside that kernel ceiling. Broader persistence acceptance remains
-  unfinished. Stored and compressed 96 MiB archive members also survive guest
-  reads, strict journal recovery, checkpoint export, and checkpoint boot under
-  the 64 MiB kernel ceiling on Node and all three browser engines. This does
-  not measure whole-process peak memory or prove compressed random-read
-  performance. Persistent deferred downloads now stream into disposable OPFS
-  byte storage, at most 64 KiB per storage call.
-  Node uses an unlinked temporary file. Browser ownership locks preserve live
-  caches while later opens reclaim abandoned stores after worker termination;
-  shutdown cancels pending downloads before draining admitted process creators
-  and removes its cache. This lets blocked lazy exec work release its creator
-  token before the normal dirty-file sync. Every deferred transfer, persistent
-  or not, fails with `ETIMEDOUT` after 30 seconds without received bytes;
-  empty chunks and retries do not renew that deadline. Node's repository path
-  resolution runs before that deadline starts, under its own 10-minute ceiling.
-  The kernel keeps both for every host. Inspection, prepared exec, and spawn wait for a
-  fetch in flight to settle rather than timing it themselves, so healthy
-  downloads and preparations longer than 30 seconds succeed. Cancellation
-  works even if a custom fetcher ignores its signal; late responses cannot write or become readable. It cannot force
-  that fetcher to release resources it owns or interrupt synchronous work.
-  The 96 MiB fixture
-  now uses a streaming server instead of a whole-file closed asset. Cached
-  transport is not an offline recovery source, and its quota is separate from
-  logical disk space. Aggregate metadata bounds and workload performance
-  remain unfinished. KIFS's per-file size limit
-  returns `EFBIG` before accepting unrepresentable growth; writes crossing
-  the limit return the accepted prefix. Persistent checkpoints preserve the
-  mounted block and inode capacities and refuse an overcommitted snapshot
-  with `ENOSPC` rather than growing the disk. A 772 MiB decoded image
-  boots under the constrained 768 MiB kernel ceiling in browser tests; this
-  does not make mutable POSIX persistence complete.
-  Browser quota or eviction can remove OPFS data. If the entire
-  computer's OPFS state disappears, its name is
-  treated as new; this mode cannot detect a complete eviction. Do not use
-  valuable data. For experimental namespace and metadata persistence, a new
-  computer may opt into `?experimentalPersistence=<name>&experimentalPersistenceMode=resizable`.
-  The mode is part of the saved computer identity, so changing modes under an
-  existing name fails closed; use a different name rather than attempting an
-  in-place migration. ABI 51 real-page tests on Chromium, Firefox, and WebKit
-  boot the shell, create and sync an image-backed file, reload from OPFS,
-  append and sync it, and verify it after another reload. They also boot
-  WordPress SQLite and WordPress MariaDB, publish a post and upload a PNG,
-  then recover without the source VFS route and verify both the post and
-  uploaded bytes. Chromium
-  crashes and relaunches the browser process immediately after the upload;
-  Firefox and WebKit reload the page. A separate
-  Chromium real-shell test crashes the browser process after `sync`, relaunches
-  the same profile without the source VFS route, and reads the saved file. To
-  try this manually, launch the shell, WordPress SQLite, or WordPress MariaDB
-  from the gallery, then append
-  `&experimentalPersistence=<new-name>&experimentalPersistenceMode=resizable`
-  to that machine URL and confirm the warning before writing. Keep the same
-  URL and browser profile to reopen it. This remains experimental: OPFS can
-  be evicted, full-process crash recovery has only narrow Chromium shell and
-  WordPress coverage, power-loss recovery is unproven, and valuable data must
-  not be entrusted to it.
+- Files that load on demand stream into disposable OPFS byte storage, at most
+  64 KiB per storage call. Browser ownership locks preserve live caches while
+  later opens reclaim abandoned stores after worker termination. Every
+  transfer fails with `ETIMEDOUT` after 30 seconds without received bytes.
+  That storage is not an offline recovery source, and its quota is separate
+  from logical disk space. See
+  [the in-kernel root filesystem](architecture.md#the-in-kernel-root-filesystem).
+- Browser quota or eviction can remove OPFS data. If the entire
+  computer's OPFS state disappears, a computer named in the URL is
+  treated as new; this mode cannot detect a complete eviction. Real-page tests
+  on Chromium, Firefox and WebKit boot the shell and WordPress, save files,
+  posts and uploads, and verify them after a reload; Chromium also crashes and
+  relaunches the browser process. Recovery from power loss is unproven, so do
+  not entrust valuable data to a saved computer.
 - `DeviceFileSystem` — `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx`
 - Regular files with a stable identity can be shared across process memories
   through the host mapping cache, but updates become visible at syscall boundaries rather than
@@ -2375,8 +2156,7 @@ VFS image, boot profile, Saved/Temporary retention and integrity-check policy.
 Future storage implementations must use distinct format identifiers and an
 explicitly supported open path; unknown identifiers fail without replacing
 the computer's files. There is no format selector or conversion in this PR.
-The identifier does not replace the existing binary image, manifest or
-journal format/version checks.
+The identifier does not replace the version checks of the disk itself.
 
 Library marks the active entry **Current computer** in either layout, with an
 accent border and a disabled **Delete** button. Its hover message asks
@@ -2443,8 +2223,7 @@ The download/decompression overlay disappears when both operations have
 completed, releasing keyboard interaction so boot output is visible. Active
 image opening and teardown still block interaction; incomplete
 decompression and errors are not hidden by a completed download.
-Initial persistent-image writing and readback verification also supply typed
-byte progress to the overlay. Syslog keeps one row per phase and boot, with a
+Syslog keeps one row per phase and boot, with a
 bar while it runs. Show raw log lists each phase's start and end; warnings and
 failures are not hidden by row coalescing.
 
@@ -2724,8 +2503,8 @@ use the existing Rust-owned persistent filesystem and journal; no manual
 save or checkpoint action is required. Named filesystem checkpoint/restore
 is [future work](future-improvements.md#filesystem-checkpoints-and-restore).
 A saved computer URL names a local UUID, not an image template or a
-shareable copy of its files. Reload reopens that UUID's recorded image/profile
-and journal. Missing or damaged metadata fails explicitly rather than silently
+shareable copy of its files. Reload reopens that UUID's recorded profile
+and disk. Missing or damaged metadata fails explicitly rather than silently
 creating a replacement computer. Gallery/share links select a starting image
 and omit the current local computer ID; they do not share saved changes.
 Opening an image/template URL creates another computer; bookmark the resulting
@@ -2747,11 +2526,9 @@ still protect these files for the operation's lifetime. These are internal
 host storage paths, not guest filesystem paths or an origin-isolation boundary.
 
 Internals → Config reports the successfully mounted filesystem's backend,
-storage-format identifier, OPFS directory, base file/generation/size, checking
-policy, and journal namespace. Its root mount source names OPFS storage rather
+storage-format identifier, KIFS version, OPFS directory and journal namespace. Its root mount source names OPFS storage rather
 than the original download URL. Retention and eviction protection come from
-the computer library; a temporary computer can still be OPFS-backed. The base
-file size is not logical disk capacity or total browser storage usage.
+the computer library; a temporary computer can still be OPFS-backed.
 
 The filesystem memory table reads `/proc/kandelo/fs_memory` from Rust. Its
 values are **admission credits**, not measured resident RAM or disk bytes.
@@ -2772,16 +2549,13 @@ kandelo/computers/<UUID>/
 ```
 
 Managed persistence names and their underlying files use the `computer-<UUID>`
-prefix; replacement journals retain that prefix. This prototype starts fresh
+prefix. This prototype starts fresh
 in `kandelo/computers/`. Earlier `kandelo/machines/` directories and their
 `machine.json` records are not read, migrated, or deleted, including by
-temporary-computer cleanup. A computer made before its disk was
-[the image itself](persistence-durability.md#a-library-computers-files) also
-has an immutable base in `filesystem/`. Open the app root to create a new computer; an old
+temporary-computer cleanup. Open the app root to create a new computer; an old
 saved-computer URL does not silently substitute a new computer.
 
 Source staging files stay in the owning computer's filesystem directory.
-Replacement journals retain that computer's namespace.
 The explicit experimental-name interface continues to use its own existing
 directory; those experiments are not imported into Library. Directories provide
 organization, not browser-origin security isolation.
@@ -2822,9 +2596,8 @@ provides one, its stack in the boot log. Progress and teardown lines keep the
 name and causes on one line. Names matter because WebKit reports most OPFS
 backend failures as `UnknownError` with a generic "unknown transient reason"
 message and an empty stack, while a quota denial is `QuotaExceededError`.
-Because that error has no stack, journal initialization and the scratch-spool
-create and remove steps also name the storage step a `DOMException`
-interrupted.
+Because that error has no stack, the scratch-spool create and remove steps also
+name the storage step a `DOMException` interrupted.
 
 
 The Kandelo app at `/pages/kandelo/` keeps the running machine as the primary
@@ -3105,8 +2878,7 @@ Experimental persistent computers instead use `p-<64 lowercase hex digits>`:
 native SHA-256 derives the name from a versioned domain, deployment scope,
 and persistent computer name. This small identity digest is unrelated to the
 filesystem's CRC32C checks. The same saved
-computer retains its public URL across ordinary reloads and journal-generation
-changes; a different computer or deployment has a different route. The route
+computer retains its public URL across ordinary reloads and compaction; a different computer or deployment has a different route. The route
 does not boot an offline computer, transfer OPFS data, or make the computer
 available outside this browser origin/profile. A full kernel boot still
 creates a fresh session and empty cookie jar; login continuity is separate.
@@ -3299,7 +3071,7 @@ layers. Product-derived package roots are not copied into either consumer
 registry. This prevents a product from placing itself on Pages and prevents
 Pages or tests from becoming competing software dependency authorities.
 
-Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. An image is a KIFS v3 volume. Images built before that are a `VFSI` container holding an older KIFS tree and an `SDEF` section describing deferred files. Only Rust reads and writes these formats: the kernel reads both (`crates/runtime-core/src/rootfs.rs`), and `rootfs::export_volume` writes the volume for the image tools and for a running computer.
+Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. An image is a KIFS v3 volume. Only Rust reads and writes it: the kernel loads it (`crates/runtime-core/src/rootfs.rs`), and `rootfs::export_volume` writes the volume for the image tools and for a running computer.
 
 ### How it works
 
@@ -3435,16 +3207,13 @@ Machine-booting Playwright specs treat a missing image the same way.
 declares, and any Vite error overlay fails the spec with its message. Only a
 product outside the supported set is skipped as optional content.
 
-Kandelo opens saved OPFS computers in their activated filesystem format.
 Internals → Config shows the KIFS version reported by the mounted root.
-A new Library computer gets at least 1 GiB of sparse logical space.
-Custom volumes retain their declared capacity when an explicit host
-upgrade is requested. Subsequent boots inspect the checked-image header and the small
-activation records, then open the selected volume directly. Staging requires
-origin storage for the live data and metadata while the old generation
-is still present. A new Library computer has no older generation. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
+A new saved computer gets at least 1 GiB of sparse logical space. Later boots
+read the small activation records, then open the volume they name. Compaction
+requires origin storage for the live data and metadata while the old generation
+is still present. See [computers from an earlier version](persistence-durability.md#computers-from-an-earlier-version).
 
-The legacy image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
+The image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
 copy that shell and add their own application tree use a separate 768 MiB
 profile: the image writer accounts free data bytes and free inodes
 separately against the declared ceiling, so merely having free data space

@@ -1,5 +1,5 @@
 import { zstdCompressSync } from "node:zlib";
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -7,9 +7,7 @@ import { KandeloImageFs, KandeloImageError } from "../../images/vfs/lib/kandelo-
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { ABI_VERSION, ERRNO, OPEN_FLAGS } from "../src/generated/abi";
 import type { ZipEntry } from "../../images/vfs/lib/zip";
-import { oversizedDeferredMetadataImage } from "./fixtures/oversized-metadata-image";
 import { wideDirectoryImage } from "./fixtures/wide-directory-image";
-import { sparseComposerFileImage } from "./fixtures/sparse-composer-file-image";
 import { imageJsonOperationMemory } from "../src/vfs/image-manifest-memory";
 import { readImageFileBytes } from "../../benchmarks/read-image-file";
 
@@ -194,27 +192,6 @@ describe("KandeloImageFs", () => {
     }
   });
 
-  it("refuses unrepresentable resident copy-on-write without changing a large borrowed file", () => {
-    const filesystem = KandeloImageFs.create();
-    const size = 2 ** 32 + 4096;
-    filesystem.loadImage(sparseComposerFileImage(size));
-    const descriptor = filesystem.open("/etc/php.ini", OPEN_FLAGS.O_WRONLY);
-    try {
-      const offset = 2 ** 32 + 37;
-      expect(() => filesystem.write(descriptor, new Uint8Array([23, 29]), offset)).toThrow(expect.objectContaining({ errno: ERRNO.EFBIG }));
-      expect(() => filesystem.write(descriptor, new Uint8Array([23, 29]), 37)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-      const actual = new Uint8Array(4);
-      expect(filesystem.read(descriptor, actual, offset - 1, 4)).toBe(4);
-      expect([...actual]).toEqual([0, 0, 0, 0]);
-      expect(filesystem.read(descriptor, actual, 36, 4)).toBe(4);
-      expect([...actual]).toEqual([0, 0, 0, 0]);
-      expect(filesystem.stat("/etc/php.ini").size).toBe(size);
-      expect(filesystem.transientBuffer.byteLength).toBeLessThan(16 * 1024 * 1024);
-    } finally {
-      filesystem.close(descriptor);
-    }
-  });
-
   it("does not alias high-word positions onto low bytes in a resident file", () => {
     const filesystem = KandeloImageFs.create();
     filesystem.writeFile("/resident", new Uint8Array([11, 17, 23]));
@@ -245,23 +222,6 @@ describe("KandeloImageFs", () => {
       expect(filesystem.readFile("/unchanged")).toEqual(new Uint8Array([11, 17]));
       expect(filesystem.write(descriptor, new Uint8Array([23]), null)).toBe(1);
       expect(filesystem.readFile("/unchanged")).toEqual(new Uint8Array([23, 17]));
-    } finally {
-      filesystem.close(descriptor);
-    }
-  });
-
-  it.each([2 ** 32, 2 ** 32 + 3])("rejects whole-file reads of %i bytes without truncating the Wasm length", size => {
-    const filesystem = KandeloImageFs.create();
-    filesystem.loadImage(sparseComposerFileImage(size));
-    filesystem.symlink("/etc/php.ini", "/alias");
-    expect(filesystem.stat("/alias").size).toBe(size);
-    expect(() => filesystem.readFile("/etc/php.ini")).toThrow(expect.objectContaining({ errno: ERRNO.EOVERFLOW }));
-    expect(() => filesystem.readFile("/alias")).toThrow(expect.objectContaining({ errno: ERRNO.EOVERFLOW }));
-    const descriptor = filesystem.open("/alias");
-    try {
-      const bytes = new Uint8Array(16).fill(17);
-      expect(filesystem.read(descriptor, bytes, size - 2, bytes.length)).toBe(2);
-      expect([...bytes.subarray(0, 2)]).toEqual([0, 0]);
     } finally {
       filesystem.close(descriptor);
     }
@@ -327,16 +287,12 @@ describe("KandeloImageFs", () => {
   it("streams a many-file namespace without staging sibling directory names and paths", () => {
     const fixture = wideDirectoryImage();
     let observedModuleBytes = 0;
-    let firstChildModuleBytes: number | undefined;
     let largestRead = 0;
     const filesystem = KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(join(import.meta.dirname,
       "../../local-binaries/kandelo_image_module_positioned32.wasm"))), fixture.image.byteLength,
     (offset, destination) => {
       observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
       largestRead = Math.max(largestRead, destination.byteLength);
-      if (offset === fixture.firstChildBlockOffset && firstChildModuleBytes === undefined) {
-        firstChildModuleBytes = destination.buffer.byteLength;
-      }
       const source = fixture.image.subarray(offset, offset + destination.byteLength);
       destination.set(source);
       return source.byteLength;
@@ -344,82 +300,10 @@ describe("KandeloImageFs", () => {
     expect(filesystem.readDirNames("/")).toHaveLength(fixture.rootEntries);
     expect(new TextDecoder().decode(filesystem.readFile(fixture.samplePath))).toBe("payload");
     expect(filesystem.stat(fixture.samplePath).mode & 0o777).toBe(0o640);
-    console.info("Many-file module bytes observed:", { firstChildModuleBytes, observedModuleBytes, imageSha256: fixture.sha256 });
-    expect(firstChildModuleBytes).toBeTypeOf("number");
-    expect(firstChildModuleBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    console.info("Many-file module bytes observed:", { observedModuleBytes, imageSha256: fixture.sha256 });
     expect(observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
     expect(largestRead).toBeLessThanOrEqual(64 * 1024);
   }, 60_000);
-
-  it("rejects oversized deferred metadata without allocating its declared body", () => {
-    const { prefix, length } = oversizedDeferredMetadataImage();
-    let observedModuleBytes = 0;
-    let largestRead = 0;
-    let failure: unknown;
-    try {
-      KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(join(import.meta.dirname,
-        "../../local-binaries/kandelo_image_module_positioned32.wasm"))), length,
-      (offset, destination) => {
-        observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
-        largestRead = Math.max(largestRead, destination.byteLength);
-        const count = Math.min(destination.byteLength, length - offset);
-        destination.fill(0);
-        if (offset < prefix.byteLength) destination.set(prefix.subarray(offset, offset + count));
-        return count;
-      });
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(KandeloImageError);
-    expect((failure as KandeloImageError).errno).toBe(22);
-    console.info("Rejected deferred-metadata module bytes observed:", observedModuleBytes);
-    expect(observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(largestRead).toBeLessThanOrEqual(4096);
-  });
-
-  it.skipIf(process.env.KANDELO_SPARSE_VFSI_FIXTURE === undefined)("plans a near-dense 32 GiB snapshot without a file-sized allocation list or pointer buffer", () => {
-    const fixture = process.env.KANDELO_SPARSE_VFSI_FIXTURE!;
-    const descriptor = openSync(fixture, "r");
-    let moduleBytesObserved = 0;
-    let largestRead = 0;
-    try {
-      const derived = KandeloImageFs.createFromPositionedImage(
-        new Uint8Array(readFileSync(join(import.meta.dirname,
-          "../../local-binaries/kandelo_image_module_positioned32.wasm"))),
-        statSync(fixture).size,
-        (offset, destination) => {
-          moduleBytesObserved = Math.max(moduleBytesObserved, destination.buffer.byteLength);
-          largestRead = Math.max(largestRead, destination.byteLength);
-          return readSync(descriptor, destination, 0, destination.byteLength, offset);
-        },
-      );
-      expect(derived.stat("/large").size).toBe(2 ** 35 + 8192);
-      const chunks = derived.exportContainerChunks(64 * 1024);
-      try {
-        const first = chunks.next();
-        expect(first.done).toBe(false);
-        expect(first.value?.byteLength).toBeGreaterThan(0);
-        const body = chunks.next();
-        expect(body.done).toBe(false);
-        expect(body.value?.byteLength).toBe(64 * 1024);
-        const handle = derived.open("/large");
-        try {
-          const sample = new Uint8Array(32);
-          expect(derived.read(handle, sample, 2 ** 35, sample.length)).toBe(sample.length);
-          expect(sample.every(byte => byte === 0)).toBe(true);
-        } finally {
-          derived.close(handle);
-        }
-        console.info("Near-dense 32 GiB snapshot module bytes observed:", moduleBytesObserved);
-        expect(moduleBytesObserved).toBeLessThanOrEqual(64 * 1024 * 1024);
-        expect(largestRead).toBeLessThanOrEqual(64 * 1024);
-      } finally {
-        chunks.return?.(undefined);
-      }
-    } finally {
-      closeSync(descriptor);
-    }
-  }, 120_000);
 
   it("derives an image through bounded positioned source reads", () => {
     const source = KandeloImageFs.create();

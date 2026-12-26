@@ -710,8 +710,7 @@ build host's case sensitivity (macOS made MariaDB set
 `lower_case_table_names=2`) from the image.
 
 To find which files inside two builds of an image differ, run
-`cargo run -p xtask --target <host-target> -- vfs-image diff <a> <b>`. It also
-compares a VFSI image with a KIFS v3 one, by their files and metadata. The
+`cargo run -p xtask --target <host-target> -- vfs-image diff <a> <b>`. The
 determinism check
 (`xtask check-determinism`) compares build output trees file by file; when
 a `.vfs` or `.kandelo-disk` differs it decodes both images and names the

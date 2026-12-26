@@ -18,36 +18,27 @@ does not permit deleting incompatible storage or claiming upgrades exist.
 | --- | --- | --- |
 | Saved computer metadata | 2, with the known prototype schema 1 readable | `BrowserComputerStore` |
 | Storage backend identifier | `kandelo-opfs-image-v1` | Computer library |
-| Persistent image manifest | `kandelo-fixed-rootfs-image-v6` | Image control reader |
-| Generation binding | `kandelo-active-rootfs-binding-v1` | Image control reader / Rust selection policy |
-| Checked image | `KDIIMG1`, version 1 | Rust `persistent_image` |
-| VFSI container | 1 or 2, with an explicit supported feature-bit mask | Rust `kandelo_image_fs` |
-| KIFS filesystem body | 1 or 2 | Rust image filesystem reader |
 | KIFS v3 volume, as an image or a saved computer | On-disk revision 4 | Rust `kifs_v3` |
-| Overlay journal | `KOVL`, version 1 | Rust `persistent_overlay` |
-| Overlay checkpoint index | 1–5 | Rust `persistent_overlay_index` |
-| Journal inode record | 1 | Rust rootfs replay |
+| Redo journal | Revision 2 | Rust `kifs_v3::redo_journal` |
+| Generation seal | `KIFG`, versions 2–5 | Rust `overlay_activation::kifs_generation` |
+| Activation record | `KOGA`, version 1 for an image and 2 for a volume | Rust `overlay_activation` |
 | Original-program reference | 1 | Rust `fork-instrument` |
 
 These numbers do not advance with a kernel-host ABI bump or every build.
 Changing a disk layout requires an explicit version/feature change and reader
 policy. Unknown required features must be refused, not silently dropped on
-export. Unknown manifests or checked-image formats must not be treated as
+export. Unknown formats must not be treated as
 damage that permits falling back to an older generation. Interrupted-creation
 collection must preserve newer, malformed, or unreadable metadata; only a
 known creation marker with no metadata and no installed data can be collected.
 
-Existing journals are opened without truncating incomplete tails. Recovery
-retains a logical committed end, validates filesystem metadata, and leaves
-physical repair until a subsequent real transaction. A failed admission must
-not modify the source journal. A new empty journal still needs its initial
-header written and flushed. A failed repair poisons that writer rather than
-acknowledging later transactions against uncertain state.
+A failed admission must not modify the disk. A failed repair stops that writer
+rather than acknowledging later transactions against uncertain state.
 
 Kernel-worker destruction closes initialization admission synchronously on
 both hosts. Already-admitted initialization drains before storage teardown;
-it cannot start a new compactor or publish readiness after cancellation.
-An active compactor stops before its journal and index handles close.
+it cannot start a compaction or publish readiness after cancellation.
+A compaction under way ends before the disk's files close.
 
 ## What a narrow program contract actually contains
 

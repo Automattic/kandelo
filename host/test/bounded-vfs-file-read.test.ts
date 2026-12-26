@@ -22,12 +22,12 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 
-it("bounds checked whole-file reads without truncating links, short reads or executable loading", async () => {
+it("bounds whole-file reads without truncating links, short reads or executable loading", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-read-budget-"));
   const previous = getEnvironmentData("kandelo-short-file-read");
   let active: NodeKernelHost | undefined;
   try {
-    const fixture = await hostFileReadImage(directory);
+    const fixture = hostFileReadImage(directory);
     const foreign = join(directory, "foreign");
     mkdirSync(foreign);
     const shortFile = join(foreign, "short");
@@ -36,7 +36,7 @@ it("bounds checked whole-file reads without truncating links, short reads or exe
     const measured = new Int32Array(counts);
     setEnvironmentData("kandelo-short-file-read", { path: shortFile, bytes: fixture.value, counts });
     const boot = async (existing: boolean) => {
-      active = new NodeKernelHost({ rootfsImageFile: fixture.path, rootfsPersistentImageBinding: fixture.binding,
+      active = new NodeKernelHost({ rootfsImageFile: fixture.path,
         experimentalResizablePersistencePath: join(directory, "journal"), requireExistingRootfsPersistence: existing,
         kernelMaxPages: 1024, maxPages: 1024, maxWorkers: 1, maxVfsFileReadBytes: 1024,
         extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }] });

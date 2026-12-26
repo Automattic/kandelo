@@ -8,7 +8,6 @@ members = [
     "crates/kandelo-glsl",
     "crates/gpu-executor",
     "crates/runtime-core",
-    "crates/overlay-prototype",
     "crates/kandelo-image-module",
     "crates/kernel",
     "crates/host-native",

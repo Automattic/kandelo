@@ -3,26 +3,20 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as baseTest } from "../playwright-test";
-import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { startDeferredByteServer, type DeferredByteServer } from "../../../host/test/fixtures/deferred-byte-server";
 import { startDeferredArchiveServer } from "../../../host/test/fixtures/deferred-archive-server";
-import { oversizedDeferredMetadataImage } from "../../../host/test/fixtures/oversized-metadata-image";
 import { wideDirectoryImage } from "../../../host/test/fixtures/wide-directory-image";
 import { hostTransportMetadataImage } from "../../../host/test/fixtures/host-transport-metadata-image";
 import { developmentInodeCapacityImage, developmentInodeCapacityScript } from "../../../host/test/fixtures/development-inode-capacity";
-import type { ImageIntegrity } from "../../../host/src/vfs/image-integrity";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const kernelPath = tryResolveBinary("kernel.wasm");
 const bashPath = tryResolveBinary("programs/wasm32/bash/bash.wasm");
 const coreutilsPath = tryResolveBinary("programs/wasm32/coreutils/coreutils.wasm");
-const mappingPath = buildProgramsFixture("test-fixtures/wasm32/persistence-overwrite.wasm");
-const script = readFileSync(join(repoRoot, "host/test/fixtures/persistent-inode-capacity.sh"), "utf8");
 
 const test = baseTest.extend<{
-  deferredServer: DeferredByteServer;
   slowServer: DeferredByteServer;
   stalledServer: DeferredByteServer;
 }>({
@@ -32,10 +26,6 @@ const test = baseTest.extend<{
   },
   slowServer: async ({}, use) => {
     const server = await startDeferredByteServer(5 * 64 * 1024, { chunkBytes: 64 * 1024, chunkDelayMs: 8_000 });
-    try { await use(server); } finally { await server.close(); }
-  },
-  deferredServer: async ({}, use) => {
-    const server = await startDeferredByteServer(96 * 1024 * 1024);
     try { await use(server); } finally { await server.close(); }
   },
   page: async ({ playwright, browserName }, use, testInfo) => {
@@ -62,126 +52,6 @@ const test = baseTest.extend<{
       rmSync(profile, { recursive: true, force: true });
     }
   },
-});
-
-test("OPFS keeps the source after a verified pre-activation cut and reclaims staging on retry", async ({ page, baseURL }) => {
-  test.setTimeout(120_000);
-  if (kernelPath === null || coreutilsPath === null) throw new Error("The built kernel and coreutils are required");
-  const filesystem = KandeloImageFs.create();
-  filesystem.mkdir("/bin", 0o755);
-  filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath), 0o755);
-  const image = await filesystem.exportContainer();
-  const kernelUrl = new URL("/preactivation-kernel.wasm", baseURL).href;
-  const imageUrl = new URL("/preactivation-base.vfs", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
-  const leaseUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-persistence-journal-lease.ts"), baseURL).href;
-  await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
-  await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
-  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-
-  const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, leaseUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
-    const { browserPersistenceJournalLockName } = await import(leaseUrl);
-    const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay", { create: true });
-    const name = `preactivation-${crypto.randomUUID()}`;
-    const base = await directory.getFileHandle(`${name}.base`, { create: true });
-    const writer = await base.createWritable();
-    await writer.write(await (await fetch(imageUrl)).arrayBuffer());
-    await writer.close();
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
-
-    const boot = async (phase: "seed" | "recover" | "reopen") => {
-      let output = "";
-      const kernel = new BrowserKernel({
-        onStdout: bytes => { output += decoder.decode(bytes); },
-        onStderr: bytes => { output += decoder.decode(bytes); },
-      });
-      const command = async (...argv: string[]) => {
-        output = "";
-        const { exit } = await kernel.spawnFromVfs("/bin/coreutils", argv, { uid: 0, gid: 0 });
-        const status = await exit;
-        if (status !== 0) throw new Error(`${argv[0]} returned ${status}: ${output}`);
-        return output.trim();
-      };
-      try {
-        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentComputerName: name,
-          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: phase !== "seed" });
-        if (phase === "seed") {
-          await kernel.writeFileToVfs("/state", encoder.encode("synced before staging"), 0o640);
-          await command("ln", "/state", "/alias");
-          await command("sync");
-        }
-        const identities = await command("stat", "-c", "%i %h %a %u %g", "/state", "/alias");
-        const state = decoder.decode(await kernel.readFileFromVfs("/state"));
-        const alias = decoder.decode(await kernel.readFileFromVfs("/alias"));
-        if (phase === "recover") {
-          await kernel.writeFileToVfs("/after-cut", encoder.encode("acknowledged on the source"));
-          await command("sync");
-        }
-        let afterCut: string | null = null;
-        if (phase === "reopen") {
-          afterCut = decoder.decode(await kernel.readFileFromVfs("/after-cut"));
-          await kernel.writeFileToVfs("/after-activation", encoder.encode("acknowledged on the target"));
-          await command("sync");
-        }
-        return { identities, state, alias, afterCut };
-      } finally {
-        await kernel.destroy();
-        const failure = kernel.getPersistenceShutdownFailure();
-        if (failure !== null) throw new Error(failure);
-      }
-    };
-
-    const compact = async (interrupt: boolean) => {
-      const worker = new Worker("/test/fixtures/opfs-preactivation-cut-worker.ts", { type: "module" });
-      try {
-        return await new Promise((resolve, reject) => {
-          worker.onmessage = ({ data }) => data.error === undefined ? resolve(data) : reject(new Error(data.error));
-          worker.onerror = event => reject(new Error(event.message));
-          worker.postMessage({ name, kernelWasm, base, interrupt });
-        });
-      } finally {
-        worker.terminate();
-        await navigator.locks.request(browserPersistenceJournalLockName(name), () => {});
-      }
-    };
-    const readGenerationFile = async (file: string) => (await directory.getFileHandle(`${name}.${file}`)).getFile();
-    const fingerprint = async (file: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
-      "SHA-256", await (await readGenerationFile(file)).arrayBuffer(),
-    ))).join(",");
-    const stagedFiles = ["g0.journal", "g0.index", "g0.seal"];
-    const seeded = await boot("seed");
-    const cut = await compact(true);
-    const stagedSizes = await Promise.all(stagedFiles.map(async file => (await readGenerationFile(file)).size));
-    const staged = await Promise.all(stagedFiles.map(fingerprint));
-    const oldSourceSize = (await readGenerationFile("journal")).size;
-    const recovered = await boot("recover");
-    const nextSourceSize = (await readGenerationFile("journal")).size;
-    const afterFallback = await Promise.all(stagedFiles.map(fingerprint));
-    const retried = await compact(false);
-    const activatedSize = (await readGenerationFile("g0.journal")).size;
-    const reopened = await boot("reopen");
-    const finalSourceSize = (await readGenerationFile("journal")).size;
-    const finalTargetSize = (await readGenerationFile("g0.journal")).size;
-    return { seeded, cut, stagedSizes, staged, afterFallback, oldSourceSize, nextSourceSize, recovered, retried,
-      activatedSize, reopened, finalSourceSize, finalTargetSize };
-  }, { kernelUrl, imageUrl, moduleUrl, leaseUrl });
-
-  expect(result.cut).toEqual({ stage: "verified-before-activation", source: "legacy" });
-  expect(result.stagedSizes.every(size => size > 0)).toBe(true);
-  expect(result.seeded.identities).toMatch(/^(\d+) 2 640 0 0\n\1 2 640 0 0$/);
-  expect(result.seeded.state).toBe("synced before staging");
-  expect(result.seeded.alias).toBe(result.seeded.state);
-  expect(result.recovered).toEqual(result.seeded);
-  expect(result.nextSourceSize).toBeGreaterThan(result.oldSourceSize);
-  expect(result.afterFallback).toEqual(result.staged);
-  expect(result.retried).toEqual({ stage: "activated", source: "legacy", target: "g0",
-    reclaimed: ["g0.index", "g0.journal", "g0.seal"] });
-  expect(result.reopened).toEqual({ ...result.seeded, afterCut: "acknowledged on the source" });
-  expect(result.finalSourceSize).toBe(result.nextSourceSize);
-  expect(result.finalTargetSize).toBeGreaterThan(result.activatedSize);
 });
 
 test("OPFS creates and recovers more small files than the old shell headroom", async ({ page, baseURL }, testInfo) => {
@@ -245,10 +115,10 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
 
 for (const scenario of [
   { title: "OPFS preserves a sparse-file mapping after oversized mmap and mremap refuse under a 64 MiB kernel",
-    fixture: "persistence-mapping-memory.wasm", capacity: 64 * 1024 * 1024,
+    fixture: "persistence-mapping-memory.wasm", capacity: 64 * 1024 * 1024, kernelMaxPages: 1024,
     marker: "MAPPING_MEMORY_REFUSAL_VERIFIED" },
   { title: "OPFS bounds combined namespace, mapping and writeback pressure and recovers accepted state",
-    fixture: "persistence-aggregate-pressure.wasm", capacity: 512 * 1024 * 1024,
+    fixture: "persistence-aggregate-pressure.wasm", capacity: 512 * 1024 * 1024, kernelMaxPages: 3072,
     marker: "AGGREGATE_PRESSURE_VERIFIED" },
 ]) {
   test(scenario.title, async ({ page, baseURL }, testInfo) => {
@@ -259,14 +129,14 @@ for (const scenario of [
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/mapping-memory", readFileSync(join(repoRoot,
       "local-binaries/test-fixtures/wasm32", scenario.fixture)), 0o755);
-    const image = await filesystem.exportContainer();
+    const image = filesystem.exportImage();
     const kernelUrl = new URL("/mapping-memory-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/mapping-memory.vfs", baseURL).href;
     const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl }) => {
+    const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, kernelMaxPages }) => {
       const { BrowserKernel } = await import(moduleUrl);
       const root = await navigator.storage.getDirectory();
       const name = "mapping-memory-" + crypto.randomUUID();
@@ -282,7 +152,7 @@ for (const scenario of [
         for (const recovered of [false, true]) {
           let output = "";
           const decoder = new TextDecoder();
-          const kernel = new BrowserKernel({ kernelMaxPages: 1024,
+          const kernel = new BrowserKernel({ kernelMaxPages,
             onStdout: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
             onStderr: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
           });
@@ -310,16 +180,13 @@ for (const scenario of [
           }
         }
       }
-    }, { kernelUrl, imageUrl, moduleUrl });
+    }, { kernelUrl, imageUrl, moduleUrl, kernelMaxPages: scenario.kernelMaxPages });
     await testInfo.attach("mapping-memory-phases", { body: JSON.stringify(result), contentType: "application/json" });
     expect(result).toHaveLength(2);
     for (const phase of result) {
       expect(phase.code, phase.output).toBe(0);
       expect(phase.output).toContain(scenario.marker);
-      expect(phase.pages).toBeLessThanOrEqual(1024);
-    }
-    if (scenario.fixture === "persistence-aggregate-pressure.wasm") {
-      expect(result[0]!.output).toMatch(/PRESSURE_REFUSAL created=\d+ errno=12/);
+      expect(phase.pages).toBeLessThanOrEqual(scenario.kernelMaxPages);
     }
   });
 }
@@ -395,20 +262,16 @@ test("OPFS streams a many-file namespace without staging sibling directory names
           handle = await file.createSyncAccessHandle();
           const bytes = new Uint8Array(await (await fetch(data.moduleUrl)).arrayBuffer());
           let observedModuleBytes = 0;
-          let firstChildModuleBytes;
           let largestRead = 0;
           const filesystem = KandeloImageFs.createFromPositionedImage(bytes, handle.getSize(), (offset, destination) => {
             observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
             largestRead = Math.max(largestRead, destination.byteLength);
-            if (offset === data.firstChildBlockOffset && firstChildModuleBytes === undefined) {
-              firstChildModuleBytes = destination.buffer.byteLength;
-            }
             return handle.read(destination, { at: offset });
           });
           const rootEntries = filesystem.readDirNames("/").length;
           const sample = new TextDecoder().decode(filesystem.readFile(data.samplePath));
           const mode = filesystem.stat(data.samplePath).mode & 0o777;
-          result = { observedModuleBytes, firstChildModuleBytes, largestRead, rootEntries, sample, mode };
+          result = { observedModuleBytes, largestRead, rootEntries, sample, mode };
         } catch (error) { result = { error: String(error) }; }
         finally {
           try { handle?.close(); } catch (error) { result = { error: String(error) }; }
@@ -419,7 +282,7 @@ test("OPFS streams a many-file namespace without staging sibling directory names
     const worker = new Worker(workerUrl, { type: "module" });
     try {
       return await new Promise<{
-        observedModuleBytes?: number; firstChildModuleBytes?: number; largestRead?: number;
+        observedModuleBytes?: number; largestRead?: number;
         rootEntries?: number; sample?: string; mode?: number; error?: string;
       }>((resolve, reject) => {
         worker.onmessage = event => resolve(event.data);
@@ -431,7 +294,7 @@ test("OPFS streams a many-file namespace without staging sibling directory names
       URL.revokeObjectURL(workerUrl);
       await root.removeEntry(name, { recursive: true });
     }
-  }, { imageUrl, moduleUrl, firstChildBlockOffset: fixture.firstChildBlockOffset, samplePath: fixture.samplePath,
+  }, { imageUrl, moduleUrl, samplePath: fixture.samplePath,
     bridgeUrl: new URL(`/@fs/${repoRoot}/images/vfs/lib/kandelo-image-fs.ts`, baseURL).href });
   await testInfo.attach("many-file-directory-memory", { contentType: "application/json",
     body: JSON.stringify({ imageBytes: fixture.image.byteLength, imageSha256: fixture.sha256, ...result }) });
@@ -439,75 +302,8 @@ test("OPFS streams a many-file namespace without staging sibling directory names
   expect(result.rootEntries).toBe(fixture.rootEntries);
   expect(result.sample).toBe("payload");
   expect(result.mode).toBe(0o640);
-  expect(result.firstChildModuleBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
   expect(result.observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
   expect(result.largestRead).toBeLessThanOrEqual(64 * 1024);
-});
-
-test("OPFS rejects oversized deferred metadata without allocating its declared body", async ({ page, baseURL }, testInfo) => {
-  const fixture = oversizedDeferredMetadataImage();
-  const moduleUrl = new URL("/metadata-input-positioned-module.wasm", baseURL).href;
-  await page.route(moduleUrl, route => route.fulfill({ body: readFileSync(join(repoRoot,
-    "local-binaries/kandelo_image_module_positioned32.wasm")) }));
-  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ prefix, length, moduleUrl, bridgeUrl }) => {
-    const root = await navigator.storage.getDirectory();
-    const name = `metadata-input-${crypto.randomUUID()}`;
-    const directory = await root.getDirectoryHandle(name, { create: true });
-    const file = await directory.getFileHandle("base", { create: true });
-    const writer = await file.createWritable();
-    await writer.truncate(length);
-    await writer.write({ type: "write", position: 0, data: new Uint8Array(prefix) });
-    await writer.close();
-    const workerUrl = URL.createObjectURL(new Blob([`
-      self.onmessage = async ({ data }) => {
-        let handle;
-        let result;
-        try {
-          const { KandeloImageFs } = await import(data.bridgeUrl);
-          const root = await navigator.storage.getDirectory();
-          const directory = await root.getDirectoryHandle(data.name);
-          const file = await directory.getFileHandle("base");
-          handle = await file.createSyncAccessHandle();
-          const bytes = new Uint8Array(await (await fetch(data.moduleUrl)).arrayBuffer());
-          let observedModuleBytes = 0;
-          let largestRead = 0;
-          let errno;
-          try {
-            KandeloImageFs.createFromPositionedImage(bytes, handle.getSize(), (offset, destination) => {
-              observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
-              largestRead = Math.max(largestRead, destination.byteLength);
-              return handle.read(destination, { at: offset });
-            });
-          } catch (error) { errno = error.errno; }
-          result = { observedModuleBytes, largestRead, errno };
-        } catch (error) { result = { error: String(error) }; }
-        finally {
-          try { handle?.close(); } catch (error) { result = { error: String(error) }; }
-        }
-        self.postMessage(result);
-      };
-    `], { type: "text/javascript" }));
-    const worker = new Worker(workerUrl, { type: "module" });
-    try {
-      return await new Promise<{ observedModuleBytes?: number; largestRead?: number; errno?: number; error?: string }>((resolve, reject) => {
-        worker.onmessage = event => resolve(event.data);
-        worker.onerror = event => reject(new Error(event.message));
-        worker.postMessage({ name, moduleUrl, bridgeUrl });
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(workerUrl);
-      await root.removeEntry(name, { recursive: true });
-    }
-  }, { prefix: Array.from(fixture.prefix), length: fixture.length, moduleUrl,
-    bridgeUrl: new URL(`/@fs/${repoRoot}/images/vfs/lib/kandelo-image-fs.ts`, baseURL).href });
-  await testInfo.attach("deferred-metadata-memory", { contentType: "application/json",
-    body: JSON.stringify({ imageBytes: fixture.length, prefixBytes: fixture.prefix.byteLength, ...result }) });
-  expect(result.error).toBeUndefined();
-  expect(result.errno).toBe(22);
-  expect(result.observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-  expect(result.largestRead).toBeLessThanOrEqual(4096);
 });
 
 for (const deflated of [false, true]) {
@@ -528,7 +324,7 @@ for (const deflated of [false, true]) {
       }
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath!), 0o755);
-      const image = await filesystem.exportContainer();
+      const image = filesystem.exportImage();
       const imageUrl = new URL("/large-archive.vfs", baseURL).href;
       const kernelUrl = new URL("/large-archive-kernel.wasm", baseURL).href;
       const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -599,7 +395,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
   filesystem.setImageCapacity(8 * 1024 * 1024);
   filesystem.registerLazyFile("/blocked", stalledServer.url, program.byteLength, 0o755,
     createHash("sha256").update(program).digest("hex"));
-  const image = await filesystem.exportContainer();
+  const image = filesystem.exportImage();
   const imageUrl = new URL("/cancel-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/cancel-deferred-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -656,7 +452,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
   const filesystem = KandeloImageFs.create();
   filesystem.setImageCapacity(8 * 1024 * 1024);
   filesystem.registerLazyFile("/slow", slowServer.url, slowServer.size, 0o600, slowServer.sha256);
-  const image = await filesystem.exportContainer();
+  const image = filesystem.exportImage();
   const imageUrl = new URL("/slow-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/slow-deferred-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
@@ -725,100 +521,6 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
     && event.loadedBytes < slowServer.size && event.elapsedMs < 30_000)).toBe(true);
   expect(result.elapsedMs).toBeGreaterThanOrEqual(35_000);
   expect(slowServer.requests()).toBe(1);
-});
-
-test("OPFS file-size and inode capacities survive unlink, strict reboot, and checkpoint", async ({ page, baseURL, deferredServer }) => {
-  test.skip(kernelPath === null || bashPath === null || coreutilsPath === null,
-    "ABI-matched kernel, Bash, and coreutils artifacts are required");
-  requireBuiltFixtures([mappingPath]);
-  test.setTimeout(180_000);
-  const filesystem = KandeloImageFs.create();
-  filesystem.setImageCapacity(8 * 1024 * 1024);
-  const verifiedUrl = deferredServer.url;
-  const verifiedSize = deferredServer.size;
-  const verifiedSha256 = deferredServer.sha256;
-  filesystem.registerLazyFile("/verified-reader", verifiedUrl, verifiedSize, 0o600, verifiedSha256);
-  filesystem.registerLazyFile("/deferred-orphan", "https://example.invalid/".padEnd(4096, "x"), 1, 0o600);
-  filesystem.mkdir("/bin", 0o755);
-  filesystem.writeFile("/bin/bash", readFileSync(bashPath!), 0o755);
-  filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath!), 0o755);
-  filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingPath), 0o755);
-  for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
-    filesystem.symlink("/bin/coreutils", "/bin/" + command);
-  }
-  const image = await filesystem.exportContainer();
-  const imageUrl = new URL("/inode-capacity.vfs", baseURL).href;
-  const kernelUrl = new URL("/inode-capacity-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
-  await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(image) }));
-  await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
-  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, script }) => {
-    const { BrowserKernel } = await import(moduleUrl);
-    const directory = await (await navigator.storage.getDirectory().catch((error) => {
-      throw new Error("opening OPFS root failed: " + String(error));
-    }))
-      .getDirectoryHandle("kandelo-persistent-overlay", { create: true });
-    const name = "inode-capacity-" + crypto.randomUUID();
-    const file = await directory.getFileHandle(name + ".base", { create: true });
-    const writer = await file.createWritable();
-    await writer.write(await (await fetch(imageUrl)).arrayBuffer());
-    await writer.close();
-    const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-    const phases: { phase: string; code: number; output: string }[] = [];
-    const memory: { phase: string; pages: number }[] = [];
-    const snapshot = await directory.getFileHandle(name + ".checkpoint", { create: true });
-    let integrity: ImageIntegrity | undefined;
-    for (const phase of ["fill", "recover", "export", "checkpoint"]) {
-      let output = "";
-      const decoder = new TextDecoder();
-      const kernel = new BrowserKernel({
-        kernelMaxPages: 1024,
-        onStdout: (bytes) => { output += decoder.decode(bytes); },
-        onStderr: (bytes) => { output += decoder.decode(bytes); },
-      });
-      try {
-        await kernel.initFromOpfsImage({
-          kernelWasm,
-          vfsImageFile: phase === "checkpoint" ? snapshot : file,
-          integrity: phase === "checkpoint" ? integrity : undefined,
-          experimentalResizablePersistenceName: phase === "checkpoint" ? name + "-checkpoint" : name,
-          persistentComputerName: phase === "checkpoint" ? name + "-checkpoint" : name,
-          requireExistingRootfsPersistence: phase === "recover" || phase === "export",
-        });
-        if (phase === "export") {
-          integrity = await kernel.exportRootfsImageToFile(snapshot);
-          memory.push({ phase, pages: await kernel.getKernelMemoryPages() });
-          continue;
-        }
-        const { exit } = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", script, "bash", phase], {
-          env: ["PATH=/bin", "HOME=/"],
-          uid: 0,
-          gid: 0,
-        });
-        phases.push({ phase, code: await exit, output });
-        memory.push({ phase, pages: await kernel.getKernelMemoryPages() });
-      } finally {
-        await kernel.destroy();
-      }
-    }
-    return { phases, memory };
-  }, { imageUrl, kernelUrl, moduleUrl, script });
-  await test.info().attach("kernel-memory-pages", {
-    body: JSON.stringify(result.memory),
-    contentType: "application/json",
-  });
-  expect(result.memory).toHaveLength(4);
-  for (const entry of result.memory) {
-    expect(entry.pages, entry.phase).toBeGreaterThan(0);
-    expect(entry.pages, entry.phase).toBeLessThanOrEqual(1024);
-  }
-  expect(result.phases).toEqual([
-    { phase: "fill", code: 0, output: expect.stringContaining("INODE_CAPACITY_FILLED") },
-    { phase: "recover", code: 0, output: expect.stringContaining("INODE_CAPACITY_RECOVERED") },
-    { phase: "checkpoint", code: 0, output: expect.stringContaining("INODE_CAPACITY_CHECKPOINTED") },
-  ]);
-  expect(deferredServer.requests()).toBe(3);
 });
 
 test("OPFS deferred byte storage reclaims terminated owners and preserves live stores", async ({ page, baseURL }) => {

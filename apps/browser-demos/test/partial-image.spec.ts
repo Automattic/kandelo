@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -108,7 +107,7 @@ test("the partial image boots as its own machine with only its activities", asyn
   expect(errors).toEqual([]);
 });
 
-test("new computers boot journaled KIFS v3 and saved computers keep their format", async ({ page }) => {
+test("a new computer keeps its files, and one from before KIFS v3 is refused and kept", async ({ page }) => {
   test.skip(manifest?.image !== "shell", "checks the built shell's filesystem capacity");
   test.setTimeout(240_000);
   const selectedKernel = process.env.KANDELO_KIFS_BENCH_KERNEL;
@@ -152,8 +151,7 @@ test("new computers boot journaled KIFS v3 and saved computers keep their format
   const stats = await runTerminalCommand(page, `set -eu
 df -Pk / | tail -n 1
 printf 'fresh v3\\n' > "$HOME/kifs-fresh-marker"
-sync
-printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
+sync`);
   expect(stats.exitCode, stats.output).toBe(0);
   expect(stats.output).toMatch(/\s1048576\s/);
   expect(prompts).toEqual([]);
@@ -161,210 +159,51 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
   const newComputerUrl = page.url();
   const newComputerId = new URL(newComputerUrl).searchParams.get("computer");
   expect(newComputerId).toMatch(/^[0-9a-f-]{36}$/);
-  const login = /LOGIN (\d+) (\d+) (\/[^\s]+)/.exec(stats.output);
-  expect(login).toBeTruthy();
-
-  // Use the same composed package base and manifest metadata to install a
-  // separate legacy computer. First verify an ordinary boot keeps the saved
-  // format, then request conversion of the same computer.
-  await page.goto("/trap-signal-test.html");
-  // A computer saved in the older format starts from an image in that format.
-  await page.exposeFunction("toOlderFormat", (image: string) => {
-    const filesystem = KandeloImageFs.create();
-    try {
-      filesystem.loadImage(Uint8Array.from(Buffer.from(image, "base64")));
-      // Smaller than a new computer's disk, so that an upgrade shows.
-      filesystem.setImageCapacity(512 * 1024 * 1024);
-      return Buffer.from(filesystem.exportContainer()).toString("base64");
-    } finally { filesystem.reset(); }
-  });
-  const storageUrl = "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-computer-storage.ts");
-  const { identity, legacyId, legacyName } = await page.evaluate(async ({ newComputerId, uid, gid, home, hostUrl, imageUrl, machineUrl, profileUrl, lazyUrl, kernelBytes, storageUrl, storeUrl }) => {
-    const { BrowserKernel } = await import(hostUrl);
-    const api = await import(imageUrl);
-    const { imageOwnedLazyAssetDirectory } = await import(lazyUrl);
-    const { browserComputerStorageName, browserPersistenceDirectory } = await import(storageUrl);
-    const { BrowserComputerStore } = await import(storeUrl);
-    const { readDiskMachine } = await import(machineUrl);
-    const { detectRuntimeMemoryProfile } = await import(profileUrl);
-    const store = new BrowserComputerStore();
-    const source = await store.read(newComputerId);
-    const legacyComputer = await store.create(source.descriptor, "temporary", source.profileId);
-    await store.update(legacyComputer.id, { partialImageSha256: source.partialImageSha256 });
-    const name = browserComputerStorageName(source.id);
-    const legacyName = browserComputerStorageName(legacyComputer.id);
-    const parent = await browserPersistenceDirectory(name);
-    // The page checks an older computer's files against what it was made for.
-    const identity = JSON.stringify({
-      vfsUrl: source.descriptor.mounts.find((mount: { path: string }) => mount.path === "/").ref,
-      partialImageSha256: source.partialImageSha256, profileId: source.profileId, appPath: "/computer", proto: "http",
-      preforkServiceProcesses: detectRuntimeMemoryProfile(
-        { userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }).preforkServiceProcesses,
-      mounts: source.descriptor.mounts, persistenceMode: "resizable",
-    });
-    let composition;
-    const redoFiles = [];
-    for await (const [filename, handle] of parent.entries()) {
-      if (filename.includes(".base") || filename.endsWith(".journal") || filename.endsWith(".json")) throw new Error("the new computer keeps " + filename);
-      if (filename.startsWith(name + ".") && filename.endsWith(".volume-redo") && handle.kind === "file") {
-        redoFiles.push(await handle.getFile());
-      }
-    }
-    if (redoFiles.length !== 1 || redoFiles[0]!.size <= 8192) {
-      throw new Error("the app's synced marker did not reach the saved redo log");
-    }
-    const magic = new Uint8Array(await redoFiles[0]!.slice(0, 8).arrayBuffer());
-    if (new TextDecoder().decode(magic) !== "KIFSWAL\x02") throw new Error("unexpected saved redo revision");
-    const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
-    const lazyAssetDirectory = imageOwnedLazyAssetDirectory(source.lazyAddresses.assets);
-    const reader = new BrowserKernel();
-    let raw: Uint8Array;
-    try {
-      await reader.initFromSavedDisk({ kernelWasm, lazyAssetDirectory, diskName: name, persistentComputerName: name });
-      composition = await readDiskMachine(reader, { profileId: source.profileId, source: null }, true);
-      const image = new Blob([await reader.exportRootfsImage()]);
-      const url = await new Promise<string>(done => {
-        const file = new FileReader();
-        file.onload = () => done(file.result as string);
-        file.readAsDataURL(image);
-      });
-      const older: string = await (window as any).toOlderFormat(url.slice(url.indexOf(",") + 1));
-      raw = Uint8Array.from(atob(older), char => char.charCodeAt(0));
-    } finally { await reader.destroy(); }
-    function* chunks() {
-      for (let offset = 0; offset < raw.length; offset += 65536) yield raw.subarray(offset, offset + 65536);
-    }
-    const legacy = await api.saveFixedPersistenceImageStream(legacyName, identity,
-      { chunks: chunks(), payloadLength: raw.length },
-      source.lazyAddresses.assets, { ...composition, lazyUrlBase: source.lazyAddresses.urlBase });
-    let output = "";
-    const capture = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
-    const host = new BrowserKernel({ onStdout: capture, onStderr: capture });
-    try {
-      await host.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: legacy.file, persistentImageBinding: legacy.persistentImageBinding,
-        persistentComputerName: legacyName, experimentalResizablePersistenceName: legacy.journalName, kifsUpgradeProfile: "legacy" });
-      const bash = await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-c", `set -eu
-export PATH=/bin:/usr/bin
-cd "$1"
-printf 'persisted through upgrade\n' > kifs-saved-marker
-ln kifs-saved-marker kifs-saved-alias
-sync
-stat -c 'SAVED_INODE %i %h %a %u %g' kifs-saved-marker
-df -Pk / | tail -n 1`, "bash", home], { uid, gid });
-      const code = await bash.exit;
-      if (code !== 0 || !/\s524288\s/.test(output)) throw new Error(`legacy shell seed failed (${code}): ${output}`);
-      await api.markFixedPersistenceJournalInitialized(legacyName, identity, legacy);
-      await store.markFilesystemInitialized(legacyComputer.id);
-    } finally { await host.destroy(); }
-    if (host.getPersistenceShutdownFailure()) throw new Error(host.getPersistenceShutdownFailure());
-    const match = /SAVED_INODE [0-9 ]+/.exec(output);
-    if (!match) throw new Error("missing saved inode identity: " + output);
-    return { identity: match[0].trim(), legacyId: legacyComputer.id, legacyName };
-  }, { newComputerId, uid: Number(login![1]), gid: Number(login![2]), home: login![3]!,
-    machineUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/persistent-image-boot-metadata.ts"),
-    profileUrl: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/runtime-memory-profile.ts"), storageUrl, storeUrl: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts"),
-    kernelBytes, hostUrl: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"),
-    lazyUrl: "/@fs/" + resolve(import.meta.dirname, "../lib/init/image-owned-runtime-urls.ts"),
-    imageUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/fixed-persistence-image.ts") });
-  const appUrl = "/?computer=" + legacyId;
-  await page.goto(appUrl + "&experimentalKifsV3=1");
-  await ready(page);
-  const checkSavedFiles = `set -eu
-cd "$HOME"
-test "$(cat kifs-saved-alias)" = "persisted through upgrade"
-stat -c 'SAVED_INODE %i %h %a %u %g' kifs-saved-marker kifs-saved-alias
-df -Pk / | tail -n 1`;
-  const legacy = await runTerminalCommand(page, checkSavedFiles);
-  expect(legacy.exitCode, legacy.output).toBe(0);
-  expect(legacy.output.split(identity!).length - 1).toBe(2);
-  expect(legacy.output).toMatch(/\s524288\s/);
-  await expectFilesystemVersion(page, /^KIFS v[12]$/);
-
-  // Prepare the v3 generation through the shared host API. The app itself
-  // only opens the saved format, including when given the old query parameter.
-  await page.goto("/trap-signal-test.html");
-  await page.evaluate(async ({ legacyName, hostUrl, imageUrl, lazyUrl, kernelBytes, storageUrl }) => {
-    const { BrowserKernel } = await import(hostUrl);
-    const { loadFixedPersistenceImageHandle } = await import(imageUrl);
-    const { imageOwnedLazyAssetDirectory } = await import(lazyUrl);
-    const parent = await (await import(storageUrl)).browserPersistenceDirectory(legacyName);
-    const manifest = JSON.parse(await (await (await parent.getFileHandle(legacyName + ".base.json")).getFile()).text());
-    const installed = await loadFixedPersistenceImageHandle(legacyName, manifest.identity);
-    if (!installed?.journalInitialized) throw new Error("legacy computer is missing");
-    const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
-    const host = new BrowserKernel();
-    try {
-      await host.initFromOpfsImage({ kernelWasm, vfsImageFile: installed.file, persistentImageBinding: installed.persistentImageBinding,
-        lazyAssetDirectory: imageOwnedLazyAssetDirectory(installed.lazyAssets), persistentComputerName: legacyName,
-        experimentalResizablePersistenceName: installed.journalName, requireExistingRootfsPersistence: true,
-        kifsUpgradeProfile: "development" });
-      if (host.getRootfsFormatVersion() !== 3) throw new Error("test upgrade did not mount KIFS v3");
-    } finally { await host.destroy(); }
-    if (host.getPersistenceShutdownFailure()) throw new Error(host.getPersistenceShutdownFailure());
-  }, { legacyName, kernelBytes, storageUrl, hostUrl: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"),
-    lazyUrl: "/@fs/" + resolve(import.meta.dirname, "../lib/init/image-owned-runtime-urls.ts"),
-    imageUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/fixed-persistence-image.ts") });
-  await page.goto(appUrl);
-  const status = page.locator(".kdock-status-text");
-  await expect(status).toHaveAttribute("data-status", /^(running|error)$/, { timeout: 120_000 });
-  if (await status.getAttribute("data-status") === "error") {
-    throw new Error("Activated shell boot failed: " + await page.locator("body").innerText());
-  }
-  await ready(page);
-  const restored = await runTerminalCommand(page, checkSavedFiles);
-  expect(restored.exitCode, restored.output).toBe(0);
-  expect(restored.output.split(identity!).length - 1).toBe(2);
-  expect(restored.output).toMatch(/\s1048576\s/);
-  await expectFilesystemVersion(page, "KIFS v3");
-
-  await page.goto("/trap-signal-test.html");
-  await page.evaluate(async ({ legacyName, imageUrl, storageUrl }) => {
-    const parent = await (await import(storageUrl)).browserPersistenceDirectory(legacyName);
-    const manifest = JSON.parse(await (await (await parent.getFileHandle(legacyName + ".base.json")).getFile()).text());
-    const copies = [];
-    for (const suffix of ["activation0", "activation1"]) {
-      const name = manifest.journalName + "." + suffix;
-      copies.push({ name, bytes: await (await (await parent.getFileHandle(name)).getFile()).arrayBuffer() });
-      await parent.removeEntry(name);
-    }
-    let refused = false;
-    try {
-      await (await import(imageUrl)).loadFixedPersistenceImageHandle(legacyName, manifest.identity);
-    } catch (error) {
-      if (!String(error).includes("Cannot prove the latest writable journal generation")) throw error;
-      refused = true;
-    } finally {
-      for (const { name, bytes } of copies) {
-        const writer = await (await parent.getFileHandle(name, { create: true })).createWritable();
-        await writer.write(bytes);
-        await writer.close();
-      }
-    }
-    if (!refused) throw new Error("manifest accepted the computer after both activation controls were lost");
-    let retired = false;
-    try { await parent.getFileHandle(manifest.journalName + ".journal"); }
-    catch (error) {
-      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
-      retired = true;
-    }
-    if (!retired) throw new Error("confirmed migration retained its owned legacy journal");
-  }, { legacyName, storageUrl, imageUrl: "/@fs/" + resolve(import.meta.dirname, "../pages/kandelo/kernel-host/fixed-persistence-image.ts") });
-  await page.goto(appUrl);
-  await ready(page);
-  const reopened = await runTerminalCommand(page, 'stat -c "SAVED_INODE %i %h %a %u %g" "$HOME/kifs-saved-alias"');
-  expect(reopened.exitCode, reopened.output).toBe(0);
-  expect(reopened.output).toContain(identity);
-  await expectFilesystemVersion(page, "KIFS v3");
   await page.goto(newComputerUrl);
   await ready(page);
   await expectFilesystemVersion(page, "KIFS v3");
   const newComputer = await runTerminalCommand(page, 'cat "$HOME/kifs-fresh-marker"');
   expect(newComputer.exitCode).toBe(0);
   expect(newComputer.output).toContain("fresh v3");
+
+  // A Library computer with the files that Kandelo had for one before KIFS v3.
+  await page.goto("/trap-signal-test.html");
+  const module = (path: string) => `/@fs${resolve(import.meta.dirname, "../../..", path)}`;
+  const urls = { storage: module("host/src/browser-computer-storage.ts"), store: module("web-libs/kandelo-session/src/browser-computer-store.ts") };
+  const olderFiles = (id: string, write: boolean) => page.evaluate(async ({ id, write, urls }) => {
+    const { browserComputerStorageName, browserPersistenceDirectory } = await import(urls.storage);
+    const name = browserComputerStorageName(id);
+    const parent = await browserPersistenceDirectory(name) as FileSystemDirectoryHandle;
+    if (write) {
+      for (const file of [`${name}.base`, `${name}.base.json`, `${name}_j-${id}.journal`, `${name}_j-${id}.activation0`]) {
+        const writer = await (await parent.getFileHandle(file, { create: true })).createWritable();
+        await writer.write("somebody's work");
+        await writer.close();
+      }
+    }
+    const contents: string[] = [];
+    for await (const file of (parent as any).values()) contents.push(`${file.name.slice(name.length)}: ${await (await file.getFile()).text()}`);
+    return contents.sort();
+  }, { id, write, urls });
+  const olderId = await page.evaluate(async ({ newComputerId, urls }) => {
+    const store = new (await import(urls.store)).BrowserComputerStore();
+    const source = await store.read(newComputerId);
+    const older = await store.create(source.descriptor, "temporary", source.profileId);
+    await store.update(older.id, { partialImageSha256: source.partialImageSha256 });
+    await store.markFilesystemInitialized(older.id);
+    return older.id as string;
+  }, { newComputerId, urls });
+  const before = await olderFiles(olderId, true);
+  expect(before).toHaveLength(4);
+  await page.goto(`/?computer=${olderId}`);
+  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "error", { timeout: 120_000 });
+  await expect(page.locator("body")).toContainText("saved by an earlier version of Kandelo");
+  await page.goto("/trap-signal-test.html");
+  expect(await olderFiles(olderId, false)).toEqual(before);
   expect(prompts).toEqual([]);
   if (selectedKernel !== undefined) {
     const loads = await page.evaluate(() => Number(sessionStorage.getItem("kifs-qualification-kernel-loads")));
-    expect(loads).toBeGreaterThanOrEqual(4);
+    expect(loads).toBeGreaterThanOrEqual(2);
   }
 });
 
