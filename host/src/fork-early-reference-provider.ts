@@ -363,6 +363,8 @@ export class ForkEarlyChildReferenceProvider
   private readonly filledTypedRecipes = new Set<number>();
   private readonly materializedExceptionRecipes = new Set<number>();
   private readonly exceptionCacheIndexes = new Map<number, number>();
+  /** The kinds of recipe each activation owns directly. */
+  private readonly ownedKinds = new Map<number, Set<ForkReferenceRecipeNode["kind"]>>();
   private readonly gcLayouts = new Map<number, ForkGcLayoutDescriptor>();
   private readonly replayGcVectors = new Map<number, number>();
   private readonly scratchChunks: ScratchChunk[] = [];
@@ -461,6 +463,12 @@ export class ForkEarlyChildReferenceProvider
 
     for (const entry of this.nodes) {
       this.validateRecipeOwnership(entry, moduleIds);
+      const owner = this.directOwner(entry.node);
+      if (owner !== null) {
+        const kinds = this.ownedKinds.get(owner);
+        if (kinds) kinds.add(entry.node.kind);
+        else this.ownedKinds.set(owner, new Set([entry.node.kind]));
+      }
       if (entry.node.kind === "exnref") {
         this.exceptionCacheIndexes.set(
           entry.id,
@@ -488,19 +496,12 @@ export class ForkEarlyChildReferenceProvider
       );
     }
 
-    let ownsFuncref = false;
-    let ownsStaticRoot = false;
-    let ownsTyped = false;
-    let ownsException = false;
-    for (const { node } of this.nodes) {
-      if (this.directOwner(node) !== activationId) continue;
-      ownsFuncref ||= node.kind === "funcref";
-      ownsStaticRoot ||= node.kind === "static-root";
-      ownsTyped ||= (
-        node.kind === "struct" || node.kind === "array" || node.kind === "i31"
-      );
-      ownsException ||= node.kind === "exnref";
-    }
+    const owned = this.ownedKinds.get(activationId);
+    const ownsFuncref = owned?.has("funcref") ?? false;
+    const ownsStaticRoot = owned?.has("static-root") ?? false;
+    const ownsTyped = owned !== undefined
+      && (owned.has("struct") || owned.has("array") || owned.has("i31"));
+    const ownsException = owned?.has("exnref") ?? false;
     if (ownsFuncref && !providers.functions) {
       throw new Error(
         `${this.label}: activation ${activationId} has no function provider`,
@@ -1591,6 +1592,7 @@ export class ForkEarlyChildReferenceProvider
     this.filledTypedRecipes.clear();
     this.materializedExceptionRecipes.clear();
     this.exceptionCacheIndexes.clear();
+    this.ownedKinds.clear();
     this.gcLayouts.clear();
     this.replayGcVectors.clear();
     this.referenceVectorIntern.clear();
