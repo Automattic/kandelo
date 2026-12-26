@@ -147,6 +147,37 @@ fn a_program_the_host_holds_is_laid_out_when_it_is_attached() {
 }
 
 #[test]
+fn a_large_program_of_the_host_is_not_read_as_a_whole() {
+    use crate::process_layout::Limits;
+    const LARGE: usize = 24 << 20;
+    let mut machine = Machine::new();
+    // Data first, because what follows must still be found, and then a custom
+    // section as debug information has.
+    let mut program = wat::parse_str(format!(
+        r#"(module
+            (import "env" "memory" (memory 20 16384 shared))
+            (global $heap i32 (i32.const 6553600))
+            (export "__heap_base" (global $heap))
+            (data "{}"))"#, "x".repeat(LARGE)
+    )).unwrap();
+    let name = b"debug_info";
+    let length = 1 + name.len() + LARGE;
+    program.push(0);
+    program.extend((0..4).map(|index| (length >> (7 * index)) as u8 & 0x7f | if index < 3 { 0x80 } else { 0 }));
+    program.push(name.len() as u8);
+    program.extend(name);
+    program.resize(program.len() + LARGE, 0);
+    machine.host.add_executable(b"/bin/large", 0o755, &program);
+    let handle = machine.host.host_open(b"/bin/large", 0, 0).unwrap();
+    let (proc, locks) = machine.table.process_and_advisory_locks(machine.pid).unwrap();
+    exec_target::attach_exe_host_handle(proc, locks, &mut machine.host, handle, b"large").unwrap();
+    let _budget = crate::io_buffer::test_budget(1 << 20);
+    let limits = Limits { maximum_pages: 300, threads: 1 };
+    let layout = exec_target::lay_out_host_program(proc, &mut machine.host, limits).unwrap();
+    assert_eq!((layout.pointer_width, layout.initial_pages), (4, 103));
+}
+
+#[test]
 fn a_script_runs_its_interpreter_with_its_own_name() {
     for (line, expected) in [
         ("/bin/program", &["/bin/program", "/bin/script", "one", "two"][..]),

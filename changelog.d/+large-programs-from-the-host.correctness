@@ -1,0 +1,1 @@
+**Large programs that an application hands to the machine start again.** Since programs are laid out by the kernel, it read such a program as a whole for that. One of about 96 MiB, mostly debug information, was refused with "Out of memory". The kernel now skips debug information and data.
