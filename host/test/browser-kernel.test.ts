@@ -293,7 +293,7 @@ describe("BrowserKernel", () => {
     expect(progress).not.toHaveBeenCalled();
     worker.simulateMessage({ type: "rootfs_image_export_progress", requestId: request.requestId, progress: event });
     expect(progress).toHaveBeenCalledExactlyOnceWith(event);
-    worker.simulateMessage({ type: "response", requestId: request.requestId, result: { length: 8, chunkBytes: 1024 * 1024, chunkSha256: ["a".repeat(64)] } });
+    worker.simulateMessage({ type: "response", requestId: request.requestId, result: { length: 8, imageSha256: "a".repeat(64) } });
     await exporting;
     worker.simulateMessage({ type: "rootfs_image_export_progress", requestId: request.requestId, progress: event });
     expect(progress).toHaveBeenCalledTimes(1);

@@ -22,15 +22,14 @@ self.onmessage = async (event: MessageEvent<{ imageUrl: string; moduleUrl: strin
     const writer = await file.createWritable();
     await writer.write(image);
     await writer.close();
-    reader = await OpfsImageReader.open(file, { length: image.byteLength,
-      chunkBytes: 64 * 1024, imageSha256: event.data.digest });
+    reader = await OpfsImageReader.open(file);
     let largestSourceRead = 0;
     const filesystem = KandeloImageFs.createFromPositionedImage(
       new Uint8Array(await (await fetch(event.data.moduleUrl)).arrayBuffer()), reader.length,
       (offset, destination) => {
         largestSourceRead = Math.max(largestSourceRead, destination.length);
         return reader!.readAt(offset, destination);
-      });
+      }, undefined, event.data.digest);
     const length = filesystem.stat("/etc/php.ini").size;
     const memoryBefore = filesystem.transientBuffer.byteLength;
     let opened = 0;

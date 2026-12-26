@@ -30,8 +30,8 @@
 import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import type { StorageMemoryUsage } from "../../../../../host/src/vfs/storage-memory-budget";
 import { readComposerFile } from "./composer-file";
-import { OpfsImageReader, type OpfsImageIntegrity } from "../../../../../host/src/vfs/opfs-image-reader";
-import { isOpfsImageIntegrity } from "../../../../../host/src/vfs/image-integrity";
+import { OpfsImageReader } from "../../../../../host/src/vfs/opfs-image-reader";
+import { isImageIntegrity, type ImageIntegrity } from "../../../../../host/src/vfs/image-integrity";
 import { StorageCloseLedger } from "../../../../../host/src/storage-close-ledger";
 import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-runtime-urls";
 import type { FixedPersistenceImageHandle } from "./fixed-persistence-image";
@@ -87,7 +87,7 @@ export interface ComposeImageJob {
   imageBytes: Uint8Array;
   positionedSource?: {
     file: OpfsFileReference;
-    integrity: OpfsImageIntegrity;
+    integrity: ImageIntegrity;
   };
   frozenImageBytes?: Uint8Array;
   persistentImage?: {
@@ -206,12 +206,10 @@ export async function composeKandeloImage(
   try {
   try {
     if (positionedSource !== undefined) {
-      if (!isOpfsImageIntegrity(positionedSource.integrity)) throw new Error("Positioned source integrity is invalid");
+      if (!isImageIntegrity(positionedSource.integrity)) throw new Error("Positioned source integrity is invalid");
       const sourceSha256 = positionedSource.integrity.imageSha256;
       const file = await sourceStorage.run(() => openOpfsFileReference(positionedSource.file));
-      positionedReader = sourceSha256 === undefined
-        ? await sourceStorage.run(() => OpfsImageReader.open(file, positionedSource.integrity, sourceStorage))
-        : await sourceStorage.run(() => OpfsImageReader.open(file, undefined, sourceStorage, true));
+      positionedReader = await sourceStorage.run(() => OpfsImageReader.open(file, sourceStorage));
       if (positionedReader.length !== positionedSource.integrity.length) throw new Error("Positioned source length differs from its integrity");
       const moduleBytes = await loadPositionedImageWriterModuleBytes();
       buildFs = KandeloImageFs.createFromPositionedImage(

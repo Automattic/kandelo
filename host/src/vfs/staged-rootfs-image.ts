@@ -1,7 +1,3 @@
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
-import type { OpfsImageIntegrity } from "./opfs-image-reader";
-import { isOpfsImageIntegrity } from "./image-integrity";
 import { memoryResolvedStore, type ResolvedStore } from "./resolved-store";
 
 const CHUNK_BYTES = 1024 * 1024;
@@ -84,10 +80,6 @@ export async function materializeTemporaryImage(
   }
 }
 
-export function isStagedRootfsImageIntegrity(value: unknown): value is OpfsImageIntegrity {
-  return isOpfsImageIntegrity(value) && value.chunkBytes === CHUNK_BYTES;
-}
-
 /** Report how much of an image has been written, seldom enough to post each report. */
 export function reportImageWrites(
   storage: StagedRootfsImageStorage,
@@ -114,33 +106,26 @@ export function reportImageWrites(
   };
 }
 
-/** Compute the transport identity of a flushed, exclusively held candidate. */
-export function hashStagedRootfsImage(
+/** Report the kernel's one pass over an image it hashes, at most a hundred times. */
+export function reportImageHashing(
   storage: StagedRootfsImageStorage,
-  length: number,
-  onProgress?: (progress: StagedRootfsImageProgress) => void,
-): OpfsImageIntegrity {
-  if (!Number.isSafeInteger(length) || length <= 0) throw new Error("invalid staged rootfs length");
-  if (storage.getSize() !== length) {
-    throw new Error("rootfs export staging file has an invalid length");
-  }
-  const buffer = new Uint8Array(CHUNK_BYTES);
-  const imageHash = sha256.create();
-  const reportStep = Math.max(CHUNK_BYTES, Math.ceil(length / 100));
-  let reported = 0;
-  onProgress?.({ phase: "hashing", completed: 0, total: length });
-  for (let offset = 0; offset < length; offset += CHUNK_BYTES) {
-    const count = Math.min(CHUNK_BYTES, length - offset);
-    const chunk = buffer.subarray(0, count);
-    storage.readExactAt(offset, chunk);
-    imageHash.update(chunk);
-    const hashed = offset + count;
-    if (hashed < length && hashed - reported >= reportStep) {
-      onProgress?.({ phase: "hashing", completed: hashed, total: length });
-      reported = hashed;
-    }
-  }
-  const imageSha256 = bytesToHex(imageHash.digest());
-  onProgress?.({ phase: "hashing", completed: length, total: length });
-  return { length, chunkBytes: CHUNK_BYTES, imageSha256 };
+  onProgress: (progress: StagedRootfsImageProgress) => void,
+): StagedRootfsImageStorage {
+  const total = storage.getSize();
+  const step = Math.max(CHUNK_BYTES, Math.ceil(total / 100));
+  let nextReport = step;
+  onProgress({ phase: "hashing", completed: 0, total });
+  return {
+    writeAllAt: (offset, bytes) => storage.writeAllAt(offset, bytes),
+    setSize: length => storage.setSize(length),
+    flush: () => storage.flush(),
+    getSize: () => storage.getSize(),
+    readExactAt(offset, bytes) {
+      storage.readExactAt(offset, bytes);
+      const completed = offset + bytes.byteLength;
+      if (completed < nextReport && completed !== total) return;
+      onProgress({ phase: "hashing", completed, total });
+      nextReport = completed + step;
+    },
+  };
 }

@@ -5033,11 +5033,10 @@ one bounded data scratch buffer rather than allocating a new one per chunk.
 
 New positioned-image exports and decoded source staging use a streaming
 whole-image SHA-256 descriptor, independent of image length, rather than a
-retained array of per-MiB digests. Node and OPFS readers accept either the new
-descriptor or legacy chunk descriptors, but reject mixed metadata. Export
-flushes and reads the staged bytes back through bounded scratch before
-returning integrity metadata; positioned boot verifies the complete stored
-image before publication. These checks do not promise continual detection of
+retained array of per-MiB digests. After an export the kernel reads the
+flushed bytes back and hashes them (`kernel_rootfs_storage_digest`); a
+positioned boot has it check the complete stored image first
+(`kernel_rootfs_check_image`). These checks do not promise continual detection of
 storage changes after a verified immutable image has been opened.
 
 Container export streams length prefixes and borrowed metadata-section bytes
@@ -5101,9 +5100,8 @@ existing full-digest attachment path remain available.
 Node's `rootfsPersistentImageBinding` and browser
 `initFromOpfsImage({ persistentImageBinding })` carry the expected identity
 and explicit read-cache budgets to the shared worker. They are mutually
-exclusive with whole-image host integrity descriptors. In this mode the
-transport does no filesystem caching or hashing: Node reads positioned bytes
-directly and OPFS reuses one 64 KiB bounce buffer because browser storage
+exclusive with whole-image integrity descriptors. The transport never caches
+or hashes: Node reads positioned bytes directly and OPFS reuses one 64 KiB bounce buffer because browser storage
 APIs need an ordinary buffer rather than kernel shared memory. Rust checks
 the canonical algorithm, geometry, proofs and contents. Focused Node and
 Chromium/Firefox/WebKit tests cover native streaming creation, stored-byte
@@ -5875,10 +5873,10 @@ and preserves their holes when exporting, including through journal changes.
 Growing or truncating and re-extending an originally dense image-backed file
 also leaves its new zero range unallocated in a composed snapshot.
 Node can boot a decoded `.vfs` file through `NodeKernelHost.rootfsImageFile`:
-the kernel worker owns a read-only, no-follow file descriptor and a bounded
-64-page positioned-read cache instead of copying the image into an
-`ArrayBuffer`. An optional staged-image integrity descriptor verifies every
-chunk before boot. The byte-array and default compressed-image Node paths
+the kernel worker owns a read-only, no-follow file descriptor instead of
+copying the image into an `ArrayBuffer`. The kernel caches what it reads
+(`page_cache.rs`). With an integrity descriptor (length and SHA-256 digest), it
+reads the whole image and refuses a damaged one before it loads it. The byte-array and default compressed-image Node paths
 still materialize their decoded images; external native writers can race a
 file-backed boot unless the caller keeps the source quiescent.
 

@@ -229,6 +229,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_rootfs_read_file",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_set_foreign_mount_roots",
+  "kernel_rootfs_storage_digest",
   "kernel_rootfs_stat_mode",
   "kernel_watch_fs_changes",
   "kernel_drain_fs_changes",
@@ -401,6 +402,9 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_start":
       return REQUIRED_POINTER_0;
+    case "kernel_rootfs_storage_digest":
+      // the slot at arg 0, the digest out at arg 1.
+      return REQUIRED_POINTER_1;
     case "kernel_resolve_data":
       // request at arg 0, the resolved bytes at arg 1.
       return REQUIRED_POINTER_1;
@@ -592,6 +596,7 @@ function isKernelScratchExportName(
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":
     case "kernel_rootfs_set_foreign_mount_roots":
+    case "kernel_rootfs_storage_digest":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
     case "kernel_rootfs_stat_mode":

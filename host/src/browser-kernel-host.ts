@@ -23,7 +23,6 @@ import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 import type { SavedDiskSource } from "./vfs/overlay-generation-selection";
-import { isStagedRootfsImageIntegrity } from "./vfs/staged-rootfs-image";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
@@ -93,8 +92,7 @@ import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
-import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
+import { isImageIntegrity, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, UnfinishedDiskError } from "./vfs/overlay-generation-selection";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
@@ -365,7 +363,7 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   vfsImageFile: FileSystemFileHandle;
   /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
   experimentalKifsV3Identity?: string;
-  integrity?: OpfsImageIntegrity;
+  integrity?: ImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
 }
@@ -887,7 +885,7 @@ export class BrowserKernel {
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
     experimentalKifsV3Identity?: string;
-    opfsImageIntegrity?: OpfsImageIntegrity;
+    opfsImageIntegrity?: ImageIntegrity;
     savedDisk?: SavedDiskSource;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
@@ -2245,9 +2243,9 @@ export class BrowserKernel {
   async exportRootfsImageToFile(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity> {
+  ): Promise<ImageIntegrity> {
     const result = await this.#exportRootfsFile(file, onProgress);
-    if (!isStagedRootfsImageIntegrity(result)) {
+    if (!isImageIntegrity(result)) {
       throw new Error("kernel worker returned invalid rootfs image integrity");
     }
     return result;

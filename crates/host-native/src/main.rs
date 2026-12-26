@@ -53,7 +53,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -126,6 +126,8 @@ struct Startup {
     env: Vec<Vec<u8>>,
     /// Guest path and directory of this machine.
     mounts: Vec<(String, PathBuf)>,
+    /// The SHA-256 digest the image must have, as little-endian words.
+    image_sha256: Option<[u32; 8]>,
 }
 
 impl Startup {
@@ -137,6 +139,7 @@ impl Startup {
         });
         let mut env = Vec::new();
         let mut mounts = Vec::new();
+        let mut image_sha256 = None;
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -149,6 +152,16 @@ impl Startup {
                         "expected --env KEY=VALUE"
                     );
                     env.push(entry.as_bytes().to_vec());
+                }
+                Some("--image-sha256") => {
+                    let digest = args.next().transpose()?.context("missing --image-sha256 value")?;
+                    ensure!(digest.len() == 64 && digest.is_ascii(), "expected a SHA-256 digest");
+                    let mut words = [0; 8];
+                    for (word, hex) in words.iter_mut().zip(digest.as_bytes().chunks_exact(8)) {
+                        let hex = std::str::from_utf8(hex)?;
+                        *word = u32::from_str_radix(hex, 16)?.swap_bytes();
+                    }
+                    image_sha256 = Some(words);
                 }
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
@@ -185,7 +198,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, mounts })
+        Ok(Self { argv, env, mounts, image_sha256 })
     }
 }
 
@@ -595,8 +608,19 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         adapter == HOST_ADAPTER_VERSION,
         "kernel host ABI {adapter} differs from runner ABI {HOST_ADAPTER_VERSION}"
     );
-    let load = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_rootfs_load_image")?;
     let length = image.len() as u64;
+    if let Some(expected) = &startup.image_sha256 {
+        let [a, b, c, d, e, f, g, h] = *expected;
+        let words = (length as u32, (length >> 32) as u32, a, b, c, d, e, f, g, h);
+        let intact = kernel
+            .get_typed_func::<(u32, u32, u32, u32, u32, u32, u32, u32, u32, u32), i32>(
+                &mut store,
+                "kernel_rootfs_check_image",
+            )?
+            .call(&mut store, words)?;
+        ensure!(check("check image", intact)? == 1, "the image is damaged");
+    }
+    let load = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_rootfs_load_image")?;
     check(
         "load image",
         load.call(&mut store, (length as u32, (length >> 32) as u32))?,

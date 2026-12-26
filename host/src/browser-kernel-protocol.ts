@@ -12,7 +12,7 @@ import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { VfsChangeEvent } from "./vfs/types";
 // Shared verbatim with the peer host protocol. See kernel-protocol-shared.ts
 // for which types are NOT shared and why.
-import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 export type {
@@ -194,7 +194,7 @@ export interface InitMessage {
   vfsImage: Uint8Array;
   /** Positioned OPFS source in place of `vfsImage`; opened by the kernel worker. */
   opfsImage?: OpfsFileReference;
-  opfsImageIntegrity?: OpfsImageIntegrity;
+  opfsImageIntegrity?: ImageIntegrity;
   /** A saved computer that needs no image: its own disk has everything. */
   savedDisk?: import("./vfs/overlay-generation-selection").SavedDiskSource;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
