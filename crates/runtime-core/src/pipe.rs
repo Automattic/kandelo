@@ -2283,6 +2283,14 @@ impl PipeTable {
         self.free_if_closed(idx);
     }
 
+    /// The pipe of the FIFO with this inode, which still has a name.
+    pub(crate) fn find_fifo(&self, dev: u64, ino: u64) -> Option<usize> {
+        self.pipes.iter().position(|pipe| {
+            pipe.as_ref().and_then(PipeBuffer::fifo_metadata)
+                .is_some_and(|metadata| (metadata.st_dev, metadata.st_ino) == (dev, ino) && metadata.st_nlink > 0)
+        })
+    }
+
     pub fn find_fifo_open(&self, owner: u64) -> Option<usize> {
         self.pipes.iter().enumerate().find_map(|(idx, pipe)| {
             pipe.as_ref()

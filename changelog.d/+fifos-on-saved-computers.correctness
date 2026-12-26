@@ -1,0 +1,1 @@
+**Named pipes on a saved computer work after a restart.** A pipe you made with `mkfifo` was still listed after you opened the computer again, but programs could not use it. It now opens as before, and all its hard links lead to the same pipe.
