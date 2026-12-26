@@ -1016,10 +1016,9 @@ so a loaded machine can push Firefox under the floor. The follow-ups that widen
 the margin are translator loop hoisting and lower syscall latency.
 
 ### Mouse input (`/dev/input/mice`)
-- Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
-- **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
-- Browser `deltaY` is positive-down; the demo inverts it before injection so the kernel queue holds canonical PS/2 (positive-up) deltas.
-- Browser `MouseEvent.button` (0=L, 1=M, 2=R) is mapped to PS/2 button bits (bit0=L, bit1=R, bit2=M). Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
+- The page reports pointer events as they are (`host/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
+- **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). A framebuffer program gets mouse motion only while the lock is held. Press `Esc` to release the lock.
+- Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
 - Single-owner device (one process can hold `/dev/input/mice` open at a time; second open from another pid returns `EBUSY`).
 
 The kernel remembers the key code delivered for each held key, so its release

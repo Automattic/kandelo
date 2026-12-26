@@ -1,13 +1,14 @@
 //! evdev input subsystem — backs `/dev/input/event{0,1}`.
 //!
-//! Covers the canvas-dim cache used to size `EVIOCGABS(ABS_X/ABS_Y)`,
+//! Covers the range of the absolute axes (`EVIOCGABS(ABS_X/ABS_Y)`),
 //! the `EVIOCGBIT(*)` bitmap helper, the event fan-out ([`dispatch`]),
-//! what a key event at the host means ([`keyboard`]), and what the console
-//! gets of it ([`console`]).
+//! what events at the host mean ([`keyboard`], [`pointer`]), and what the
+//! console gets of a key ([`console`]).
 
 pub mod console;
 pub mod dispatch;
 pub mod keyboard;
+pub mod pointer;
 
 extern crate alloc;
 
@@ -17,13 +18,43 @@ use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 use wasm_posix_shared::input::*;
 
-/// Canvas pixel dimensions used by `EVIOCGABS(ABS_X/ABS_Y)` on the
-/// pointer device. The host sets these once a KMS canvas attaches
-/// (A4 wires `HostIO`'s canvas-dims push); until then the default
-/// is 1280×720 so SDL2 probes don't see a degenerate 0-wide axis
-/// and reject the device.
-static CANVAS_W: AtomicU32 = AtomicU32::new(1280);
-static CANVAS_H: AtomicU32 = AtomicU32::new(720);
+/// Take a list of `host_input_wire` records. Nothing is taken from a malformed
+/// one on, and it returns `EINVAL`.
+pub fn report(
+    table: &mut crate::process_table::ProcessTable,
+    mut bytes: &[u8],
+    tv_sec: i64,
+    tv_usec: i32,
+) -> Result<(), wasm_posix_shared::Errno> {
+    use wasm_posix_shared::{host_input_wire as wire, Errno};
+    while !bytes.is_empty() {
+        let record;
+        (record, bytes) = wire::Record::decode(bytes).ok_or(Errno::EINVAL)?;
+        if keyboard::report(table, &record, tv_sec, tv_usec) || pointer::report(&record, tv_sec, tv_usec) {
+            continue;
+        }
+        let [device, ev_type, code, value] = record.values;
+        match record.kind {
+            wire::KIND_EVDEV => {
+                let (device, ev_type, code) = (device as u8, ev_type as u16, code as u16);
+                dispatch::push_event(device, ev_type, code, value as i32, tv_sec, tv_usec);
+                if device == 0 && ev_type == EV_KEY {
+                    console::key(table, code, value as i32, None);
+                }
+            }
+            wire::KIND_EVDEV_RANGE => set_pointer_range(device, ev_type),
+            _ => return Err(Errno::EINVAL),
+        }
+    }
+    Ok(())
+}
+
+/// The range of the pointer's absolute axes (`EVIOCGABS`). It has nothing to do
+/// with the size of a display, as with a tablet. Readers such as SDL and
+/// libinput ask once, when they open the device, so it stays the same when the
+/// display changes.
+static RANGE_X: AtomicU32 = AtomicU32::new(0x10000);
+static RANGE_Y: AtomicU32 = AtomicU32::new(0x10000);
 static POINTER_X: AtomicI32 = AtomicI32::new(0);
 static POINTER_Y: AtomicI32 = AtomicI32::new(0);
 
@@ -52,16 +83,16 @@ pub fn absolute_axis(axis: u16) -> i32 {
     }
 }
 
-pub fn canvas_dims() -> (u32, u32) {
-    (CANVAS_W.load(Ordering::Relaxed), CANVAS_H.load(Ordering::Relaxed))
+pub fn pointer_range() -> (u32, u32) {
+    (RANGE_X.load(Ordering::Relaxed), RANGE_Y.load(Ordering::Relaxed))
 }
 
-/// Update the canvas-dim cache. Both dimensions are clamped to at
+/// Set the range of the absolute axes. Both dimensions are clamped to at
 /// least 1 so `maximum = w - 1` in the EVIOCGABS reply doesn't go
 /// negative.
-pub fn set_canvas_dims(width: u32, height: u32) {
-    CANVAS_W.store(width.max(1), Ordering::Relaxed);
-    CANVAS_H.store(height.max(1), Ordering::Relaxed);
+pub fn set_pointer_range(width: u32, height: u32) {
+    RANGE_X.store(width.max(1), Ordering::Relaxed);
+    RANGE_Y.store(height.max(1), Ordering::Relaxed);
 }
 
 /// Device-global pressed-key bitmaps for `EVIOCGKEY`, indexed by device
@@ -70,7 +101,7 @@ pub fn set_canvas_dims(width: u32, height: u32) {
 ///
 /// This mirrors Linux's per-device `dev->key`: it is machine-wide device
 /// state shared by every open fd and every process. It therefore
-/// "survives fork" the same way the canvas dims do — it lives in the one
+/// "survives fork" the same way the axis range does — it lives in the one
 /// kernel instance, not in per-process state serialized by `fork.rs` —
 /// and, crucially, it is updated even when a per-fd event ring overflows.
 /// That is what makes `SYN_DROPPED` recovery real: after a drop, a client
@@ -212,14 +243,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canvas_dims_round_trip_and_clamp_to_one() {
-        set_canvas_dims(640, 480);
-        assert_eq!(canvas_dims(), (640, 480));
-        set_canvas_dims(0, 0);
-        assert_eq!(canvas_dims(), (1, 1));
-        // Restore the default so any test running in parallel that
-        // expects 1280×720 sees the original value.
-        set_canvas_dims(1280, 720);
+    fn pointer_range_round_trips_and_clamp_to_one() {
+        set_pointer_range(640, 480);
+        assert_eq!(pointer_range(), (640, 480));
+        set_pointer_range(0, 0);
+        assert_eq!(pointer_range(), (1, 1));
+        // Restore the default for tests running in parallel.
+        set_pointer_range(0x10000, 0x10000);
     }
 
     #[test]

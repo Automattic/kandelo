@@ -34,6 +34,7 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const wltermBin = resolveBinary("programs/wayland-demo/wlterm.wasm");
 const shellBin = resolveBinary("programs/bash/bash.wasm");
@@ -114,7 +115,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const env = [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root",
           "TERM=vt100", "SWAYSOCK=/tmp/sway-ipc.sock"];
@@ -133,21 +134,21 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         // to the focused wlterm surface; libkwl compiles the
         // keycode to a keysym; vt100 maps it to bytes written to the PTY.
         if (shift) {
-          host.injectInputEvent(0, EV_KEY, KEY_LEFTSHIFT, 1);
-          host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+          host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 1]));
+          host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         }
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         if (shift) {
-          host.injectInputEvent(0, EV_KEY, KEY_LEFTSHIFT, 0);
-          host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+          host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 0]));
+          host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         }
-        host.injectInputEvent(0, EV_KEY, KEY_ENTER, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, KEY_ENTER, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
 
         // An injected modifier character would make this exact marker fail.
         await waitFor(out, `WLTERM_GRID "GOT[${letter}]"`, 20_000, dump);
@@ -190,7 +191,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // WEXITSTATUS is undefined for a signal death, so the status must not
         // reach the grid as a code=.

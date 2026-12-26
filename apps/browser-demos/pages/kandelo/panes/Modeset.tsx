@@ -11,8 +11,6 @@ import {
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
 import { formatKmsGeometry, kmsClientToModePixel, kmsPointerGeometry } from "../../../../../web-libs/kandelo-session/src/kms-pointer";
 import { describeClipboardPasteFailure } from "../../../../../web-libs/kandelo-session/src/clipboard-paste";
-import { injectChunkedMouseMotion, type MouseEventSink } from "@host/framebuffer/browser-controls";
-import { pointerButtons } from "@host/input/pointer-buttons";
 import { DemoSurfaceDockControls } from "./Framebuffer";
 import { useDockActions } from "./DockActions";
 import { useExchangeDrop } from "../app/exchange-drop";
@@ -201,45 +199,17 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     };
   }, [host, status, crtcId, canvas]);
 
-  // Forward pointer motion + buttons into the kernel's `/dev/input/mice`.
-  // Pointer events cover mouse, touch, and pen with one listener set; a
-  // touch acts as a left-button mouse. The wasm side has no
-  // absolute-cursor input — it integrates int8 deltas from PS/2 packets
-  // — so we mirror the wasm cursor estimate here (centered at the mode's
-  // midpoint, matching modeset.c's initial `cursor_x/y = CANVAS_W/H / 2`)
-  // and snap it to the OS pointer on pointerenter (or a touch press)
-  // with a synthetic teleport delta. Browser Y grows down, PS/2 dy is
-  // positive-up, so flip once in `handlePointerAt`. Large jumps get chunked
-  // into legal i8 packets — without that, a fast drag wraps
-  // `(int8_t)pkt[1]` and `drain_mouse()` interprets it as the opposite
-  // direction.
+  // Report the pointer to the machine. Pointer events cover mouse, touch and
+  // pen with one listener set; a touch acts as a left-button mouse. The pane
+  // decides which pointer owns a gesture and maps page points to pixels of the
+  // mode. What they mean to each mouse device, the kernel decides.
   React.useEffect(() => {
     if (status !== "running") return;
     if (!canvas) return;
 
     let closed = false;
-    // The estimate starts where modeset.c starts its cursor, the centre of
-    // the mode it scans out (`CANVAS_W / 2`, integer division), once the
-    // first frame says what that mode is. WHY not the seed constants: on a
-    // kgpu display machine the mode follows the pane (1280 x 606, say),
-    // and an estimate started at 960, 540 put every drag's dye 320 px left
-    // and 237 px up of the pointer (slice 7 round 10, the modeset replay).
-    let wasmCursorX: number | null = null;
-    let wasmCursorY = 0;
-    let buttons = 0;
     let lastPointerType = "";
     let activePointerId: number | null = null;
-    const sink: MouseEventSink = {
-      injectMouseEvent: (dx, dy, bts) => {
-        handleRef.current?.sendMouseEvent(dx, dy, bts);
-      },
-      injectMouseEventBatch: packets => {
-        const display = handleRef.current;
-        if (!display) return;
-        if (display.sendMouseEventBatch) display.sendMouseEventBatch(packets);
-        else for (const { dx, dy, buttons } of packets) display.sendMouseEvent(dx, dy, buttons);
-      },
-    };
     // The mode the pointer math must map into (`pointerGeometry`): on a
     // kgpu display machine the shown frame's own geometry, elsewhere the
     // stats slots'. Do NOT read `canvas.width` here: after
@@ -263,59 +233,23 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
       // to the nearest mode edge.
       return kmsClientToModePixel(canvas.getBoundingClientRect(), geometry, clientX, clientY);
     };
-    const handlePointerAt = (canvasX: number, canvasY: number) => {
-      if (wasmCursorX === null) {
-        const dims = fbDims();
-        if (!dims) return;
-        wasmCursorX = Math.floor(dims.w / 2);
-        wasmCursorY = Math.floor(dims.h / 2);
-      }
-      // Difference rounded positions, not rounded deltas: repeated fractional
-      // steps must accumulate identically in the absolute and PS/2 devices.
-      const dx = Math.round(canvasX) - wasmCursorX, dy = Math.round(canvasY) - wasmCursorY;
-      if (dx === 0 && dy === 0) return;
-      injectChunkedMouseMotion(sink, dx, -dy, buttons);
-      wasmCursorX += dx;
-      wasmCursorY += dy;
-    };
-    // Absolute-position pointer feed for evdev consumers (SDL2's
-    // KMSDRM backend reads `/dev/input/event1`, which the PS/2
-    // `sendMouseEvent` path above does NOT reach). `toCanvasCoords`
-    // maps the OS pointer into framebuffer pixels (0..width-1).
-    // KernelHost encodes those pixels into the device's fixed inclusive
-    // ABS_X/Y range, which SDL scales back into display pixels. modeset.c ignores
-    // event1 (it reads PS/2 /dev/input/mice), so feeding both is safe.
-    let lastAbsX = (fbDims()?.w ?? MODESET_FB_W) / 2;
-    let lastAbsY = (fbDims()?.h ?? MODESET_FB_H) / 2;
-    const sendAbs = (canvasX: number, canvasY: number) => {
-      lastAbsX = canvasX;
-      lastAbsY = canvasY;
-      handleRef.current?.sendPointerAbs(canvasX, canvasY, buttons);
-    };
-    const updatePointer = (e: PointerEvent, phase: "down" | "move" | "up", allowPresses: boolean) => {
+    const send = (e: PointerEvent) => {
       const c = toCanvasCoords(e.clientX, e.clientY);
       if (!c) return;
-      const next = pointerButtons(buttons, e, phase, allowPresses);
-      // Deliver the new position before the button edge in both feeds.
-      handlePointerAt(c.x, c.y);
-      if (next !== buttons) {
-        buttons = next;
-        handleRef.current?.sendMouseEvent(0, 0, buttons);
-      }
+      handleRef.current?.sendPointer(e, c.x, c.y);
       if (e.buttons === 0) activePointerId = null;
-      sendAbs(c.x, c.y);
     };
     const onPointerEnter = (e: PointerEvent) => {
       if (locked()) return;
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
       if (e.pointerType === "touch") return;
-      updatePointer(e, "move", false);
+      send(e);
     };
     const onPointerMove = (e: PointerEvent) => {
       if (locked()) return;
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
       if (e.pointerType === "touch" && e.pointerId !== activePointerId) return;
-      updatePointer(e, "move", e.pointerId === activePointerId);
+      send(e);
     };
     const onPointerDown = (e: PointerEvent) => {
       if (locked()) return;
@@ -329,7 +263,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
       // The image-declared evdev source scopes capture to this surface.
       canvas.focus();
       canvas.setPointerCapture(e.pointerId);
-      updatePointer(e, "down", true);
+      send(e);
     };
     const onPointerUp = (e: PointerEvent) => {
       if (locked()) return;
@@ -338,17 +272,12 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         if (e.pointerId !== activePointerId) return;
       }
       e.preventDefault();
-      updatePointer(e, "up", false);
+      send(e);
       activePointerId = null;
     };
     const releasePointer = () => {
       activePointerId = null;
-      if (buttons === 0) return;
-      buttons = 0;
-      handleRef.current?.sendMouseEvent(0, 0, 0);
-      // SDL reads evdev, independently of the legacy PS/2 stream. Both
-      // devices must observe the release, at the last pointer position.
-      sendAbs(lastAbsX, lastAbsY);
+      handleRef.current?.releasePointer();
     };
     const onPointerCancel = (e: PointerEvent) => {
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
@@ -367,20 +296,8 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
       const rect = canvas.getBoundingClientRect();
       if (!dims || rect.width <= 0 || rect.height <= 0) return;
       const scale = Math.min(rect.width / dims.w, rect.height / dims.h);
-      // Retain subpixel motion in guest space. Clamp the accumulator itself:
-      // overshooting an edge must not consume subsequent reverse movement.
-      const x = Math.max(0, Math.min(dims.w - 1,
-        lastAbsX + (e.type === "mousemove" ? e.movementX / scale : 0)));
-      const y = Math.max(0, Math.min(dims.h - 1,
-        lastAbsY + (e.type === "mousemove" ? e.movementY / scale : 0)));
-      const phase = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "move";
-      const next = pointerButtons(buttons, e, phase, true);
-      handlePointerAt(x, y);
-      if (next !== buttons) {
-        buttons = next;
-        handleRef.current?.sendMouseEvent(0, 0, buttons);
-      }
-      sendAbs(x, y);
+      const moved = e.type === "mousemove";
+      handleRef.current?.sendPointer(e, moved ? e.movementX / scale : 0, moved ? e.movementY / scale : 0, true);
       e.preventDefault();
     };
     const onLockChange = () => {

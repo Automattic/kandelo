@@ -662,19 +662,20 @@ pub mod dri_cleanup_status {
     pub const COMPLETE: i32 = 0;
 }
 
-/// What happened at the host's keyboard, in the order it happened.
+/// What happened at the host's keyboard and pointer, in the order it happened.
 ///
-/// Each record is a header of little-endian words -- kind, flags, and the
-/// lengths of two UTF-8 texts -- then the texts, then padding to a multiple of
-/// four bytes. A host sends what its window system told it and leaves the
-/// meaning to `runtime_core::input::keyboard`.
+/// Each record is a header of six little-endian words -- kind, flags and four
+/// values -- then for a key its two UTF-8 texts, padded to a multiple of four
+/// bytes. A host sends what its window system told it and leaves the meaning
+/// to `runtime_core::input`.
 pub mod host_input_wire {
-    pub const HEADER_BYTES: usize = 16;
+    pub const HEADER_BYTES: usize = 24;
     /// Longer than any name of a key.
     pub const MAX_TEXT_BYTES: usize = 32;
 
     /// A key went down or up. The texts are the key's position and its value,
-    /// `code` and `key` of the W3C's `KeyboardEvent`.
+    /// `code` and `key` of the W3C's `KeyboardEvent`. The first two values are
+    /// their lengths.
     pub const KIND_KEY: u32 = 1;
     /// The `KEY_*` modifier flags as another device's event carried them.
     pub const KIND_MODIFIERS: u32 = 2;
@@ -683,6 +684,20 @@ pub mod host_input_wire {
     /// The host's window lost the keyboard. No release will come for the keys
     /// that are down.
     pub const KIND_KEYBOARD_LOST: u32 = 4;
+    /// The pointer moved, or its buttons changed. The values are `f32`: x and
+    /// y, then the width and height of the screen in the same unit.
+    pub const KIND_POINTER: u32 = 5;
+    /// The host lost the pointer in the middle of a gesture. No release will
+    /// come.
+    pub const KIND_POINTER_LOST: u32 = 6;
+    /// The wheel turned. The values are `f32`: across and down, in pixels.
+    pub const KIND_WHEEL: u32 = 7;
+    /// An evdev event as another machine's keyboard or pointer sent it. The
+    /// values are `i32`: device (0 keyboard, 1 pointer), type, code, value.
+    pub const KIND_EVDEV: u32 = 8;
+    /// The range of the absolute axes that `KIND_EVDEV` positions use: `i32`
+    /// width and height.
+    pub const KIND_EVDEV_RANGE: u32 = 9;
 
     pub const KEY_DOWN: u32 = 1 << 0;
     pub const KEY_REPEAT: u32 = 1 << 1;
@@ -703,30 +718,69 @@ pub mod host_input_wire {
     /// `KIND_PASTE_END`: the guest has the text, or there was none.
     pub const PASTE_DONE: u32 = 1 << 0;
 
+    /// `KIND_POINTER`: the buttons that are down now, as in a DOM event.
+    pub const BUTTON_LEFT: u32 = 1 << 0;
+    pub const BUTTON_RIGHT: u32 = 1 << 1;
+    pub const BUTTON_MIDDLE: u32 = 1 << 2;
+    /// Some button is down, perhaps one without a flag of its own.
+    pub const POINTER_ANY_BUTTON: u32 = 1 << 3;
+    /// This event is a press.
+    pub const POINTER_DOWN: u32 = 1 << 4;
+    /// x and y are how far the pointer moved, not where it is.
+    pub const POINTER_RELATIVE: u32 = 1 << 5;
+    /// The event happened outside the machine's screen.
+    pub const POINTER_OUTSIDE: u32 = 1 << 6;
+
+    /// `KIND_WHEEL`: the values are in lines, not pixels.
+    pub const WHEEL_LINES: u32 = 1 << 0;
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Record<'a> {
         pub kind: u32,
         pub flags: u32,
+        pub values: [u32; 4],
         pub text: &'a str,
         pub more_text: &'a str,
     }
 
     impl<'a> Record<'a> {
+        pub fn key(flags: u32, position: &'a str, value: &'a str) -> Self {
+            let values = [position.len() as u32, value.len() as u32, 0, 0];
+            Self { kind: KIND_KEY, flags, values, text: position, more_text: value }
+        }
+
+        pub fn of_values(kind: u32, flags: u32, values: [u32; 4]) -> Self {
+            Self { kind, flags, values, text: "", more_text: "" }
+        }
+
+        pub fn of_numbers(kind: u32, flags: u32, numbers: [f32; 4]) -> Self {
+            Self::of_values(kind, flags, numbers.map(f32::to_bits))
+        }
+
+        pub fn numbers(&self) -> [f32; 4] {
+            self.values.map(f32::from_bits)
+        }
+
         /// The first record of `bytes`, and what follows it.
         pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
             let (header, rest) = bytes.split_first_chunk::<HEADER_BYTES>()?;
             let word = |index: usize| {
                 u32::from_le_bytes([0, 1, 2, 3].map(|byte| header[index * 4 + byte]))
             };
-            let lengths = [word(2) as usize, word(3) as usize];
+            let (kind, values) = (word(0), [word(2), word(3), word(4), word(5)]);
+            let lengths = match kind {
+                KIND_KEY => [values[0] as usize, values[1] as usize],
+                _ => [0, 0],
+            };
             if lengths.iter().any(|length| *length > MAX_TEXT_BYTES) {
                 return None;
             }
             let size = (lengths[0] + lengths[1]).next_multiple_of(4);
             let (texts, rest) = rest.split_at_checked(size)?;
             let record = Self {
-                kind: word(0),
+                kind,
                 flags: word(1),
+                values,
                 text: core::str::from_utf8(&texts[..lengths[0]]).ok()?,
                 more_text: core::str::from_utf8(&texts[lengths[0]..][..lengths[1]]).ok()?,
             };
@@ -743,7 +797,7 @@ pub mod host_input_wire {
             let size = HEADER_BYTES + (text.len() + more.len()).next_multiple_of(4);
             let out = out.get_mut(..size)?;
             out.fill(0);
-            let words = [self.kind, self.flags, text.len() as u32, more.len() as u32];
+            let words = [self.kind, self.flags].into_iter().chain(self.values);
             for (slot, word) in out.chunks_exact_mut(4).zip(words) {
                 slot.copy_from_slice(&word.to_le_bytes());
             }
@@ -757,10 +811,10 @@ pub mod host_input_wire {
     #[test]
     fn records_survive_the_wire() {
         let records = [
-            Record { kind: KIND_KEY, flags: KEY_DOWN, text: "Digit7", more_text: "è" },
-            Record { kind: KIND_KEYBOARD_LOST, flags: 0, text: "", more_text: "" },
+            Record::key(KEY_DOWN, "Digit7", "è"),
+            Record::of_numbers(KIND_POINTER, BUTTON_LEFT, [1.5, -2.0, 640.0, 400.0]),
         ];
-        let mut bytes = [0xff; 64];
+        let mut bytes = [0xff; 80];
         let first = records[0].encode(&mut bytes).unwrap();
         assert_eq!(first, HEADER_BYTES + 8);
         let second = records[1].encode(&mut bytes[first..]).unwrap();
@@ -3285,7 +3339,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 98;
+    pub const HOST_ADAPTER_VERSION: u32 = 99;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const kwldemoBin = resolveBinary("programs/kwldemo.wasm");
 requireSession("cage");
@@ -85,7 +86,7 @@ describe("libkwl — toolkit window maps and routes input", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/kwldemo"], {
           memoryGroup: SESSION_MEMORY_GROUP,
@@ -101,30 +102,30 @@ describe("libkwl — toolkit window maps and routes input", () => {
         // click. Shifted key: the compositor must deliver
         // wl_keyboard.modifiers (its xkb state changed) before the key,
         // and libkwl's xkb state must apply it — 'a' arrives uppercase.
-        host.injectInputEvent(0, EV_KEY, KEY_LEFTSHIFT, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         await waitFor(out, 'GOT_TEXT "A"', 10_000, dump);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 0);
-        host.injectInputEvent(0, EV_KEY, KEY_LEFTSHIFT, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
 
         // With shift released the same key reads lowercase again.
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         await waitFor(out, 'GOT_TEXT "a"', 10_000, dump);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
 
         // Move the cursor into the window (absolute motion on event1), then
         // press the left button there. libkwl reports the button at the
         // motion-updated position, inside the button rect.
-        host.injectInputEvent(1, EV_ABS, ABS_X, POINT_X);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, POINT_Y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, POINT_X]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, POINT_Y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         await waitFor(out, "ON_CLICK", 10_000, dump);
 
         // The app saw both events and exits cleanly; cage exits with its

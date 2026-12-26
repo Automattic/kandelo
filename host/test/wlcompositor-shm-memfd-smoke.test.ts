@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clientBin = tryResolveBinary("programs/wlclient-test.wasm");
@@ -87,7 +88,7 @@ describe.skip("wlcompositor — wl_shm pools are mapped, not imported as DRM buf
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {});
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
@@ -109,13 +110,13 @@ describe.skip("wlcompositor — wl_shm pools are mapped, not imported as DRM buf
           .toBe(0xff0000);
 
         // Let the client finish its input round so both processes exit 0.
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_ABS, ABS_X, POINT_X);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, POINT_Y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, POINT_X]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, POINT_Y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         const clientCode = await withTimeout(clientExit, 25_000, () => `client timed out.\n${dump()}`);
         expect(clientCode, `client exit.\n${dump()}`).toBe(0);

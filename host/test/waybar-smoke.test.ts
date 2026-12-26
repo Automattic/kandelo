@@ -42,6 +42,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
+import { evdevRangeRecord } from "../src/input/host-input";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -223,7 +224,7 @@ describe.skip("waybar — upstream status bar on wlcompositor's Hyprland IPC", (
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // Never settles: the compositor runs until its last client goes,
         // and this test leaves the bar up for host.destroy() to reap.

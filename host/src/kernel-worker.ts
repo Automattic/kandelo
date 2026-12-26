@@ -100,7 +100,6 @@ import {
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
 import { VblankClock } from "./dri/vblank-clock";
-import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
   hasValidatedKernelEntryExport,
@@ -7167,7 +7166,6 @@ export class CentralizedKernelWorker {
     }
 
     this.#initialized = true;
-    this.setInputCanvasDims(ABSOLUTE_POINTER_EXTENT, ABSOLUTE_POINTER_EXTENT);
     // A renderer exists only where the embedder configured a WebGL 2 GPU
     // worker and its executor; the worker itself starts on the first kick.
     // Every machine with a kgpu host is a kgpu display machine (the Rust
@@ -28038,92 +28036,9 @@ export class CentralizedKernelWorker {
     return pages;
   }
 
-  /**
-   * Push a mouse event into the kernel's `/dev/input/mice` queue. The
-   * kernel buffers a 3-byte PS/2 frame; any process blocked in
-   * `read()` or `poll()` on the device is woken on the next retry tick.
-   */
-  injectMouseEvent(dx: number, dy: number, buttons: number): void {
-    this.injectMouseEventBatch([{ dx, dy, buttons }]);
-  }
-
-  /** Append all packets of one relative browser motion before waking readers. */
-  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
-    if (packets.length === 0) return;
-    this.#runOrDeferKernelEntry(
-      "mouse input and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_inject_mouse_event as
-          | ((dx: number, dy: number, buttons: number) => void)
-          | undefined;
-        if (!inject) return;
-        for (const { dx, dy, buttons } of packets) inject(dx, dy, buttons);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
-  }
-
-  /**
-   * Push one evdev record into `/dev/input/event{0,1}` and wake any
-   * process blocked on `sys_read` / `sys_poll` against the device.
-   * The per-OFD ring caps at 1024 records; overflow latches `dropped`
-   * and the next read returns `SYN_DROPPED` (kernel A4/A5). Wake
-   * routing shares the frame path used by browser and Node input sources.
-   */
-  injectInputEvent(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void {
-    this.injectInputEventBatch([{ device, ev_type, code, value }]);
-  }
-
-  /**
-   * Push a whole `SYN_REPORT` frame of evdev records in one kernel entry
-   * and wake blocked readers once for the frame. A single pointer move is
-   * three records (REL_X, REL_Y, SYN_REPORT); routing each through
-   * `injectInputEvent` would run three kernel entries and three full
-   * pending-reader wake scans. Batching collapses that to one entry and
-   * one scan — the frame is atomic to the reader anyway (records before a
-   * SYN_REPORT are an incomplete event).
-   */
-  injectInputEventBatch(
-    records: ReadonlyArray<{
-      device: number;
-      ev_type: number;
-      code: number;
-      value: number;
-    }>,
-  ): void {
-    if (records.length === 0) return;
-    this.#runOrDeferKernelEntry(
-      "evdev input batch and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_input_event as
-          | ((
-              device: number,
-              ev_type: number,
-              code: number,
-              value: number,
-            ) => void)
-          | undefined;
-        if (!inject) return;
-        for (const r of records) {
-          inject(r.device, r.ev_type, r.code, r.value);
-        }
-        // An evdev frame can make a Rust-owned epoll wait ready without a
-        // later guest syscall to drain it. Publish readiness after the
-        // complete frame in this already admitted kernel entry.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
-  }
-
-  /** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+  /** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
   reportInput(records: Uint8Array): void {
-    this.#runOrDeferKernelEntry("keyboard report and wake", (entry) => {
+    this.#runOrDeferKernelEntry("input report and wake", (entry) => {
       this.#requireMainScratchRegion().withLease((lease) => {
         lease.copyFrom(records, 0, 0, records.byteLength);
         const result = this.#invokeEntryScratchExport(entry, lease, "kernel_input_report",
@@ -28770,24 +28685,6 @@ export class CentralizedKernelWorker {
     } catch {
       return { ok: false, reason: "invalid-text" };
     }
-  }
-
-  /**
-   * Configure the absolute input producer's coordinate extent for
-   * EVIOCGABS on `/dev/input/event1`. Consumers cache these bounds when
-   * opening the device; display geometry changes must not alter them.
-   */
-  setInputCanvasDims(width: number, height: number): void {
-    this.#runOrDeferKernelEntry(
-      "evdev canvas dimensions",
-      (entry) => {
-        const set = entry.instance.exports.kernel_set_input_canvas_dims as
-          | ((width: number, height: number) => void)
-          | undefined;
-        if (!set) return;
-        set(width, height);
-      },
-    );
   }
 
   /**

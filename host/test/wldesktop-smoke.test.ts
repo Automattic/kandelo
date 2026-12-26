@@ -44,6 +44,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clockBin = tryResolveBinary("programs/wayland-demo/wlclock.wasm");
@@ -122,9 +123,9 @@ describe.skip("wayland desktop — multi-client compositing, routing, move grabs
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const moveTo = (x: number, y: number) => {
-        host.injectInputEvent(1, EV_ABS, ABS_X, x);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       // libinput's button debounce (evdev-debounce.c) treats a
       // release→press pair spaced <25 ms apart as switch bounce and
@@ -137,14 +138,14 @@ describe.skip("wayland desktop — multi-client compositing, routing, move grabs
       // (CLOCK_MONOTONIC) in the poll path.
       const DEBOUNCE_SETTLE_MS = 40;
       const button = async (state: 0 | 1) => {
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, state);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         await new Promise((r) => setTimeout(r, DEBOUNCE_SETTLE_MS));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {});
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);

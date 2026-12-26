@@ -21,7 +21,7 @@
  *     desktop froze for good.
  *
  * Pointer input uses the browser bridge's exact EV_ABS injection
- * (kernel-host.ts sendPointerAbs: ABS_X/ABS_Y + SYN, then button
+ * (kernel-host.ts sendPointer: ABS_X/ABS_Y + SYN, then button
  * edges), so this also exercises the pattern real browser users hit.
  *
  * Skips if the binaries aren't built (bare checkout).
@@ -29,8 +29,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { absolutePointerValue } from "../src/input/input-source";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clockBin = tryResolveBinary("programs/wayland-demo/wlclock.wasm");
@@ -102,17 +102,17 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
       const dump = () =>
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
-      // Browser sendPointerAbs: state the position, then SYN.
+      // Browser sendPointer: state the position, then SYN.
       const moveAbs = (x: number, y: number) => {
-        host.injectInputEvent(1, EV_ABS, ABS_X, absolutePointerValue(x, CANVAS_W));
-        host.injectInputEvent(1, EV_ABS, ABS_Y, absolutePointerValue(y, CANVAS_H));
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, Math.ceil(x * 65535 / (CANVAS_W - 1))]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, Math.ceil(y * 65535 / (CANVAS_H - 1))]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       // >25 ms between button edges so libinput debounce forwards them.
       const DEBOUNCE_SETTLE_MS = 40;
       const button = async (state: 0 | 1) => {
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, state);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         await sleep(DEBOUNCE_SETTLE_MS);
       };
 

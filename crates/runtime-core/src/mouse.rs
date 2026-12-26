@@ -2,9 +2,8 @@
 //!
 //! Surface mirrors what the Linux `mousedev` driver exposes: a character
 //! device that yields PS/2 mouse packets to user-space readers. The
-//! kernel does not generate motion itself — the host injects events via
-//! [`inject_event`] (translated from browser `mousemove` / `mousedown` /
-//! `mouseup` events on a canvas).
+//! packets come from the machine's one pointer (`crate::input::pointer`), as
+//! `mousedev` makes them from every pointer's evdev events.
 //!
 //! ## Protocol
 //!
@@ -24,9 +23,7 @@
 //! byte so a naive reader that just treats the byte as `int8_t` still
 //! gets the right value.
 //!
-//! Y is reported with positive = up to match Linux mousedev. Browser
-//! mouse coordinates have positive = down, so the canvas listener
-//! inverts dy before calling `BrowserKernel.injectMouseEvent`.
+//! Y is reported with positive = up to match Linux mousedev.
 //!
 //! ## Single-owner
 //!
@@ -70,8 +67,7 @@ fn queue() -> &'static mut VecDeque<u8> {
 
 /// Encode and enqueue a mouse event. `dx` / `dy` are clamped into
 /// signed 8-bit range. `dy` is in the *PS/2 sense* — positive = mouse
-/// moved up; the host is responsible for inverting browser
-/// positive-down deltas before calling.
+/// moved up.
 ///
 /// `buttons` is a bitmask: bit 0 = left, bit 1 = right, bit 2 = middle.
 ///
@@ -146,6 +142,7 @@ pub fn has_data() -> bool {
 /// fresh open by a successor sees an empty queue.
 pub fn reset() {
     queue().clear();
+    crate::input::pointer::forget_mouse();
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
         state.stderr += new TextDecoder().decode(bytes);
       });
       state.detach = attachCanvas(canvas, kernel.framebuffers, child.pid, { getProcessMemory: () => undefined });
-      kernel.attachInputSource(new BrowserInputSource(canvas, { pointer: false }), { width: 640, height: 400 });
+      kernel.attachInputSource(new BrowserInputSource(canvas, { pointer: false }));
     }, {
       kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
       canvas: moduleUrl("../../../host/src/framebuffer/canvas-renderer.ts"),

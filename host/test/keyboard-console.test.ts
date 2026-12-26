@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
-import { hostInputRecord, hostKeyRecord } from "../src/input/host-input";
+import { hostKeyPress, hostKeyRecord } from "../src/input/host-input";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -16,9 +16,9 @@ beforeAll(() => {
 }, 120_000);
 afterAll(() => fixture?.cleanup());
 
-const { kinds, keyFlags } = HOST_INPUT_WIRE;
+const { keyFlags } = HOST_INPUT_WIRE;
 const typed = (code: string, key: string) =>
-  hostInputRecord(kinds.key, keyFlags.down | keyFlags.modifiersKnown, [code, key]);
+  hostKeyRecord(keyFlags.down | keyFlags.modifiersKnown, code, key);
 
 describe("the keyboard of a framebuffer program", () => {
   it.each([
@@ -46,10 +46,10 @@ describe("the keyboard of a framebuffer program", () => {
       );
       await Promise.race([isReady, exit]);
       expect(out).toContain("READY");
-      host.reportInput(hostKeyRecord("ArrowUp", true));
-      host.reportInput(hostKeyRecord("ArrowUp", false));
+      host.reportInput(hostKeyPress("ArrowUp", true));
+      host.reportInput(hostKeyPress("ArrowUp", false));
       host.reportInput(typed("Digit7", "è"));
-      host.reportInput(hostKeyRecord("Digit7", false));
+      host.reportInput(hostKeyPress("Digit7", false));
       expect(await exit, out).toBe(0);
       expect(out).toContain(`tty ${bytes}\r\n`);
       // The keyboard device has the keys in every mode.

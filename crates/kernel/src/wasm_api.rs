@@ -18248,23 +18248,6 @@ pub extern "C" fn kernel_pty_set_winsize(pty_idx: u32, rows: u32, cols: u32) -> 
 }
 
 // ---------------------------------------------------------------------------
-// /dev/input/mice — host-injected PS/2 packets
-// ---------------------------------------------------------------------------
-
-/// Push a single mouse motion / button event into the kernel-side queue
-/// for `/dev/input/mice`. The host calls this when a canvas mouse event
-/// fires; user processes consume the resulting PS/2 packets via `read()`.
-///
-/// `dx` / `dy` are in the PS/2 sense (positive dy = mouse moved up — the
-/// host inverts browser deltaY before calling). Out-of-range values are
-/// clamped to signed 8-bit by the kernel-side encoder. `buttons` is a
-/// bitmask: bit 0 = left, 1 = right, 2 = middle.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_inject_mouse_event(dx: i32, dy: i32, buttons: u32) {
-    crate::mouse::inject_event(dx, dy, buttons);
-}
-
-// ---------------------------------------------------------------------------
 // /dev/dsp — host-drained PCM samples
 // ---------------------------------------------------------------------------
 
@@ -19170,7 +19153,8 @@ pub extern "C" fn kernel_clipboard_guest_read(
     }
 }
 
-/// Take what happened at the host's keyboard: `host_input_wire` records.
+/// Take what happened at the host's keyboard and pointer: `host_input_wire`
+/// records.
 /// Returns 0, or `-EINVAL` from the first malformed record on. The host drains
 /// wake records and wakes blocked readers afterwards.
 #[unsafe(no_mangle)]
@@ -19184,7 +19168,7 @@ pub extern "C" fn kernel_input_report(records_ptr: *const u8, len: u32) -> i32 {
     let (tv_sec, tv_usec) = input_time();
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match crate::input::keyboard::report(table, records, tv_sec, tv_usec) {
+    match crate::input::report(table, records, tv_sec, tv_usec) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -19196,35 +19180,6 @@ fn input_time() -> (i64, i32) {
         Ok((sec, nsec)) => (sec, (nsec / 1000) as i32),
         Err(_) => (0, 0),
     }
-}
-
-/// Fan one translated DOM input event out to every open OFD bound to
-/// `/dev/input/event{0,1}`. Stamped with CLOCK_MONOTONIC so libinput /
-/// SDL2 see a single monotonic timeline across vblank + input streams.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_input_event(
-    device: u32,
-    ev_type: u32,
-    code: u32,
-    value: i32,
-) {
-    let (tv_sec, tv_usec) = input_time();
-    crate::input::dispatch::push_event(
-        device as u8,
-        ev_type as u16,
-        code as u16,
-        value,
-        tv_sec,
-        tv_usec,
-    );
-}
-
-/// Cache the canvas pixel dimensions advertised by
-/// `EVIOCGABS(ABS_X/ABS_Y)` on `/dev/input/event1`. Without this the
-/// first SDL2 / libinput probe sees the 1280×720 fallback.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_input_canvas_dims(width: u32, height: u32) {
-    crate::input::set_canvas_dims(width, height);
 }
 
 /// Number of successful page-flip commits on the given crtc.

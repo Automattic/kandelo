@@ -19,7 +19,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { hostKeyRecord } from "../src/input/host-input";
+import { evdevRecords, hostKeyPress } from "../src/input/host-input";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -106,14 +106,14 @@ describe("retro-emulators CLI", () => {
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     const EV_SYN = 0x00, EV_KEY = 0x01, SYN_REPORT = 0x00;
     const KEY_ESC = 1, KEY_LEFTCTRL = 29, KEY_C = 46, KEY_F2 = 60, KEY_F4 = 62;
-    const tap = (kernel: { injectInputEvent(d: 0 | 1, t: number, c: number, v: number): void }, ...keys: number[]) => {
+    const tap = (kernel: { reportInput(records: Uint8Array): void }, ...keys: number[]) => {
       for (const key of keys) {
-        kernel.injectInputEvent(0, EV_KEY, key, 1);
-        kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        kernel.reportInput(evdevRecords([0, EV_KEY, key, 1]));
+        kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       }
       for (const key of [...keys].reverse()) {
-        kernel.injectInputEvent(0, EV_KEY, key, 0);
-        kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        kernel.reportInput(evdevRecords([0, EV_KEY, key, 0]));
+        kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       }
     };
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -175,7 +175,7 @@ describe("retro-emulators CLI", () => {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
     });
     const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);
-    const press = (code: string) => host.reportInput(hostKeyRecord(code, true));
+    const press = (code: string) => host.reportInput(hostKeyPress(code, true));
     try {
       await host.init();
       const program = readFileSync(nes!);
@@ -274,8 +274,8 @@ describe("retro-emulators CLI", () => {
           timer = setInterval(() => {
             if (Date.now() - started < 2_000) return;
             for (const [key, value] of [[KEY_LEFTCTRL, 1], [KEY_C, 1], [KEY_C, 0], [KEY_LEFTCTRL, 0]]) {
-              kernel.injectInputEvent(0, EV_KEY, key, value);
-              kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+              kernel.reportInput(evdevRecords([0, EV_KEY, key, value]));
+              kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
             }
           }, 250);
         },

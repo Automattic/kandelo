@@ -295,8 +295,8 @@ the kernel's parked-wait protocol, compares its thread and process CPU clocks,
 and exits through the guest syscall channel. A second program starts, joins and
 runs out of threads, which the native host starts with the same kernel calls as
 the JavaScript hosts. The host also plays its user: it pastes text, which the
-test program takes from the clipboard device, and presses a key, which it reads
-from the keyboard device.
+test program takes from the clipboard device, and presses a key and a mouse
+button, which it reads from the input devices.
 The native adapter validates the ABI's read and write access directions and
 the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested

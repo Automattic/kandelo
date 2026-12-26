@@ -1,9 +1,6 @@
 export { FramebufferRegistry } from "./registry.js";
 export {
-  DEFAULT_POINTER_LOCK_MOUSE_SENSITIVITY,
   attachPointerLockMouse,
-  injectChunkedMouseMotion,
-  scalePointerLockMouseDelta,
 } from "./browser-controls.js";
 export type {
   FbBinding,
@@ -16,8 +13,6 @@ export type {
 export { attachCanvas } from "./canvas-renderer.js";
 export type { CanvasAttachOpts } from "./canvas-renderer.js";
 export type {
-  MouseEventSink,
   PointerLockMouseHandle,
   PointerLockMouseOptions,
-  ScalePointerLockMouseDeltaOptions,
 } from "./browser-controls.js";

@@ -15,6 +15,8 @@ pub enum Action {
     Paste(Vec<u8>),
     /// Press and release a key, named by its position as `host_input_wire` has it.
     Key(String),
+    /// Press and release the left button at a point of a 640 x 400 screen.
+    Click(f32, f32),
 }
 
 impl Action {
@@ -26,6 +28,10 @@ impl Action {
                 Ok(Self::Paste(value.as_bytes().to_vec()))
             }
             "--key" => Ok(Self::Key(value.to_owned())),
+            "--click" => {
+                let (x, y) = value.split_once(',').context("expected --click X,Y")?;
+                Ok(Self::Click(x.parse()?, y.parse()?))
+            }
             _ => anyhow::bail!("no action {option}"),
         }
     }
@@ -53,13 +59,17 @@ impl User {
     }
 
     pub fn act(&mut self, kernel: Kernel) -> Result<()> {
-        let Kernel { store, instance, memory, scratch } = kernel;
         if self.offer.is_some() {
             return Ok(());
         }
-        match self.actions.front() {
+        let action = self.actions.front().cloned();
+        if !matches!(action, Some(Action::Paste(_))) {
+            self.actions.pop_front();
+        }
+        match &action {
             None => {}
             Some(Action::Paste(text)) => {
+                let Kernel { store, instance, memory, scratch } = kernel;
                 write(memory, scratch.into(), text)?;
                 let staged = (scratch, text.len() as u32, 0u32);
                 check("stage clipboard text", call(store, instance, "kernel_clipboard_stage", staged)?)?;
@@ -71,17 +81,15 @@ impl User {
                 }
             }
             Some(Action::Key(code)) => {
-                let mut records = [0; 256];
-                let mut length = 0;
-                for flags in [host_input_wire::KEY_DOWN, 0] {
-                    let kind = host_input_wire::KIND_KEY;
-                    let key = host_input_wire::Record { kind, flags, text: code, more_text: "" };
-                    length += key.encode(&mut records[length..]).context("--key code is too long")?;
-                }
-                write(memory, scratch.into(), &records[..length])?;
-                let report = (scratch, length as u32);
-                check("report input", call(store, instance, "kernel_input_report", report)?)?;
-                self.actions.pop_front();
+                let events = [host_input_wire::KEY_DOWN, 0].map(|flags| host_input_wire::Record::key(flags, code, ""));
+                report(kernel, &events)?;
+            }
+            Some(Action::Click(x, y)) => {
+                use host_input_wire::*;
+                let press = POINTER_DOWN | POINTER_ANY_BUTTON | BUTTON_LEFT;
+                let events = [press, 0]
+                    .map(|flags| Record::of_numbers(KIND_POINTER, flags, [*x, *y, 640.0, 400.0]));
+                report(kernel, &events)?;
             }
         }
         Ok(())
@@ -107,4 +115,17 @@ impl User {
         }
         Ok(())
     }
+}
+
+/// Tell the kernel what the user did with the keyboard or the pointer.
+fn report(kernel: Kernel, events: &[host_input_wire::Record]) -> Result<()> {
+    let Kernel { store, instance, memory, scratch } = kernel;
+    let mut records = [0; 256];
+    let mut length = 0;
+    for event in events {
+        length += event.encode(&mut records[length..]).context("event is too long")?;
+    }
+    write(memory, scratch.into(), &records[..length])?;
+    check("report input", call(store, instance, "kernel_input_report", (scratch, length as u32))?)?;
+    Ok(())
 }

@@ -1650,7 +1650,7 @@ fn handle_input_ioctl(
             if device != 1 {
                 return Err(Errno::ENOTTY);
             }
-            let (w, h) = crate::input::canvas_dims();
+            let (w, h) = crate::input::pointer_range();
             let abs = match axis {
                 ABS_X => WpkInputAbsinfo {
                     value: crate::input::absolute_axis(ABS_X),
@@ -64808,9 +64808,9 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn evioc_gabs_pointer_x_returns_canvas_width_minus_one() {
+    fn evioc_gabs_reports_the_range_of_an_axis() {
         use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, WpkInputAbsinfo};
-        crate::input::set_canvas_dims(800, 600);
+        crate::input::set_pointer_range(800, 600);
         let (mut proc, mut host, fd) = open_evdev(610, b"/dev/input/event1");
         let mut buf = [0u8; core::mem::size_of::<WpkInputAbsinfo>()];
         let req_x = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
@@ -64825,7 +64825,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(aby.maximum, 599);
         // Restore the default so other tests running in parallel see
         // the boot value.
-        crate::input::set_canvas_dims(1280, 720);
+        crate::input::set_pointer_range(0x10000, 0x10000);
     }
 
     #[test]
