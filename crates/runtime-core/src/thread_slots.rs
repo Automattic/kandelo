@@ -7,8 +7,7 @@
 //! can no longer write to it. A `vfork` child, which runs in its parent's
 //! memory, gets a slot of the parent too; it does not count as a thread.
 //!
-//! The kernel only keeps the books. The host grows the memory over a new slot
-//! and clears it.
+//! The host never touches a slot before the Worker that uses it.
 
 extern crate alloc;
 
@@ -17,9 +16,11 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT;
+use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
+use wasm_posix_shared::retirement::WORD_OFFSET;
 
 use crate::memory::MemoryManager;
+use crate::process::{HostIO, Process};
 
 const PAGE: usize = 0x1_0000;
 const CONTROL_LENGTH: usize = PAGES_PER_THREAD_SLOT as usize * PAGE;
@@ -61,6 +62,28 @@ pub struct ThreadSlots {
     /// `vfork` children where threads need longer ones.
     free: Vec<usize>,
     free_control: Vec<usize>,
+}
+
+/// Hand out a slot of `proc` ([`ThreadSlots::take`]) and make its memory
+/// ready: it exists, nothing of its last owner is left there, and the channel
+/// has its own address in its retirement word (`wasm_posix_shared::retirement`).
+/// `ENOMEM` when the memory cannot grow over it.
+pub fn take_ready(
+    proc: &mut Process, host: &mut dyn HostIO, slot_use: SlotUse, threads: usize,
+) -> Result<ThreadSlot, Errno> {
+    let slot = proc.thread_slots.take(&mut proc.memory, slot_use, threads)?;
+    let (pid, start) = (proc.pid as i32, slot.address as u64);
+    let end = start + slot.length as u64;
+    let Ok(new_from) = host.proc_grow_memory(pid, end) else {
+        proc.thread_slots.give_back(slot.id)?;
+        return Err(Errno::ENOMEM);
+    };
+    let used = end.min(new_from).saturating_sub(start);
+    let channel = start + (THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE) as u64;
+    let cleared = if used == 0 { 0 } else { host.proc_clear_memory(pid, start, used) };
+    let written = host.proc_write_bytes(pid, channel + WORD_OFFSET as u64, &channel.to_le_bytes());
+    debug_assert_eq!((cleared, written), (0, 0), "the memory was grown over the slot");
+    Ok(slot)
 }
 
 impl ThreadSlots {

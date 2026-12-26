@@ -551,14 +551,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "Dynamic linking writes into the requesting process memory.",
   },
   {
-    declaration:
-      "host/src/thread-slots.ts::prepareThreadSlot.$param:memory",
-    target: "value",
-    owner: "process-memory",
-    form: "memory",
-    why: "Thread control pages are allocations inside process memory.",
-  },
-  {
     declaration: "host/src/framebuffer/registry.ts::FbBinding.hostBuffer",
     target: "value",
     owner: "framebuffer",
@@ -1015,15 +1007,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSyncProcess::kernel-export-direct-use::syncProcess(pid, force)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvDropMapping::kernel-export-direct-use::sysvDropMapping(pid, addr, segId, size)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvSyncSegment::kernel-export-direct-use::sysvSyncSegment(segId)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvTrack::kernel-export-direct-use::sysvTrack(pid, addr, segId, size, readOnly)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmUnmap::kernel-export-direct-use::unmap(pid, addr, len)",
   ),
   reviewedScalarKernelExportCall(
@@ -1189,9 +1172,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireBlockingRetryCaptureAfterExitedProcess::kernel-export-direct-use::getState(channel.pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#rollbackIpcShmatWithinKernelEntry::kernel-export-direct-use::kernelShmdt(channel.pid, shmid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setCredentialsWithinKernelEntry::kernel-export-direct-use::direct(pid, uid, gid)",
   ),
   reviewedScalarKernelExportCall(
@@ -1338,12 +1318,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.handleFork::kernel-export-direct-use::kernelForkProcess(parentPid, callerTid, mode)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmat::kernel-export-direct-use::kernelShmat( channel.pid, callerTid, shmid, // The kernel owns attachment accounting but not the process mapping // address; this legacy ABI slot is intentionally ignored by Rust. 0, flags, )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmat::kernel-export-direct-use::recordMapping( channel.pid, callerTid, kernelAllocatedAddr, shmid, size, )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritHostFdMirrors::kernel-export-direct-use::getAcceptWake?.(parentPid, parentTarget.fd)",
@@ -3441,8 +3415,8 @@ describe("kernel scratch static contract", () => {
       // have to come back in wasm_api.rs, one of the two legacy glue files,
       // or the ABI snapshot, and all four are asserted below.
       //
-      // kernel_ipc_shmdt is the one entry with live prefix relatives
-      // (kernel_ipc_shmdt_addr, _for_process, _for_task, ...). The \b
+      // kernel_ipc_shmdt has a live prefix relative
+      // (kernel_ipc_shmdt_addr). The \b
       // anchors below stop those from masking the exact obsolete name,
       // because "_" is a word character.
       "kernel_clear_argv",

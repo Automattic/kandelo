@@ -14,7 +14,6 @@ const include = [
   "test/dri-ioctl-interrupt.test.ts",
   "test/file-shared-memory.test.ts",
   "test/kernel-clone-exit-entry.test.ts",
-  "test/kernel-ipc-shmat-entry.test.ts",
   "test/kernel-worker-copyback.test.ts",
   "test/process-wait-lifecycle.test.ts",
   "test/shared-memory-coherence.test.ts",

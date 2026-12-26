@@ -37,7 +37,7 @@ describe("descriptor fence syscall lists", () => {
     const hostNames = names(
       body(host, "private syscallTouchesFdStorageBeforeKernel("),
     );
-    for (const name of ["SYS_SENDFILE", "SYS_COPY_FILE_RANGE", "SYS_SPLICE"]) {
+    for (const name of ["SYS_SENDFILE", "SYS_COPY_FILE_RANGE", "SYS_SPLICE", "SYS_MMAP"]) {
       expect(
         body(host, "private flushSharedMappingsBeforeFileSyscall(").includes(name),
         `host fences ${name}`,

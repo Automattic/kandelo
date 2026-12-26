@@ -20,7 +20,7 @@ import {
 } from "./deferred-worker-handle";
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
-import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
+import type { HostDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import {
   isCurrentProcessGeneration,
@@ -30,7 +30,6 @@ import {
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
-import { prepareThreadSlot } from "./thread-slots";
 import { threadWorkerFailureDisposition } from "./thread-worker-disposition";
 import { observeWasmIndirectCallTrap, type WasmIndirectCallTrap } from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
@@ -170,16 +169,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     }
     this.#modules.set(pid, threadModule);
 
-    try {
-      await whileCurrent(() => prepareThreadSlot(memory, slot, image.ptrWidth), "clone allocation");
-    } catch (error) {
-      host.reportDiagnostic({
-        pid,
-        source: "clone allocation",
-        message: `[kernel-worker] pid=${pid}: ${formatHostErrorDiagnostic(error)}`,
-      });
-      throw error;
-    }
     // Until the channel is attached, the kernel worker takes the slot back
     // when this fails. From then on it is ours to give back.
     await whileCurrent(

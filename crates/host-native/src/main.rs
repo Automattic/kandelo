@@ -11,6 +11,7 @@ use runtime_core::cpu_time::CpuTime;
 use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
+use runtime_core::memory::sync_force;
 use runtime_core::vfsi_container::{self, ContainerSections};
 use std::collections::BTreeMap;
 use std::env;
@@ -710,6 +711,9 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     });
     store.data_mut().task_cpu.insert(pid, TaskCpu::default());
     tasks.start_main(pid, channel, startup)?;
+    // What processes share is copied between their memories around each call.
+    let share = kernel
+        .get_typed_func::<(u32, i32), i32>(&mut store, "kernel_shared_mapping_sync_process")?;
     let bind = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_set_current_tid")?;
     let raw =
         kernel.get_typed_func::<(u32, u32, u32, i64), i32>(&mut store, "kernel_handle_channel")?;
@@ -866,6 +870,10 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             if !is_record && !via_guest_io {
                 stage_raw_request(&guest_mem, scratch, number, &mut request)?;
             }
+            check(
+                "publish shared memory",
+                share.call(&mut store, (pid, sync_force::ENTRY))?,
+            )?;
             write(&kernel_mem, u64::from(scratch), &request)?;
             let length = MIN_CHANNEL_SIZE as u32;
             if is_record {
@@ -891,6 +899,10 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                 )?;
                 continue;
             }
+            check(
+                "refresh shared memory",
+                share.call(&mut store, (pid, sync_force::COMPLETION))?,
+            )?;
             write_answer(&guest_mem, channel, value, errno, data.as_deref())?;
         }
         let cpu = cpu(&mut store, tid);

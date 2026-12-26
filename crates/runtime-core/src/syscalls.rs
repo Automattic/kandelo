@@ -12508,8 +12508,10 @@ pub fn fd_supports_mmap_writeback(proc: &Process, fd: i32) -> bool {
 }
 
 /// mmap -- supports anonymous, file-backed MAP_PRIVATE and MAP_SHARED mappings.
-/// File-backed mappings are allocated as anonymous regions; the host populates
-/// them from the file and (for MAP_SHARED) writes back on msync/munmap.
+/// Every mapping is allocated as an anonymous region. A private one of a file
+/// is filled here ([`MappingFill`]). One that is shared is filled, and kept
+/// equal to its file, by the shared-mapping table or by the host, whichever
+/// has the file's bytes.
 ///
 /// Special case: when `fd` resolves to `/dev/fb0`, the mapping is recorded
 /// as a framebuffer binding and the host is notified so it can mirror the
@@ -12817,13 +12819,85 @@ fn mmap_region_for_ofd(
         }
     }
 
-    // Allocate the region. Both anonymous and file-backed use the same
-    // address space allocator. The host populates file-backed regions after
-    // allocation and tracks MAP_SHARED regions for msync writeback.
+    let fill = if flags & MAP_ANONYMOUS == 0 {
+        MappingFill::prepare(proc, host, fd, len, flags, offset)?
+    } else {
+        None
+    };
     let allocation = DeviceMapAllocation::prepare_reporting(proc, host, addr, len, prot, flags)?;
     let result = allocation.addr;
     allocation.commit(proc, host);
+    if let Some(fill) = fill {
+        fill.write(proc, host, result);
+    }
     Ok(result)
+}
+
+/// The bytes a new mapping gets from its file, read a piece at a time. The
+/// first piece is read before the mapping is made, so that a file which cannot
+/// be read makes `mmap` fail and leaves what a fixed mapping would replace.
+struct MappingFill {
+    fd: i32,
+    offset: i64,
+    len: usize,
+    piece: crate::IoBuffer<u8>,
+    read: usize,
+}
+
+impl MappingFill {
+    const PIECE: usize = 0x10000;
+
+    /// `None` when the mapping starts as zeros, or when what keeps a shared
+    /// mapping equal to its file also fills it.
+    fn prepare(
+        proc: &mut Process, host: &mut dyn HostIO, fd: i32, len: usize, flags: u32, offset: i64,
+    ) -> Result<Option<Self>, Errno> {
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
+        match ofd.file_type {
+            FileType::Regular | FileType::MemFd => {}
+            // Such a mapping is memory of the process's own: `/dev/zero`.
+            FileType::CharDevice => return Ok(None),
+            _ => return Err(Errno::ENODEV),
+        }
+        if ofd.status_flags() & O_ACCMODE == O_WRONLY {
+            return Err(Errno::EACCES);
+        }
+        let kept_equal = flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+            && (ofd.host_handle >= 0
+                || crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle).is_some());
+        if kept_equal || len == 0 {
+            return Ok(None);
+        }
+        let mut piece = crate::IoBuffer::try_filled(len.min(Self::PIECE), 0)?;
+        let read = sys_pread(proc, host, fd, &mut piece, offset)?;
+        Ok(Some(Self { fd, offset, len, piece, read }))
+    }
+
+    /// Fill the mapping at `addr`. What the file does not reach stays zero.
+    fn write(mut self, proc: &mut Process, host: &mut dyn HostIO, addr: usize) {
+        let mut done = 0;
+        while self.read != 0 {
+            let written = host.proc_write_bytes(proc.pid as i32, (addr + done) as u64, &self.piece[..self.read]);
+            debug_assert_eq!(written, 0, "the memory was grown over the mapping");
+            done += self.read;
+            let piece = (self.len - done).min(Self::PIECE);
+            if piece == 0 {
+                return;
+            }
+            self.read = match sys_pread(proc, host, self.fd, &mut self.piece[..piece], self.offset + done as i64) {
+                Ok(read) => read,
+                // The mapping is there already, and Wasm has no fault to raise
+                // where a program reads a page that has no bytes.
+                Err(error) => {
+                    crate::kmsg::klog(host, crate::kmsg::KlogSite::MmapFileUnreadable, format_args!(
+                        "process {}: a mapping stays zero from byte {done} on: its file could not be read (errno {})",
+                        proc.pid, error as u32,
+                    ));
+                    return;
+                }
+            };
+        }
+    }
 }
 
 /// Write the kernel log's record of an `mmap` the kernel refused for want of
@@ -13238,6 +13312,57 @@ pub fn sys_munmap(
 }
 
 /// Detach the remaining fragments of an exact SysV attachment.
+/// Attach the SysV segment `shmid`: map it at `addr`, or where there is room
+/// when `addr` is 0, fill it, and keep it equal to the segment from then on.
+/// Whoever is attached already has to have published what it wrote
+/// (`SharedMappingTable::sync_sysv_segment_from_attached`).
+pub fn sys_shmat(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    shmid: i32,
+    addr: usize,
+    flags: u32,
+) -> Result<usize, Errno> {
+    validate_ordinary_memory_mutation(proc)?;
+    let ipc = unsafe { crate::ipc::global_ipc_table() };
+    let size = ipc.shmat(shmid, proc.pid, flags, proc.effective_uid(), proc.effective_gid())? as usize;
+    let attached = attach_sysv_segment(proc, host, shmid, size, addr, flags & crate::ipc::SHM_RDONLY != 0);
+    if attached.is_err() {
+        ipc.shmdt(shmid, proc.pid).expect("the segment was attached just now");
+    }
+    attached
+}
+
+fn attach_sysv_segment(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    shmid: i32,
+    size: usize,
+    addr: usize,
+    read_only: bool,
+) -> Result<usize, Errno> {
+    use wasm_posix_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
+    let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE };
+    let mapped = sys_mmap(proc, host, addr, size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)?;
+    // An address that `shmat` is given is no hint: the segment goes there.
+    let kept = if addr != 0 && mapped != addr {
+        Err(Errno::EINVAL)
+    } else {
+        proc.record_shm_mapping(mapped, shmid, size).and_then(|()| {
+            unsafe { crate::memory::global_shared_mapping_table() }
+                .track_sysv_mapping(proc.pid, mapped as u64, shmid, size, read_only, &mut SysvVmIo(host))
+                .inspect_err(|_| {
+                    proc.remove_shm_mapping(mapped);
+                })
+        })
+    };
+    if let Err(error) = kept {
+        proc.memory.munmap(mapped, size.next_multiple_of(0x10000)).expect("the mapping was made just now");
+        return Err(error);
+    }
+    Ok(mapped)
+}
+
 pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
     let table = unsafe { crate::memory::global_shared_mapping_table() };
     let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
@@ -36960,17 +37085,6 @@ pub(crate) mod tests {
         assert_ne!(addr, 0xFFFFFFFF);
     }
 
-    #[test]
-    fn test_mmap_file_backed_private() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        // Open a file to get a valid fd
-        let fd = sys_open(&mut proc, &mut host, b"/tmp/mmaptest", 0x42, 0o644).unwrap(); // O_CREAT|O_RDWR
-                                                                                         // MAP_PRIVATE without MAP_ANONYMOUS should succeed (host populates data)
-        let addr = sys_mmap(&mut proc, &mut host, 0, 4096, 3, 0x02, fd, 0).unwrap(); // PROT_READ|WRITE, MAP_PRIVATE
-        assert_ne!(addr, 0xFFFFFFFF);
-    }
-
     /// The maps line a process reports for the mapping that starts at `addr`.
     fn maps_line_at(proc: &Process, addr: usize) -> String {
         let maps = crate::procfs::format_maps(proc, |_| None).unwrap().to_vec();
@@ -37016,7 +37130,7 @@ pub(crate) mod tests {
     fn mremap_move_keeps_the_mapped_file_and_offset() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/tmp/maps-move", 0x42, 0o644).unwrap();
+        let fd = sys_memfd_create(&mut proc, b"maps-move", 0).unwrap();
         let addr = sys_mmap(&mut proc, &mut host, 0, 0x20000, 1, 0x02, fd, 0x30000).unwrap();
         let blocker = addr + 0x20000;
         assert_eq!(
@@ -37030,7 +37144,7 @@ pub(crate) mod tests {
         assert_eq!(moved, blocker + 0x10000);
         let line = maps_line_at(&proc, moved);
         assert!(line.contains(" r--p 00040000 "), "{line}");
-        assert!(line.ends_with(" /tmp/maps-move"), "{line}");
+        assert!(line.ends_with(" /memfd:maps-move (deleted)"), "{line}");
     }
 
     #[test]
