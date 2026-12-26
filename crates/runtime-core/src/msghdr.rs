@@ -378,21 +378,44 @@ pub(crate) fn gather_prefix(
 ) -> Result<crate::IoBuffer<u8>, Errno> {
     let mut out =
         guest_ptr::zeroed_io_staging(length, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
+    gather_range_into(host, pid, entries, 0, &mut out)?;
+    Ok(out)
+}
+
+/// Fill `out` from the caller's table, starting `skip` bytes into the
+/// concatenation of its buffers.
+///
+/// A transfer that moves in bounded steps gathers each step into the same
+/// staging buffer; `skip` is the number of bytes earlier steps moved.
+pub(crate) fn gather_range_into(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[NativeIovec],
+    mut skip: usize,
+    out: &mut [u8],
+) -> Result<(), Errno> {
+    let length = out.len();
     let mut cursor = 0;
     for entry in entries {
         if cursor == length {
             break;
         }
-        let take = entry.len.min(length - cursor);
+        if skip >= entry.len {
+            skip -= entry.len;
+            continue;
+        }
+        let base = entry.base.checked_add(skip as u64).ok_or(Errno::EFAULT)?;
+        let take = (entry.len - skip).min(length - cursor);
+        skip = 0;
         guest_ptr::read_guest_bytes_into_at_any_address(
-            host, pid, entry.base, &mut out[cursor..cursor + take],
+            host, pid, base, &mut out[cursor..cursor + take],
         )?;
         cursor += take;
     }
     if cursor != length {
         return Err(Errno::EINVAL);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Scatter `data` across the caller's iovecs, stopping when it runs out.
@@ -406,17 +429,32 @@ pub fn scatter(
     entries: &[NativeIovec],
     data: &[u8],
 ) -> Result<usize, Errno> {
+    scatter_at(host, pid, entries, 0, data)
+}
+
+/// [`scatter`] starting `skip` bytes into the concatenation of the caller's
+/// buffers, for the later steps of a transfer that moves in bounded steps.
+pub(crate) fn scatter_at(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[NativeIovec],
+    mut skip: usize,
+    data: &[u8],
+) -> Result<usize, Errno> {
     let mut written = 0usize;
     for entry in entries {
         if written >= data.len() {
             break;
         }
-        if entry.len == 0 {
+        if skip >= entry.len {
+            skip -= entry.len;
             continue;
         }
-        let take = entry.len.min(data.len() - written);
+        let base = entry.base.checked_add(skip as u64).ok_or(Errno::EFAULT)?;
+        let take = (entry.len - skip).min(data.len() - written);
+        skip = 0;
         guest_ptr::write_guest_bytes_at_any_address(
-            host, pid, entry.base, &data[written..written + take],
+            host, pid, base, &data[written..written + take],
         )?;
         written += take;
     }

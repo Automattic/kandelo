@@ -1,1 +1,1 @@
-Allow large regular-file reads and writes to make short progress within the kernel I/O budget.
+Large reads and writes no longer fail with "Out of memory" because the kernel tried to copy the whole request at once. The kernel now moves at most 1 MiB at a time, so `dd if=/dev/zero bs=256M` and similar commands work, and large regular-file reads and writes complete in full instead of returning short counts on small kernels.

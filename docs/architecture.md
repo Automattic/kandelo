@@ -696,10 +696,23 @@ model even if an internal caller accidentally passes the wrong memory object.
 
 Scalar reads and writes at most `CH_DATA_SIZE` use the main channel region.
 Vector syscalls pass caller-native metadata to Rust, which copies and validates
-the table once and performs one operation. Entropy reads use the bounded
-cursor described above. Other vectors gather or stage under the I/O budget;
-a vector is never split merely to fit scratch. This preserves pipe atomicity,
-datagram boundaries, short reads, EOF, and operation-wide file-size limits.
+the table once. Entropy reads use the bounded cursor described above. Larger
+scalar reads and writes and every vector stage at most
+`IO_STAGING_STEP_BYTES` (1 MiB) of kernel memory at a time
+(`crates/runtime-core/src/syscalls.rs::io_staging`), so a guest's count is
+never an allocation size. Regular files, memfds, `/dev/null`, `/dev/zero`,
+`/dev/full` and byte-stream sinks such as terminals move a larger request in
+consecutive steps and complete it, as macOS, the BSDs and Linux do. A step
+that comes back short ends the operation, and a step that fails after earlier
+steps moved data returns their count. A regular-file write applies
+`RLIMIT_FSIZE` to the whole operation before its first step. Everything else
+is one operation: pipes and AF_UNIX streams move at most one queue's worth,
+other stream sockets, record devices and other reads at most one step, and
+datagram sockets and `MSG_WAITALL` receives the whole request. A stream
+socket's send is not stepped because a later step's `EPIPE` would raise
+`SIGPIPE` after earlier bytes were sent. This
+preserves pipe atomicity, datagram boundaries, short reads, EOF, and
+operation-wide file-size limits.
 
 Large scalar I/O uses the guest-address transport described above. Other
 widened channel and path operations reserve
