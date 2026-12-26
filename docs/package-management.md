@@ -1138,11 +1138,9 @@ cache key. Every mirror carries them: the source-only projection
 (`local-binaries/source-only-v1`) copies them, and a `--binaries-dir`
 publication of the resolver cache (a host that uses fetched binaries) links
 them into the library's generation under the cache's `libs/` namespace,
-which the binary resolver accepts as a fetched generation and
-`scripts/stage-portable-resolver-binaries.sh` transports beside program
-generations. The direct local tier (`local-binaries/programs/`) holds
-program generations only; a local build serves a library's side modules
-from the source-only projection.
+which the binary resolver accepts as a fetched generation. The direct local
+tier (`local-binaries/programs/`) holds program generations only; a local
+build serves a library's side modules from the source-only projection.
 The binary resolver's executable-program policy (an entry point, the ABI
 export, only the program extensions every backend supports) judges every
 projected member named `.wasm` except a library's side modules. The
@@ -1412,14 +1410,6 @@ hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
 exists. Regular files are accepted as a package only in the source-only tree,
 whose receipt names each one.
-Relocatable prepared workspaces preserve fetched package identity by copying
-each referenced canonical generation under `.ci-test-binary-cache/programs/`
-and rewriting the `binaries/` mirrors as contained relative symlinks. Consumers
-must select that transported cache explicitly with
-`WASM_POSIX_BINARY_CACHE_ROOT`; the resolver does not implicitly trust a hidden
-directory merely because it is inside a source checkout. Formula-test
-publication and conformance-workspace packing share one staging helper so
-neither path can regress to identityless regular-file mirrors.
 
 Changing a package from a multi-member directory layout to a scalar flat path
 does not delete the former package directory. The generated projection makes

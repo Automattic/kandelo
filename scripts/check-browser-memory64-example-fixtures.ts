@@ -112,7 +112,6 @@ export function checkBrowserMemory64FixtureContract(): void {
   for (const consumer of [
     "scripts/build-programs.sh",
     "run.sh",
-    "scripts/pack-ci-test-workspace.sh",
   ]) {
     const source = readFileSync(join(repoRoot, consumer), "utf8");
     if (!source.includes(manifestRelativePath)) {
