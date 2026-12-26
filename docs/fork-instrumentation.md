@@ -1662,10 +1662,12 @@ control state even though its ordinary guest loads and stores address the
 borrowed bytes. Broad conformance, pristine upstream CRuby selection,
 and real resident-memory growth remain release gates
 rather than properties inferred from component tests. A sibling-delivered
-fatal signal against a compute-running borrower is tested separately: because
-no browser Worker API provides an exact quiescence fence in that state, every
-host contains the complete shared address space instead of resuming the
-parent unsafely.
+fatal signal against a compute-running borrower is tested separately. No
+Worker API says when such a thread has stopped, so a host ends the parent with
+the child instead of resuming it in memory that the child may still write.
+JavaScriptCore is the exception: programs carry retirement checks there
+(`crates/retirement-checks`), so the child leaves its loop, says so, and the
+parent goes on.
 
 ## Save buffer format
 
