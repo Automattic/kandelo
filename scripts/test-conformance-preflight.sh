@@ -13,7 +13,7 @@ check_runner() {
     local root="$tmpdir/repo" log="$tmpdir/output" rc=0 expected remedy source
     rm -rf "$root"
     mkdir -p "$root"/{scripts,bin,sdk/bin,examples,sysroot/lib,local-binaries,host/wasm}
-    for source in "$SOURCE_ROOT"/scripts/{run-*tests.sh,ci-run-test-suite.sh,browser-runner-accounting.sh,sortix-*.sh,xfail-reasons.sh,check-vitest-evidence-classes.sh,activate-ci-test-workspace.sh,conformance-*.sh}; do
+    for source in "$SOURCE_ROOT"/scripts/{run-*tests.sh,ci-run-test-suite.sh,browser-runner-accounting.sh,sortix-*.sh,xfail-reasons.sh,check-vitest-evidence-classes.sh,conformance-*.sh}; do
         cp "$source" "$root/scripts/"
     done
     mkdir -p "$root/tests/libc/libc-test/src/"{common,functional,regression,math}

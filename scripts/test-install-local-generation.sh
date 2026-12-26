@@ -289,14 +289,10 @@ grep -Fq 'install_local_binary dash "$BIN_DIR/dash.wasm"' \
     "$REPO_ROOT/packages/registry/dash/build-dash.sh" ||
     fail "the dash build does not own its direct local publication"
 
-# Exercise the complete producer/consumer boundary with the real xtask and
-# workspace packer. Unit tests cover the installer and resolver together, and
-# the packer tests cover link relocation, but this fixture deliberately composes
-# all four steps so neither side can silently weaken the other's identity
-# contract.
+# Exercise the installer and the resolver together with the real xtask, so
+# neither side can weaken the other's identity contract.
 composed_registry="$work/composed-registry"
-composed_repo="$work/composed-repo"
-composed_mirror="$composed_repo/local-binaries"
+composed_mirror="$work/composed-repo/local-binaries"
 composed_sources="$work/composed-sources"
 mkdir -p "$composed_registry" "$composed_mirror" "$composed_sources"
 
@@ -350,7 +346,7 @@ write_kernel_wat() {
         printf '%s\n' '(module' \
             '  (func $entry (result i32) i32.const 0)'
         printf '  (func $abi (result i32) i32.const %s)\n' "$current_abi"
-        # WHY: this fixture validates relocation, not an independent adapter
+        # WHY: this fixture validates identity, not an independent adapter
         # protocol. Reading the generated ABI evidence prevents every required
         # export change from creating a second hand-maintained manifest here.
         while IFS= read -r export_name; do
@@ -403,50 +399,7 @@ install_composed_scalar \
 install_composed_scalar \
     kernel kandelo-kernel.wasm "$composed_sources/kandelo-kernel.wasm"
 
-mkdir -p \
-    "$composed_repo/scripts" \
-    "$composed_repo/examples" \
-    "$composed_repo/target/$HOST_TARGET/release"
-for packer_support in \
-    pack-ci-test-workspace.sh \
-    ci-test-workspace-required-artifacts.txt \
-    browser-memory64-example-fixtures.sh \
-    browser-memory64-example-fixtures.txt; do
-    cp "$REPO_ROOT/scripts/$packer_support" "$composed_repo/scripts/"
-done
-# Use the packer's inventory for unrelated inputs. Keep the installed kernel
-# mirror so the test still verifies generation relocation for the real fixture.
-while IFS= read -r required || [ -n "$required" ]; do
-    artifact="$composed_repo/$required"
-    if [ ! -e "$artifact" ] && [ ! -L "$artifact" ]; then
-        mkdir -p "$(dirname "$artifact")"
-        : >"$artifact"
-    fi
-done < "$composed_repo/scripts/ci-test-workspace-required-artifacts.txt"
-memory64_sources="$(
-    BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$REPO_ROOT"
-    BROWSER_MEMORY64_FIXTURES_MANIFEST="$REPO_ROOT/scripts/browser-memory64-example-fixtures.txt"
-    # shellcheck source=/dev/null
-    source "$REPO_ROOT/scripts/browser-memory64-example-fixtures.sh"
-    browser_memory64_fixture_sources
-)" || fail "could not read the browser memory64 fixture contract"
-while IFS= read -r source; do
-    cp "$REPO_ROOT/$source" "$composed_repo/$source"
-    : >"$composed_repo/${source%.c}.wasm64.wasm"
-done <<<"$memory64_sources"
-cp "$real_xtask" "$composed_repo/target/$HOST_TARGET/release/xtask"
-
-composed_archive="$work/composed-workspace.tar.zst"
-(
-    cd "$composed_repo"
-    WASM_POSIX_DEPS_REGISTRY="$composed_registry" \
-        bash scripts/pack-ci-test-workspace.sh "$composed_archive"
-)
-relocated="$work/composed-relocated"
-mkdir -p "$relocated"
-tar --zstd -xf "$composed_archive" -C "$relocated"
-
-resolve_relocated_scalar() {
+resolve_composed_scalar() {
     local package="$1"
     local mirror_root="$2"
     run_composed_xtask \
@@ -454,25 +407,22 @@ resolve_relocated_scalar() {
         resolve "$package"
 }
 
-scalar_mirror="$relocated/local-binaries/programs/wasm32/scalar-proof.wasm"
-kernel_mirror="$relocated/local-binaries/kernel.wasm"
-for relocated_mirror in \
+scalar_mirror="$composed_mirror/programs/wasm32/scalar-proof.wasm"
+kernel_mirror="$composed_mirror/kernel.wasm"
+for installed_mirror in \
     "$scalar_mirror" \
     "$kernel_mirror"; do
-    [ -L "$relocated_mirror" ] ||
-        fail "packer flattened a composed local generation: $relocated_mirror"
-    case "$(readlink "$relocated_mirror")" in
-        /*) fail "packer retained an absolute composed mirror: $relocated_mirror" ;;
-    esac
+    [ -L "$installed_mirror" ] ||
+        fail "installed local generation is not a symlink: $installed_mirror"
 done
 
 scalar_target_before="$(readlink "$scalar_mirror")"
 kernel_target_before="$(readlink "$kernel_mirror")"
 scalar_canonical="$(
-    resolve_relocated_scalar scalar-proof "$relocated/local-binaries"
+    resolve_composed_scalar scalar-proof "$composed_mirror"
 )"
 kernel_canonical="$(
-    resolve_relocated_scalar kernel "$relocated/local-binaries"
+    resolve_composed_scalar kernel "$composed_mirror"
 )"
 cmp "$composed_registry/scalar-proof/fetched.wasm" \
     "$scalar_canonical/scalar-proof.wasm" >/dev/null ||
@@ -481,29 +431,29 @@ cmp "$composed_registry/kernel/fetched.wasm" \
     "$kernel_canonical/kandelo-kernel.wasm" >/dev/null ||
     fail "kernel dependency resolve did not produce distinct canonical bytes"
 [ "$(readlink "$scalar_mirror")" = "$scalar_target_before" ] ||
-    fail "dependency resolution retargeted the relocated ordinary scalar"
+    fail "dependency resolution retargeted the installed scalar"
 [ "$(readlink "$kernel_mirror")" = "$kernel_target_before" ] ||
-    fail "dependency resolution retargeted the relocated kernel"
+    fail "dependency resolution retargeted the installed kernel"
 cmp "$composed_sources/scalar-proof.wasm" "$scalar_mirror" >/dev/null ||
-    fail "relocated ordinary scalar lost its exact local bytes"
+    fail "installed scalar lost its exact local bytes"
 cmp "$composed_sources/kandelo-kernel.wasm" "$kernel_mirror" >/dev/null ||
-    fail "relocated kernel lost its exact local bytes"
+    fail "installed kernel lost its exact local bytes"
 
 # Changing a declared build input changes the contextual cache identity. The
-# relocated old generation must fail closed instead of yielding to newly built
+# installed old generation must fail closed instead of yielding to newly built
 # release bytes.
 scalar_manifest="$composed_registry/scalar-proof/package.toml"
 sed 's/^version = "1.0"$/version = "1.1"/' \
     "$scalar_manifest" >"$work/scalar-proof.changed.toml"
 mv "$work/scalar-proof.changed.toml" "$scalar_manifest"
 stale_err="$work/composed-stale.err"
-if resolve_relocated_scalar \
-    scalar-proof "$relocated/local-binaries" \
+if resolve_composed_scalar \
+    scalar-proof "$composed_mirror" \
     >"$work/composed-stale.out" 2>"$stale_err"; then
-    fail "relocated stale local generation was silently substituted"
+    fail "stale local generation was silently substituted"
 fi
 grep -F 'selects stale local generation cache identity' "$stale_err" >/dev/null ||
-    fail "relocated stale generation rejection was not explained"
+    fail "stale generation rejection was not explained"
 [ "$(readlink "$scalar_mirror")" = "$scalar_target_before" ] ||
     fail "stale identity rejection retargeted the local scalar"
 cmp "$composed_sources/scalar-proof.wasm" "$scalar_mirror" >/dev/null ||
@@ -514,27 +464,27 @@ cmp "$composed_sources/scalar-proof.wasm" "$scalar_mirror" >/dev/null ||
 # content and replace it. Exercise this on the kernel's root-mirror path,
 # which is the one package that still resolves at the binaries root instead
 # of below programs/<arch>/.
-regular_relocated="$work/composed-regular-relocated"
-mkdir -p "$regular_relocated"
-cp -a "$relocated/local-binaries" "$regular_relocated/local-binaries"
-regular_kernel="$regular_relocated/local-binaries/kernel.wasm"
-cp "$regular_kernel" "$regular_relocated/kernel.wasm"
+regular_mirror="$work/composed-regular"
+mkdir -p "$regular_mirror"
+cp -a "$composed_mirror" "$regular_mirror/local-binaries"
+regular_kernel="$regular_mirror/local-binaries/kernel.wasm"
+cp "$regular_kernel" "$regular_mirror/kernel.wasm"
 rm "$regular_kernel"
-mv "$regular_relocated/kernel.wasm" "$regular_kernel"
+mv "$regular_mirror/kernel.wasm" "$regular_kernel"
 regular_before="$(shasum -a 256 "$regular_kernel" | awk '{print $1}')"
 regular_err="$work/composed-regular.err"
-if resolve_relocated_scalar \
-    kernel "$regular_relocated/local-binaries" \
+if resolve_composed_scalar \
+    kernel "$regular_mirror/local-binaries" \
     >"$work/composed-regular.out" 2>"$regular_err"; then
-    fail "identityless relocated regular scalar was silently replaced"
+    fail "identityless regular scalar was silently replaced"
 fi
 grep -F 'refusing to replace regular file at scalar mirror' \
     "$regular_err" >/dev/null ||
-    fail "identityless relocated scalar rejection was not explained"
+    fail "identityless scalar rejection was not explained"
 [ ! -L "$regular_kernel" ] ||
-    fail "identityless relocated scalar became a resolver symlink"
+    fail "identityless scalar became a resolver symlink"
 [ "$regular_before" = \
     "$(shasum -a 256 "$regular_kernel" | awk '{print $1}')" ] ||
-    fail "identityless relocated scalar changed during rejection"
+    fail "identityless scalar changed during rejection"
 
 echo "test-install-local-generation.sh: ok"

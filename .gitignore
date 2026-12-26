@@ -21,7 +21,6 @@ host/wasm/
 # Local binary mirrors and build outputs. See docs/package-management.md.
 /binaries/
 /local-binaries/
-/.ci-test-binary-cache/
 
 # Dependencies
 node_modules/
