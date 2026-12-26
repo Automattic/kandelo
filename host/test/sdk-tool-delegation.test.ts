@@ -37,12 +37,8 @@ import {
   tryResolveBinaries,
 } from "../src/binary-resolver";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
-import { parseGuestBuildArgs, validateGuestBuildRequest } from "../src/guest-build-request";
 import {
-  SDK_DRIVER_PROGRAMS,
   SdkToolDelegationService,
-  copiedLinkTarget,
-  validateSdkToolDelegationOptions,
   type SdkToolDecision,
 } from "../src/sdk-tool-delegation";
 import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
@@ -171,7 +167,6 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     ...(delegate && {
       sdkToolDelegation: {
-        programs: SDK_DRIVER_PROGRAMS,
         driver: nativeDriver,
         onDecision: (decision: SdkToolDecision) => decisions.push(decision),
       },
@@ -272,6 +267,11 @@ function delegationService(machine: Machine): Promise<SdkToolDelegationService> 
   return service;
 }
 
+/** The glue cache in the service's private directory (delegate/service.rs). */
+function glueCacheOf(service: SdkToolDelegationService): string {
+  return join(dirname(service.socket), "glue-cache");
+}
+
 /** The published entries of a glue cache (crates/kandelo-cc/src/glue_cache.rs). */
 function glueCacheEntries(cache: string): string[] {
   return readdirSync(cache).filter((name) => !name.startsWith("."));
@@ -285,16 +285,6 @@ async function eventually(check: () => boolean | Promise<boolean>, ms = 10_000):
   }
   return check();
 }
-
-describe("copying the guest SDK", () => {
-  it("keeps symbolic links inside the copy", () => {
-    const root = "/usr/lib/kandelo/wasm32posix/sysroot";
-    expect(copiedLinkTarget(root, `${root}/lib/libc.so`, "libc.a")).toBe("libc.a");
-    expect(copiedLinkTarget(root, `${root}/lib/x.a`, `${root}/include/x.h`)).toBe("../include/x.h");
-    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "/etc/passwd")).toThrow(/points outside/);
-    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "../../../../../etc/passwd")).toThrow(/points outside/);
-  });
-});
 
 let delegated: Machine | undefined;
 let delegatedWork = "";
@@ -311,36 +301,6 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
   afterAll(async () => {
     await delegated?.host.destroy();
     rmSync(scratch, { recursive: true, force: true });
-  });
-
-  it("validates operator options", async () => {
-    expect(() => validateSdkToolDelegationOptions({ programs: [], driver: nativeDriver })).toThrow(/at least one/);
-    // Which programs may be delegated is the native driver's decision, made
-    // before the service listens.
-    const unusedHost = {
-      serveHostTcp: () => { throw new Error("the service must not listen"); },
-      readDirFromVfs: () => { throw new Error("unused"); },
-      readFileRangeFromVfs: () => { throw new Error("unused"); },
-    };
-    for (const program of ["/bin/sh", "/usr/bin/git"]) {
-      await expect(SdkToolDelegationService.start(unusedHost, { programs: [program], driver: nativeDriver }, []))
-        .rejects.toThrow(/does not name a delegable SDK tool/);
-    }
-    expect(() => validateSdkToolDelegationOptions({ programs: ["usr/bin/cc"], driver: nativeDriver }))
-      .toThrow(/absolute guest path/);
-    expect(() => validateSdkToolDelegationOptions({ programs: ["/usr/bin/cc"], driver: "kandelo-cc" }))
-      .toThrow(/absolute host path/);
-    const cli = parseGuestBuildArgs([
-      "--kernel", "/k", "--image", "/i", "--workspace", "/w", "--timeout-ms", "1",
-      "--source-date-epoch", "0", "--delegate-sdk-tools", "/d/kandelo-cc", "--", "/bin/sh",
-    ]);
-    expect(cli.request.delegateSdkTools).toEqual({ driver: "/d/kandelo-cc" });
-    expect(validateGuestBuildRequest(cli.request).sdkDriver).toBe("/d/kandelo-cc");
-    const off = parseGuestBuildArgs([
-      "--kernel", "/k", "--image", "/i", "--workspace", "/w", "--timeout-ms", "1",
-      "--source-date-epoch", "0", "--", "/bin/sh",
-    ]);
-    expect(validateGuestBuildRequest(off.request).sdkDriver).toBeUndefined();
   });
 
   it("builds the same bytes with and without delegation", async () => {
@@ -371,7 +331,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // glue of links that compile a source, which the C++ link reuses
           // too; the C glue of links of objects only, which declares the
           // thread slot differently; and the C++ glue.
-          glueCache = (await delegationService(machine)).glueCache;
+          glueCache = glueCacheOf(await delegationService(machine));
           expect(glueCacheEntries(glueCache)).toHaveLength(3);
         }
       } finally {
@@ -457,7 +417,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     it("links with the glue an earlier link compiled, to the same bytes", async () => {
       // The service makes its cache when it first delegates a run; empty
       // it of what earlier tests' links left, so the first link compiles.
-      const cache = (await delegationService(delegated!)).glueCache;
+      const cache = glueCacheOf(await delegationService(delegated!));
       if (existsSync(cache)) {
         for (const entry of readdirSync(cache)) rmSync(join(cache, entry), { recursive: true, force: true });
       }

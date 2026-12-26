@@ -1,13 +1,13 @@
 //! `kandelo-cc delegate`: the build machine's half of SDK tool delegation.
 //!
-//! The Node host's delegation service starts one supervisor per guest
-//! connection and only moves bytes: the guest's connection is this
-//! program's standard input and output, the host's configuration (mounts,
-//! the native copy of the guest SDK, the operator's program list) arrives
-//! on file descriptor 3, and this program reports to the host on file
-//! descriptor 4, one JSON object per line: `{"group":N}` once the tool runs
-//! (the host kills that process group if the machine goes away), and the
-//! decision for the request (`SdkToolDecision` in the host service).
+//! The machine's service (`service`) starts one supervisor per guest
+//! connection: the guest's connection is this program's standard input and
+//! output, the configuration (mounts, the native copy of the guest SDK, the
+//! operator's program list) arrives on file descriptor 3, and this program
+//! reports on file descriptor 4, one JSON object per line: `{"group":N}`
+//! once the tool runs (the service kills that process group if the machine
+//! goes away), and the decision for the request (`SdkToolDecision` in
+//! host/src/sdk-tool-delegation.ts).
 //!
 //! Everything the guest sees is decided here: whether the program is one
 //! the operator listed, whether every path maps onto a host-backed mount,
@@ -157,9 +157,9 @@ const NATIVE_SIGNALS: &[(&str, i32)] = &[
     ("TERM", 15), ("XCPU", 24), ("XFSZ", 25), ("SYS", 31),
 ];
 
-/// What the operator's host service tells every supervisor it starts: the
+/// What the service tells every supervisor it starts: the
 /// mounts, the native copy of the guest SDK, the programs that may be
-/// delegated, and the native tool's environment. Only the host writes it;
+/// delegated, and the native tool's environment. Only the service writes it;
 /// nothing in it comes from the guest.
 #[derive(Default)]
 struct Config {
@@ -572,7 +572,7 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
 }
 
 /// One frame from the guest; `None` at the end of its connection.
-fn read_frame(input: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+pub(super) fn read_frame(input: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     let mut header = [0u8; 5];
     let mut filled = 0;
     while filled < header.len() {
@@ -750,7 +750,7 @@ enum Outcome {
 }
 
 /// JSON text for `value`, for the host's report.
-fn json_string(value: &str) -> String {
+pub(super) fn json_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
@@ -1091,7 +1091,7 @@ fn finish(report: &mut File, out: &GuestOut, request: &Request, outcome: Outcome
 
 /// Entry point for `kandelo-cc delegate`.
 pub fn supervisor_main() -> i32 {
-    // SAFETY: the host service opens these descriptors for this process and
+    // SAFETY: the service opens these descriptors for this process and
     // nothing else in it owns them: 0 and 1 are the guest's connection, 3
     // the host's configuration and 4 the host's report. The tool must
     // inherit none of them; `Command` gives it its own 0 and 1.

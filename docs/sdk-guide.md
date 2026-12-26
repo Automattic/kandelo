@@ -2315,16 +2315,15 @@ operator can turn it on. The browser host has no such service.
 
 ### Turning it on
 
-With `NodeKernelHost`, list the guest programs and name the native driver:
+With `NodeKernelHost`, name the native driver:
 
 ```ts
-import { NodeKernelHost, SDK_DRIVER_PROGRAMS } from "wasm-posix-host";
+import { NodeKernelHost } from "wasm-posix-host";
 
 const host = new NodeKernelHost({
   rootfsImage,
   extraMounts: [{ mountPoint: "/build", hostPath: workspace, exclusiveNativeWriters: true }],
   sdkToolDelegation: {
-    programs: SDK_DRIVER_PROGRAMS,         // /usr/bin/cc, /usr/bin/c++, /usr/bin/wasm32posix-ar, ...
     driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",
     onDecision: (decision) => log(decision), // why each run ran where it did
   },
@@ -2335,10 +2334,11 @@ const host = new NodeKernelHost({
 (`scripts/build-kandelo-cc.sh` installs it at `sdk/.build/bin/kandelo-cc`).
 Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
-SDK. `programs` may name only programs that select a delegable tool:
+SDK. Every delegable tool in `/usr/bin` may run natively:
 `cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`. The host asks the native driver to
-check the list when the machine boots, and refuses to boot otherwise. Shells, `uname`, interpreters, `git`,
+`wasm32posix-{cc,c++,ar,ranlib,nm}`. `programs` narrows that to the guest
+paths it lists. The native driver checks the list when the machine boots,
+and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
 `wasm32posix-configure`, `wasm32posix-pkg-config` and `wasm32posix-strip`.
 The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
@@ -2387,10 +2387,11 @@ reports each run that stayed in the guest and a count at the end.
 ### What decides each run
 
 Every time the guest runs a listed program, the driver asks the host before
-doing anything else. The Node host passes the request to the native
-driver's supervisor (`kandelo-cc delegate`), which makes the decision; the
-host only relays the connection and reports each decision through
-`onDecision`. The run stays in the guest, exactly as it would without
+doing anything else. The Node host starts the native driver as this
+machine's delegation service (`kandelo-cc delegate --service`), which starts
+a supervisor (`kandelo-cc delegate`) for each request to make the decision.
+The host only relays the connection, reads guest files for the service, and
+reports each decision through `onDecision`. The run stays in the guest, exactly as it would without
 delegation, when any of these is true:
 
 - The host has no delegation service (the default, and every browser): the
@@ -2567,7 +2568,7 @@ the host path, and comes after the driver's own maps, so it wins for its
 prefix, as in the guest: clang applies the last map that matches.
 Dependency rules are then laid out again as clang lays them out, because
 clang breaks their lines by the length of the paths they name.
-The host compiles against a copy of the guest's own SDK sysroot and glue,
+The service compiles against a copy of the guest's own SDK sysroot and glue,
 taken from the guest filesystem the first time a run is delegated, and
 requires the native clang to be the guest SDK's clang version. Clang's
 resource directory is mapped to the guest's, so `-g` objects are also the
@@ -2578,7 +2579,7 @@ compiled (see [Files linked automatically](#files-linked-automatically)).
 The cache belongs to the delegation service: it is in the service's
 private directory beside the SDK copy, holds only what that machine's
 delegated links compiled, and is removed with it when the machine is
-destroyed. The supervisor names it to the native tool in a variable the
+destroyed or its host process ends. The supervisor names it to the native tool in a variable the
 tool's environment gets from the supervisor alone, so a guest can neither
 set it nor point a tool at another cache. Like the private temporary
 directory beside it, no guest path maps to it unless a mount contains the
@@ -2601,8 +2602,11 @@ pipe, a terminal on standard error and teardown. With
 `KANDELO_GNU_HELLO_TARBALL` set to the GNU hello 2.12.2 release tarball it
 also compares `./configure && make` of GNU hello.
 
+`host/test/sdk-delegation-service.test.ts` tests the service without a guest
+compiler, by playing the guest's filesystem and its `cc`.
+
 `crates/kandelo-cc/tests/delegate_sandbox.rs` tests the sandbox without a
-guest: it drives `kandelo-cc delegate` as the host service does, with the
+guest: it drives `kandelo-cc delegate` as the service does, with the
 real clang and compiler plugin, and checks that a compile succeeds under
 the policy the supervisor builds and that a symbolic link, an absolute
 `#include` and an `#embed` cannot read a host file outside the mounts.

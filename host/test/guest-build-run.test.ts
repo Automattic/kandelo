@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 import { writeVfsBinary } from "../src/vfs/image-helpers";
 
 // Boots a real kernel over a minimal image whose /bin/sh is bash, mounts a
@@ -35,32 +36,27 @@ afterEach(() => {
   for (const dir of workspaces.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function request(dir: string, script: string, timeoutMs = 60_000) {
-  return {
+function plan(dir: string, script: string, options: { timeoutMs?: number; inputs?: { guestPath: string; hostPath: string }[] } = {}) {
+  return guestBuildPlan({
     workspace: dir,
     argv: ["/bin/sh", "-c", script],
     sourceDateEpoch: 1704067200,
-    timeoutMs,
-  };
+    timeoutMs: options.timeoutMs ?? 60_000,
+    inputs: options.inputs,
+  });
 }
 
 describe.skipIf(!available)("runGuestBuild (Node host, real kernel)", () => {
-  it("refuses scratch aliases and reads inputs mounted beneath persistent /var/tmp", async () => {
+  it("reads inputs mounted beneath persistent /var/tmp", async () => {
     const dir = workspace();
     const input = workspace();
     writeFileSync(join(input, "sentinel"), "dependency bytes");
     const image = minimalImage();
     const kernelWasm = new Uint8Array(readFileSync(kernelPath!));
-    for (const guestPath of ["/var/run/deps", "/var/lock/deps"]) {
-      await expect(runGuestBuild({ kernelWasm, image,
-        request: { ...request(dir, "exit 0"), inputs: [{ guestPath, hostPath: input }] },
-        log: () => {},
-      })).rejects.toThrow(/tmpfs/);
-    }
     let log = "";
     const result = await runGuestBuild({ kernelWasm, image,
-      request: { ...request(dir, 'printf "%s\\n" "$(</var/tmp/deps/sentinel)"'),
-        inputs: [{ guestPath: "/var/tmp/deps", hostPath: input }] },
+      plan: plan(dir, 'printf "%s\\n" "$(</var/tmp/deps/sentinel)"',
+        { inputs: [{ guestPath: "/var/tmp/deps", hostPath: input }] }),
       log: chunk => { log += new TextDecoder().decode(chunk); },
     });
     expect(result).toEqual({ exitCode: 0, timedOut: false });
@@ -73,7 +69,7 @@ describe.skipIf(!available)("runGuestBuild (Node host, real kernel)", () => {
     const result = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: minimalImage(),
-      request: request(
+      plan: plan(
         dir,
         'echo "epoch=$SOURCE_DATE_EPOCH home=$HOME" > /build/out.txt; echo first; echo second >&2; exit 3',
       ),
@@ -94,7 +90,7 @@ describe.skipIf(!available)("runGuestBuild (Node host, real kernel)", () => {
     const result = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: minimalImage(),
-      request: request(dir, "echo one > /build/log.txt; echo two >> /build/log.txt; echo three >> /build/log.txt"),
+      plan: plan(dir, "echo one > /build/log.txt; echo two >> /build/log.txt; echo three >> /build/log.txt"),
       log: () => {},
     });
     expect(result).toEqual({ exitCode: 0, timedOut: false });
@@ -106,7 +102,7 @@ describe.skipIf(!available)("runGuestBuild (Node host, real kernel)", () => {
     const result = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: minimalImage(),
-      request: request(workspace(), "while :; do :; done", 2_000),
+      plan: plan(workspace(), "while :; do :; done", { timeoutMs: 2_000 }),
       log: () => {},
     });
     expect(result).toEqual({ exitCode: 124, timedOut: true });

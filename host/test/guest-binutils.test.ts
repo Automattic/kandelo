@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // The build image's patch (GNU patch) and binary tools (LLVM's ar, nm,
 // objdump, llvm-readobj, size, c++filt, strings, strip) do their work inside
@@ -32,12 +33,12 @@ describe.skipIf(!available)("patch and the binary tools inside Kandelo (Node hos
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "./check.sh"],
         sourceDateEpoch: 1704067200,
         timeoutMs: 600_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     expect(exitCode, log).toBe(0);

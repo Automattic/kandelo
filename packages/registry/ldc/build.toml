@@ -13,6 +13,7 @@ inputs = [
   # (docs/package-management.md, "Building inside Kandelo").
   "scripts/guest-build.sh",
   "scripts/guest-build.ts",
+  "tools/xtask/src/guest_build.rs",
   "host/src",
   "cargo:runtime-core",
   "scripts/run-wasm-fork-instrument.sh",

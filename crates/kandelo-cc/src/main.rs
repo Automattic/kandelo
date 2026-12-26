@@ -139,23 +139,16 @@ fn main() -> ExitCode {
 
     if name == "kandelo-cc" {
         match args.first().map(String::as_str) {
-            // The build machine's half of SDK tool delegation, started by
-            // the Node host's delegation service (see delegate::supervisor).
+            // The build machine's half of SDK tool delegation: the machine's
+            // service, which the Node host starts, and the supervisor it
+            // starts for each guest connection.
             #[cfg(not(target_os = "kandelo"))]
             Some("delegate") if args.len() == 1 => {
                 return exit(kandelo_cc::delegate::supervisor::supervisor_main());
             }
-            // The host service checks its operator's program list here, so
-            // which programs may be delegated is decided in one place.
             #[cfg(not(target_os = "kandelo"))]
-            Some("delegate") if args.get(1).map(String::as_str) == Some("--check-programs") => {
-                return match kandelo_cc::delegate::supervisor::check_programs(&args[2..]) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(message) => {
-                        eprintln!("{message}");
-                        ExitCode::FAILURE
-                    }
-                };
+            Some("delegate") if args[1..] == ["--service"] => {
+                return exit(kandelo_cc::delegate::service::service_main());
             }
             Some("--help") => {
                 print!("{HELP}");

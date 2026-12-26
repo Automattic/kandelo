@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // Each build system builds, natively inside Kandelo, a program and a plugin
 // module the program loads with dlopen(3). The plugin calls back into the
@@ -34,12 +35,12 @@ async function build(name: string, script: string[], logs: string[]) {
   const { exitCode } = await runGuestBuild({
     kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
     image: new Uint8Array(readFileSync(imagePath!)),
-    request: {
+    plan: guestBuildPlan({
       workspace: dir,
       argv: ["/bin/sh", "-c", ["set -eu", ...script].join("\n")],
       sourceDateEpoch: 1704067200,
       timeoutMs: 1_500_000,
-    },
+    }),
     log: (chunk) => { log += new TextDecoder().decode(chunk); },
   });
   const read = (file: string) => {

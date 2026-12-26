@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // bash survives many forks. Built with wasm-opt run before fork
 // instrumentation, it corrupted its heap a little on every fork and died
@@ -27,12 +28,12 @@ describe.skipIf(!available)("bash forks (Node host, build image)", () => {
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "-c", 'i=0; while [ "$i" -lt 1200 ]; do ( : ); i=$((i+1)); done; echo "subshells=$i"'],
         sourceDateEpoch: 1704067200,
         timeoutMs: 600_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     expect(exitCode, log).toBe(0);

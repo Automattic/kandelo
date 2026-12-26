@@ -2333,7 +2333,8 @@ The contract:
   toolchain the build image carries. Ruby's build runs its wasm32 `miniruby`
   this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
-  `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
+  `scripts/guest-build.ts`, `tools/xtask/src/guest_build.rs`,
+  `host/src/node-guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
   host runtime are part of the output's identity.
 - The workspace is mounted read-write at `/build` and must be a copy under
