@@ -39,7 +39,6 @@ import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { type DiskFiles, OpenFiles } from "./vfs/disk-files";
 import type { RootfsResolution } from "./vfs/deferred-fetch";
-import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { KmsRegistry } from "./dri/kms-registry";
 import { resolveIoctlContract } from "./ioctl-contract";
@@ -582,7 +581,6 @@ export class WasmPosixKernel {
     | "uninitialized"
     | "initializing"
     | "initialized" = "uninitialized";
-  private sharedPipes = new Map<number, { pipe: SharedPipeBuffer; end: "read" | "write" }>();
   /**
    * The host half of deferred-resource resolution and the scratch store the
    * kernel keeps resolved bytes in (`host_resolve_*`, `host_resolved_store_*`).
@@ -1142,19 +1140,6 @@ export class WasmPosixKernel {
       this.#instance!,
     );
     return this.#apiScratchRegion;
-  }
-
-  registerSharedPipe(handle: number, sab: SharedArrayBuffer, end: "read" | "write"): void {
-    this.sharedPipes.set(handle, { pipe: SharedPipeBuffer.fromSharedBuffer(sab), end });
-  }
-
-  unregisterSharedPipe(handle: number): void {
-    this.sharedPipes.delete(handle);
-  }
-
-  /** Returns all registered shared pipes (for transferring during exec). */
-  getSharedPipes(): Map<number, { pipe: SharedPipeBuffer; end: "read" | "write" }> {
-    return this.sharedPipes;
   }
 
   /**
@@ -2594,18 +2579,6 @@ export class WasmPosixKernel {
     // The kernel released the last description of a program image.
     if (this.#programImages.delete(h)) return 0;
 
-    // Check shared pipe registry
-    const entry = this.sharedPipes.get(h);
-    if (entry) {
-      if (entry.end === "read") {
-        entry.pipe.closeRead();
-      } else {
-        entry.pipe.closeWrite();
-      }
-      this.sharedPipes.delete(h);
-      return 0;
-    }
-
     // Handles 0, 1, 2 are pre-opened stdio (stdin, stdout, stderr).
     // These map to the host process's real fds and must NOT be closed
     // by the guest — doing so would close the host's own stdio streams
@@ -2908,12 +2881,6 @@ export class WasmPosixKernel {
     }
 
     if (offset === null) {
-      // Check shared pipe registry
-      const readEntry = this.sharedPipes.get(h);
-      if (readEntry) {
-        return publish(readEntry.pipe.read(staged));
-      }
-
       // Host handle 0 is the stdin a process has when the host supplied
       // none. Host-supplied stdin is a kernel pipe installed at spawn
       // (kernel_install_host_stdin_pipe), so reads of it never reach here.
@@ -2979,12 +2946,6 @@ export class WasmPosixKernel {
     }
 
     if (offset === null) {
-      // Check shared pipe registry
-      const writeEntry = this.sharedPipes.get(h);
-      if (writeEntry) {
-        return writeEntry.pipe.write(data);
-      }
-
       // stdout / stderr — callback → process → console fallback chain
       if (h === 1) {
         if (this.callbacks.onStdout) {

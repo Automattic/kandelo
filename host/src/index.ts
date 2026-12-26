@@ -1,5 +1,4 @@
 export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
-export type { MemoryGroupSnapshot } from './memory-group-protocol';
 export { WasmPosixKernel } from "./kernel";
 export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
@@ -10,12 +9,8 @@ export type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
-export { SyscallChannel, ChannelStatus } from "./channel";
 export { NodePlatformIO } from "./vfs/host-directories";
-export { SharedPipeBuffer } from "./shared-pipe-buffer";
-export { NodeWorkerAdapter, MockWorkerAdapter, MockWorkerHandle } from "./worker-adapter";
-export { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
-export type { MessagePort as WorkerMessagePort } from "./worker-main";
+export { NodeWorkerAdapter } from "./worker-adapter";
 export type {
   HostFileOffset,
   KernelConfig,
@@ -25,17 +20,8 @@ export type {
   StatResult,
   StatfsResult,
 } from "./types";
-export { PATHCONF_NAMES } from "./generated/abi";
-export { backendPathconf } from "./pathconf";
-export type { PathconfProfile } from "./pathconf";
 export { TcpNetworkBackend, FetchNetworkBackend } from "./networking";
-export {
-  BrowserCorsProxy,
-  BrowserCorsProxyRequestError,
-  byteRangeHeaderValue,
-  fetchByteRange,
-  validateBrowserCorsProxyConfig,
-} from "./networking";
+export { BrowserCorsProxy, fetchByteRange, validateBrowserCorsProxyConfig } from "./networking";
 export type {
   BrowserCorsProxyConfig,
   ByteRange,
@@ -46,20 +32,6 @@ export type {
   HttpResponse,
 } from "./networking";
 export type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
-export type {
-  HostToWorkerMessage,
-  WorkerToHostMessage,
-  WorkerReadyMessage,
-  WorkerExitMessage,
-  WorkerErrorMessage,
-  ExecRequestMessage,
-  ExecReplyMessage,
-  ExecCompleteMessage,
-  CentralizedWorkerInitMessage,
-  CentralizedThreadInitMessage,
-  ThreadExitMessage,
-  WorkerTerminateMessage,
-} from "./worker-protocol";
 export * from "./vfs/index";
 export {
   BinaryNotFoundError,
@@ -68,19 +40,12 @@ export {
   tryResolveBinarySet,
   findRepoRoot,
   binariesDir,
-  localBinariesDir,
 } from "./binary-resolver";
-export { parseDylinkSection, loadSharedLibrary, loadSharedLibrarySync, DynamicLinker } from "./dylink";
-export type { DylinkMetadata, LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
-export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
-export type { KernelThreadSlot, ThreadSlot } from "./thread-slots";
-export type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
-export {
-  growMemoryToCover,
-} from "./process-memory";
-export type { ForkAddressSpaceCopy, ProcessMemoryLayout } from "./process-memory";
-export { WasiShim, WasiExit } from "./wasi-shim";
-export { isWasiModule, wasiModuleImportsMemory, wasiModuleDefinesMemory } from "./wasi-detect";
+export { loadSharedLibrarySync, DynamicLinker } from "./dylink";
+export type { LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
+export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, PAGES_PER_THREAD } from "./constants";
+export type { ProcessMemoryLimits } from "./process-layout";
+export type { ForkAddressSpaceCopy } from "./process-memory";
 export { NodeKernelHost } from "./node-kernel-host";
 export type { NodeKernelHostOptions, SpawnOptions } from "./node-kernel-host";
 export type { SdkToolDecision, SdkToolDelegationOptions } from "./sdk-tool-delegation";
@@ -90,10 +55,6 @@ export type {
   GuestClipboardResult,
 } from "./clipboard";
 export type { HostDiagnostic } from "./host-diagnostic";
-export type {
-  MainToKernelMessage,
-  KernelToMainMessage,
-} from "./node-kernel-protocol";
 
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 

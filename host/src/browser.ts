@@ -1,5 +1,4 @@
 export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
-export type { MemoryGroupSnapshot } from './memory-group-protocol';
 // Browser-compatible exports (zero Node.js dependencies)
 export { WasmPosixKernel } from "./kernel";
 export type { KernelCallbacks } from "./kernel";
@@ -11,11 +10,8 @@ export type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
-export { SyscallChannel, ChannelStatus } from "./channel";
-export { SharedPipeBuffer } from "./shared-pipe-buffer";
 export { BrowserWorkerAdapter } from "./worker-adapter-browser";
-export { centralizedWorkerMain, centralizedThreadWorkerMain, patchWasmForThread } from "./worker-main";
-export type { MessagePort as WorkerMessagePort } from "./worker-main";
+export { patchWasmForThread } from "./worker-main";
 export type {
   HostFileOffset,
   KernelConfig,
@@ -24,27 +20,13 @@ export type {
   StatResult,
   StatfsResult,
 } from "./types";
-export { PATHCONF_NAMES } from "./generated/abi";
-export { backendPathconf } from "./pathconf";
-export type { PathconfProfile } from "./pathconf";
 export type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 export type { HostDiagnostic } from "./host-diagnostic";
-export {
-  BrowserCorsProxy,
-  BrowserCorsProxyRequestError,
-  validateBrowserCorsProxyConfig,
-} from "./networking/browser-cors-proxy";
+export { BrowserCorsProxy, validateBrowserCorsProxyConfig } from "./networking/browser-cors-proxy";
 export type {
   BrowserCorsProxyConfig,
   HttpHeaderOccurrence,
 } from "./networking/browser-cors-proxy";
-export type {
-  HostToWorkerMessage, WorkerToHostMessage,
-  WorkerReadyMessage, WorkerExitMessage, WorkerErrorMessage,
-  ExecRequestMessage, ExecReplyMessage,
-  ExecCompleteMessage,
-  CentralizedWorkerInitMessage,
-} from "./worker-protocol";
 
 export type { VfsChangeEvent, VfsChangeKind, VfsChangeListener } from "./vfs/types";
 
