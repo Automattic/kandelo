@@ -132,8 +132,9 @@ daemon's log records each decision.
 
 Each guest process and thread runs in its own Node Worker, so a script
 that starts thousands of programs starts thousands of Workers. The daemon
-has V8 compile the host's JavaScript eagerly (`--no-lazy`), so a spare
-Worker compiles it while it waits instead of after it is given a process.
+gives each one's heap room to start in (`--min-semi-space-size=16`) and has
+V8 not mark it early (`--no-incremental-marking`), so most Workers end
+before they collect garbage that is discarded with them.
 
 ## Use it in a Dockerfile
 
