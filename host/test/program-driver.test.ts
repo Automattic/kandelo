@@ -24,7 +24,7 @@ describe("ending a program", () => {
     image.workerQuiescence!.settle();
     await done;
     expect(f.log).toEqual([
-      `exit ${PID} 3`, `end ${PID}`, `gone ${PID}`, `exact release ${PID}`, `detached ${PID}`,
+      `exit ${PID} 3`, `end ${PID}`, `gone ${PID}`, `release ${PID}`, `detached ${PID}`,
     ]);
     expect(f.kernel.deactivateProcess).toHaveBeenCalledExactlyOnceWith(PID, image.memory);
     expect(f.kernel.reapHostOwnedExitedProcess).toHaveBeenCalledExactlyOnceWith(PID);
@@ -40,14 +40,15 @@ describe("ending a program", () => {
     await f.driver.exited(PID, 0);
     expect(performance.now() - started).toBeGreaterThan(80);
     expect(f.log).toContain(`end ${PID} without fence`);
-    expect(image.released).toBe("forced");
+    expect(image.released).toBe(true);
+    expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
   });
 
   it("does not wait for a Worker that was never constructed", async () => {
     const f = await programDriverFixture();
     const image = f.run(PID, false);
     await f.driver.exited(PID, 0);
-    expect(image.released).toBe("exact");
+    expect(image.released).toBe(true);
     expect((image.worker as { start?(): boolean }).start?.()).toBe(false);
   });
 
@@ -62,7 +63,7 @@ describe("ending a program", () => {
     expect(f.log.filter((line) => /^(end|gone)/.test(line))).toEqual([
       "end 101", "end 102", "gone 101", "gone 102", `end ${PID}`, `gone ${PID}`,
     ]);
-    expect(image.released).toBe("exact");
+    expect(image.released).toBe(true);
   });
 
   it("ends one Worker at a time while a fence is missing", async () => {
@@ -74,7 +75,8 @@ describe("ending a program", () => {
     expect(f.log.filter((line) => /^(end|gone)/.test(line))).toEqual([
       "end 101 without fence", "gone 101", "end 102 without fence", "gone 102", `end ${PID}`, `gone ${PID}`,
     ]);
-    expect(image.released).toBe("forced");
+    expect(image.released).toBe(true);
+    expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
   });
 
   it("has the kernel record a failure, and ignores what follows it", async () => {
@@ -123,7 +125,7 @@ describe("exec", () => {
     expect(f.driver.endingCount).toBe(0);
     const next = f.run(PID);
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true, superseded: true });
-    expect(old.released).toBe("exact");
+    expect(old.released).toBe(true);
     expect(f.images.get(PID)).toBe(next);
     expect(f.kernel.deactivateProcess).not.toHaveBeenCalled();
     expect(f.log.some((line) => /^(exit|detached)/.test(line))).toBe(false);
@@ -163,7 +165,7 @@ describe("exec", () => {
     await f.driver.replaced(PID, old, true);
     await f.driver.exited(PID, 137, "signal", old);
     expect(f.log).toEqual([
-      `end ${PID}`, `gone ${PID}`, `exit ${PID} 137`, `exact release ${PID}`, `detached ${PID}`,
+      `end ${PID}`, `gone ${PID}`, `exit ${PID} 137`, `release ${PID}`, `detached ${PID}`,
     ]);
   });
 
@@ -183,7 +185,7 @@ describe("a launch that failed", () => {
     await f.driver.abandoned(PID, image, true);
     expect(f.kernel.unregisterProcess).toHaveBeenCalledOnce();
     expect(f.kernel.reapHostOwnedExitedProcess).not.toHaveBeenCalled();
-    expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`, `exact release ${PID}`]);
+    expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`, `release ${PID}`]);
   });
 
   it("can have got no further than its memory", async () => {
@@ -191,7 +193,7 @@ describe("a launch that failed", () => {
     const { memory, memoryLease } = f.run(PID);
     f.images.clear();
     await f.driver.abandoned(PID, { memory, memoryLease });
-    expect(f.log).toEqual([`exact release ${PID}`]);
+    expect(f.log).toEqual([`release ${PID}`]);
   });
 });
 
@@ -222,7 +224,8 @@ describe("shutdown", () => {
     for (const image of images) image.workerQuiescence!.settle();
     expect(await done).toBe(0);
     expect(f.kernel.beginKernelTeardown).toHaveBeenCalledOnce();
-    expect(images.map(({ released }) => released)).toEqual(["exact", "exact", "exact"]);
+    expect(images.map(({ released }) => released)).toEqual([true, true, true]);
+    expect(f.results.every(({ exact }) => exact)).toBe(true);
     expect(f.log.some((line) => line.startsWith("exit"))).toBe(false);
     expect(f.progress.at(-1)).toEqual([3, 3, false]);
     expect(f.images.size).toBe(0);
@@ -236,7 +239,8 @@ describe("shutdown", () => {
     const done = f.driver.shutdown(f.images);
     await vi.advanceTimersByTimeAsync(1600);
     expect(await done).toBe(0);
-    expect(stuck.released).toBe("forced");
+    expect(stuck.released).toBe(true);
+    expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
     expect(f.progress.at(-1)).toEqual([2, 2, true]);
   });
 
@@ -255,7 +259,7 @@ describe("shutdown", () => {
       expect(image.released).toBeUndefined();
       expect(f.results.at(-1)).toMatchObject({ retained: { error: refused } });
       expect(await f.driver.shutdown([])).toBe(failures - 1);
-      expect(image.released).toBe(failures === 1 ? "exact" : undefined);
+      expect(image.released).toBe(failures === 1 ? true : undefined);
     }
     expect(f.diagnostics.length).toBeGreaterThan(0);
   });

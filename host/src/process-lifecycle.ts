@@ -28,7 +28,7 @@ import type { PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { formatHostErrorDiagnostic, type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
-import type { ProcessMemoryLease } from "./process-memory";
+import type { ProcessMemoryLease } from "./process-memories";
 import { prepareThreadSlot, type KernelThreadSlot } from "./thread-slots";
 import {
   VforkAddressSpaceBusyError,

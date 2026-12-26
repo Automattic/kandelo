@@ -8391,6 +8391,10 @@ fn program_control() -> Value {
             "detached": fact::DETACHED, "viewsReleased": fact::VIEWS_RELEASED, "timer": fact::TIMER,
             "shutdown": fact::SHUTDOWN, "live": fact::LIVE,
             "succeeded": fact::SUCCEEDED,
+            "memoryLimits": fact::MEMORY_LIMITS, "memoryWanted": fact::MEMORY_WANTED,
+            "memoryMade": fact::MEMORY_MADE, "memoryRefused": fact::MEMORY_REFUSED,
+            "memoryUnwanted": fact::MEMORY_UNWANTED, "memoryEnded": fact::MEMORY_ENDED,
+            "memoryCollected": fact::MEMORY_COLLECTED,
         },
         "effects": {
             "recordFailure": effect::RECORD_FAILURE, "publishExit": effect::PUBLISH_EXIT,
@@ -8401,6 +8405,7 @@ fn program_control() -> Value {
             "finished": effect::FINISHED, "reap": effect::REAP,
             "shutdownProgress": effect::SHUTDOWN_PROGRESS, "shutdownDone": effect::SHUTDOWN_DONE,
             "stopped": effect::STOPPED,
+            "makeMemory": effect::MAKE_MEMORY, "refuseMemory": effect::REFUSE_MEMORY,
         },
         "reasons": { "exited": reason::EXITED, "failed": reason::FAILED, "abandoned": reason::ABANDONED, "replaced": reason::REPLACED },
         "fences": { "noneYet": fence::NONE_YET, "proven": fence::PROVEN, "never": fence::NEVER },

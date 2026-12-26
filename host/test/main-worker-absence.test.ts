@@ -9,7 +9,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DeferredWorkerHandle, createWorkerAbsence } from "../src/deferred-worker-handle";
 import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
 import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
-import { ProcessMemoryAllocator, acquireForkMemoryClone, FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { grantedMemories } from "./support/granted-memories";
 import { prepareChannel } from "../src/process-memory-views";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import {
@@ -46,8 +47,8 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
     return found.getText(source);
   }).join("\n");
   const code = ts.transpileModule(functions, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-  const allocator = new ProcessMemoryAllocator({maxMemories: 2, maxTotalBytes: 8 * PAGE, retirementBackpressureMs: 0});
-  const parentLease = allocator.acquire({ptrWidth, initialPages: 4, maximumPages: 4});
+  const { memories } = grantedMemories();
+  const parentLease = await memories.fresh({ptrWidth, initialPages: 4, maximumPages: 4});
   const memory = parentLease.memory;
   const events: ProcessGenerationEventData[] = [];
   const observations = new ProcessGenerationObservations(event => events.push(event)); observations.enable();
@@ -147,9 +148,9 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
   >);
   const intentionallyTerminated = new WeakSet<object>();
   const deps = {
-    processes, processMemoryAllocator: allocator, sampleProcessMemoryStats: () => undefined, vforkMechanismTraceEnabled: false,
+    processes, processMemories: memories, vforkMechanismTraceEnabled: false,
     programs, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
-    traceVforkMechanism() {}, injectVforkWorkerStartFailure: false, injectedVforkWorkerStartFailure: false, acquireForkMemoryClone, DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence,
+    traceVforkMechanism() {}, injectVforkWorkerStartFailure: false, injectedVforkWorkerStartFailure: false, DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence,
     ForkReplayGateCoordinator, ForkReplayWorkerStartupError, formatHostErrorDiagnostic, formatError: formatHostErrorDiagnostic,
     waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
@@ -192,8 +193,8 @@ async function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boole
     start: () => start(), cancel: () => cancel(), terminate: () => actual.terminate(generation.worker), retire: retireActual,
     async cleanup() {
       if (generation) await actual.terminate(generation.worker); else await backing?.terminate();
-      if (generation && !consumedLeases.has(generation.memoryLease)) generation.memoryLease.releaseAfterForcedTermination();
-      parentLease.releaseAfterForcedTermination(); allocator.clear();
+      if (generation && !consumedLeases.has(generation.memoryLease)) generation.memoryLease.release();
+      parentLease.release(); memories.close();
     },
   };
 }

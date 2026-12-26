@@ -9,7 +9,7 @@ import {
 } from "../src/worker-quiescence";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
 import type { WorkerHandle } from "../src/worker-adapter";
-import { ProcessMemoryAllocator, type ProcessMemoryRetirementNotice } from "../src/process-memory";
+import { grantedMemories } from "./support/granted-memories";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import { ProgramDriver } from "../src/program-driver";
 import { ThreadWorkers, type ThreadWorker } from "../src/thread-workers";
@@ -42,12 +42,8 @@ async function actualCloneRetirementControl(
   let replaced = false;
   const exec = (step: typeof execDuring) => { replaced ||= step === execDuring; };
   const pid = 41, tid = 73;
-  const retirementNotices: ProcessMemoryRetirementNotice[] = [];
-  let observeRetirement!: () => void;
-  const retirementObserved = new Promise<void>(resolve => { observeRetirement = resolve; });
-  const allocator = new ProcessMemoryAllocator({ maxMemories: 1, maxTotalBytes: 4 * 65536,
-    retirementPressureHook: notice => { retirementNotices.push(notice); observeRetirement(); } });
-  const memoryLease = allocator.acquire({ ptrWidth, initialPages: 4, maximumPages: 4 });
+  const { memories, facts } = grantedMemories();
+  const memoryLease = await memories.fresh({ ptrWidth, initialPages: 4, maximumPages: 4 });
   const memory = memoryLease.memory;
   // The kernel handed out slot 1 with the clone.
   const slots = new Set([1]), events: ProcessGenerationEventData[] = [];
@@ -158,7 +154,7 @@ async function actualCloneRetirementControl(
     },
   } as ThreadChannelAttachment);
   return { pending, launched, info, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
-    attachThreadChannel, finalizeThreadExit, diagnostics, retirementNotices,
+    attachThreadChannel, finalizeThreadExit, diagnostics,
     get admitted() { return admitted; }, start: () => start(), cancel: () => cancel(),
     /** End the process. It has no main Worker here; only its thread counts. */
     async retire(exec = false): Promise<boolean> {
@@ -168,13 +164,10 @@ async function actualCloneRetirementControl(
         ({ exact } = await programs.succeeded(pid, info));
       } else {
         await programs.exited(pid, 0);
-        exact = memoryLease.executionOwner.snapshot().forced === false;
+        exact = (events.at(-1) as { leaseDisposition?: string }).leaseDisposition === "quiescent";
       }
-      // The diagnostic hook intentionally runs on a later timer turn.
-      // Await its event rather than assuming lease commit ran the timer.
-      await retirementObserved;
-      expect(memoryLease.executionOwner.snapshot()).toMatchObject({ retired: true, forced: !exact });
-      expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, liveAliases: 0, observedRetirements: 1 });
+      expect(memories.live).toEqual({ memories: 0, users: 0 });
+      expect(facts.filter(({ kind }) => kind === "memoryEnded")).toHaveLength(1);
       return exact;
     },
   };
@@ -197,7 +190,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.retire();
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
-    expect(r.retirementNotices).toMatchObject([{ retirementMode: "quiescent", ptrWidth }]);
   });
 
   it(`${host} actual deferred clone cancellation seals before a later continue (${ptrWidth})`, async () => {
@@ -275,7 +267,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
     r.start(); expect(r.createWorker).not.toHaveBeenCalled();
-    expect(r.retirementNotices).toMatchObject([{ retirementMode: "quiescent", ptrWidth }]);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
   });
@@ -311,7 +302,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.admitted.workerAbsence.proven).toBe(false);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
-    expect(r.retirementNotices).toMatchObject([{ retirementMode: "forced", ptrWidth }]);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 0,
       threadFences: "missing", leaseDisposition: "forced" });
   });

@@ -123,10 +123,10 @@ describe("spawn host parity", () => {
     }
   });
 
-  it("both hosts give the process-memory allocator the configured fork copy mode", () => {
+  it("both hosts copy a forked memory in the configured mode", () => {
     for (const entry of [nodeEntry, browserEntry]) {
       const source = readFileSync(entry, "utf8");
-      expect(source, entry).toMatch(/new ProcessMemoryAllocator\(\{[\s\S]*?forkCopy(?:: msg\.config\.forkCopy)?,[\s\S]*?\}\);/);
+      expect(source, entry).toMatch(/programs\.openMemories\(\{[\s\S]*?forkCopy(?:: msg\.config\.forkCopy)?,[\s\S]*?\}\);/);
       expect(source, entry).toContain("msg.config.forkCopy");
     }
     for (const host of ["node-kernel-host.ts", "browser-kernel-host.ts"]) {
@@ -266,43 +266,13 @@ describe("spawn host parity", () => {
     }
   });
 
-  it("both hosts capture the exact fork snapshot before any yield after the parent check", () => {
+  it("both hosts check the fork parent again right before they copy it", () => {
     for (const entry of [nodeEntry, browserEntry]) {
       const handler = ordinaryForkHandlerSource(readFileSync(entry, "utf8"));
-      const admission = handler.indexOf(
-        "await processMemoryAllocator.admitWhenAvailable(",
+      expect(handler, entry).toMatch(
+        /await processMemories\.forkClone\(\s*parentMemory, [^)]*?\(\) => \{\s*if \(processes\.get\(parentPid\) !== parentInfo\) \{\s*throw /,
       );
-      const parentCheck = handler.indexOf("parentInfo.memory !== parentMemory");
-      const clone = handler.indexOf("acquireForkMemoryClone(");
-      const firstAwait = handler.indexOf("await ");
-      const nextAwait = handler.indexOf("await ", admission + "await ".length);
-      // WHY: retired-memory admission is the one yield before the snapshot.
-      // It delays healthy fork churn instead of failing it with EAGAIN, and
-      // reruns the parent check and clone after each wait.
-      expect(admission, `${entry} must wait for retirement capacity`).toBe(firstAwait);
-      expect(parentCheck, `${entry} must check the parent after admission`).toBeGreaterThan(admission);
-      expect(clone, `${entry} must acquire the fork clone`).toBeGreaterThan(parentCheck);
-      expect(nextAwait, `${entry} must retain an async launch path`).toBeGreaterThan(parentCheck);
-      // WHY: after a yield, sibling exec can release and recycle the parent
-      // generation. The parent check and the helper's owned synchronous copy
-      // must share one synchronous step; a yield between them creates an
-      // ABA/two-owner race.
-      if (entry === browserEntry) {
-        // The await operand runs before suspension. The asynchronous factory
-        // captures and charges a plain snapshot synchronously, then constructs
-        // fresh process memory in another worker. Its deferred-provider tests
-        // mutate and retire the parent before construction resolves and verify
-        // that the child still receives the original snapshot.
-        const asynchronousClone = handler.indexOf(
-          "await processMemoryAllocator.acquireForkClone(",
-        );
-        expect(asynchronousClone).toBe(nextAwait);
-        expect(handler).toMatch(
-          /const childMemoryLease = processMemoryAllocator\.hasAsyncMemoryFactory\s*\? await processMemoryAllocator\.acquireForkClone\([\s\S]*?\)\s*: acquireForkMemoryClone\(/,
-        );
-      } else {
-        expect(clone, `${entry} must clone before yielding`).toBeLessThan(nextAwait);
-      }
+      expect(handler.indexOf("await "), entry).toBe(handler.indexOf("await processMemories.forkClone("));
     }
   });
 

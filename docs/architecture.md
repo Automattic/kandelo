@@ -1879,8 +1879,7 @@ non-forking `posix_spawn()` path avoids that copy when the caller can describe
 the requested child entirely with spawn actions and attributes.
 
 The copy has two modes, selected with the `forkCopy` option of
-`NodeKernelHost` and `BrowserKernel` and passed to the kernel worker's
-`ProcessMemoryAllocator`. Both modes give the child the same bytes; they
+`NodeKernelHost` and `BrowserKernel`. Both modes give the child the same bytes; they
 trade memory for fork latency:
 
 - `"sparse"` (the default) skips each 64 KiB page that is all zero in the
@@ -3432,8 +3431,12 @@ message ACK. A constructor that attempted then threw provides no returned
 handle to join. Node retains that exact ownership row and slot until whole
 process containment, rather than turning a resolved no-op into a join proof.
 
-The allocator applies a hard live-address-space count and samples a live-byte
-admission budget before each new allocation. Uninstrumented
+The kernel decides when a program gets memory
+(`runtime_core::program_control`, `memory.rs`). A host says how much the
+machine has, asks for each memory, and reports what became of it; it makes one
+only when told to (`host/src/process-memories.ts`, and `memories.rs` in the
+Wasmtime host). The kernel limits how many memories there are and, before each
+new one, how many bytes they have together. Uninstrumented
 `WebAssembly.Memory.grow()` does not call JavaScript, so simultaneous live
 memories can grow past the aggregate byte budget until the next allocation
 observes their current lengths; each memory's configured maximum remains its
@@ -3456,26 +3459,20 @@ dated Node, Chromium, Firefox, and WebKit measurements and their limitations
 are recorded in
 [`docs/measurements/2026-07-28-process-memory-retirement-rss.md`](measurements/2026-07-28-process-memory-retirement-rss.md).
 
-Fork checks live-memory capacity and the retired-generation count and byte
-thresholds before it constructs or copies another address space. If retired
-generations fill those thresholds, or the engine refuses the new memory while
-retired ones await collection, the calling thread stays parked in `fork` and
-the host waits. It then checks the parent's generation again and copies with
-no yield in between: a sibling thread could otherwise change the parent
-between the check and the copy. Fork returns `EAGAIN` only when the wait
-reaches its deadline; see
+The kernel applies the same limits and thresholds to `fork`. If retired
+generations fill the thresholds, or the engine refuses the new memory while
+retired ones await collection, the calling thread stays parked in `fork`
+until the kernel says to go on. The host then checks the parent's generation
+again and copies with no yield in between: a sibling thread could otherwise
+change the parent between the check and the copy. Fork returns `EAGAIN` only
+when the wait reaches its deadline; see
 [Process memory reclamation](browser-support.md#process-memory-reclamation).
 
-Once admitted, the host captures the parent's current memory length before the
-first asynchronous host operation. The current source candidate acquires and
-populates a fresh shared backing directly on Node and every browser engine.
-It no longer selects WebKit's disposable construction factory, whose separate
-collection realm reproduces native reservation refusal in controlled tests.
-The optional asynchronous allocator boundary still charges its temporary
-snapshot and pending child backing, including concurrent pending allocations,
-and rechecks guest growth before publishing a constructed memory. Native
-constructor exhaustion maps to `ENOMEM` when no retired memory awaits
-collection, without changing unrelated errors.
+Once the kernel allows it, the host copies the parent's memory before it
+yields. On WebKit, where another Worker makes the child's memory, that copy
+is a snapshot, and the kernel counts it too. An engine's refusal becomes
+`ENOMEM` when no ended memory awaits collection; other errors stay as they
+are.
 Machine shutdown closes creator admission before draining admitted work.
 If Rust exits a fork child while replay readiness is pending, the exact
 process-exit owner cancels that replay with its already-published teardown.

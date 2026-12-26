@@ -70,6 +70,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  */
 import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
+import { ProcessMemoryRefusedError } from "./process-memories";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -337,7 +338,6 @@ import {
 } from "./constants";
 import {
   FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryRetirementBacklogError,
   type ProcessMemoryLayout,
   growMemoryToCover,
 } from "./process-memory";
@@ -3483,7 +3483,7 @@ export class CentralizedKernelWorker {
    * host-side, one-shot proof of the kernel's exact clone result.
    */
   /** What this host allows a process. */
-  readonly processLimits: ProcessMemoryLimits;
+  processLimits: Readonly<ProcessMemoryLimits>;
   private channelTids = new Map<string, number>();
   /**
    * Per-thread-channel fork context: the pthread_create entry point and
@@ -12775,6 +12775,11 @@ export class CentralizedKernelWorker {
     });
     if (!completed) throw new KernelReentrantEntryError("kernel host spawn target");
     return result;
+  }
+
+  /** Change how large a process may become. Those that run keep their limit. */
+  setMaximumProcessPages(maximumPages: number): void {
+    this.processLimits = { ...this.processLimits, maximumPages };
   }
 
   /** Have the kernel lay out the memory of a program it has found. Its commit
@@ -24951,7 +24956,7 @@ export class CentralizedKernelWorker {
     if (!this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) return;
     const launchErrno = entry.instance.exports.kernel_fork_launch_errno as
       (resourceBusy: number, workerStartupFailed: number) => number;
-    const resourceBusy = cause instanceof ProcessMemoryRetirementBacklogError
+    const resourceBusy = (cause instanceof ProcessMemoryRefusedError && cause.errno === ERRNO.EAGAIN)
       || cause instanceof VforkAddressSpaceBusyError;
     const errno = launchErrno(Number(resourceBusy), Number(cause instanceof ForkReplayWorkerStartupError));
     this.#completeForkWithinKernelEntry(channel, state.origArgs, -1, errno, entry);

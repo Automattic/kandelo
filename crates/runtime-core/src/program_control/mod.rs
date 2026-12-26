@@ -1,4 +1,4 @@
-//! Decides how a machine's programs end.
+//! Decides when a machine's programs get memory, and how they end.
 //!
 //! A host owns what only an engine can own: Workers, memories, timers. It
 //! reports what it saw as facts and performs the effects this module answers
@@ -14,11 +14,15 @@
 //! memory is given up.
 
 mod ending;
+mod memory;
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod tests;
 
 use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
 use ending::{Program, Step};
+use memory::Memories;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::program_control::{
     RECORD_BYTES, Record, detach, detached, effect, fact, fence, reason,
@@ -35,6 +39,7 @@ const COOPERATIVE_EXIT_MS: u32 = 1500;
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct ProgramControl {
     programs: BTreeMap<u64, Program>,
+    memories: Memories,
     shutdown: Option<Shutdown>,
     /// The number the last `WAKE` or `SET_TIMER` carried. An answer with
     /// another number is about something that no longer matters.
@@ -55,7 +60,13 @@ struct Shutdown {
 
 impl ProgramControl {
     pub const fn new() -> Self {
-        Self { programs: BTreeMap::new(), shutdown: None, sequence: 0, undelivered: VecDeque::new() }
+        Self {
+            programs: BTreeMap::new(),
+            memories: Memories::new(),
+            shutdown: None,
+            sequence: 0,
+            undelivered: VecDeque::new(),
+        }
     }
 
     /// Take in one report and answer with what the host does now, in order.
@@ -92,7 +103,10 @@ impl ProgramControl {
 
     fn learn(&mut self, fact: &Record, out: &mut Vec<Record>) {
         match fact.kind {
-            fact::SHUTDOWN => return self.begin_shutdown(out),
+            fact::SHUTDOWN => {
+                self.memories.close(out);
+                return self.begin_shutdown(out);
+            }
             fact::WOKEN | fact::TIMER if fact.program == 0 => return self.learn_shutdown(fact),
             fact::ENDED | fact::LIVE => {
                 let program = self
@@ -103,6 +117,12 @@ impl ProgramControl {
                     program.ended(fact.a, fact.b, fact.c);
                 }
                 return;
+            }
+            fact::MEMORY_LIMITS..=fact::MEMORY_COLLECTED => {
+                return self.memories.learn(fact, &mut self.sequence, out);
+            }
+            fact::TIMER if !self.programs.contains_key(&fact.program) => {
+                return self.memories.timer(fact.program, fact.a, out);
             }
             _ => {}
         }
@@ -126,6 +146,7 @@ impl ProgramControl {
     fn advance(&mut self, out: &mut Vec<Record>) {
         let sequence = &mut self.sequence;
         self.programs.retain(|_, program| program.advance(sequence, out) != Step::Gone);
+        self.memories.advance(sequence, out);
         self.advance_shutdown(out);
     }
 
@@ -219,9 +240,16 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::STARTUP_CANCELED | fact::WORKER_GONE | fact::SUCCEEDED => true,
             fact::SHUTDOWN => fact.program == 0,
             fact::WOKEN | fact::TIMER => true,
+            fact::MEMORY_LIMITS => fact.program == 0 && fact.a != 0 && fact.b != 0,
+            fact::MEMORY_WANTED | fact::MEMORY_MADE => fact.a != 0,
+            fact::MEMORY_ENDED => fact.b <= 1,
+            fact::MEMORY_REFUSED | fact::MEMORY_UNWANTED | fact::MEMORY_COLLECTED => true,
             _ => false,
         };
-        let about_machine = matches!(fact.kind, fact::SHUTDOWN | fact::WOKEN | fact::TIMER);
+        let about_machine = matches!(
+            fact.kind,
+            fact::SHUTDOWN | fact::WOKEN | fact::TIMER | fact::MEMORY_LIMITS
+        );
         if !valid || (fact.program == 0 && !about_machine) {
             return Err(Errno::EINVAL);
         }

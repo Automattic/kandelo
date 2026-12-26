@@ -47,3 +47,12 @@ if [ "$(cat "$work/stdout")" != THREAD_LIMIT_PASS ]; then
     exit 1
 fi
 echo "Wasmtime threaded guest started, joined and ran out of threads"
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --memory-pages 16 -- build-guest x \
+    2> "$work/stderr" || status=$?
+if [ "$status" -ne 1 ] || ! grep -q 'no memory for the program (errno 12)' "$work/stderr"; then
+    echo "Wasmtime started a program that the machine has no memory for (status $status)" >&2
+    cat "$work/stderr" >&2
+    exit 1
+fi
+echo "Wasmtime refused a program that the machine has no memory for"

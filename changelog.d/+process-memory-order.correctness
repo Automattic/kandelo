@@ -1,0 +1,1 @@
+**Programs that wait for memory now start in the order they asked for it.** After many programs ended at once, all the waiting ones used to wake together and compete for the same room.
