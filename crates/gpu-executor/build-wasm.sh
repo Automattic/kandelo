@@ -18,7 +18,7 @@ test "$#" = 0
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock ge_capture ge_replay_feed ge_replay_finish ge_replay_message; do
+for name in ge_version ge_interface ge_alloc ge_free ge_submissions ge_next ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock ge_frame ge_timer ge_capture ge_replay_feed ge_replay_finish ge_replay_message; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo build --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -84,7 +84,7 @@ for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backe
   if (!seen.has(name)) throw new Error(`Executor module does not import ${name}`);
 }
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name).sort();
-const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_vblank", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_frame", "ge_free", "ge_handle", "ge_interface", "ge_next", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_submissions", "ge_timer", "ge_vblank", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }
@@ -106,22 +106,29 @@ if (e.memory.buffer instanceof SharedArrayBuffer) throw new Error("Executor memo
 const record = e.ge_alloc(32);
 // ge_handle writes up to two completions (a faulted run, then its own).
 const out = e.ge_alloc(64);
-if (record === 0 || out === 0) throw new Error("ge_alloc failed");
+const next = e.ge_alloc(65552);
+if (record === 0 || out === 0 || next === 0) throw new Error("ge_alloc failed");
 const view = new DataView(e.memory.buffer);
 for (let i = 0; i < 32; i += 4) view.setUint32(record + i, 0, true);
 view.setUint32(record, 2, true); // ContextCreate
 view.setUint32(record + 4, 7, true);
-if (e.ge_handle(record, 32, 0, 0, out, 64) !== 32) throw new Error("ge_handle refused a valid record");
+if (e.ge_handle(0, 0, out, 64) !== -14) throw new Error("ge_handle invented a record");
+if (e.ge_next(next, 65552) !== -1) throw new Error("ge_next invented a record");
+if (e.ge_submissions(record, 32) !== 0) throw new Error("ge_submissions refused a valid range");
+if (e.ge_next(next, 65551) !== -14) throw new Error("ge_next accepted too little room");
+if (e.ge_next(next, 65552) !== 0) throw new Error("ge_next found no record");
+if (e.ge_handle(0, 0, out, 64) !== 32) throw new Error("ge_handle refused a valid record");
 const done = new DataView(e.memory.buffer, out, 32);
 if (done.getUint32(0, true) !== 2 || done.getUint32(4, true) !== 7 || done.getInt32(16, true) !== -19) {
   throw new Error("A renderer-less context create did not answer ContextLost/-ENODEV");
 }
-if (e.ge_handle(record, 32, 0, 0, 16, 64) !== -14) throw new Error("ge_handle accepted an unallocated output");
-if (e.ge_handle(record, 32, 0, 0, out, 32) !== -14) throw new Error("ge_handle accepted room for one completion");
+if (e.ge_handle(0, 0, 16, 64) !== -14) throw new Error("ge_handle accepted an unallocated output");
+if (e.ge_handle(0, 0, out, 32) !== -14) throw new Error("ge_handle accepted room for one completion");
 if (e.ge_flush() !== 0) throw new Error("ge_flush reported a device fault");
 if (e.ge_pending() !== 0 || e.ge_poll(out, 32) !== 0) throw new Error("A control record left a completion to poll");
 if (e.ge_poll(16, 32) !== -14) throw new Error("ge_poll accepted an unallocated output");
 e.ge_free(record, 32);
+e.ge_free(next, 65552);
 e.ge_free(out, 64);
 JS
 mkdir -p local-binaries

@@ -1908,11 +1908,11 @@ describe("Task 3 review fixes", () => {
       type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
       renderer: "null",
-    } as GpuWorkerInit, backend, new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
+    } as GpuWorkerInit, backend, new WebAssembly.Memory({ initial: 40 }), error => failures.push(error));
     let next = 16;
     shell.attach({
       ge_version: () => 2, ge_interface: () => SHELL_INTERFACE_VERSION, ge_alloc: (n: number) => { const at = next; next += n; return at; },
-      ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
+      ge_next: () => -1, ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
     } as never);
     return { shell, failures };
   };

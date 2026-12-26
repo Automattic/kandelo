@@ -109,7 +109,6 @@ host/test/dri-kms-registry.test.ts	source-only
 host/test/dri-libdrm-kms.test.ts	prepared-product
 host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
-host/test/dri-vblank-clock.test.ts	source-only
 host/test/dylink-fork-archive.test.ts	source-only
 host/test/dylink.test.ts	source-only
 host/test/egress-link.test.ts	source-only
