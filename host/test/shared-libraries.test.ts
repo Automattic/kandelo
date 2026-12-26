@@ -127,6 +127,29 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(machine.diagnostics).toEqual([]);
   });
 
+  it.skipIf(!ready)("gives each thread its own instance of a library's thread-local variables", { timeout: 60_000 }, async () => {
+    await boot({
+      "/bin/program-local": join(out, "program-local.wasm"),
+      "/bin/program-static": join(out, "static/program-local.wasm"),
+      "/usr/lib/liblocal.so.1": join(out, "liblocal.so.1"),
+      "/usr/lib/liblocal-user.so.1": join(out, "liblocal-user.so.1"),
+    });
+    const result = await machine.run("/bin/program-local", ["program"]);
+    expect(result).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "start: 5 5 initial 1 4 user=1053 one=1 1 1 pointers=1\n" +
+        "written here: 7 7 initial 11 4 user=2073 one=1 1 1 pointers=1\n" +
+        "written there: 8 8 initial 11 4 user=3083 one=1 1 1 pointers=1\n" +
+        "of the program: 61 61\n" +
+        "threads: 1 1\n" +
+        "after threads: 8 8 initial 11 4 user=4083 one=1 1 1 pointers=1\n" +
+        "fork: 9 9 8\n",
+    });
+    expect(await machine.run("/bin/program-static", ["program"])).toEqual(result);
+    expect(machine.diagnostics).toEqual([]);
+  });
+
   it.skipIf(!ready)("does what their link options and dlopen's flags ask", { timeout: 60_000 }, async () => {
     const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
     await boot({

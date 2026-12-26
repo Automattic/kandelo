@@ -516,9 +516,9 @@ phase), so the child's Worker finds the loaded modules to replay and the
 host only transports the launch; the ordinary child keeps the main channel
 and needs no copy. The word offsets are `process_memory::DLOPEN_*` in
 `crates/shared`, generated for the host loader. A C++ side module
-with a catch handler links its own unwinder, because the Wasm unwinder's
-landing-pad context is thread-local and wasm-ld cannot relocate TLS
-against another module. PostgreSQL and Apache are later
+with a catch handler links its own unwinder: the Wasm unwinder's landing-pad
+context is thread-local, and wasm-ld could not use another module's
+thread-local variable when these modules were ported. PostgreSQL and Apache are later
 consumers, not prerequisites for the desktop milestone.
 
 ## Desktop-first opt-in
