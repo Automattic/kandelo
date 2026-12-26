@@ -4712,3 +4712,17 @@ without the extension refuses a new program before instantiation.
 `HOST_ADAPTER_VERSION` advances from 93 to 94. Every program-surface section
 and the program digest are unchanged, so programs keep ABI 56. Rebuild the
 kernel and host together.
+
+### Host adapter 95
+
+A program that needs more memory than the machine has left waits while other
+programs are ending, and is refused only when none is. So a host may ask for
+memory at any time and never waits for earlier programs itself. It answers
+`RELEASE_MEMORY` with the new fact `MEMORY_RELEASED`: until then the kernel
+takes the program for one that still has its memory.
+
+`END_WORKER` no longer says whether the Worker's fence came. Hosts used it
+only to choose how long to wait after they ended a Worker, and a wait proves
+nothing that the kernel could use.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

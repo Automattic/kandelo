@@ -148,6 +148,27 @@ describe("the kernel's answers", () => {
     await expect(memories.fresh(request(1))).rejects.toThrow("The machine is gone");
   });
 
+  // A parent learns of a child's end before the child's Worker has stopped,
+  // and starts the next program at once.
+  it("lets the next program wait for the memory of one that is ending, and no longer", async () => {
+    const f = await programDriverFixture();
+    const memories = f.driver.openMemories({ maxTotalBytes: 4 * WASM_PAGE_SIZE });
+    const image = Object.assign(f.run(100), { memoryLease: await memories.fresh(request(4)) });
+    const done = f.driver.exited(100, 0);
+    const [next, second] = [memories.fresh(request(4)), memories.fresh(request(1))];
+    const never = memories.fresh(request(5));
+    await expect(never).rejects.toMatchObject(refusal(ERRNO.ENOMEM));
+    second.catch(() => {});
+    expect(memories.live.memories).toBe(1);
+    image.workerQuiescence!.settle();
+    await done;
+    const lease = await next;
+    // Nothing is ending any more, so this one is not kept waiting.
+    await expect(second).rejects.toMatchObject(refusal(ERRNO.ENOMEM));
+    lease.release();
+    f.driver.closeMemories();
+  });
+
   it("lets a program wait after a burst of ends, and start by itself", async () => {
     const { driver } = await programDriverFixture();
     const memories = driver.openMemories({ maxTotalBytes: 1024 * WASM_PAGE_SIZE });

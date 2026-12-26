@@ -47,6 +47,10 @@ struct Host {
     finished: Vec<(u64, u32)>,
     reaped: Vec<u64>,
     done: Option<u32>,
+    /// The memory the first program has to itself.
+    memory: Option<u64>,
+    /// Memories the host was told to make.
+    made: Vec<u64>,
     /// What the host answers once a replaced image stopped.
     after_stop: Vec<Record>,
 }
@@ -84,6 +88,8 @@ impl Host {
             finished: vec![],
             reaped: vec![],
             done: None,
+            memory: None,
+            made: vec![],
             after_stop: vec![],
         }
     }
@@ -204,7 +210,6 @@ impl Host {
                 }
                 let worker = self.workers.get_mut(&(program, task)).unwrap();
                 assert!(!worker.ended, "ended twice");
-                assert_eq!(a, Self::fence_of(worker), "the host knows of the fence as soon as the kernel");
                 worker.ended = true;
                 self.pending.push(vec![fact(fact::WORKER_GONE, program, task, 0)]);
             }
@@ -235,6 +240,11 @@ impl Host {
                 });
                 assert_eq!(a == 1, proven, "exactly released means proven");
                 self.released.push((program, a == 1));
+                let mut answer = vec![fact(fact::MEMORY_RELEASED, program, task, 0)];
+                if let Some(memory) = self.memory.take() {
+                    answer.insert(0, fact(fact::MEMORY_ENDED, memory, 0, 10));
+                }
+                self.pending.push(answer);
             }
             effect::FINISHED => {
                 if a != outcome::RETAINED {
@@ -252,6 +262,7 @@ impl Host {
             }
             effect::SHUTDOWN_PROGRESS => assert!(a <= b),
             effect::SHUTDOWN_DONE => self.done = Some(a),
+            effect::MAKE_MEMORY => self.made.push(program),
             _ => panic!("{record:?}"),
         }
     }
@@ -318,6 +329,29 @@ fn an_exit_releases_everything_once_in_every_order() {
             if shape.contains(&Behavior::Stuck) {
                 assert_eq!(host.finished, [(1, outcome::FORCED)]);
             }
+        });
+    }
+}
+
+/// A parent starts the next program as soon as it knows of a child's end.
+#[test]
+fn the_next_program_gets_the_memory_of_one_that_ends_in_every_order() {
+    let (old, new) = (100, 101);
+    let memory = |kind, number, a, b| Record { b, ..fact(kind, number, 0, a) };
+    for shape in SHAPES {
+        let mut host = Host::new(&[shape]);
+        // There can be one memory. It has few pages: many would make the
+        // next one wait for the engine too.
+        host.report(vec![memory(fact::MEMORY_LIMITS, 0, 1, 100), memory(fact::MEMORY_WANTED, old, 10, 0)]);
+        assert_eq!(core::mem::take(&mut host.made), [old]);
+        host.report(vec![memory(fact::MEMORY_MADE, old, 10, 0)]);
+        host.memory = Some(old);
+        host.exits(1, 0);
+        host.deliver(0);
+        host.pending.push(vec![memory(fact::MEMORY_WANTED, new, 10, 10)]);
+        explore(host, &|host| {
+            one_released(host);
+            assert_eq!(host.made, [new]);
         });
     }
 }

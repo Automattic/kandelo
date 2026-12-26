@@ -79,13 +79,6 @@ export interface ProgramPlatform<Image extends LaunchedImage> {
   imageFields(): Omit<Image, keyof LaunchedImage>;
   /** Whether a Worker that the engine ended is known to have stopped. */
   readonly terminationProvesQuiescence: boolean;
-  /**
-   * How long to wait after ending a Worker before its memory counts as unused.
-   * `thread` says that it ran a pthread, `fenced` that it said it was done.
-   */
-  settleMs?(image: Image | undefined, thread: boolean, fenced: boolean): number;
-  /** What a program that is about to start has to wait for, if anything. */
-  startDelay?(): Promise<void> | undefined;
   /** Drop what refers to the image's memory outside its Workers. */
   releaseViews?(pid: number, image: Image): Promise<boolean>;
   /** More about a program that failed, for the person who reads about it. */
@@ -151,10 +144,10 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         }
       },
       publishExit: (pid, image, status) => platform.publishExit(pid, image, status),
-      endWorker: async (_pid, image, thread, fenced) => {
-        if (thread === undefined) return this.#endWorker(image.worker, platform.settleMs?.(image, false, fenced));
+      endWorker: async (_pid, image, thread) => {
+        if (thread === undefined) return this.#endWorker(image.worker);
         const { worker, termination } = thread as ThreadWorker;
-        await (termination ?? this.#endWorker(worker, platform.settleMs?.(undefined, true, fenced)));
+        await (termination ?? this.#endWorker(worker));
       },
       // A launch that got no further than its memory showed nothing.
       releaseViews: (pid, image) =>
@@ -191,7 +184,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       ...shared,
       images,
       createWorker: (init) => platform.createWorker(init),
-      endWorker: (worker) => this.#endWorker(worker, platform.settleMs?.(undefined, true, true)),
+      endWorker: (worker) => this.#endWorker(worker),
       terminationProvesQuiescence: platform.terminationProvesQuiescence,
       forkHostImports: () => this.#forkHostImports,
       bindForkHostImports: lifecycle.bindForkHostImports,
@@ -206,7 +199,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       kernel,
       images,
       memories: () => platform.memories(),
-      startDelay: () => platform.startDelay?.(),
       grouped: () => platform.grouped(),
       programs: this.programs,
       threads: this.threads,
@@ -273,17 +265,22 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     this.threads.forgetModule(pid);
   }
 
-  async #endWorker(worker: WorkerHandle, settleMs = 0): Promise<void> {
+  /**
+   * End one Worker. Resolves when `terminate()` was called on it.
+   *
+   * WHY nothing waits longer: no engine says when a terminated Worker has
+   * stopped, and nothing here needs to know. What such a Worker could still
+   * write to is its program's memory, and only the Worker's own fence makes
+   * that memory, or a thread's slot in it, available again.
+   */
+  async #endWorker(worker: WorkerHandle): Promise<void> {
     this.intentionallyTerminated.add(worker);
     this.#forkHostImportsByWorker.get(worker)?.close();
     // The Worker supervisor owns the Worker and terminates it only once it
     // holds no in-thread kernel lock (host/src/worker-supervisor.ts).
-    const ending = (async () => {
-      await worker.terminate().catch((error) => {
-        console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
-      });
-      if (settleMs > 0) await new Promise((resolve) => setTimeout(resolve, settleMs));
-    })();
+    const ending = worker.terminate().then(() => {}, (error) => {
+      console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
+    });
     this.#endingWorkers.add(ending);
     void ending.finally(() => this.#endingWorkers.delete(ending));
     await ending;
@@ -300,10 +297,8 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     const retained = await programs.shutdown(images);
     // A thread can outlive its program.
     await Promise.all(threads.all().map(({ worker, termination }) =>
-      termination ?? this.#endWorker(worker, this.#platform.settleMs?.(undefined, true, false))));
-    while (programs.endingCount > 0 || this.#endingWorkers.size > 0) {
-      await Promise.allSettled([programs.settled(), ...this.#endingWorkers]);
-    }
+      termination ?? this.#endWorker(worker)));
+    await Promise.all(this.#endingWorkers);
     this.timers.clearAll();
     threads.clear();
     this.terminals.clear();

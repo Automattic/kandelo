@@ -12,7 +12,7 @@
 //! order, late, or twice.
 //!
 //! Only programs that are starting or ending are known here. One is forgotten
-//! once its Worker may start, and again once its memory is given up.
+//! once its Worker may start, and again once the host has given up its memory.
 
 mod ending;
 mod launching;
@@ -162,7 +162,8 @@ impl ProgramControl {
                 return;
             }
             fact::MEMORY_LIMITS..=fact::MEMORY_COLLECTED => {
-                return self.memories.learn(fact, &mut self.sequence, out);
+                let more = self.memory_will_come();
+                return self.memories.learn(fact, more, &mut self.sequence, out);
             }
             fact::TIMER if !self.programs.contains_key(&fact.program) => {
                 return self.memories.timer(fact.program, fact.a, out);
@@ -182,14 +183,21 @@ impl ProgramControl {
             fact::DETACHED => program.detached(fact.a),
             fact::VIEWS_RELEASED => program.views_released(fact.a == 1),
             fact::SUCCEEDED => program.succeeded(),
+            fact::MEMORY_RELEASED => program.memory_released(),
             _ => unreachable!("validated"),
         }
+    }
+
+    /// Whether some program is on its way to give up its memory.
+    fn memory_will_come(&self) -> bool {
+        self.programs.values().any(Program::is_ending)
     }
 
     fn advance(&mut self, out: &mut Vec<Record>) {
         let sequence = &mut self.sequence;
         self.programs.retain(|_, program| program.advance(sequence, out) != Step::Gone);
-        self.memories.advance(sequence, out);
+        let more = self.memory_will_come();
+        self.memories.advance(more, &mut self.sequence, out);
         self.advance_shutdown(out);
     }
 
@@ -289,6 +297,7 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::MEMORY_REFUSED | fact::MEMORY_UNWANTED | fact::MEMORY_COLLECTED => true,
             fact::CONTENT | fact::RETURNED => fact.a <= 1,
             fact::IMAGE_TRIED | fact::PREPARED | fact::STARTED => true,
+            fact::MEMORY_RELEASED => true,
             _ => false,
         };
         let about_machine = matches!(

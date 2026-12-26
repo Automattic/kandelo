@@ -80,6 +80,85 @@ fn programs_get_memory_until_the_machine_has_no_more() {
     assert_eq!((host.made(), host.refusals()), (vec![5], vec![(6, ENOMEM)]));
 }
 
+/// Bring `program`, whose Worker is gone, to where the kernel has asked for
+/// its memory.
+fn gives_up(host: &mut Host, program: u64) {
+    host.tell(fact::ENDED, program, reason::ABANDONED, 0);
+    host.tell(fact::DETACHED, program, detached::DONE, 0);
+    host.tell(fact::VIEWS_RELEASED, program, 1, 0);
+}
+
+#[test]
+fn a_program_waits_for_the_memory_of_those_that_are_ending() {
+    let mut host = Host::new(2, 100);
+    host.start(1, 60);
+    host.start(2, 40);
+    host.tell(fact::ENDED, 11, reason::ABANDONED, 0);
+    host.tell(fact::MEMORY_WANTED, 3, 60, 100);
+    // It would fit once 2 ended, but 3 was first.
+    host.tell(fact::MEMORY_WANTED, 4, 40, 100);
+    assert_eq!((host.made(), host.refusals()), (vec![], vec![]));
+    host.tell(fact::DETACHED, 11, detached::DONE, 0);
+    host.tell(fact::VIEWS_RELEASED, 11, 1, 0);
+    // The kernel has let go of it. The host has not done so yet.
+    host.tell(fact::MEMORY_WANTED, 5, 1, 100);
+    assert_eq!((host.made(), host.refusals()), (vec![], vec![]));
+    host.tell(fact::MEMORY_ENDED, 1, 60, 0);
+    assert_eq!(host.made(), [3]);
+    host.tell(fact::MEMORY_MADE, 3, 60, 0);
+    host.tell(fact::MEMORY_RELEASED, 11, 0, 0);
+    assert_eq!((host.made(), host.refusals()), (vec![], vec![(4, ENOMEM), (5, ENOMEM)]));
+    assert!(host.timers.iter().all(|timer| timer.0 == 1), "nothing waited for a time");
+}
+
+#[test]
+fn a_program_that_ends_without_freeing_anything_ends_the_wait_too() {
+    let mut host = Host::new(1, 100);
+    host.start(1, 100);
+    // A vfork child: its memory is its parent's.
+    gives_up(&mut host, 11);
+    host.tell(fact::MEMORY_WANTED, 2, 10, 100);
+    assert!(host.refusals().is_empty());
+    host.tell(fact::MEMORY_RELEASED, 11, 0, 0);
+    assert_eq!(host.refusals(), [(2, ENOMEM)]);
+}
+
+#[test]
+fn what_can_never_fit_is_refused_at_once() {
+    let mut host = Host::new(10, 100);
+    host.tell(fact::ENDED, 11, reason::ABANDONED, 0);
+    host.tell(fact::MEMORY_WANTED, 1, 101, 0);
+    host.tell(fact::MEMORY_WANTED, 2, 100, 0);
+    assert_eq!((host.refusals(), host.made()), (vec![(1, ENOMEM)], vec![2]));
+    host.tell(fact::MEMORY_WANTED, 3, 1, 0);
+    host.tell(fact::MEMORY_WANTED, 4, 101, 0);
+    assert_eq!((host.refusals(), host.made()), (vec![(4, ENOMEM)], vec![]));
+}
+
+#[test]
+fn a_program_that_keeps_its_memory_is_not_waited_for() {
+    let mut host = Host::new(1, 100);
+    host.start(1, 100);
+    host.tell(fact::ENDED, 11, reason::ABANDONED, 0);
+    host.tell(fact::MEMORY_WANTED, 2, 10, 100);
+    host.tell(fact::DETACHED, 11, detached::FAILED, 0);
+    assert_eq!(host.refusals(), [(2, ENOMEM)]);
+}
+
+#[test]
+fn an_engine_refusal_is_not_final_while_a_program_is_ending() {
+    let mut host = Host::new(1000, 100_000);
+    host.start(1, 1);
+    gives_up(&mut host, 11);
+    host.tell(fact::MEMORY_WANTED, 2, 1, 1);
+    host.made();
+    host.tell(fact::MEMORY_REFUSED, 2, 0, 0);
+    assert!(host.refusals().is_empty());
+    host.tell(fact::MEMORY_ENDED, 1, 1, 1);
+    host.tell(fact::MEMORY_RELEASED, 11, 0, 0);
+    assert_eq!(host.made(), [2]);
+}
+
 #[test]
 fn what_could_not_be_made_leaves_its_room_to_others() {
     let mut host = Host::new(1, 100);

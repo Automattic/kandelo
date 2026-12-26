@@ -162,11 +162,10 @@ class BrowserWorkerHandle implements WorkerHandle {
     // syscall channel (e.g. musl's post-exit_group _Exit loop, or a blocked
     // read/accept). In neither state can it observe a postMessage, so the old
     // handshake never got an ack and just stalled ~500ms per teardown before
-    // force-terminating anyway — 500ms that landed on the critical path of the
-    // *next* command. The kernel owns all
-    // authoritative process state (kernel worker + shared memory), so hard
-    // termination loses nothing. Matches the Node host, whose
-    // NodeWorkerHandle.terminate() has always terminated immediately.
+    // force-terminating anyway. The kernel owns all authoritative process
+    // state (kernel worker + shared memory), so hard termination loses
+    // nothing. Matches the Node host, whose NodeWorkerHandle.terminate() has
+    // always terminated immediately.
     this.worker.terminate();
     if (!this.terminated) {
       this.terminated = true;
