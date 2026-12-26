@@ -7785,8 +7785,8 @@ Inside Kandelo, its boundaries are:
   completely before it runs any command.
   The decoder is Rust: `kgpu-stream` has no `unsafe` code. The executor
   runs in its own Wasm instance with a 16 MiB private memory and never
-  writes guest memory: `KgpuHost` writes each readback at the extents of
-  the record it forwarded. The shell checks the extents the executor
+  writes guest memory: `KgpuHost` writes each readback where the kernel
+  says. The shell checks the extents the executor
   names only against the group's backing, so a defect in the executor
   could read any group member's memory (which members can already do)
   but not the kernel's or another machine's. Pinned frames are not
@@ -7809,7 +7809,7 @@ Inside Kandelo, its boundaries are:
 | Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
-| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
+| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | Starting and stopping the GPU worker as the kernel orders, moving records between the kernel and the rings, and writing each readback where the kernel says |
 | WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
 | Userspace driver (`crates/kandelo-gl`, the sysroot's `libEGL.a`/`libGLESv2.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
@@ -8502,12 +8502,14 @@ the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
 it on the session port as `{type: "readback", context, seqno, buffer,
 offset, bytes, ordinal}`, with the buffer transferred; `ordinal` is how
 many readbacks it posted before this one. Each completion the shell
-pushes carries in `aux` the same count (mod 2^32). `KgpuHost` parses the
-WRITE extents of every submit it forwards, writes each readback across
-them (refusing, as a protocol fault of the session, one whose ordinal is
-not the next it expects, which catches duplicates, drops and reorders, or
-one that names no forwarded submit or entry, or reaches past its entry),
-and hands the kernel a completion only once it has written the readbacks
+pushes carries in `aux` the same count (mod 2^32). The kernel
+(`crates/runtime-core/src/dri/kgpu/readback.rs`) knows the
+WRITE extents of every submission in the worker's hands. `KgpuHost` asks it
+where each readback goes (`kernel_kgpu_readback`) and writes the bytes before its
+next call. The kernel stops a worker that sends one whose ordinal is
+not the next, which catches duplicates, drops and reorders, or
+one that names no such submission or entry, or reaches past its entry.
+It holds each completion back until as many readbacks have come in as
 its `aux` counts. So a wait never returns before its bytes have landed,
 and the pins that keep those frames are released only after. The shell
 stages a context run's readbacks and posts them only once the run's
