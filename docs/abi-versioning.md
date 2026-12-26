@@ -4577,4 +4577,11 @@ The kernel refuses `rename` and `link` between two mounts with `EXDEV` before
 it asks the host. `kernel_get_cwd`, `kernel_get_fd_path` and
 `kernel_get_dirfd_path` are gone: no host resolves a guest path.
 
+`kernel_rootfs_check_image(length_low, length_high, digest_words...)` returns 1
+for an image of that length and SHA-256 digest and 0 for a damaged one. A host
+with a digest calls it before `kernel_rootfs_load_image`.
+`kernel_rootfs_storage_digest(slot, pointer, length)` writes the digest of what
+a storage slot holds, such as an exported image. `host_image_read` may return
+fewer bytes than asked for; the kernel caches what it reads.
+
 Programs keep ABI 56. Rebuild the kernel and host together.

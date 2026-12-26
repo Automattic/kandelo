@@ -12,7 +12,7 @@ import { runUpgradeOwner, type StorageBoundary } from "./kifs-upgrade-cuts";
 import { recordStorage, type StorageEvent } from "./kifs-power-loss";
 
 const { directory, identity, kernelPath, action, traceStorage, forwardAcknowledgements, pauseBoundary, orderAddon } = workerData;
-const image = NodeImageReader.open(join(directory, "base.img"), undefined, true);
+const image = NodeImageReader.open(join(directory, "base.img"));
 const worker = new CentralizedKernelWorker(
   { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(),
 );

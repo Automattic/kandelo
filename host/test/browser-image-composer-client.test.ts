@@ -62,7 +62,7 @@ describe("composer storage ownership", () => {
 
   it.each([true, false])("requires positioned source-close proof before releasing a failed source (%s)", async closed => {
     const request = { ...job(), positionedSource: { file: { path: ["source.vfs"] },
-      integrity: { length: 31, chunkBytes: 1024, imageSha256: "ab".repeat(32) } } };
+      integrity: { length: 31, imageSha256: "ab".repeat(32) } } };
     const pending = composeImageInWorker(request, { onTick: () => {}, isCurrent: () => true, supersededError: () => new Error("superseded") });
     workers[0].reply({ type: "error", message: "source verification failed", sourceClosed: closed });
     await expect(pending).rejects.toThrow(closed ? "source verification failed" : "source cleanup is unproven");

@@ -99,7 +99,7 @@ pub mod overlay_activation;
 mod overlay_seal;
 mod overlay_recovery;
 mod overlay_generation_policy;
-mod storage_digest;
+pub mod storage_digest;
 pub mod persistent_overlay;
 pub mod persistent_image;
 pub mod positioned_storage;

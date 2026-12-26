@@ -23,7 +23,7 @@
 import { streamLazyResourceBytes, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
 import { StorageMetadataMap } from "./vfs/storage-memory-budget";
-import type { PersistentImageReadBinding } from "./vfs/image-integrity";
+import type { ImageIntegrity, PersistentImageReadBinding } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
@@ -342,6 +342,7 @@ export function configureRootfsOverlayFromImage(
     imageRead: (at: number, dest: Uint8Array) => number;
     imageLength: number;
     persistentImageBinding?: PersistentImageReadBinding;
+    integrity?: ImageIntegrity;
   } | { standaloneVolume: true }),
 ): (standalone?: boolean) => Map<string, number> {
   let declaredSizes = "standaloneVolume" in options;
@@ -427,6 +428,7 @@ export function configureRootfsOverlayFromImage(
     inFlight,
     close,
     options.persistentImageBinding,
+    options.integrity,
   );
   // Populate only after native image validation, outside Wasm imports. These
   // are transfer bounds, never a second filesystem or content authority.

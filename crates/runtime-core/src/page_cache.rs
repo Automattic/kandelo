@@ -75,6 +75,75 @@ impl Drop for SuspendFill {
     }
 }
 
+/// Pages a [`ReadAhead`] keeps. A walk goes back and forth between a few
+/// places: an index, an inode table, a directory.
+const AHEAD_PAGES: usize = 8;
+
+/// The pages around the last reads of a pass that reads each block once, such
+/// as the walk that loads an image: blocks are mostly beside each other, and a
+/// host call costs a browser more than the bytes do. Nothing else stays in
+/// memory, because such a pass does not come back.
+pub struct ReadAhead {
+    length: u64,
+    /// The one used last comes first.
+    pages: [AheadPage; AHEAD_PAGES],
+}
+
+struct AheadPage {
+    bytes: crate::IoBuffer<u8>,
+    start: u64,
+    valid: usize,
+}
+
+impl ReadAhead {
+    /// For a source of `length` bytes.
+    pub const fn new(length: u64) -> Self {
+        const EMPTY: AheadPage = AheadPage { bytes: crate::IoBuffer::new(), start: 0, valid: 0 };
+        Self { length, pages: [EMPTY; AHEAD_PAGES] }
+    }
+
+    /// Read what is at `offset`, up to the end of its page. Both this and
+    /// `fill` may return fewer bytes than asked for.
+    pub fn read(
+        &mut self,
+        offset: u64,
+        target: &mut [u8],
+        mut fill: impl FnMut(u64, &mut [u8]) -> Result<usize, Errno>,
+    ) -> Result<usize, Errno> {
+        let within = (offset % PAGE_BYTES as u64) as usize;
+        let start = offset - within as u64;
+        let size = self.length.saturating_sub(start).min(PAGE_BYTES as u64) as usize;
+        if within >= size || target.len() >= size {
+            return fill(offset, target);
+        }
+        let known = self.pages.iter().position(|page| page.start == start && page.valid > within);
+        self.pages[..=known.unwrap_or(AHEAD_PAGES - 1)].rotate_right(1);
+        let page = &mut self.pages[0];
+        if known.is_none() {
+            if page.bytes.is_empty() {
+                let Ok(bytes) = crate::IoBuffer::try_filled(PAGE_BYTES, 0) else {
+                    return fill(offset, target);
+                };
+                page.bytes = bytes;
+            }
+            (page.start, page.valid) = (start, 0);
+            while page.valid < size {
+                match fill(start + page.valid as u64, &mut page.bytes[page.valid..size]) {
+                    Ok(count) if (1..=size - page.valid).contains(&count) => page.valid += count,
+                    // What came before it may be all the caller needs.
+                    _ => break,
+                }
+            }
+            if page.valid <= within {
+                return fill(offset, target);
+            }
+        }
+        let count = target.len().min(page.valid - within);
+        target[..count].copy_from_slice(&page.bytes[within..within + count]);
+        Ok(count)
+    }
+}
+
 /// Release every page, under memory pressure or when `/` is replaced.
 pub(crate) fn clear() {
     *CACHE.lock() = PageCache::new();
@@ -389,6 +458,58 @@ mod tests {
         fn cached(&self, page: u64) -> bool {
             self.cache.lock().position(self.source, page).is_some()
         }
+    }
+
+    #[test]
+    fn read_ahead_asks_once_per_page_and_never_hides_an_error() {
+        let bytes: Vec<u8> = (0..PAGE_BYTES * 2 + 100).map(|index| (index % 251) as u8).collect();
+        let bad = PAGE_BYTES + 5000;
+        let mut calls = 0;
+        let mut ahead = ReadAhead::new(bytes.len() as u64);
+        let mut read = |offset: usize, length: usize| {
+            let mut target = alloc::vec![0; length];
+            let result = ahead.read(offset as u64, &mut target, |at, output| {
+                calls += 1;
+                let at = at as usize;
+                let end = (at + output.len().min(40_000)).min(bytes.len());
+                if at == bad { return Err(Errno::EIO); }
+                let end = if at < bad { end.min(bad) } else { end };
+                output[..end - at].copy_from_slice(&bytes[at..end]);
+                Ok(end - at)
+            });
+            if let Ok(count) = result { assert_eq!(target[..count], bytes[offset..offset + count]); }
+            (result, core::mem::take(&mut calls))
+        };
+        assert_eq!(read(4096, 4096), (Ok(4096), 2));
+        assert_eq!(read(0, 100), (Ok(100), 0));
+        assert_eq!(read(PAGE_BYTES - 10, 20), (Ok(10), 0));
+        // The page is good up to the bad place.
+        assert_eq!(read(PAGE_BYTES, 4096), (Ok(4096), 2));
+        assert_eq!(read(PAGE_BYTES + 4096, 4096), (Ok(904), 0));
+        assert_eq!(read(bad, 10).0, Err(Errno::EIO));
+        assert_eq!(read(PAGE_BYTES * 2 + 90, 100).0, Ok(10));
+        assert_eq!(read(bytes.len(), 10).0, Ok(0));
+        // Earlier pages are still there.
+        assert_eq!(read(200, 100), (Ok(100), 0));
+        assert_eq!(read(PAGE_BYTES + 100, 100), (Ok(100), 0));
+    }
+
+    #[test]
+    fn read_ahead_forgets_the_page_used_longest_ago() {
+        let mut ahead = ReadAhead::new((AHEAD_PAGES * 2 * PAGE_BYTES) as u64);
+        let mut read = |page: usize| {
+            let mut calls = 0;
+            ahead.read((page * PAGE_BYTES) as u64, &mut [0; 10], |_, output| {
+                calls += 1;
+                Ok(output.len())
+            }).unwrap();
+            calls
+        };
+        for page in 0..AHEAD_PAGES { assert_eq!(read(page), 1); }
+        assert_eq!(read(0), 0);
+        assert_eq!(read(AHEAD_PAGES), 1);
+        assert_eq!(read(0), 0);
+        assert_eq!(read(1), 1);
     }
 
     #[test]

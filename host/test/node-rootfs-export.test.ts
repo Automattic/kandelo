@@ -225,7 +225,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       }
       const damaged = new NodeKernelHost({ rootfsImageFile: snapshotPath, rootfsImageIntegrity: integrity });
       try {
-        await expect(damaged.init(kernel)).rejects.toThrow("rootfs image file is damaged");
+        await expect(damaged.init(kernel)).rejects.toThrow("rootfs image is damaged");
       } finally {
         await damaged.destroy();
       }
@@ -330,7 +330,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         rootfsImageIntegrity: integrity,
       });
       try {
-        await expect(damaged.init(kernel)).rejects.toThrow("rootfs image file is damaged");
+        await expect(damaged.init(kernel)).rejects.toThrow("rootfs image is damaged");
       } finally {
         await damaged.destroy();
       }

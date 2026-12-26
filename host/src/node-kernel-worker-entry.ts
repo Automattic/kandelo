@@ -741,7 +741,7 @@ async function handleInit(msg: InitMessage) {
     if (msg.rootfsPersistentImageBinding !== undefined && msg.rootfsImageIntegrity !== undefined) {
       throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
     }
-    nodeImageReader = NodeImageReader.open(msg.rootfsImageFile, msg.rootfsImageIntegrity, msg.rootfsPersistentImageBinding !== undefined);
+    nodeImageReader = NodeImageReader.open(msg.rootfsImageFile);
   } else if (msg.rootfsImageIntegrity !== undefined) {
     throw new Error("rootfs image file integrity requires a file source");
   } else if (msg.rootfsPersistentImageBinding !== undefined) {
@@ -1033,6 +1033,7 @@ async function handleInit(msg: InitMessage) {
           : (at, destination) => reader.readAt(at, destination),
         imageLength: reader?.length ?? rootfsContainer!.byteLength,
         persistentImageBinding: msg.rootfsPersistentImageBinding,
+        integrity: msg.rootfsImageIntegrity,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
       foreignPrefixes: rootfsForeignPrefixes,

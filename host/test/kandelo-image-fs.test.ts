@@ -348,7 +348,7 @@ describe("KandeloImageFs", () => {
     expect(firstChildModuleBytes).toBeTypeOf("number");
     expect(firstChildModuleBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
     expect(observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(largestRead).toBeLessThanOrEqual(4096);
+    expect(largestRead).toBeLessThanOrEqual(64 * 1024);
   }, 60_000);
 
   it("rejects oversized deferred metadata without allocating its declared body", () => {

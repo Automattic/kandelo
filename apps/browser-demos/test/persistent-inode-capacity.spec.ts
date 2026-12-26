@@ -12,7 +12,7 @@ import { oversizedDeferredMetadataImage } from "../../../host/test/fixtures/over
 import { wideDirectoryImage } from "../../../host/test/fixtures/wide-directory-image";
 import { hostTransportMetadataImage } from "../../../host/test/fixtures/host-transport-metadata-image";
 import { developmentInodeCapacityImage, developmentInodeCapacityScript } from "../../../host/test/fixtures/development-inode-capacity";
-import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
+import type { ImageIntegrity } from "../../../host/src/vfs/image-integrity";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const kernelPath = tryResolveBinary("kernel.wasm");
@@ -474,7 +474,7 @@ test("OPFS streams a many-file namespace without staging sibling directory names
   expect(result.mode).toBe(0o640);
   expect(result.firstChildModuleBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
   expect(result.observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-  expect(result.largestRead).toBeLessThanOrEqual(4096);
+  expect(result.largestRead).toBeLessThanOrEqual(64 * 1024);
 });
 
 test("OPFS rejects oversized deferred metadata without allocating its declared body", async ({ page, baseURL }, testInfo) => {
@@ -801,7 +801,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
     const phases: { phase: string; code: number; output: string }[] = [];
     const memory: { phase: string; pages: number }[] = [];
     const snapshot = await directory.getFileHandle(name + ".checkpoint", { create: true });
-    let integrity: OpfsImageIntegrity | undefined;
+    let integrity: ImageIntegrity | undefined;
     for (const phase of ["fill", "recover", "export", "checkpoint"]) {
       let output = "";
       const decoder = new TextDecoder();

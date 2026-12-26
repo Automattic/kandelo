@@ -1,4 +1,4 @@
-import { hexToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -73,11 +73,11 @@ import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
-import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
+import { isImageIntegrity, sha256Words, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedDiskSource, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, memoryImageStorage, reportImageWrites,
+  materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
@@ -3269,6 +3269,8 @@ export class CentralizedKernelWorker {
   #rootfsFormatVersion: number | undefined;
   #rootfsChecksum: "crc32c" | undefined;
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
+  /** What the image must be. The kernel checks it before it loads the image. */
+  #rootfsImageIntegrity: ImageIntegrity | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
   /**
    * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
@@ -5517,7 +5519,9 @@ export class CentralizedKernelWorker {
     transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
     persistentImageBinding?: PersistentImageReadBinding,
+    integrity?: ImageIntegrity,
   ): void {
+    if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
     this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, transfersInFlight,
       deferredDispose);
@@ -5527,6 +5531,7 @@ export class CentralizedKernelWorker {
     this.#rootfsImageLength = imageLength;
     this.#rootfsImageRead = imageRead;
     this.#rootfsPersistentImageBinding = binding;
+    this.#rootfsImageIntegrity = integrity ?? null;
   }
 
   configureRootfsTransport(
@@ -5720,7 +5725,7 @@ export class CentralizedKernelWorker {
   ): void {
     this.#positionedRootfs = {
       storage,
-      identity: persistentImageIdentityWords(identity),
+      identity: sha256Words(identity),
       writebackIntervalMs: 2000,
       journal,
     };
@@ -5962,7 +5967,7 @@ export class CentralizedKernelWorker {
       throw new Error("KIFS upgrade requires a mounted journal without a pending handoff");
     }
     const targetSlot = this.#freePersistentOverlaySlot();
-    const words = persistentImageIdentityWords(identity);
+    const words = sha256Words(identity);
     const profile = developmentVolume ? 1 : 0;
     const observed = { failure: null as { cause: unknown } | null };
     let status: number | undefined;
@@ -5983,7 +5988,7 @@ export class CentralizedKernelWorker {
 
   initializeSavedKifsJournal(checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage,
     identity: string): void {
-    const words = persistentImageIdentityWords(identity);
+    const words = sha256Words(identity);
     const observed = { failure: null as { cause: unknown } | null };
     let status: number = -ERRNO.EIO;
     this.#runImmediateKernelEntry("initialize staged KIFS journal", entry => {
@@ -6004,7 +6009,7 @@ export class CentralizedKernelWorker {
    * may already hold the bytes of a KIFS v3 image.
    */
   installRootfsImage(volume: PersistentOverlayStorage, redo: PersistentOverlayStorage, identity: string): void {
-    const words = persistentImageIdentityWords(identity);
+    const words = sha256Words(identity);
     const observed = { failure: null as { cause: unknown } | null };
     let status: number = -ERRNO.EIO;
     this.#runImmediateKernelEntry("install the rootfs image", entry => {
@@ -6061,7 +6066,7 @@ export class CentralizedKernelWorker {
   }
 
   prepareKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
-    const words = persistentImageIdentityWords(identity);
+    const words = sha256Words(identity);
     const observed = { failure: null as { cause: unknown } | null };
     this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(target, observed));
     try {
@@ -6088,7 +6093,7 @@ export class CentralizedKernelWorker {
   activateKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
     const volume = this.#positionedRootfs;
     if (volume === null) throw new Error("KIFS generation handoff requires a mounted volume");
-    const words = persistentImageIdentityWords(identity);
+    const words = sha256Words(identity);
     this.#runImmediateKernelEntry("activate KIFS handoff", entry => {
       const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_handoff;
       if (typeof activate !== "function") throw new Error("kernel lacks KIFS generation handoff");
@@ -6108,7 +6113,7 @@ export class CentralizedKernelWorker {
   ): void {
     const volume = this.#positionedRootfs;
     if (!volume?.journal) throw new Error("KIFS journal handoff requires a journaled mount");
-    const identityWords = persistentImageIdentityWords(identity);
+    const identityWords = sha256Words(identity);
     const observed = { failure: null as { cause: unknown } | null };
     const check = (status: number, operation: string): void => {
       if (observed.failure !== null) throw observed.failure.cause;
@@ -6449,6 +6454,18 @@ export class CentralizedKernelWorker {
       // Every admitted KIFS v3 volume is CRC32C (1).
       this.#rootfsChecksum = loaded === 1 ? "crc32c" : undefined;
     } else if (binding === null) {
+      const integrity = this.#rootfsImageIntegrity;
+      if (integrity !== null) {
+        const checkImage = instance.exports.kernel_rootfs_check_image as
+          ((...args: number[]) => number) | undefined;
+        if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
+        const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
+          sha256Words(integrity.imageSha256);
+        const intact = integrity.length !== imageLength ? 0
+          : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
+        if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
+        if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
+      }
       loaded = loadImage(imageLenLo, imageLenHi);
     } else {
       const loadPersistentImage = instance.exports.kernel_rootfs_load_persistent_image as
@@ -6457,7 +6474,7 @@ export class CentralizedKernelWorker {
         return new Error("kernel lacks demand-verified persistent image support");
       }
       const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-        persistentImageIdentityWords(binding.identitySha256);
+        sha256Words(binding.identitySha256);
       const dataCachePages = binding.dataCachePages;
       const indexCachePages = binding.indexCachePages;
       loaded = loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages);
@@ -6711,28 +6728,33 @@ export class CentralizedKernelWorker {
   async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
     // An unsaved computer may have no place for files.
     const file = this.#positionedRootfs === null ? memoryImageStorage() : await openTemporary();
-    return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage, false));
+    return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage).length);
   }
 
   /** Write an image that starts on another deployment. Programs may stay alive. */
   stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void): number {
-    return this.#writeRootfsImage(storage, true, onProgress);
+    return this.#writeRootfsImage(storage, { portable: true, onProgress }).length;
   }
 
   /** Write an image for this deployment. Nothing may run meanwhile. */
-  writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
-    return hashStagedRootfsImage(storage, this.#writeRootfsImage(storage, false, onProgress), onProgress);
+  writeRootfsImageTo(
+    storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): ImageIntegrity {
+    return this.#writeRootfsImage(storage, { digest: true, onProgress });
   }
 
   /**
    * Have the kernel write its live `/` as an image. It writes a volume at
    * positions of its own and reads parts back, so this needs storage and not a
-   * stream. Returns the length.
+   * stream. With `digest`, the kernel then reads the whole image once more, and
+   * the result names its bytes.
    */
   #writeRootfsImage(
-    destination: StagedRootfsImageStorage, portable: boolean,
-    onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): number {
+    destination: StagedRootfsImageStorage,
+    { portable = false, digest = false, onProgress }: {
+      portable?: boolean; digest?: boolean; onProgress?: (progress: StagedRootfsImageProgress) => void;
+    } = {},
+  ): ImageIntegrity {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (destination.getSize() !== 0) throw new Error("rootfs export requires an empty staging file");
     // A computer saved before KIFS v3 can be between the two halves of its
@@ -6741,7 +6763,8 @@ export class CentralizedKernelWorker {
       throw new KernelScratchError("The computer is compacting its journal; try the export again", EAGAIN);
     }
     const slot = this.#positionedRootfs === null ? this.#freePersistentOverlaySlot() : 1;
-    const storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
+    let storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
+    let imageSha256 = "";
     const observed = { failure: null as { cause: unknown } | null };
     let status: number = -EIO;
     this.#setPersistentOverlaySlot(slot, this.#monitorPersistentOverlayStorage({
@@ -6757,6 +6780,17 @@ export class CentralizedKernelWorker {
         const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image;
         if (typeof write !== "function") throw new Error("kernel lacks rootfs image export");
         status = write(slot, portable ? 1 : 0);
+        if (status !== 0 || !digest) return;
+        if (onProgress !== undefined) {
+          const total = destination.getSize();
+          onProgress({ phase: "writing", completed: total, total });
+          storage = reportImageHashing(destination, onProgress);
+        }
+        this.#requireMainScratchRegion().withLease(lease => {
+          status = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_storage_digest",
+            [slot, lease.exportPointer(0, 32), 32]);
+          imageSha256 = bytesToHex(lease.copyOut(0, 32));
+        });
       });
     } finally {
       this.#setPersistentOverlaySlot(slot, null);
@@ -6767,9 +6801,9 @@ export class CentralizedKernelWorker {
         ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"
         : `rootfs export failed (errno ${-status})`, -status);
     }
-    const length = storage.getSize();
-    onProgress?.({ phase: "writing", completed: length, total: length });
-    return length;
+    const length = destination.getSize();
+    if (!digest) onProgress?.({ phase: "writing", completed: length, total: length });
+    return { length, imageSha256 };
   }
 
   /**

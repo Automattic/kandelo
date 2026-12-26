@@ -2423,18 +2423,36 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
     let image_len = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
     let mut host = WasmHostIO;
+    let mut ahead = crate::page_cache::ReadAhead::new(image_len);
     match crate::rootfs::load_image(image_len, |req, b| match req {
         crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
             Ok(0)
         }
-        crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+        crate::rootfs::ByteReq::Image { offset } => ahead.read(offset, b, |at, bytes| host.image_read(bytes, at)),
     }) {
         Ok(count) => {
             crate::rootfs::record_root_image_loaded(&mut host, count);
             i32::try_from(count).unwrap_or(i32::MAX)
         }
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Whether the boot image is `image_len` bytes with this SHA-256 digest, given
+/// as little-endian words: 1, or 0 for a damaged image. A host that has a
+/// digest for its image asks before it loads the image.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_check_image(
+    image_len_lo: u32, image_len_hi: u32,
+    digest0: u32, digest1: u32, digest2: u32, digest3: u32,
+    digest4: u32, digest5: u32, digest6: u32, digest7: u32,
+) -> i32 {
+    let length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
+    let expected = volume_identity([digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7]);
+    match crate::storage_digest::digest(length, |offset, bytes| WasmHostIO.image_read(bytes, offset)) {
+        Ok(digest) => i32::from(digest == expected),
         Err(error) => -(error as i32),
     }
 }
@@ -3706,6 +3724,24 @@ pub extern "C" fn kernel_rootfs_export_image(slot: u32, portable: u32) -> i32 {
     });
     match result {
         Ok(_) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The SHA-256 digest of everything in `slot`, such as an image
+/// `kernel_rootfs_export_image` just wrote there. `out_ptr` gets 32 bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_storage_digest(slot: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
+    if out_len < 32 { return -(Errno::EINVAL as i32); }
+    let digest = persistent_storage_slot(slot).and_then(|mut storage| {
+        let length = storage.len()?;
+        crate::storage_digest::digest(length, |offset, bytes| {
+            storage.read_exact_at(offset, bytes)?;
+            Ok(bytes.len())
+        })
+    });
+    match digest {
+        Ok(digest) => unsafe { crate::complete_copy::copy_complete_bytes(&digest, out_ptr, out_len).min(0) },
         Err(error) => -(error as i32),
     }
 }

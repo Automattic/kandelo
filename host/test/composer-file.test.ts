@@ -90,7 +90,7 @@ test("composer admits real sparse native files before reading their contents", (
       assert.equal(largestFileRead, 0);
       assert.ok(filesystem.transientBuffer.byteLength <= memoryBefore + 65536);
     }
-    assert.ok(largestSourceRead <= 4096);
+    assert.ok(largestSourceRead <= 64 * 1024);
     assert.ok(filesystem.transientBuffer.byteLength <= 32 * 1024 * 1024);
   }
 });

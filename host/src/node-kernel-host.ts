@@ -22,8 +22,6 @@ import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from ".
 import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
-import { isStagedRootfsImageIntegrity } from "./vfs/staged-rootfs-image";
-import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
  * kernel worker_thread via messages. The kernel worker owns the Wasm
@@ -39,7 +37,7 @@ import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
  *   await host.destroy();
  */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
-import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
+import { isImageIntegrity, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { DirectSyscallCount } from "./kernel-protocol-shared";
@@ -303,7 +301,7 @@ export interface NodeKernelHostOptions {
   /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
   experimentalKifsV3Identity?: string;
   /** Optional chunk hashes from a verified staged image. */
-  rootfsImageIntegrity?: OpfsImageIntegrity;
+  rootfsImageIntegrity?: ImageIntegrity;
   rootfsPersistentImageBinding?: PersistentImageReadBinding;
   /** Exact image/scratch mount contract. Requires an image byte or file source. */
   rootfsMountSpec?: readonly MountSpec[];
@@ -467,7 +465,7 @@ export class NodeKernelHost {
     }
     if (this.options.rootfsImageIntegrity !== undefined
       && (this.options.rootfsImageFile === undefined
-        || !isStagedRootfsImageIntegrity(this.options.rootfsImageIntegrity))) {
+        || !isImageIntegrity(this.options.rootfsImageIntegrity))) {
       throw new Error("rootfs image file integrity metadata is invalid");
     }
     const wasmBytes = kernelWasmBytes ?? loadKernelWasm();
@@ -1634,9 +1632,9 @@ export class NodeKernelHost {
   }
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
-  async exportRootfsImageToFile(path: string): Promise<OpfsImageIntegrity> {
+  async exportRootfsImageToFile(path: string): Promise<ImageIntegrity> {
     const result = await this.#exportRootfsFile(path);
-    if (!isStagedRootfsImageIntegrity(result)) {
+    if (!isImageIntegrity(result)) {
       throw new Error("kernel worker returned invalid rootfs image integrity");
     }
     return result;

@@ -202,7 +202,7 @@ export interface InitMessage {
   rootfsImage?: ArrayBuffer;
   rootfsImageFile?: string;
   experimentalKifsV3Identity?: string;
-  rootfsImageIntegrity?: import("./vfs/opfs-image-reader").OpfsImageIntegrity;
+  rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;

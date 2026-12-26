@@ -638,7 +638,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       expect(largestRead).toBeLessThanOrEqual(65536);
       expect(progress.filter(update => update.phase === "write").at(-1)?.bytes).toBe(result.payloadLength);
       expect(progress.filter(update => update.phase === "verify").at(-1)?.bytes).toBe(result.payloadLength);
-      const reader = NodeImageReader.open(join(directory, "base.img"), undefined, true);
+      const reader = NodeImageReader.open(join(directory, "base.img"));
       const binding = { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 };
       let inspectedBytes = 0;
       expect(KandeloImageFs.inspectPersistentImage(moduleBytes(), reader.length, (offset, destination) => {
@@ -673,7 +673,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
         derived.writeFile("/new", new Uint8Array([17, 23]));
         const next = await derived.exportPersistentImageTo(open("derived.img"));
         expect(next.identitySha256).not.toBe(result.identitySha256);
-        const nextReader = NodeImageReader.open(join(directory, "derived.img"), undefined, true);
+        const nextReader = NodeImageReader.open(join(directory, "derived.img"));
         const restored = KandeloImageFs.createFromPositionedImage(moduleBytes(), nextReader.length,
           (offset, destination) => nextReader.readAt(offset, destination), { ...binding, identitySha256: next.identitySha256 });
         try {

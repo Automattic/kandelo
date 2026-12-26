@@ -32,7 +32,7 @@ for (const length of [MAX_COMPOSER_FILE_BYTES, MAX_COMPOSER_FILE_BYTES + 1, 2 **
       workerUrl: new URL(`/@fs/${resolve(repoRoot, "apps/browser-demos/test/fixtures/composer-file-worker.ts")}`, baseURL).href });
     expect(result.unexpected).toBeUndefined();
     expect(result.length).toBe(length);
-    expect(result.largestSourceRead).toBeLessThanOrEqual(4096);
+    expect(result.largestSourceRead).toBeLessThanOrEqual(64 * 1024);
     expect(result.memoryAfter).toBeLessThanOrEqual(32 * 1024 * 1024);
     if (length <= MAX_COMPOSER_FILE_BYTES) {
       expect(result.failure).toBeUndefined();

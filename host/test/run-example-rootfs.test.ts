@@ -42,7 +42,7 @@ describe("isolated runner rootfs transport", () => {
     vi.mocked(tryResolveBinaries).mockReturnValue([fileURLToPath(modulePath)]);
     const base = await imageWithSources([]);
     const saved = await prepareCheckedPersistentRunExampleRootfs(base, fixture, join(directory, "base.img"));
-    const reader = NodeImageReader.open(saved.rootfsImageFile, undefined, true);
+    const reader = NodeImageReader.open(saved.rootfsImageFile);
     const filesystem = KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(modulePath)), reader.length,
       (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding);
     try {
