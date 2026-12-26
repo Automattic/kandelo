@@ -32,21 +32,30 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "kandelo_mprotect_policy.h"
 
-/* libc.a's internal mprotect: page rounding and the SYS_mprotect call. */
-int __mprotect(void *addr, size_t len, int prot);
-
-/* The length __mprotect hands the kernel: the request rounded out to whole
- * pages. Computed in 64 bits so a request whose end wraps is too long for
- * any maximum rather than short. */
+/* The length the kernel gets: the request rounded out to whole pages.
+ * Computed in 64 bits so a request whose end wraps is too long for any
+ * maximum rather than short. */
 static uint64_t rounded_length(void *addr, size_t len)
 {
 	uint64_t start = (uintptr_t)addr & -(uint64_t)PAGESIZE;
 	uint64_t end = ((uint64_t)(uintptr_t)addr + len + PAGESIZE - 1)
 		& -(uint64_t)PAGESIZE;
 	return end - start;
+}
+
+/* As libc.a's internal __mprotect, which is not used here because it is
+ * hidden: a shared library has its own copy of this file, and takes only
+ * public functions from the program's libc. */
+static int protect(void *addr, size_t len, int prot)
+{
+	size_t start = (uintptr_t)addr & -(uintptr_t)PAGESIZE;
+	size_t end = ((uintptr_t)addr + len + PAGESIZE - 1) & -(uintptr_t)PAGESIZE;
+	return syscall(SYS_mprotect, start, end - start, prot);
 }
 
 int __kandelo_mprotect_with_policy(void *addr, size_t len, int prot,
@@ -57,7 +66,7 @@ int __kandelo_mprotect_with_policy(void *addr, size_t len, int prot,
 		return -1;
 	}
 	if ((prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE))
-		return __mprotect(addr, len, prot);
+		return protect(addr, len, prot);
 
 	if (!policy || policy->version != KANDELO_MPROTECT_POLICY_VERSION) {
 		errno = ENOTSUP;
@@ -77,5 +86,5 @@ int __kandelo_mprotect_with_policy(void *addr, size_t len, int prot,
 		errno = ENOTSUP;
 		return -1;
 	}
-	return __mprotect(addr, len, prot);
+	return protect(addr, len, prot);
 }
