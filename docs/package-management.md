@@ -313,20 +313,9 @@ keys:
   guest packages only if the guest ABI epoch or package build inputs also
   changed.
 
-The PR change-scope detector should classify paths by effect:
-
-- **Package build input**: can change package cache keys or built
-  output bytes; run the package build/validation for the affected
-  packages and their transitive dependents.
-- **Kernel/runtime**: can change the fresh kernel/runtime/test side of
-  the system; build the package set from source and test it against the
-  fresh kernel.
-
 Do not use a package rebuild as a proxy for "tests should run."
-Kernel/runtime PRs still run their targeted validation without
-rebuilding unaffected packages. Unknown non-doc paths should also run
-the non-package test gate as a fail-safe, but should not trigger a
-package rebuild unless they are package build inputs.
+A kernel or runtime change still needs its targeted validation, and does
+not rebuild unaffected packages.
 
 ### Current package-backed root and shell images
 

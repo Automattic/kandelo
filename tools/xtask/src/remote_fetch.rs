@@ -115,8 +115,7 @@ pub(crate) fn fetch_url(url: &str) -> Result<Vec<u8>, FetchError> {
     }
     if url.starts_with("http://") || url.starts_with("https://") {
         // Honor WASM_POSIX_OFFLINE: when set to a non-empty, non-"0"
-        // value (e.g. by `scripts/fetch-binaries.sh --offline`), refuse
-        // to issue HTTP requests. Surfaces as `FetchError::Http` so the
+        // value, refuse to issue HTTP requests. Surfaces as `FetchError::Http` so the
         // caller falls through to source build the same way a network
         // failure would.
         if std::env::var_os("WASM_POSIX_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0") {

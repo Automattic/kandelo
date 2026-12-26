@@ -68,9 +68,6 @@ it routes work through these commands. Key subcommands:
   [fork instrumentation](../../docs/fork-instrumentation.md).
 - `perf-program` — benchmark a guest command or a declared package workload.
   See [program workloads](../../docs/profiling.md#program-workloads).
-- `archive-extract-member` — stream one exact regular member from a package
-  `.tar.zst` archive into a new file, publishing it only after the complete
-  archive has validated.
 - `php-test prepare-fixtures <php-src> <fixture-root>` — apply Kandelo's
   PHPT fixture maintenance to a php-src copy. `php-test stage <dir> --runtime
   <runtime.json>` stages the inputs of `php-test.kandelo-disk` for
@@ -87,8 +84,6 @@ it routes work through these commands. Key subcommands:
   configurations and service-activity files of `web-stack-vfs` or
   `wordpress-family-vfs` from their component disks, for
   `images/vfs/scripts/build-image-family.sh`.
-- `compute-cache-key-sha` — print one package's cache-key sha to stdout.
-- `set-build-commit` — stamp `[build].commit` in a `package.toml`.
 - `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora
   (`data/gles2/shaders/*.test` and `data/gles3/shaders/*.test`, into
   `gles2/` and `gles3/`, from the graphics-cts package's pinned

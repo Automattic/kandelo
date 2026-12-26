@@ -81,8 +81,7 @@ async function main() {
   const dashBinary = tryResolveBinary("programs/dash.wasm");
   if (!dashBinary) {
     console.error(
-      "dash.wasm not found. Run: scripts/fetch-binaries.sh " +
-      "(or bash packages/registry/dash/build-dash.sh to build locally).",
+      "dash.wasm not found. Run: ./run.sh build dash",
     );
     process.exit(1);
   }

@@ -270,5 +270,4 @@ the development workflow. Hosted behavior still needs verification after
 the CI transition and operator enablement.
 
 The documentation page ships with the normal guide publication. This change
-does not introduce a separate website deployment. The existing
-`binaries-abi-v…` releases continue to serve package artifacts independently.
+does not introduce a separate website deployment.

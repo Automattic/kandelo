@@ -39,9 +39,7 @@ built for another kernel ABI is refused with both ABI numbers; rebuild it.
 ## External Gallery Entry Does Not Appear
 
 The demo app does not request third-party gallery manifests. Launch an
-externally published image with a direct `?vfs=` URL instead. Package-source
-publishers can still validate optional gallery metadata with
-`scripts/validate-software-gallery.mjs` for other consumers.
+externally published image with a direct `?vfs=` URL instead.
 
 ## Lazy Assets 404
 

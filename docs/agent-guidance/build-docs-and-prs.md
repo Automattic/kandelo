@@ -50,11 +50,8 @@ the failure it is. Set `WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP=1` only when you
 genuinely intend to bootstrap on a system `cache.nixos.org` does not serve.
 
 CI installs Nix through `.github/actions/setup-nix`, the single place where
-substituter settings live. The three `reusable-*.yml` workflows are
-`workflow_call`-only and check this repo out into a subpath, so they cannot
-reference a relative action and duplicate those settings inline; keep the two
-in sync. Every `staging-build.yml` job also carries `timeout-minutes`, so a
-degraded substituter fails fast rather than burning a six-hour runner.
+substituter settings live. Give every job `timeout-minutes`, so a degraded
+substituter fails fast rather than burning a six-hour runner.
 
 ## CI Action Pinning
 
@@ -96,9 +93,8 @@ fork-PR checkout under `pull_request_target` and `workflow_run`; that was safe t
 adopt only because no workflow in this repo uses either trigger.
 
 Same-repo references are the one exception. `uses: ./.github/actions/setup-nix`
-and `uses: ./.github/workflows/reusable-*.yml` cannot carry `@sha` — GitHub
-resolves them at the commit the workflow is already running, so they are pinned
-by construction.
+cannot carry `@sha` — GitHub resolves it at the commit the workflow is already
+running, so it is pinned by construction.
 
 Pins are kept current by `.github/dependabot.yml`, which watches the
 `github-actions` ecosystem at the repo root and under `/.github/actions/**` (the
