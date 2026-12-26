@@ -71,6 +71,7 @@ COPY images/ci-base/guest-daemon.json.in /build/guest-daemon.json.in
 RUN nix develop path:/flake#ci-base-build --command bash -euo pipefail -c '\
       native="$(readlink -f /opt/native)"; \
       ln -s "$native/bin/node" /opt/kandelo/bin/node; \
+      cp -L "$native/lib/libjemalloc.so.2" /opt/kandelo/lib/libjemalloc.so.2; \
       printf "%s\n" "#!/opt/kandelo/bin/node --experimental-wasm-exnref" "import(\"/opt/kandelo/host/dist/guest-exec-daemon-main.js\");" \
         > /opt/kandelo/bin/kandelo-guest-daemon; \
       chmod 0755 /opt/kandelo/bin/kandelo-guest-daemon; \

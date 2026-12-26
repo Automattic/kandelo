@@ -499,13 +499,14 @@
         packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
           swiftPkgs.swift;
         # The native world of the Kandelo CI base image (images/ci-base/):
-        # the Node that runs the guest daemon, and the native SDK that SDK
-        # tool delegation runs, which must be the guest SDK's exact LLVM
+        # the Node that runs the guest daemon and the allocator it uses, and
+        # the native SDK that SDK tool delegation runs, which must be the
+        # guest SDK's exact LLVM
         # (llvmTree, with Kandelo's lld) and Binaryen. The image keeps this
         # closure in /nix/store, outside every PATH directory. Linux only.
         packages.ci-base-native = pkgs.symlinkJoin {
           name = "kandelo-ci-base-native";
-          paths = [ nodePkgs.nodejs_24 llvmTree pkgs.binaryen ];
+          paths = [ nodePkgs.nodejs_24 nodePkgs.jemalloc llvmTree pkgs.binaryen ];
         };
         # Builds the image's own native programs: kandelo-cc and its
         # compiler plugin against llvmTree, the guest shim as a static musl

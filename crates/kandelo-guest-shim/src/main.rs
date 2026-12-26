@@ -13,7 +13,7 @@
 //! `KANDELO_GUEST_DAEMON`, the daemon executable started when nothing
 //! answers there (default `/opt/kandelo/bin/kandelo-guest-daemon`).
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
@@ -390,10 +390,18 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The daemon's memory allocator, jemalloc, which the image's Dockerfile puts
+/// there. Every guest process runs in a thread of the daemon. glibc's
+/// allocator gives threads heaps of their own and can shrink a heap only from
+/// its end, so it kept what finished processes had freed: 17 minutes into one
+/// Homebrew build it held 3.2 GB, 3.0 GB of it free. jemalloc returns free
+/// pages wherever they are.
+const ALLOCATOR: &CStr = c"LD_PRELOAD=/opt/kandelo/lib/libjemalloc.so.2";
+
 /// Start the daemon in a session of its own, detached from the shim's
 /// terminal and standard streams, with its output appended to `log`. Its
-/// environment is only the socket path, so it does not depend on which
-/// command happened to start it.
+/// environment is only the socket path and [`ALLOCATOR`], so it does
+/// not depend on which command happened to start it.
 fn start_daemon(config: &Config, log: &Path) -> Result<libc::pid_t, String> {
     let c = |bytes: &OsStr| {
         CString::new(bytes.as_bytes()).map_err(|_| "a path contains a NUL byte".to_string())
@@ -406,7 +414,7 @@ fn start_daemon(config: &Config, log: &Path) -> Result<libc::pid_t, String> {
     socket_env.push(config.socket.as_os_str());
     let socket_env = c(&socket_env)?;
     let argv = [program.as_ptr(), std::ptr::null()];
-    let envp = [socket_env.as_ptr(), std::ptr::null()];
+    let envp = [socket_env.as_ptr(), ALLOCATOR.as_ptr(), std::ptr::null()];
     // Everything the child needs is prepared before fork: between fork and
     // exec it makes only async-signal-safe calls.
     match unsafe { libc::fork() } {
