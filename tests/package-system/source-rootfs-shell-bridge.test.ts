@@ -840,7 +840,7 @@ describe("canonical source-rootfs shell", () => {
       expect(fs.stat(path).mode & 0o777).toBe(0o644);
     }
     expect(config.profiles!.cage).toBeUndefined();
-    expect(config.profiles!.sway?.runtime?.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
+    expect(config.profiles!.sway?.runtime?.memoryGroup).toEqual({ name: "display", memory: "1G", gpu: true });
     expect(config.profiles!.labwc).toBeUndefined();
     expect(config.profiles!["sway-sfwbar"]).toBeUndefined();
   });
@@ -1304,7 +1304,7 @@ describe("canonical source-rootfs shell", () => {
     const loveProfile = demo!.profiles!.love;
     // A KMS computer since slice 7 Task 7: LÖVE links the kgpu driver.
     expect(loveProfile.runtime?.features).toEqual(["kms", "evdev-input"]);
-    expect(loveProfile.runtime?.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
+    expect(loveProfile.runtime?.memoryGroup).toEqual({ name: "display", memory: "1G", gpu: true });
     // SDL now uses the shared KMS cursor rather than a browser pointer.
     expect(loveProfile.presentation?.hostPointer).toBeUndefined();
     expect(loveProfile.dockActions).toEqual([{
@@ -1386,7 +1386,7 @@ describe("canonical source-rootfs shell", () => {
       expect(ordinary.profiles[id]).toBeUndefined();
     }
     expect(Object.keys(source.profiles)).toEqual(expect.arrayContaining(["cage", "sway", "sway-sfwbar"]));
-    for (const id of ["cage", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
+    for (const id of ["cage", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.memoryGroup).toEqual({ name: "display", memory: "1G", gpu: true });
     const sway = source.profiles.sway.init.shellCommand;
     expect(sway).toContain("/usr/bin/sway -c /usr/share/kandelo/sway/config");
     expect(sway).not.toContain("sfwbar");
@@ -1487,12 +1487,12 @@ describe("canonical source-rootfs shell", () => {
     const composed = parseKandeloDemoConfig(text(composeShellDemo(basePath, overlayPath)))!;
     const kmsComputers = Object.keys(composed.profiles ?? {})
       .filter(id => resolveDemoRuntime(composed, id).features.includes("kms"));
-    for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).memoryGroup, id).toEqual({ name: "display", memory: "512M", gpu: true });
+    for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).memoryGroup, id).toEqual({ name: "display", memory: "1G", gpu: true });
     // No other profile declares a group, so a computer booted from any
     // profile starts its KMS Activities in that one group.
     for (const id of Object.keys(composed.profiles ?? {})) {
       expect(resolveDemoRuntime(composed, id).memoryGroup !== undefined, id).toBe(kmsComputers.includes(id));
-      expect(machineMemoryGroup(composed, id), id).toEqual({ name: "display", memory: "512M", gpu: true });
+      expect(machineMemoryGroup(composed, id), id).toEqual({ name: "display", memory: "1G", gpu: true });
     }
     expect([...kmsComputers].sort()).toEqual([...SOURCE_ROOTFS_KMS_PROFILES].sort());
     // An eleventh GL computer that nobody pinned (a package-owned base
