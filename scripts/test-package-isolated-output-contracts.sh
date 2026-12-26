@@ -346,6 +346,9 @@ if [ "${1:-}" = install.perl ]; then
     archlib="$stage/usr/lib/perl5/${WASM_POSIX_DEP_VERSION:?}/fixture-arch"
     mkdir -p "$archlib"
     printf 'package XSLoader; 1;\n' > "$archlib/XSLoader.pm"
+    # The recipe also publishes Perl's own tools and requires shasum.
+    mkdir -p "$stage/usr/bin"
+    printf '#!/usr/bin/perl\n' > "$stage/usr/bin/shasum"
 fi
 exit 0
 SH
