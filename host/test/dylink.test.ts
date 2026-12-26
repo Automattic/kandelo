@@ -34,6 +34,7 @@ import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
 import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
+import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
 import { continuationLibraryImports } from "../src/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
@@ -282,6 +283,7 @@ function createTestForkActivationOwner(
         },
         ...gcTransit.accessors,
       },
+      ...RESUME_MAP_IMPORTS,
     },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {

@@ -320,6 +320,11 @@ impl NativeRuntime {
                 function(v1::MODULE, v1::RESUME_IN_PLACE, vv)
             })
             .transpose()?;
+        // The map which `crate::resume_map` appends has the newer layout.
+        if on_demand {
+            use wasm_posix_program_abi::program_extensions::resume_map_v1 as map;
+            function(map::MODULE, map::DECLARATION, vv)?;
+        }
         // The SDK provider asks the host for the resume code of saved frames.
         // WHY its own extension: `kandelo.fork-resume.v1` requires the fork
         // surface, which a program that cannot fork does not have.

@@ -3141,7 +3141,9 @@ pub mod abi {
     ///     decides when a `vfork` parent goes on.
     /// 92: the kernel holds the threads of a stopped process
     ///     (`kernel_hold_if_stopped`).
-    pub const HOST_ADAPTER_VERSION: u32 = 93;
+    /// 94: the generator reads version 7 of the resume map, which the host
+    ///     admits through `program_extensions::resume_map_v1`.
+    pub const HOST_ADAPTER_VERSION: u32 = 94;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

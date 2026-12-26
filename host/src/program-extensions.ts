@@ -52,6 +52,9 @@ import {
   CONTINUATION_LIBRARY_GLOBALS,
   CONTINUATION_LIBRARY_KIND,
   CONTINUATION_LIBRARY_MODULE,
+  RESUME_MAP_DECLARATION,
+  RESUME_MAP_FUNCTIONS,
+  RESUME_MAP_MODULE,
   FORK_RESUME_CONTINUATION_SITES_TABLE,
   CONTINUATION_RESUME_FUNCTIONS,
   CONTINUATION_RESUME_MODULE,
@@ -103,6 +106,8 @@ const CONTINUATION_LIBRARY_ENTITIES: ReadonlyMap<string, WebAssembly.ImportExpor
   ...CONTINUATION_LIBRARY_GLOBALS.map(({ name }) => [name, "global"] as const),
   [FORK_RESUME_CONTINUATION_SITES_TABLE, "table"],
 ]);
+const RESUME_MAP_SIGNATURES: ReadonlyMap<string, TypedExtensionFunction> =
+  new Map(RESUME_MAP_FUNCTIONS.map((entry) => [entry.name, entry]));
 /** Extension modules whose functions each have their own fixed signature. */
 const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFunction>> = new Map([
   [FORK_TABLES_MODULE, FORK_TABLES_SIGNATURES],
@@ -111,6 +116,7 @@ const TYPED_EXTENSIONS: ReadonlyMap<string, ReadonlyMap<string, TypedExtensionFu
   [CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SIGNATURES],
   [CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SIGNATURES],
   [CONTINUATION_LIBRARY_MODULE, CONTINUATION_LIBRARY_SIGNATURES],
+  [RESUME_MAP_MODULE, RESUME_MAP_SIGNATURES],
 ]);
 /**
  * The replay imports a `kandelo.fork-resume.v1` program does not import: its
@@ -132,8 +138,18 @@ const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
   ...FORK_RESUME_SIGNATURES.keys(), ...CONTINUATION_RESUME_SIGNATURES.keys(),
   ...CONTINUATION_RESUME2_SIGNATURES.keys(), ...CONTINUATION_RESUME3_SIGNATURES.keys(),
   ...CONTINUATION_LIBRARY_SIGNATURES.keys(), ...CONTINUATION_LIBRARY_GLOBALS.map(({ name }) => name),
+  ...RESUME_MAP_SIGNATURES.keys(),
 ]);
 const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), ...TYPED_EXTENSIONS.keys()]);
+
+/**
+ * `kandelo.resume-map.v1`, which a program or side module imports to say which
+ * layout its resume map has. The kernel's generator reads the map, so the host
+ * has nothing to do for it.
+ */
+export const RESUME_MAP_IMPORTS: WebAssembly.Imports = {
+  [RESUME_MAP_MODULE]: { [RESUME_MAP_DECLARATION]: () => {} },
+};
 
 /** Nullable abstract `any`, in either binary spelling. */
 function isAnyref(type: ValueType | undefined, code: number | undefined): boolean {

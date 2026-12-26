@@ -24,6 +24,8 @@ import {
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
+  RESUME_MAP_DECLARATION,
+  RESUME_MAP_MODULE,
 } from "../src/generated/program-extensions";
 
 const I32 = 0x7f;
@@ -184,6 +186,23 @@ describe("continuation resume beside other resume interfaces", () => {
     expect(alone([...frameStorage(), ...v2!])).toBe(false);
     expect(alone([...frameStorage(), ...v3!])).toBe(false);
     expect(alone(frameStorage())).toBe(false);
+  });
+});
+
+describe(RESUME_MAP_MODULE, () => {
+  const declaration = { module: RESUME_MAP_MODULE, name: RESUME_MAP_DECLARATION, params: [], results: [] };
+
+  it("is admitted beside fork storage and refused by a host that reads only older maps", () => {
+    expect(failures([...frameStorage(), declaration])).toEqual([]);
+    expect(failures([...frameStorage(), declaration], false, new Set([FORK_RESUME_MODULE]))).toEqual([
+      expect.stringContaining("unsupported required program extension"),
+    ]);
+  });
+
+  it("refuses unknown names and wrong signatures", () => {
+    expect(failures([{ ...declaration, params: [I32] }]).join("\n")).toContain("incompatible function signature");
+    expect(failures([{ ...declaration, name: "__kandelo_resume_map_v2" }]).join("\n"))
+      .toContain("unsupported import in program extension");
   });
 });
 

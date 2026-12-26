@@ -4694,3 +4694,21 @@ only for programs in memory groups. `kernel_get_process_exit_published` and
 `kernel_direct_take_exited` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.resume-map.v1` extension and host adapter 94
+
+A program or side module that resumes on demand now carries a smaller resume
+map, version 7, and says so by importing the
+[program extension](program-extensions.md#resume-map-version-1)
+`kandelo.resume-map.v1`. The map no longer records where the code that
+restores each frame's operands starts, which the generator finds by the rule
+the instrumenter follows and checks
+([on-demand resume](fork-instrumentation.md#on-demand-resume)); it writes
+function indices as gaps and saved locals as runs.
+
+The generator in the kernel reads versions 6 and 7, so programs built earlier
+run as before, also beside side modules built later and the reverse. A host
+without the extension refuses a new program before instantiation.
+`HOST_ADAPTER_VERSION` advances from 93 to 94. Every program-surface section
+and the program digest are unchanged, so programs keep ABI 56. Rebuild the
+kernel and host together.

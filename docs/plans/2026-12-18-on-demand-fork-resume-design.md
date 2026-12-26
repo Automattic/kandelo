@@ -114,11 +114,10 @@ reference-vector recording. Three changes make it resumable from outside:
    saved scalar goes (a local, or an offset from the
    scratch base), the scratch spill region, the catch selector and each
    catch arm's payload, each call's reference slots (vector position, local,
-   decoder helper) and null locals, and the byte offsets of every landing's
-   restore code in the shipped body. A call landing records where its
-   restore code starts and where the call instruction ends; a region
-   landing records where its restore code starts and where the construct it
-   enters begins. That restore code is the instrumenter's own: it re-pushes
+   decoder helper) and null locals, and where each call instruction ends in
+   the shipped body. (Through version 6 the map also recorded where every
+   landing's restore code starts; version 7 leaves that to a rule, see step
+   2 under the size measurements.) The restore code is the instrumenter's own: it re-pushes
    the carryovers, arguments and any `if` condition from the dedicated
    locals the activation keeps them in, so the generator copies it instead
    of needing a carryover layout of its own. Offsets are recorded while
@@ -472,6 +471,20 @@ work, in order:
    and CPython from 11,154,322 to 10,993,797 (3,108,820 to 2,958,089,
    -4.8%). Both are now smaller compressed than the replay builds in the
    table above (628,231 and 3,095,070), by 2.3% and 4.4%.
+   Map version 7 leaves out what the generator can find: it walks each body
+   anyway to know the operand stack's height, and the instrumenter's restore
+   code always starts at the last instruction before the call that finds none
+   of the enclosing construct's operands on the stack. The map keeps one
+   number per call, where it ends, and writes saved locals as runs. The
+   compressed map went from 49,990 to 20,107 bytes for bash, 229,109 to
+   89,853 for CPython and 439,748 to 170,860 for Ruby, and the whole
+   compressed programs shrank by 4.9% (CPython) and 5.4% (Ruby). The generated code is the
+   same byte for byte at all 13,457, 72,614 and 142,635 call sites. Finding
+   the calls by rule as well would save bash about 14 KB more, but it would
+   have to recognize the instrumenter's callees, so the map still says where
+   each one ends. The instrumenter refuses its own output where the rule does
+   not hold, because a frame restored from the wrong place would run with
+   wrong operands.
 3. The map leaves installed programs. Every build embeds it, so a program
    runs from a build directory, as a copy or as another user, with no
    option to choose. The package installer splits it out as its last step,

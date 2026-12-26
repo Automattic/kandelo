@@ -335,7 +335,8 @@ export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH = "fr_error_length" as c
 export const WPK_FORK_RESUME_MODULE_VERSION = 6 as const;
 export const WPK_FORK_RESUME_MODULE_INITIAL_PAGES = 32 as const;
 export const WPK_FORK_RESUME_MODULE_MAX_PAGES = 8192 as const;
-export const WPK_FORK_RESUME_MAP_VERSION = 6 as const;
+export const WPK_FORK_RESUME_MAP_VERSION = 7 as const;
+export const WPK_FORK_RESUME_MAP_VERSION_6 = 6 as const;
 export const WPK_FORK_RESUME_HEADER_VERSION = 1 as const;
 export const WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET = 8 as const;
 export const WPK_FORK_RESUME_HEADER_SIZE = 12 as const;
@@ -869,7 +870,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 93 as const;
+export const HOST_ADAPTER_VERSION = 94 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it

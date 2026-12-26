@@ -982,6 +982,30 @@ pub mod fork_resume_v1 {
     }
 }
 
+/// Declares that the module's resume map has the layout of
+/// `WPK_FORK_RESUME_MAP_VERSION`. Without it the map is of version 6.
+///
+/// WHY: the map's layout is part of `fork_resume_v1`, the
+/// `continuation_resume` versions and `continuation_library_v1`. A host reads
+/// the map only when a frame resumes, so a host that knows them but not the
+/// new layout would run the program until its first fork. It refuses this
+/// module before instantiation instead, and one declaration serves all of
+/// those interfaces, which otherwise did not change.
+pub mod resume_map_v1 {
+    pub const MODULE: &str = "kandelo.resume-map.v1";
+    /// `() -> ()`. Never called: importing it is the declaration.
+    pub const DECLARATION: &str = "__kandelo_resume_map_v1";
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(DECLARATION, &[], &[])];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// Resume code for the guest-local continuations of a program that cannot
 /// fork (`wasm-fork-instrument --resume on-demand`).
 ///
@@ -1223,6 +1247,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
         || continuation_resume_v1::function(name).is_some()
         || continuation_resume_v2::function(name).is_some()
         || continuation_resume_v3::function(name).is_some()
+        || resume_map_v1::function(name).is_some()
         || continuation_library_v1::function(name).is_some()
         || continuation_library_v1::is_global(name)
         || EXTENSIONS.iter().any(|(_, import)| *import == name)

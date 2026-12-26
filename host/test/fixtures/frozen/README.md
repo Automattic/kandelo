@@ -85,3 +85,27 @@ continuations could suspend inside side modules. The same tests run it.
   `CARGO_TARGET_DIR` set to any directory for `build-archive.sh`.
 - sha256: `39161baf4c52291fbbb5b02dfd192bcdc10609614cbfeeb8ea1dcd43e3d18be3`
   (100,351 bytes). A second build at the same commit gave the same hash.
+
+## `whole-stack-continuations.grouped.wasm`, `whole-stack-continuations-without-fork.grouped.wasm`, `frame-continuations.grouped.wasm`
+
+The three programs above as packages shipped them for memory groups. Their
+resume maps have version 6. The SDK translator refuses such programs today,
+so only copies that it translated earlier exist.
+`host/test/local-continuation.test.ts` runs them in a memory group.
+
+- Command, from the repository root at commit
+  `70e57b2ae1c15c3825f2b6d440001373029bb314`, for each `NAME`:
+
+  ```sh
+  scripts/dev-shell.sh sdk/bin/wasm32posix-shared-memory \
+    host/test/fixtures/frozen/NAME.wasm \
+    -o host/test/fixtures/frozen/NAME.grouped.wasm
+  ```
+
+- sha256, in the order of the title:
+  `c0b481415dd3c710f342faff271139483ab05428e9e0ff6d3482505b748c19ad`
+  (130,699 bytes),
+  `03c046adf8433f1839c856598a90cd0ab561ad5768db5f68bfd60fe827b3d07a`
+  (121,107 bytes) and
+  `4810323da007b66ff369888a68d124c997b7942f7d6179ce20274647995b26ae`
+  (131,217 bytes). A second run at the same commit gave the same hashes.

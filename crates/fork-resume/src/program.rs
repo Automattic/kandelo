@@ -81,8 +81,8 @@ pub struct Program {
 /// without decoding it again.
 struct Entry {
     ordinal: u32,
-    /// The ordinal the entry's gap counts from.
-    base: u32,
+    /// What the entry's gaps count from.
+    base: map::Base,
     offset: u32,
     function: u32,
     /// The body's offset in the Code section's contents, and its length.
@@ -264,11 +264,7 @@ impl Program {
                 activation
                     .calls
                     .iter()
-                    .all(|call| call[2] as usize <= length)
-                    && activation
-                        .regions
-                        .iter()
-                        .all(|region| (region[1] as usize) < length),
+                    .all(|&end| end as usize <= length),
                 "resume map offsets lie outside their function body"
             );
             entries.push(Entry {
@@ -473,7 +469,7 @@ impl Program {
     }
 
     /// The function of activation `ordinal`.
-    pub(crate) fn function_of(&self, ordinal: u32) -> Result<u32> {
+    pub fn function_of(&self, ordinal: u32) -> Result<u32> {
         Ok(self.entry(ordinal)?.function)
     }
 

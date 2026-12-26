@@ -54,6 +54,8 @@ export const CONTINUATION_RESUME3_SITES = "__kandelo_continuation_resume_sites_v
 export const CONTINUATION_LIBRARY_MODULE = "kandelo.continuation-library.v1" as const;
 export const CONTINUATION_LIBRARY_ACTIVATION = "__kandelo_continuation_library_activation_v1" as const;
 export const CONTINUATION_LIBRARY_KIND = "__kandelo_continuation_library_kind_v1" as const;
+export const RESUME_MAP_MODULE = "kandelo.resume-map.v1" as const;
+export const RESUME_MAP_DECLARATION = "__kandelo_resume_map_v1" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -155,6 +157,9 @@ export const CONTINUATION_LIBRARY_FUNCTIONS = [
   { name: "__kandelo_continuation_library_decode_exnref_v1", params: [127], results: [105] },
   { name: "__kandelo_continuation_library_encode_anyref_v1", params: [110], results: [127] },
   { name: "__kandelo_continuation_library_decode_anyref_v1", params: [127], results: [110] },
+] as const;
+export const RESUME_MAP_FUNCTIONS = [
+  { name: "__kandelo_resume_map_v1", params: [], results: [] },
 ] as const;
 export const CONTINUATION_LIBRARY_GLOBALS = [
   { name: "__kandelo_continuation_library_activation_v1", mutable: false },

@@ -11,8 +11,10 @@
 //! translation of its own: it goes through the program's memory accessors,
 //! which this translator rewrites like any other source function.
 use anyhow::{Context, Result, ensure};
+use fork_resume::Program;
 use fork_resume::map::{self, ContinuationResume};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use wasm_encoder as enc;
 use wasm_posix_program_abi::abi;
 use wasmparser::{Parser, Payload};
@@ -42,6 +44,12 @@ pub(crate) fn source_map<'a>(
     let Some(data) = found else {
         return Ok(None);
     };
+    // The output gets a map of the newest version, which only a source that
+    // has one declares (`program_extensions::resume_map_v1`).
+    ensure!(
+        data.get(4..6) == Some(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes()),
+        "fork instrumentation wrote an older resume map; instrument the program again"
+    );
     let Some(&(wasmparser::ExternalKind::Table, _)) =
         exports.get(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
     else {
@@ -86,15 +94,8 @@ pub(crate) fn attach(
                 .ok()
                 .context("fork resume map offset is not an instruction boundary")
         };
-        for call in &mut activation.calls {
-            for offset in call.iter_mut() {
-                *offset = moved(*offset)?;
-            }
-        }
-        for region in &mut activation.regions {
-            for offset in region.iter_mut() {
-                *offset = moved(*offset)?;
-            }
+        for end in &mut activation.calls {
+            *end = moved(*end)?;
         }
         let length = *bodies.get(k).context("output lost a source body")?;
         ensure!(
@@ -165,6 +166,40 @@ pub(crate) fn attach(
         data: Cow::Owned(data),
     });
     Ok(module.finish())
+}
+
+/// Check that the generator restores each operand stack of the translated
+/// `output` where it does in `source`. Generated code would otherwise run with
+/// wrong operands when a process forks.
+pub(crate) fn check_landings(
+    source: &[u8],
+    output: &[u8],
+    imported_functions: u32,
+    carry: &Carry,
+) -> Result<()> {
+    let before = Program::parse(source, 1 << 16).context("indexing the source program")?;
+    let after = Program::parse(output, 1 << 16).context("indexing the translated program")?;
+    let ordinals: BTreeSet<u32> = before.sites().map(|site| site.ordinal).collect();
+    for ordinal in ordinals {
+        let function = before.function_of(ordinal)?;
+        let boundaries = &carry.boundaries[(function - imported_functions) as usize];
+        let moved = |offset: u32| {
+            let at = boundaries.binary_search_by_key(&offset, |&(from, _)| from);
+            at.ok().map(|at| boundaries[at].1)
+        };
+        let source = before.landings(source, ordinal)?;
+        let output = after.landings(output, ordinal)?;
+        ensure!(
+            source.calls.iter().map(|&at| moved(at)).eq(output.calls.iter().copied().map(Some))
+                && source
+                    .constructs
+                    .iter()
+                    .map(|&[landing, opener]| moved(landing).zip(moved(opener)))
+                    .eq(output.constructs.iter().map(|&[landing, opener]| Some((landing, opener)))),
+            "generated resume code would restore source function {function} in the wrong place"
+        );
+    }
+    Ok(())
 }
 
 /// The length of each body, after its size.
