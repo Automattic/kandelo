@@ -129,6 +129,11 @@ pub enum Resume {
     /// one of its kgpu wake sources fires and publishes the result through
     /// the ordinary completion queue.
     Kgpu(crate::dri::kgpu::KgpuPark),
+    /// The caller of `posix_spawn`, while its program with this number starts
+    /// (`crate::program_control`). Only the launch's own answer ends it. No
+    /// signal does: POSIX gives the call no EINTR, and the answer is what says
+    /// whether there is a child.
+    Launch(u64),
 }
 
 impl Resume {
@@ -142,7 +147,8 @@ impl Resume {
             | Resume::SigTimed(_)
             | Resume::Epoll(_)
             | Resume::Retry(_)
-            | Resume::Kgpu(_) => 0,
+            | Resume::Kgpu(_)
+            | Resume::Launch(_) => 0,
         }
     }
 
@@ -155,7 +161,9 @@ impl Resume {
             // A transfer's deadline is SO_RCVTIMEO/SO_SNDTIMEO, which POSIX
             // reports as EAGAIN/EWOULDBLOCK.
             Resume::Retry(crate::wait_retry::RetryOp::Transfer { .. }) => -(Errno::EAGAIN as i32),
-            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) => -(Errno::ETIMEDOUT as i32),
+            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
+                -(Errno::ETIMEDOUT as i32)
+            }
             // POSIX: a sigtimedwait whose timeout passes fails with EAGAIN.
             Resume::SigTimed(_) => -(Errno::EAGAIN as i32),
             // A DRM-style fence wait that runs out reports ETIME.
@@ -180,6 +188,7 @@ impl Resume {
             // The kgpu import returns its result directly and has no libc
             // restart path, so an interrupted wait is EINTR to the driver.
             Resume::Kgpu(_) => wire::FLAG_SUPPRESS_RESTART,
+            Resume::Launch(_) => wire::FLAG_SUPPRESS_RESTART,
         }
     }
 
@@ -928,6 +937,21 @@ impl Parks {
         }
     }
 
+    /// The task that waits for program `id` to start, if it still does.
+    pub fn launch_waiter(&self, id: u64) -> Option<(u32, u32)> {
+        let source = WakeSource::Launch(id);
+        self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| (sleeper.pid, sleeper.tid))
+    }
+
+    /// Answer the call that waits for program `id` to start.
+    pub fn finish_launch(&mut self, id: u64, value: i32) {
+        let source = WakeSource::Launch(id);
+        let waiter = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| sleeper.id);
+        if let Some(wakeup) = waiter.and_then(|waiter| self.queue.remove_with_reason(waiter, WakeReason::Source(source))) {
+            self.finish(wakeup, value, 0);
+        }
+    }
+
     /// Record that `source` fired, if anything is parked to care.
     pub fn note_source_ready(&mut self, source: WakeSource) {
         // A source no park waits for is dropped, so it leaves nothing to
@@ -1032,8 +1056,10 @@ impl Parks {
                 stops.push((sleeper.pid, sleeper.tid, signum));
                 continue;
             }
-            if matches!(self.resume.get(&sleeper.id), Some(Resume::Retry(op)) if !op.signal_interrupts()) {
-                continue;
+            match self.resume.get(&sleeper.id) {
+                Some(Resume::Retry(op)) if !op.signal_interrupts() => continue,
+                Some(Resume::Launch(_)) => continue,
+                _ => {}
             }
             interrupt.push((sleeper.id, matches!(handler, SignalHandler::Handler(_))));
         }
@@ -1798,6 +1824,30 @@ mod tests {
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty());
         assert_eq!(parks.len(), 1);
+    }
+
+    #[test]
+    fn only_its_answer_ends_the_wait_for_a_launch() {
+        let (mut table, pid) = table_with_process();
+        let mut parks = Parks::new();
+        let mut launch = |id| {
+            parks.park(pid, pid, WaitKind::Launch, vec![WakeSource::Launch(id)], None, Resume::Launch(id)).unwrap()
+        };
+        let generation = launch(7);
+        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        parks.note_signal_generated();
+        parks.sweep_signals(&table);
+        parks.finish_launch(8, 0);
+        assert!(parks.take_completions().is_empty());
+        assert_eq!(parks.launch_waiter(7), Some((pid, pid)));
+
+        parks.finish_launch(7, -(Errno::ENOENT as i32));
+        let [done] = &parks.take_completions()[..] else { panic!("one answer") };
+        assert_eq!((done.generation, done.value, done.flags), (generation, -(Errno::ENOENT as i32), 0));
+        assert_eq!(parks.launch_waiter(7), None);
+        // The caller is gone, or was answered.
+        parks.finish_launch(7, 0);
+        assert!(parks.take_completions().is_empty());
     }
 
     #[test]

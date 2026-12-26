@@ -7,19 +7,15 @@ import type { PreparedExecLaunchRequest } from "../src/exec-target";
 const PREPARED_EXEC_EXPORTS = [
   "kernel_exec_request_begin",
   "kernel_exec_request_first",
-  "kernel_exec_request_of_spawn",
   "kernel_exec_request_resolve",
   "kernel_exec_request_resolve_image",
   "kernel_exec_request_read",
   "kernel_exec_request_end",
-  "kernel_spawn_exec_target_prepare_handle",
   "kernel_exec_target_size",
   "kernel_exec_target_read",
   "kernel_exec_target_cancel",
   "kernel_exec_commit",
   "kernel_initial_exec_commit",
-  "kernel_publish_spawn_child",
-  "kernel_spawn_exec_commit",
 ] as const;
 
 const LEGACY_PATHNAME_EXEC_EXPORTS = [
@@ -84,7 +80,6 @@ describe("prepared exec target ABI", () => {
       },
       { name: "kernel_exec_request_end", signature: "(i32,i32) -> (i32)" },
       { name: "kernel_exec_request_first", signature: "(i32,i32,i32) -> (i32)" },
-      { name: "kernel_exec_request_of_spawn", signature: "(i32,i32) -> (i32)" },
       { name: "kernel_exec_request_read", signature: "(i32,i32,i32,i32,i32,i32) -> (i32)" },
       { name: "kernel_exec_request_resolve", signature: "(i32,i32,i32) -> (i32)" },
       { name: "kernel_exec_request_resolve_image", signature: "(i32,i32,i32,i32) -> (i32)" },
@@ -92,12 +87,6 @@ describe("prepared exec target ABI", () => {
       { name: "kernel_exec_target_read", signature: "(i32,i32,i64,i32,i32) -> (i32)" },
       { name: "kernel_exec_target_size", signature: "(i32,i32) -> (i64)" },
       { name: "kernel_initial_exec_commit", signature: "(i32,i32) -> (i32)" },
-      { name: "kernel_publish_spawn_child", signature: "(i32,i32) -> (i32)" },
-      { name: "kernel_spawn_exec_commit", signature: "(i32,i32,i32) -> (i32)" },
-      {
-        name: "kernel_spawn_exec_target_prepare_handle",
-        signature: "(i32,i32,i64,i32,i32) -> (i32)",
-      },
     ]);
     for (const legacy of LEGACY_PATHNAME_EXEC_EXPORTS) {
       expect(snapshot.kernel_exports.find(({ name }) => name === legacy))

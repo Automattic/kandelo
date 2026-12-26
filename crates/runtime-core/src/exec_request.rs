@@ -304,17 +304,6 @@ impl ExecRequests {
         self.entries.get_mut(&token).ok_or(Errno::EINVAL)
     }
 
-    /// The request for a `posix_spawn` child's program, which the spawn made.
-    pub fn of_spawn(&self, parent: u32) -> Result<u32, Errno> {
-        self.entries
-            .iter()
-            .find(|(_, request)| {
-                matches!(request.owner, PreparedExecOwner::Spawn { parent_pid, .. } if parent_pid == parent)
-            })
-            .map(|(token, _)| *token)
-            .ok_or(Errno::EINVAL)
-    }
-
     /// End the request that found `target`, and return what its program gets.
     pub(crate) fn take_for_target(&mut self, target: u32) -> Option<(ProcessStrings, ProcessStrings)> {
         let token = *self.entries.iter().find(|(_, request)| request.target == Some(target))?.0;

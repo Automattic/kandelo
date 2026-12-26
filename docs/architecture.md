@@ -169,7 +169,8 @@ kernel_create_process_with_stdio(stdin_kind, stdout_kind, stderr_kind) → assig
 kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
 kernel_fork_process(parent_pid, caller_tid, mode) → assigned_child_pid | -errno
-kernel_spawn_process(parent_pid, caller_tid, path_addr, path_len, blob_addr, blob_len) → assigned_child_pid | -errno
+kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
+kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
 kernel_handle_channel(channel_offset, channel_capacity, pid, retry_token) → result
 kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
@@ -177,7 +178,6 @@ kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
 kernel_exec_request_begin(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → request_token | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
 kernel_exec_request_first(pid, path_ptr, path_len) → request_token | -errno
-kernel_exec_request_of_spawn(parent_pid, child_pid) → request_token | -errno
 kernel_exec_request_resolve(pid, request_token, expected_abi) → opaque_target | -errno
 kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_request_end(pid, request_token) → 0 | -errno
@@ -185,8 +185,6 @@ kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
 kernel_exec_target_read(owner_pid, opaque_target, offset, dst_ptr, dst_capacity) → bytes_read | -errno
 kernel_exec_target_cancel(owner_pid, opaque_target) → 0 | -errno
 kernel_exec_commit(pid, caller_tid, opaque_target) → 0 | -errno
-kernel_spawn_exec_commit(parent_pid, child_pid, opaque_target) → 0 | -errno
-kernel_publish_spawn_child(parent_pid, child_pid) → disposition | -errno
 kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
@@ -851,7 +849,7 @@ that the destination did not publish.
 
 A `posix_spawn` request is not staged through the host at all: the kernel
 copies the caller's blob straight out of the caller's memory inside
-`kernel_spawn_process`, bounded by the 8,417,320-byte whole-request ceiling.
+`kernel_launch_spawn`, bounded by the 8,417,320-byte whole-request ceiling.
 
 Rust-lent host-import destinations are deliberately separate. Rust supplies a
 pointer and capacity valid for that synchronous import, so
@@ -2136,29 +2134,9 @@ keeps the result only if it is the same device and inode; if it is not, the
 open is `EOPNOTSUPP`. A stream the host gave the program, such as its standard
 output, can be opened only for access it already has (`EACCES`).
 
-Kernel-host adapter 4 adds `kernel_spawn_exec_target_prepare_handle` for a
-trusted runtime tool whose bytes have no guest pathname. The shared host
-wrapper snapshots nonshared bytes only after an immediate entry is admitted.
-Rust consumes the anonymous readonly, non-set-ID handle exactly once, binds
-it to a pending child's initial generation and retains it as an ordinary
-prepared target. It is not `attachProgram`: full observations, artifact/fork
-admission, compilation and normal spawn commit must precede worker launch.
-Once a child has committed an image, it cannot use this initial-tool entry
-again, even if its pending publication has not finished. Program ABI 55 and
-its supported digest are unchanged.
-
-The host's handoff marker runs only after scratch pointers, arguments and
-entry ownership have been checked. It runs under serialized host exclusion
-before any scoped export permission is granted. Pre-handoff failure discards
-the unclaimed host image; an exception after handoff must not close a handle
-that Rust may already have consumed. A refused busy entry registers no image.
-
 Anonymous host program bytes report their own readonly/nosuid storage view
 (`f_type = 0x4b505247`), not the guest root filesystem or an unimplemented
 host `fstatfs`. That stable view lets source authority be rechecked at commit.
-This launch primitive is implemented; the automatic preparation controller,
-private workspace, helper-family completion and cache publication are not yet
-connected to ordinary execution.
 
 Top-level `programPath` launches also retain their exact executable through
 this pipeline, on Node and browser. The host creates the process and installs
@@ -2297,25 +2275,16 @@ caller now take.
    issues `__syscall6(SYS_SPAWN, path, path_len, blob, blob_len,
    &pid_out, 0)`. Wire format documented in
    `docs/plans/2026-05-04-non-forking-posix-spawn-design.md` Section 1.
-2. Host (`handleSpawn` in `kernel-worker.ts`) passes the caller's path and
-   blob addresses and lengths, unread, to
-   `kernel_spawn_process(parent_pid, caller_tid, path_addr, path_len,
-   blob_addr, blob_len)`. The kernel copies both out of the caller's memory
-   once (`spawn::read_request`), so the host never copies or interprets the
-   spawn wire format, and validates argv + envp against the same 4 MiB
-   `ARG_MAX` contract as `execve`, counted at the caller's pointer width, plus
-   the separate 64 KiB per-entry process-metadata transport limit (an
-   implementation ceiling, not `ARG_MAX`). Before anything changes it refuses
-   a target a launch could not run (`exec_target::probe_spawn_target`): the
-   path from the caller's CWD with execute permission, a WebAssembly or `#!`
-   header, and one `#!` level whose interpreter must itself be a program.
-   That keeps a failed `posix_spawnp` PATH probe from creating a child or
-   running its file actions; it retains nothing and is never launch
-   authority. A target whose bytes are still being fetched returns `EAGAIN`
-   with nothing changed, and the host retries once the fetch settles. The
-   explicit 8,417,320-byte whole-blob ceiling also bounds file-action data
-   that `ARG_MAX` does not count. The advertised 4 MiB `ARG_MAX`,
-   4,096-byte `PATH_MAX`, and 1,024-entry `IOV_MAX` live in
+2. The host passes the caller's addresses and lengths, unread, to
+   `kernel_launch_spawn`. The kernel copies the path and the blob out of the
+   caller's memory once (`spawn::read_request`, `spawn::parse_blob`: the trust
+   boundary, which answers `EINVAL` to any malformed offset). It validates
+   argv + envp against the same 4 MiB `ARG_MAX` contract as `execve`, counted
+   at the caller's pointer width, plus the separate 64 KiB per-entry
+   process-metadata transport limit (an implementation ceiling, not
+   `ARG_MAX`). The explicit 8,417,320-byte whole-blob ceiling also bounds
+   file-action data that `ARG_MAX` does not count. The advertised 4 MiB
+   `ARG_MAX`, 4,096-byte `PATH_MAX`, and 1,024-entry `IOV_MAX` live in
    `crates/shared/src/lib.rs::platform_limits` and generate the Rust,
    TypeScript, and musl consumers. The same platform module owns the defensive
    4,096-entry process-startup caps; the spawn parser aliases them rather than
@@ -2331,13 +2300,21 @@ caller now take.
    argv/environment count caps defend the admitted process representation and
    are not additional POSIX `ARG_MAX` promises. The action count remains a
    spawn-parser limit.
-3. The kernel parses the blob (`crates/runtime-core/src/spawn.rs::parse_blob`
-   — the trust boundary; bails with EINVAL on any malformed offset),
-   validates `caller_tid` as a live task belonging to the parent, and calls
-   `ProcessTable::spawn_child_for_caller`. It then makes the child's exec
-   request (`ProcessTable::request_spawn_program`), which the host picks up
-   with `kernel_exec_request_of_spawn`.
-4. `spawn_child_for_caller` allocates the child PID from the same global task-ID sequence
+3. The caller is parked, and the kernel launches the program
+   (`runtime_core::program_control::launching`; the steps in the kernel are in
+   `crates/kernel/src/wasm_api/program_launch.rs`). No signal interrupts the
+   wait, because `posix_spawn` has no `EINTR`. What only a host can do comes
+   as effects of `kernel_program_report`, and the host reports how each went.
+   When a step needs bytes that are still being fetched, the kernel changes
+   nothing, asks the host to wait for them (`AWAIT_CONTENT`), and tries again.
+4. Before anything changes the kernel refuses
+   a target a launch could not run (`exec_target::probe_spawn_target`): the
+   path from the caller's CWD with execute permission, a WebAssembly or `#!`
+   header, and one `#!` level whose interpreter must itself be a program.
+   That keeps a failed `posix_spawnp` PATH probe from creating a child or
+   running its file actions; it retains nothing and is never launch
+   authority.
+5. `spawn_child_for_caller` allocates the child PID from the same global task-ID sequence
    used by top-level creation, fork, and clone, then consumes that opaque
    allocation token to build the child Process plus selective inheritance from the
    parent (the complete real/effective/saved uid/gid and supplementary-group
@@ -2349,42 +2326,27 @@ caller now take.
    effective IDs to the inherited real IDs and `POSIX_SPAWN_SETSIGMASK`
    replaces the inherited caller mask, then applies file actions once in
    forward order. Failure on any action rolls back via `remove_process`.
-5. In the resulting child CWD, descriptor, and credential state, the kernel
-   finds, reads and judges the program exactly as for `execve`
-   (`kernel_exec_request_resolve`), and the host compiles its bytes through the
-   content-addressed module cache. The opaque child-bound token is
-   committed with `kernel_spawn_exec_commit`, which evaluates set-ID and
+   The host learns of the child (`CHILD`) and copies what it keeps for the
+   parent's listening sockets.
+6. In the resulting child CWD, descriptor, and credential state, the kernel
+   finds, reads and judges the program exactly as for `execve`. The host
+   compiles its bytes through the content-addressed module cache and makes the
+   child's memory (`PREPARE`).
+7. The kernel commits the program: it evaluates set-ID and
    trusted-mount/nosuid policy and closes remaining `FD_CLOEXEC` descriptors.
-   Any prepare, read, policy, compile, or commit failure cancels the exact
-   target and removes the pending child and its host mirrors without replaying
-   file actions or mutating the parent.
-6. Only after exact commit does the host's `onSpawn` callback
-   (`ProgramLauncher.spawn` in `host/src/program-launcher.ts`, on both hosts)
-   receive the target-derived bytes and module and instantiate a fresh Worker
-   for the child. Until that callback succeeds, the kernel marks the child as
-   an unpublished spawn transaction: it remains signalable and retains real
-   exit status, but sibling `waitpid()` calls cannot select or reap it.
-   Completion calls the parent-bound `kernel_publish_spawn_child` exactly once
-   in the same serialized kernel entry that publishes the spawn result, then
-   wakes queued waiters. A child that died during asynchronous target work is
-   therefore returned successfully to `posix_spawn()` and becomes a waitable
-   zombie only after its PID is published. Ordinary failure removes the hidden
-   child and wakes parked waiters to observe `ECHILD`. Existing target commit
-   cannot provide this seam because it runs before Worker launch, while
-   `kernel_remove_process` is failure-only; neither can atomically change wait
-   visibility and return the final disposition after host launch.
-   If the parent exits before publication, Rust returns `ECHILD` while retaining
-   exact ownership of the hidden child so the same rollback seam removes it
-   once; an absent child instead returns `ESRCH` and is never removed again.
-   The detached completion enters the serialized kernel directly rather than
-   through the parent's mailbox registration, so parent Worker teardown cannot
-   drop that final removal. Parent memory is written only after the completion
-   separately proves that the exact channel registration is still active.
-   The host registers the Worker's memory and channels against the Process the
-   kernel already inserted; registration does not create or select the child
-   identity. The kernel returns the allocated pid via `pid_out_ptr` only after
-   this launch and publication succeed. A parented `proc_event` spawn
-   notification remains a separate observer effect.
+   Then it writes the pid, makes the child visible to `waitpid()`, and ends
+   the caller's wait, all in one step. Until then the child is hidden but can
+   get signals. One that died meanwhile is still returned, and its parent
+   reaps it. Any failure before this point, including a memory that cannot be
+   made, reaches the caller as an errno, and the child is removed. So is a
+   child whose caller is gone.
+8. The host starts the child's Worker (`START`; `ProgramLauncher` in
+   `host/src/program-launcher.ts`, on both hosts). If that fails, the child
+   dies of `SIGKILL`. A program for a memory group is the exception: the group
+   can have no room for it after the commit, so its caller is answered once it
+   has joined the group.
+
+The kernel starts the exchange agent in the same way, without a caller.
 
 PATH search lives in libc (`posix_spawnp.c`); the kernel never sees
 PATH-relative names.
@@ -2414,9 +2376,6 @@ completed top-level process after consuming its exit status.
   test asserts stdout contains `OK` + `Hello from`, exit code 0, and
   `data-fork-count=0` on the page (guardrail mirroring the Node
   vitest assertion).
-* The structural source-text test (`host/test/spawn-host-parity.test.ts`)
-  remains as a fast-CI tripwire for someone removing one of the
-  parallel wires.
 
 ### Host-owned top-level process lifecycle
 
@@ -2447,8 +2406,7 @@ SIGCHLD, so the kernel reaps them as they exit, as a Linux init does. They
 are the kernel-started Kandelo exchange agent and every orphan adopted as
 described next.
 
-The lifecycle exports (`kernel_exec_commit`, `kernel_spawn_exec_commit`,
-the exit, signal-exit, thread-exit, removal, reap and blocking-retry release
+The lifecycle exports (`kernel_exec_commit`, the exit, signal-exit, thread-exit, removal, reap and blocking-retry release
 exports) validate their request and commit it in one synchronous call
 (`crates/kernel/src/lifecycle.rs`). Production GL and DRI run synchronously
 in the kernel worker, and device cleanup reports its real outcome from

@@ -2600,7 +2600,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 88,
+      "required_host_adapter_version": 89,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2743,12 +2743,16 @@
         "superseded": 1
       },
       "effects": {
+        "awaitContent": 18,
         "cancelStartup": 3,
+        "child": 19,
         "clearTimer": 6,
         "detach": 8,
+        "drop": 23,
         "endWorker": 7,
         "finished": 12,
         "makeMemory": 16,
+        "prepare": 21,
         "publishExit": 2,
         "reap": 11,
         "recordFailure": 1,
@@ -2758,13 +2762,17 @@
         "setTimer": 5,
         "shutdownDone": 14,
         "shutdownProgress": 13,
+        "start": 22,
         "stopped": 15,
+        "tryImage": 20,
         "wake": 4
       },
       "facts": {
+        "content": 20,
         "detached": 7,
         "ended": 1,
         "fence": 5,
+        "imageTried": 21,
         "live": 11,
         "memoryCollected": 19,
         "memoryEnded": 18,
@@ -2773,7 +2781,9 @@
         "memoryRefused": 16,
         "memoryUnwanted": 17,
         "memoryWanted": 14,
+        "prepared": 22,
         "shutdown": 10,
+        "started": 23,
         "startupCanceled": 3,
         "succeeded": 12,
         "timer": 9,
@@ -2795,6 +2805,7 @@
         "program": 8,
         "task": 4
       },
+      "kernel_programs": 1099511627776,
       "outcomes": {
         "exact": 0,
         "forced": 1,
@@ -2824,7 +2835,6 @@
       "kernel_entropy_read_step",
       "kernel_exchange_activate",
       "kernel_exchange_add_entry",
-      "kernel_exchange_agent_failed",
       "kernel_exchange_begin",
       "kernel_exchange_cancel",
       "kernel_exchange_commit",
@@ -2846,7 +2856,6 @@
       "kernel_exec_request_begin",
       "kernel_exec_request_end",
       "kernel_exec_request_first",
-      "kernel_exec_request_of_spawn",
       "kernel_exec_request_read",
       "kernel_exec_request_resolve",
       "kernel_exec_request_resolve_image",
@@ -2886,6 +2895,7 @@
       "kernel_kgpu_set_renderer",
       "kernel_kgpu_watchdog",
       "kernel_kms_report_display",
+      "kernel_launch_spawn",
       "kernel_mark_process_failed",
       "kernel_pcm_claim_transport",
       "kernel_pcm_clock_update",
@@ -2905,7 +2915,6 @@
       "kernel_process_secure_exec",
       "kernel_program_report",
       "kernel_publish_process_exit",
-      "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
       "kernel_remove_process",
       "kernel_report_tcp_peer_reset",
@@ -2921,9 +2930,6 @@
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
       "kernel_signal_suppress_restart",
-      "kernel_spawn_exec_commit",
-      "kernel_spawn_exec_target_prepare_handle",
-      "kernel_spawn_process",
       "kernel_syscall_history",
       "kernel_syscall_history_forget",
       "kernel_syscall_submit_module32_len",
@@ -2957,7 +2963,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 88,
+    "version": 89,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4574,11 +4580,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exchange_agent_failed",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_exchange_begin",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -4681,11 +4682,6 @@
       "kind": "func",
       "name": "kernel_exec_request_first",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exec_request_of_spawn",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5194,6 +5190,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_launch_spawn",
+      "signature": "(i32,i32,i64,i64,i64,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_library_variant_admit",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5486,11 +5487,6 @@
       "kind": "func",
       "name": "kernel_publish_process_exit",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_publish_spawn_child",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6041,21 +6037,6 @@
       "kind": "func",
       "name": "kernel_socketpair",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_spawn_exec_commit",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_spawn_exec_target_prepare_handle",
-      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_spawn_process",
-      "signature": "(i32,i32,i64,i32,i64,i32) -> (i32)"
     },
     {
       "kind": "func",

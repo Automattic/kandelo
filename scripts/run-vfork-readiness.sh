@@ -58,7 +58,6 @@ if $integration; then
     test/prepared-exec-target.test.ts
     test/secure-exec.test.ts
     test/nosuid-exec.test.ts
-    test/spawn-credential-order.test.ts
   )
   browser_tests+=(
     test/prepared-exec-target.spec.ts

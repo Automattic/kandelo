@@ -1,3 +1,4 @@
+use super::launching_tests::NoLaunches;
 use super::*;
 use alloc::{vec, vec::Vec};
 
@@ -19,7 +20,7 @@ impl Host {
 
     fn tell(&mut self, kind: u32, program: u64, a: u32, b: u32) {
         let mut effects = Vec::new();
-        self.control.report(&[Record { kind, program, a, b, ..Record::default() }], &mut effects).unwrap();
+        self.control.report(&mut NoLaunches, &[Record { kind, program, a, b, ..Record::default() }], &mut effects).unwrap();
         for done in effects {
             match done.kind {
                 effect::SET_TIMER => {

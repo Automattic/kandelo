@@ -299,10 +299,7 @@ fn a_spawned_child_starts_what_its_own_directory_names() {
             &crate::spawn::SpawnAttrs::empty(), &mut machine.host,
         )
         .unwrap();
-    machine.table.request_spawn_program(parent, child, b"run").unwrap();
-    let requests = &machine.table.get(child).unwrap().exec_requests;
-    assert_eq!(requests.of_spawn(parent + 9), Err(Errno::EINVAL));
-    let token = requests.of_spawn(parent).unwrap();
+    let token = machine.table.request_spawn_program(parent, child, b"run").unwrap();
     machine.pid = child;
     let target = machine.resolve(token).unwrap();
     assert_eq!(machine.entries(token, kind::KIND_ARGV), ["/bin/program", "run", "x"]);

@@ -1,0 +1,238 @@
+use super::*;
+use alloc::{vec, vec::Vec};
+use wasm_posix_shared::program_control::RECORD_BYTES;
+
+/// For tests in which nothing starts.
+pub(super) struct NoLaunches;
+
+impl LaunchKernel for NoLaunches {
+    fn open(&mut self, _: &Order) -> Result<(u32, u32), Errno> { unreachable!() }
+    fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> { unreachable!() }
+    fn ended(&mut self, _: u32) -> bool { unreachable!() }
+    fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { unreachable!() }
+    fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { unreachable!() }
+}
+
+const PARENT: u32 = 7;
+const CHILD: u32 = 8;
+const REQUEST: u32 = 5;
+const TARGET: u32 = 6;
+
+/// A kernel that does what a test says and writes down what it was asked.
+struct Fake {
+    /// What the next calls answer. The last one stays.
+    open: Vec<Result<(u32, u32), Errno>>,
+    find: Vec<Result<Backend, Errno>>,
+    ended: bool,
+    commit: Result<bool, Errno>,
+    caller_lives: bool,
+    committed: u32,
+    answers: Vec<Result<(), Errno>>,
+}
+
+fn next<T: Copy>(answers: &mut Vec<T>) -> T {
+    if answers.len() > 1 { answers.remove(0) } else { answers[0] }
+}
+
+impl LaunchKernel for Fake {
+    fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
+        assert_eq!((order.pid, order.caller_pid, order.caller_tid), (0, PARENT, PARENT + 90));
+        next(&mut self.open)
+    }
+    fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno> {
+        assert_eq!((order.pid, order.request), (CHILD, REQUEST));
+        let backend = next(&mut self.find)?;
+        assert!(!image_tried || backend != Backend::Unknown);
+        Ok(Found { target: TARGET, backend })
+    }
+    fn ended(&mut self, pid: u32) -> bool {
+        assert_eq!(pid, CHILD);
+        self.ended
+    }
+    fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
+        assert_eq!(target, TARGET);
+        assert!(!self.ended, "an ended child gets no program");
+        self.committed += 1;
+        self.commit
+    }
+    fn answer(&mut self, _: &Order, result: Result<(), Errno>, runs: bool) -> bool {
+        self.answers.push(result);
+        self.caller_lives || runs
+    }
+}
+
+struct Machine {
+    control: ProgramControl,
+    kernel: Fake,
+    id: u64,
+}
+
+impl Machine {
+    fn new(change: impl FnOnce(&mut Fake)) -> (Self, Vec<(u32, u32)>) {
+        let mut kernel = Fake {
+            open: vec![Ok((CHILD, REQUEST))],
+            find: vec![Ok(Backend::Own)],
+            ended: false,
+            commit: Ok(false),
+            caller_lives: true,
+            committed: 0,
+            answers: Vec::new(),
+        };
+        change(&mut kernel);
+        let mut control = ProgramControl::new();
+        let mut id = 0;
+        control.launch(&mut kernel, PARENT, PARENT + 90, |named| id = named);
+        assert_eq!(id, KERNEL_PROGRAMS);
+        let mut machine = Self { control, kernel, id };
+        let effects = machine.tell(&[]);
+        (machine, effects)
+    }
+
+    /// Report facts and return the effects, as kind and `a`.
+    fn tell(&mut self, facts: &[(u32, u32, u32)]) -> Vec<(u32, u32)> {
+        let mut wire = vec![0; facts.len() * RECORD_BYTES];
+        for (&(kind, a, b), bytes) in facts.iter().zip(wire.chunks_mut(RECORD_BYTES)) {
+            Record { kind, program: self.id, a, b, ..Record::default() }.encode(bytes).unwrap();
+        }
+        let mut out = vec![0; 8 * RECORD_BYTES];
+        let written = self.control.report_wire(&mut self.kernel, &wire, &mut out).unwrap();
+        out[..written].chunks(RECORD_BYTES).map(|bytes| {
+            let effect = Record::decode(bytes).unwrap();
+            assert_eq!(effect.program, self.id);
+            (effect.kind, effect.a)
+        }).collect()
+    }
+
+    fn over(&self) -> bool {
+        self.control.launches.is_empty()
+    }
+}
+
+const MADE: (u32, u32) = (effect::CHILD, PARENT);
+const PREPARE: (u32, u32) = (effect::PREPARE, TARGET);
+const START: (u32, u32) = (effect::START, 0);
+const TAKEN_BACK: (u32, u32) = (effect::DROP, 1);
+const GIVEN_UP: (u32, u32) = (effect::DROP, 0);
+const PREPARED: (u32, u32, u32) = (fact::PREPARED, 0, 0);
+
+#[test]
+fn a_program_starts_once_it_is_prepared_and_committed() {
+    let (mut machine, effects) = Machine::new(|_| {});
+    assert_eq!(effects, [MADE, PREPARE]);
+    assert_eq!((machine.kernel.committed, machine.kernel.answers.len()), (0, 0));
+    assert_eq!(machine.tell(&[PREPARED]), [START]);
+    assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (1, &[Ok(())][..]));
+    assert!(machine.over());
+    // Late or repeated facts change nothing.
+    assert_eq!(machine.tell(&[PREPARED, (fact::CONTENT, 1, 0)]), []);
+}
+
+#[test]
+fn a_program_that_is_still_arriving_is_asked_for_again() {
+    let (mut machine, effects) = Machine::new(|kernel| {
+        kernel.open = vec![Err(Errno::EAGAIN), Ok((CHILD, REQUEST))];
+        kernel.find = vec![Err(Errno::EAGAIN), Err(Errno::EAGAIN), Ok(Backend::Own)];
+    });
+    const AWAIT: (u32, u32) = (effect::AWAIT_CONTENT, 0);
+    let mut effects = effects;
+    for expected in [vec![AWAIT], vec![MADE, AWAIT], vec![AWAIT]] {
+        assert_eq!(effects, expected);
+        // Nothing else moves it.
+        assert_eq!(machine.tell(&[PREPARED]), []);
+        effects = machine.tell(&[(fact::CONTENT, 1, 0)]);
+    }
+    assert_eq!(effects, [PREPARE]);
+}
+
+#[test]
+fn it_waits_as_long_as_bytes_are_on_their_way_and_not_much_longer() {
+    for (on_the_way, most) in [(1, 10_000), (0, 3_001)] {
+        let (mut machine, mut effects) = Machine::new(|kernel| kernel.find = vec![Err(Errno::EAGAIN)]);
+        assert_eq!(effects.remove(0), MADE);
+        let mut rounds = 0;
+        while effects == [(effect::AWAIT_CONTENT, 0)] && rounds < most {
+            effects = machine.tell(&[(fact::CONTENT, on_the_way, 0)]);
+            rounds += 1;
+        }
+        assert_eq!(rounds, most);
+        if on_the_way == 0 {
+            assert_eq!(effects, [TAKEN_BACK]);
+            assert_eq!(machine.kernel.answers, [Err(Errno::ETIMEDOUT)]);
+        } else {
+            assert!(machine.kernel.answers.is_empty());
+        }
+    }
+}
+
+#[test]
+fn every_failure_reaches_the_caller_and_takes_the_child_back() {
+    // Before there is a child there is nothing to give up.
+    let (machine, effects) = Machine::new(|kernel| kernel.open = vec![Err(Errno::EACCES)]);
+    assert_eq!((effects, machine.over()), (vec![], true));
+    assert_eq!(machine.kernel.answers, [Err(Errno::EACCES)]);
+
+    let (machine, effects) = Machine::new(|kernel| kernel.find = vec![Err(Errno::ENOEXEC)]);
+    assert_eq!((effects, machine.over()), (vec![MADE, TAKEN_BACK], true));
+    assert_eq!(machine.kernel.answers, [Err(Errno::ENOEXEC)]);
+
+    let late = |change: fn(&mut Fake), fact| {
+        let (mut machine, _) = Machine::new(change);
+        assert_eq!(machine.tell(&[fact]), [TAKEN_BACK]);
+        assert!(machine.over());
+        assert_eq!(machine.kernel.answers.len(), 1);
+        machine.kernel.answers[0]
+    };
+    assert_eq!(late(|_| {}, (fact::PREPARED, Errno::ENOMEM as u32, 0)), Err(Errno::ENOMEM));
+    assert_eq!(late(|_| {}, (fact::PREPARED, 60_000, 0)), Err(Errno::EIO));
+    assert_eq!(late(|kernel| kernel.commit = Err(Errno::EPERM), PREPARED), Err(Errno::EPERM));
+    let waits = |kernel: &mut Fake| kernel.find = vec![Err(Errno::EAGAIN)];
+    assert_eq!(late(waits, (fact::CONTENT, 1, Errno::EIO as u32)), Err(Errno::EIO));
+    let looks = |kernel: &mut Fake| kernel.find = vec![Ok(Backend::Unknown)];
+    assert_eq!(late(looks, (fact::IMAGE_TRIED, Errno::EINVAL as u32, 0)), Err(Errno::EINVAL));
+}
+
+#[test]
+fn a_child_that_ended_meanwhile_stays_for_its_parent() {
+    let (mut machine, _) = Machine::new(|_| {});
+    machine.kernel.ended = true;
+    assert_eq!(machine.tell(&[PREPARED]), [GIVEN_UP]);
+    assert_eq!((machine.kernel.committed, &machine.kernel.answers[..]), (0, &[Ok(())][..]));
+    assert!(machine.over());
+}
+
+#[test]
+fn a_child_goes_when_its_parent_is_gone() {
+    for ended in [false, true] {
+        let (mut machine, _) = Machine::new(|_| {});
+        machine.kernel.caller_lives = false;
+        machine.kernel.ended = ended;
+        assert_eq!(machine.tell(&[PREPARED]), [TAKEN_BACK]);
+        assert!(machine.over());
+    }
+}
+
+#[test]
+fn a_program_for_a_memory_group_is_looked_for_first() {
+    for (backend, group) in [(Backend::Group(3), 3), (Backend::Own, 0)] {
+        let (mut machine, effects) =
+            Machine::new(|kernel| kernel.find = vec![Ok(Backend::Unknown), Ok(backend)]);
+        assert_eq!(effects, [MADE, (effect::TRY_IMAGE, TARGET)]);
+        assert_eq!(machine.tell(&[(fact::IMAGE_TRIED, 0, 0)]), [PREPARE]);
+        assert_eq!(machine.tell(&[PREPARED]), [(effect::START, group)]);
+        // A group may have no room, so the caller hears only once it started.
+        assert_eq!((machine.kernel.answers.is_empty(), machine.over()), (group != 0, group == 0));
+        assert_eq!(machine.tell(&[(fact::STARTED, 0, 0)]), []);
+        assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
+    }
+    let start = |change: fn(&mut Fake)| {
+        let (mut machine, _) = Machine::new(|kernel| kernel.find = vec![Ok(Backend::Group(3))]);
+        machine.tell(&[PREPARED]);
+        change(&mut machine.kernel);
+        machine
+    };
+    let mut full = start(|_| {});
+    assert_eq!(full.tell(&[(fact::STARTED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
+    assert_eq!((&full.kernel.answers[..], full.over()), (&[Err(Errno::ENOMEM)][..], true));
+    let mut orphan = start(|kernel| kernel.caller_lives = false);
+    assert_eq!((orphan.tell(&[(fact::STARTED, 0, 0)]), orphan.over()), (vec![], true));
+}
