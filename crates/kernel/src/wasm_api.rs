@@ -16477,8 +16477,55 @@ pub extern "C" fn kernel_kgpu_drain(generation: u32, out_ptr: *mut u8, out_len: 
     table.kgpu_drain(out, now) as u32
 }
 
+/// Take one readback of the GPU worker `generation`: its number `ordinal` among
+/// all it posted, and the `len` bytes at `offset` of entry `buffer` of the buffer
+/// table of submission `seqno` of `context`. Writes to `out` where the bytes go, in
+/// order, as `Extent`s (offset u64, len u32, pad u32) of the group's backing, and
+/// returns how many. The host writes the bytes before it calls the device again.
+///
+/// 0 for a worker that is no longer the device's, whose bytes go nowhere. A
+/// negative errno for a readback that fits no submission; the kernel then stops
+/// the worker.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_readback(
+    generation: u32,
+    ordinal: u32,
+    context: u32,
+    seqno: u64,
+    buffer: u32,
+    offset: u32,
+    len: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    use wasm_posix_shared::kgpu::EXTENT_SIZE;
+    if out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if !table.kgpu_is_worker(generation) {
+        return 0;
+    }
+    let readback = runtime_core::dri::kgpu::Readback { ordinal, context, seqno, buffer, offset, len };
+    let extents = match table.kgpu_readback(&mut WasmHostIO, readback) {
+        Ok(extents) => extents,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    if out.len() < extents.len() * EXTENT_SIZE {
+        return -(Errno::EMSGSIZE as i32);
+    }
+    for (slot, extent) in out.chunks_exact_mut(EXTENT_SIZE).zip(&extents) {
+        slot[..8].copy_from_slice(&extent.offset.to_le_bytes());
+        slot[8..12].copy_from_slice(&extent.len.to_le_bytes());
+        slot[12..].fill(0);
+    }
+    extents.len() as i32
+}
+
 /// Apply `len` bytes of completion records (`wasm_posix_shared::kgpu`
-/// completion wire) of the GPU worker `generation`. Those of a worker that is
+/// completion wire) of the GPU worker `generation`. With none, this applies those
+/// that waited for a readback the host has written since. Those of a worker that is
 /// no longer the device's are ignored. Returns 0, or a negative errno for a
 /// malformed batch, which applies none of its records and retires nothing. It
 /// loses every context, and the kernel stops the worker.

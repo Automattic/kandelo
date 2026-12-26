@@ -1,0 +1,1 @@
+**The display keeps updating after a GPU reset.** When a program lost the first GPU context made on a machine, page flips stopped until that program ended or gave the context up.

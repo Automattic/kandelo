@@ -84,6 +84,7 @@ extern crate alloc;
 
 mod context;
 mod lifecycle;
+mod readback;
 mod queue;
 mod wait;
 
@@ -117,6 +118,7 @@ use crate::wait_queue::{WaitKind, WakeSource};
 
 use context::Contexts;
 pub use lifecycle::{GPU_HANG_GRACE_NS, Overdue};
+pub use readback::Readback;
 use queue::{DisplayTag, Outbox, Record};
 
 /// The one device's identity in wake sources.
@@ -184,6 +186,9 @@ struct InFlight {
     /// held, never read.
     #[allow(dead_code)]
     cpu: Vec<IoArc<SharedPages>>,
+    /// Where the worker's readbacks may land: the extents of each buffer entry
+    /// that is WRITE guest memory, by its index in the table.
+    writes: Vec<(u32, Vec<abi::Extent>)>,
 }
 
 impl InFlight {
@@ -332,6 +337,7 @@ pub struct KgpuDevice {
     /// fences a completion signals when the clock cannot be read, so a
     /// failed read never stamps 0 (Task 5 review M8).
     last_clock_ns: i64,
+    readbacks: readback::Readbacks,
     /// What the queued and applied display records keep alive (Task 8a).
     display_holds: Vec<DisplayHold>,
     /// The vblanks the last `complete` accepted, as (applied display
@@ -366,6 +372,7 @@ impl KgpuDevice {
             last_progress_ns: 0,
             life: lifecycle::Lifecycle::new(),
             last_clock_ns: 0,
+            readbacks: readback::Readbacks::new(),
             display_holds: Vec::new(),
             vblanks: Vec::new(),
         }
@@ -775,8 +782,11 @@ impl KgpuDevice {
     ///
     /// A `Retired` arrives when the GPU has completed the work (protocol 2:
     /// the executor fences each batch), so a wait, and with it `glFinish`,
-    /// waits for completion rather than for issue. `aux` and `time_us` are
-    /// the host's and change nothing decided here.
+    /// waits for completion rather than for issue.
+    ///
+    /// Each record's `aux` counts the readbacks the worker posted before it. It
+    /// applies only once all of those have come in, and so do the records after
+    /// it (`readback`).
     ///
     /// The seqno-0 `Retired` that answers a lost context's destroy, and the
     /// one of context 0 that answers a device BO record, name no
@@ -795,11 +805,17 @@ impl KgpuDevice {
             }
             Err(error) => return Err(error),
         };
-        for record in batch {
-            if self
-                .contexts
-                .get(record.context)
-                .is_some_and(|context| context.released)
+        self.readbacks.hold(batch, now_ns);
+        self.apply_completions(groups, now_ns);
+        Ok(())
+    }
+
+    /// Apply the completions whose readbacks have all come in.
+    pub fn apply_completions(&mut self, groups: &mut MemoryGroups, now_ns: i64) {
+        while let Some(record) = self.readbacks.next_completion(now_ns) {
+            // A vblank's `context` is its CRTC.
+            if record.kind != CompletionKind::Vblank
+                && self.contexts.get(record.context).is_some_and(|context| context.released)
             {
                 continue;
             }
@@ -815,7 +831,6 @@ impl KgpuDevice {
                 }
             }
         }
-        Ok(())
     }
 
     /// The host's GPU worker is gone (Ruling R15; the host calls this only
@@ -907,6 +922,7 @@ impl KgpuDevice {
             hold.release();
         }
         self.vblanks.clear();
+        self.readbacks = readback::Readbacks::new();
         // A replacement executor starts with its clock off; the replay
         // tells it again.
         self.clock_on = false;
@@ -1373,7 +1389,7 @@ impl KgpuDevice {
                 return Err(error);
             }
         };
-        let work = InFlight {
+        let mut work = InFlight {
             context: id,
             group: caller.group,
             pin,
@@ -1386,11 +1402,17 @@ impl KgpuDevice {
                     _ => None,
                 })
                 .collect(),
+            writes: Vec::new(),
         };
         if let Err(error) = self.encode_and_queue(id, seqno, &all, &entries) {
             work.release(groups);
             return Err(error);
         }
+        // `all` begins with the stream.
+        work.writes = all.into_iter().skip(1).zip(&entries).enumerate()
+            .filter(|(_, (_, entry))| entry.receives_readbacks())
+            .map(|(index, (extents, _))| (index as u32, extents))
+            .collect();
         self.in_flight.insert(seqno, work);
         self.next_seqno = next;
         self.fence_bos(id, seqno, &entries);
@@ -1654,6 +1676,17 @@ enum Entry {
         extents: Vec<abi::Extent>,
         pages: IoArc<SharedPages>,
     },
+}
+
+impl Entry {
+    /// The executor keeps a kgpu BO, so its bytes reach no guest memory.
+    fn receives_readbacks(&self) -> bool {
+        match self {
+            Entry::Memory(range, _) => range.write,
+            Entry::Cpu { access, .. } => access & abi::KGPU_ACCESS_WRITE != 0,
+            Entry::Kgpu { .. } => false,
+        }
+    }
 }
 
 /// The BO a v2 BO entry names for process `proc`: GEM handle `handle` of
@@ -2231,13 +2264,20 @@ impl ProcessTable {
 
     /// Apply completion records the host GPU adapter delivered. The fences
     /// they decide are stamped with the host's `CLOCK_MONOTONIC` now.
+    ///
+    /// With no `records`, this applies those that waited for a readback.
     pub fn kgpu_complete(&mut self, host: &mut dyn HostIO, records: &[u8]) -> Result<(), Errno> {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_apply_retirements();
         let reading = crate::dri::sync_file::monotonic_now(host);
         let (device, groups) = self.kgpu_parts();
         let now = device.completion_time(reading);
-        let result = device.complete(groups, records, now);
+        let result = if records.is_empty() {
+            device.apply_completions(groups, now);
+            Ok(())
+        } else {
+            device.complete(groups, records, now)
+        };
         // Each vblank latches the pending commit and retires every
         // process's flips, events and waits (Task 8a). Its time is its age
         // when the host delivered it, before now.
@@ -2259,6 +2299,32 @@ impl ProcessTable {
         }
         self.kgpu_kick_if_filled(&*host, was_empty);
         result
+    }
+
+    /// Take one readback of the GPU worker (`KgpuDevice::take_readback`): where the
+    /// host writes its bytes, before it calls the device again. One the kernel
+    /// refuses stops the worker, whose word can no longer be trusted.
+    pub fn kgpu_readback(&mut self, host: &mut dyn HostIO, readback: Readback) -> Result<Vec<abi::Extent>, Errno> {
+        let device = self.kgpu_parts().0;
+        let extents = device.take_readback(readback);
+        if extents.is_err() {
+            device.stop_faulted();
+            crate::kmsg::klog(
+                host,
+                crate::kmsg::KlogSite::HostCapabilityUnavailable,
+                format_args!(
+                    "kgpu: the GPU worker sent a readback that fits no submission: number {}, {} bytes at {} of context {} seqno {} buffer {}",
+                    readback.ordinal, readback.len, readback.offset, readback.context, readback.seqno, readback.buffer
+                ),
+            );
+            self.kgpu_kick_for_orders(host);
+        }
+        extents
+    }
+
+    #[cfg(test)]
+    pub fn kgpu_completions_due(&mut self) -> bool {
+        self.kgpu_parts().0.readbacks.completion_is_due()
     }
 
     /// Copy whole queued records into `out` for the host GPU adapter;
@@ -2588,6 +2654,11 @@ mod tests {
             mod lifecycle_tests {
                 use super::*;
                 include!("lifecycle_tests.rs");
+            }
+
+            mod readback_tests {
+                use super::*;
+                include!("readback_tests.rs");
             }
         }
     }
@@ -3622,8 +3693,8 @@ mod tests {
         assert_eq!(f.pinned(), 0);
     }
 
-    /// Protocol 2's 32-byte completion: `aux` and `time_us` travel with a
-    /// `Retired` and change nothing the kernel decides.
+    /// Protocol 2's 32-byte completion. `time_us` travels with a `Retired` and
+    /// changes nothing the kernel decides.
     #[test]
     fn completion_v2_round_trips() {
         let mut f = grouped();
@@ -3635,7 +3706,7 @@ mod tests {
             context,
             seqno,
             status: 0,
-            aux: 3,
+            aux: 0,
             time_us: 1 << 40,
         };
         let mut bytes = [0u8; abi::COMPLETION_SIZE];

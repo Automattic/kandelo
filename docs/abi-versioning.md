@@ -4794,3 +4794,12 @@ in `kernel_wait_next_timeout_ns`. Gone are `kernel_kgpu_reset`,
 `kernel_vblank_elapsed` and `kernel_kms_take_vblank_wake`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 102
+
+`kernel_kgpu_readback` tells the host where the bytes of a GPU worker's readback go.
+The kernel holds a completion back until the readbacks before it have come in, so a
+host passes completions on as they come. `kernel_kgpu_complete` with no records
+applies those that waited.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
