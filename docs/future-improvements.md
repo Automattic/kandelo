@@ -1082,7 +1082,8 @@ its copy of the host module graph and its instances. A
 Sway desktop with one Foot runs 10 to 12 Workers. Fewer Workers per guest
 task, or lighter ones (production bundles instead of the development
 server's per-Worker module graph), would cut every computer's footprint,
-ordinary ones included.
+ordinary ones included. See
+[Release the Workers of sleeping threads](#release-the-workers-of-sleeping-threads).
 
 ### Rework the CI browser job
 
@@ -1773,6 +1774,75 @@ WebKit's group backing (1 GiB on a Mac, 512 MiB on iPhone and iPad) to the
 workload, right-size the GPU
 worker and its executor, and defer the app page's own machine (about
 180 MiB).
+
+### Release the Workers of sleeping threads
+
+Every guest process and thread has its own Worker for as long as it lives,
+even while it sleeps. Each Worker is a whole JavaScript engine with its own
+instance of the program and of every shared library the program links. Browsers
+share compiled code between Workers, but not instances, and a
+[memory group](shared-memory-groups.md) does not change that.
+
+**Evidence** (2026-12-26, Chromium on macOS, all browser processes, one run
+each; a local LXDE prototype with shared GTK 3 libraries, the memory fixes of
+PRs #2336 to #2399, the GPU worker fix of #2360 and no user input):
+
+| Desktop | Memory |
+|---|---|
+| Idle LXDE: 9 programs and 20 helper threads asleep, plus the X server | 2,220 MB |
+| The same after ending the helper threads' Workers | 1,865 MB |
+| The same after ending every sleeping Worker except the X server's | 1,242 MB |
+| X server only | 785 MB |
+
+Ending Workers this way breaks the desktop, so these are upper limits. The
+1,242 MB also leaves out about 280 MB of the programs' own memory, which a
+real implementation must keep. In a separate test an empty Worker took 2.6 MB,
+one with the host's script 4.3 MB, and one that also instantiated GTK's 20
+libraries about 25 MB. That one took about 35 ms to start. Its function table
+was larger than GTK needs, so 25 MB is slightly high.
+
+Everything a sleeping Worker holds can be made again, except its paused Wasm
+stack. The ideas differ in what happens to that stack:
+
+- **Save it and resume it in a new Worker**, as fork does. The fork
+  instrumenter ([fork-instrumentation.md](fork-instrumentation.md)) would also
+  have to cover waiting calls such as `poll`. This is the only idea here that
+  reaches a program's main thread, and it needs no change to the program's
+  source. We estimate 1.4 to 1.5 GB for the desktop above. Programs and
+  libraries need a rebuild, probably with an ABI bump. The cost in code size
+  and speed is not measured.
+- **Drop it and restart the thread at a function it names**, as Mach's
+  continuations do for blocked kernel threads. The thread asks the kernel to
+  sleep until an event and then call `f` on an empty stack, with the same
+  thread ID, thread-local data and memory. It needs a new kernel call and a
+  patch to each program or library that uses it, but no rewinding. GLib's
+  `gmain`, `gdbus` and `pool-spawner` threads fit: they are loops that keep
+  almost nothing on the stack between rounds. The patch must split GLib's loop
+  around its wait, because GLib is in the middle of its own bookkeeping when
+  it sleeps. It saves at most about 355 MB on the desktop above.
+- **Let the engine hold it** with JavaScript Promise Integration. A paused
+  stack cannot leave its Worker, so the threads of one process would share one
+  Worker and one set of instances. They could not run in parallel, and a
+  thread that blocks or spins without pausing would stop the others. Check
+  browser support first; Safari's was unclear.
+
+For the first two, signals, timeouts, locks, `pthread_join` and process exit
+must behave the same while a thread has no Worker, and waking takes at least
+the Worker's start time.
+
+Two smaller ideas keep every Worker:
+
+- **Instantiate only the libraries a thread uses.** A Worker with GLib's
+  libraries alone was about 8 MB smaller than one with all of GTK's.
+- **Fill the fork tables on first use.** The instrumenter gives each library a
+  table of all its functions and a table of resume functions, which every
+  instance fills at start. Leaving them empty saved 2 to 5 MB per process.
+  Filling them on demand changes the ABI.
+
+Moving host JavaScript to Wasm helps less than it may seem: we estimate up to
+about 250 MB for the desktop above, because the engine makes the instances
+either way. It does make a Worker easier to discard and rebuild. Wasm memory
+cannot shrink, so a loader's scratch memory should be shared or reused.
 
 ### Revisit Binaryen's constraint-analysis pass
 
