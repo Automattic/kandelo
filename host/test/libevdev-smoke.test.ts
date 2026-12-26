@@ -1,6 +1,6 @@
 /**
  * PR5a gate for the libevdev wasm32 port. Spawns `libevdev_smoke` inside
- * the centralized kernel and drives `kernel_input_event` from the host —
+ * the centralized kernel and drives `kernel_input_report` from the host —
  * the same shape a real BrowserInputSource uses. The fixture builds a
  * libevdev from each of the two virtual evdev nodes (which runs the
  * EVIOCG* capability probing internally), then decodes host-injected
@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const fixtureBinary = tryResolveBinary("programs/libevdev_smoke.wasm");
 
@@ -70,7 +71,7 @@ describe("libevdev — capability probe + event decode", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["libevdev_smoke"], {
@@ -81,14 +82,14 @@ describe("libevdev — capability probe + event decode", () => {
 
         // Phase 1 — keyboard (event0).
         await waitFor(stdout, "READY:kbd\n", 10_000);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         // Phase 2 — pointer (event1).
         await waitFor(stdout, "READY:ptr\n", 10_000);
-        host.injectInputEvent(1, EV_ABS, ABS_X, 5);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, 5]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         const exitCode = await Promise.race([

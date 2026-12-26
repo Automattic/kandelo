@@ -1,17 +1,17 @@
 /**
  * End-to-end gate for the evdev path. Spawns `input-evdev-smoke`
- * inside the centralized kernel, then drives `kernel_input_event`
- * from the host via `NodeKernelHost.injectInputEvent` — the same shape
- * a real `BrowserInputSource` drives.
+ * inside the centralized kernel, then reports evdev events to it with
+ * `NodeKernelHost.reportInput`.
  *
- * The fixture gates each phase on a stdin byte so the host injects
+ * The fixture gates each phase on a stdin byte so the host reports
  * events AFTER the fixture has opened the matching device. `push_event`
- * fans out at injection time, so an OFD must already exist.
+ * fans out when they arrive, so an OFD must already exist.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const fixtureBinary = tryResolveBinary("programs/input-evdev-smoke.wasm");
 
@@ -69,7 +69,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["input-evdev-smoke"], {
@@ -80,14 +80,14 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
 
         // Phase 1 — keyboard.
         await waitFor(stdout, "READY:kbd\n", 10_000);
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         // Phase 2 — pointer.
         await waitFor(stdout, "READY:ptr\n", 10_000);
-        host.injectInputEvent(1, EV_REL, REL_X, 5);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_REL, REL_X, 5]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         // Phase 3 — overflow on event0. Push 1100 KEY_A toggles; the
@@ -95,7 +95,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
         // prepends a synthesised SYN_DROPPED.
         await waitFor(stdout, "READY:overflow\n", 10_000);
         for (let i = 0; i < 1100; i++) {
-          host.injectInputEvent(0, EV_KEY, KEY_A, i & 1);
+          host.reportInput(evdevRecords([0, EV_KEY, KEY_A, i & 1]));
         }
         host.appendStdinData(pid, KICK);
 

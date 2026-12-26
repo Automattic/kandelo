@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -149,26 +150,26 @@ describe.skip("qtgallery — the theme gallery on the wayland desktop", () => {
       const dump = () =>
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.injectInputEvent(0, EV_KEY, code, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, code, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
       const moveTo = (x: number, y: number) => {
-        host.injectInputEvent(1, EV_ABS, ABS_X, x);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       const click = () => {
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 0);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: [`WLC_THEME_DIR=${themesDir}`],

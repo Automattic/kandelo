@@ -28,6 +28,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clientBin = tryResolveBinary("programs/wlclient-test.wasm");
@@ -100,7 +101,7 @@ describe.skip("wlcompositor — server composites + routes input to a client", (
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // --- compositor (server) ---
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
@@ -133,13 +134,13 @@ describe.skip("wlcompositor — server composites + routes input to a client", (
         // Inject a keyboard key on event0 (routed to the keyboard-focused
         // window) and — after moving the cursor over the window — a pointer
         // button on event1 (routed to the surface under the cursor).
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_ABS, ABS_X, POINT_X);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, POINT_Y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, POINT_X]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, POINT_Y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         const clientCode = await Promise.race([
           clientExit,

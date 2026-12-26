@@ -4,7 +4,7 @@
 //! key's position and value as the W3C "UI Events" names them, the modifier
 //! flags, press or release. This module turns that into the key codes a
 //! keyboard sends, keeps what is held down, and holds keys back while the
-//! host pastes. [`report`] then hands each key to `/dev/input/event0` and to
+//! host pastes. `report` then hands each key to `/dev/input/event0` and to
 //! the console ([`super::console`]), as a Linux keyboard does.
 
 extern crate alloc;
@@ -15,7 +15,6 @@ use core::cell::UnsafeCell;
 
 use wasm_posix_shared::host_input_wire as wire;
 use wasm_posix_shared::input::*;
-use wasm_posix_shared::Errno;
 
 use crate::process_table::ProcessTable;
 
@@ -356,37 +355,29 @@ struct GlobalKeyboard(UnsafeCell<Option<Keyboard>>);
 unsafe impl Sync for GlobalKeyboard {}
 static KEYBOARD: GlobalKeyboard = GlobalKeyboard(UnsafeCell::new(None));
 
-/// Take a list of `host_input_wire` records. Nothing is taken from a malformed
-/// one on, and it returns `EINVAL`.
-pub fn report(table: &mut ProcessTable, mut bytes: &[u8], tv_sec: i64, tv_usec: i32) -> Result<(), Errno> {
+/// Take one record. Returns false if it is not one of the keyboard's.
+pub(super) fn report(table: &mut ProcessTable, record: &wire::Record, tv_sec: i64, tv_usec: i32) -> bool {
     // SAFETY: see `GlobalKeyboard`.
     let keyboard = unsafe { &mut *KEYBOARD.0.get() }.get_or_insert_default();
-    while !bytes.is_empty() {
-        let record;
-        (record, bytes) = wire::Record::decode(bytes).ok_or(Errno::EINVAL)?;
-        let signals = match record.kind {
-            wire::KIND_KEY => {
-                let [code, value] = [record.text, record.more_text];
-                keyboard.key(record.flags, code, value)
+    let signals = match record.kind {
+        wire::KIND_KEY => keyboard.key(record.flags, record.text, record.more_text),
+        wire::KIND_MODIFIERS => keyboard.modifiers(record.flags),
+        wire::KIND_PASTE_END => keyboard.end_paste(record.flags & wire::PASTE_DONE != 0),
+        wire::KIND_KEYBOARD_LOST => keyboard.release_all(super::pressed_keys(0)),
+        _ => return false,
+    };
+    for signal in signals {
+        match signal {
+            Signal::Key { key, value, text } => {
+                super::dispatch::push_event(0, EV_KEY, key, value, tv_sec, tv_usec);
+                super::console::key(table, key, value, text);
             }
-            wire::KIND_MODIFIERS => keyboard.modifiers(record.flags),
-            wire::KIND_PASTE_END => keyboard.end_paste(record.flags & wire::PASTE_DONE != 0),
-            wire::KIND_KEYBOARD_LOST => keyboard.release_all(super::pressed_keys(0)),
-            _ => return Err(Errno::EINVAL),
-        };
-        for signal in signals {
-            match signal {
-                Signal::Key { key, value, text } => {
-                    super::dispatch::push_event(0, EV_KEY, key, value, tv_sec, tv_usec);
-                    super::console::key(table, key, value, text);
-                }
-                Signal::Report => {
-                    super::dispatch::push_event(0, EV_SYN, SYN_REPORT, 0, tv_sec, tv_usec);
-                }
+            Signal::Report => {
+                super::dispatch::push_event(0, EV_SYN, SYN_REPORT, 0, tv_sec, tv_usec);
             }
         }
     }
-    Ok(())
+    true
 }
 
 #[cfg(test)]

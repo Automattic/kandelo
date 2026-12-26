@@ -105,6 +105,7 @@ import {
 } from "../src/boot-descriptor";
 import { webPreviewForMachineChromeMessage } from "../src/machine-chrome-message";
 import { followShellOutput } from "../src/demo-dock-action";
+import { hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input";
 
 /**
  * Vitest coverage for the kandelo-session kernel-host surface:
@@ -3650,157 +3651,26 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     });
   });
 
-  it("a pointer snapshot releases old buttons before pressing new ones", () => {
-    withFakeResizeObserver(() => {
-      const injectInputEvent = vi.fn();
-      const host = new LiveKernelHost();
-      attachKgpu(host, { ...makeKmsKernel(), injectInputEvent } as any);
-
-      const handle = host.attachKmsDisplay(makeCanvas())!;
-      showFrame(960, 540);
-      handle.sendPointerAbs(100, 100, 2);
-      injectInputEvent.mockClear();
-      handle.sendPointerAbs(120, 100, 1);
-      expect(injectInputEvent.mock.calls.filter(call => call[1] === 1))
-        .toEqual([[1, 1, 0x111, 0], [1, 1, 0x110, 1]]);
-    });
-  });
-
-  it("batches complete pointer frames with the kernel receiver and preserves every update", () => {
-    const injectInputEvent = vi.fn();
-    const kernel = {
-      ...makeKmsKernel(),
-      injectInputEvent,
-      injectInputEventBatch: vi.fn(function (this: unknown) {
-        expect(this).toBe(kernel);
-      }),
-    };
+  it("reports the pointer in pixels of the shown frame's mode, once there is one", () => {
+    const records: Uint8Array[] = [];
     const host = new LiveKernelHost();
-    attachKgpu(host, kernel);
+    attachKgpu(host, { ...makeKmsKernel(), reportInput: (record: Uint8Array) => records.push(record) } as any);
     const handle = host.attachKmsDisplay(makeCanvas())!;
+    const press = { type: "pointerdown", buttons: 1 };
+    // A browser can enter the canvas during layout, before the first frame.
+    handle.sendPointer(press, 100, 100);
+    expect(records).toEqual([]);
     showFrame(960, 540);
-    handle.sendPointerAbs(959, 0, 2);
-    handle.sendPointerAbs(0, 539, 1);
-    handle.sendPointerAbs(0, 539, 1);
-    const record = (ev_type: number, code: number, value: number) =>
-      ({ device: 1, ev_type, code, value });
-    const syn = record(0, 0, 0);
-    expect(kernel.injectInputEventBatch.mock.calls).toEqual([
-      [[record(3, 0, 65535), record(3, 1, 0), syn]],
-      [[record(1, 0x111, 1), syn]],
-      [[record(3, 0, 0), record(3, 1, 65535), syn]],
-      [[record(1, 0x111, 0), record(1, 0x110, 1), syn]],
-      [[record(3, 0, 0), record(3, 1, 65535), syn]],
-    ]);
-    expect(injectInputEvent).not.toHaveBeenCalled();
-  });
-
-  it("normalizes absolute pointer positions against the published mode, not the frame", () => {
-    // Rust GPU slice 6 Task 4: a kgpu display machine's frame is
-    // display-sized (slots 2/3) with the mode letterboxed in it (slots
-    // 10-15); the device range spans the mode's pixels.
-    const injectInputEventBatch = vi.fn();
-    const host = new LiveKernelHost();
-    attachKgpu(host, { ...makeKmsKernel(), injectInputEventBatch } as any);
-    const handle = host.attachKmsDisplay(makeCanvas())!;
+    handle.sendPointer(press, 100, 100);
+    // A kgpu display's frame is display-sized with the mode letterboxed in it.
     showFrame(1024, 768, [1920, 1080], [0, 96, 1024, 576]);
-    handle.sendPointerAbs(1919, 1079, 0);
-    // The frame's last pixel is mid-mode, not the device's maximum.
-    handle.sendPointerAbs(1023, 767, 0);
-    const positions = injectInputEventBatch.mock.calls.map(([records]) =>
-      records.filter((r: { ev_type: number }) => r.ev_type === 3).map((r: { value: number }) => r.value));
-    expect(positions).toEqual([[65535, 65535], [34937, 46586]]);
-  });
-
-  it("uses a batch-only adapter without guessing pre-scanout coordinates or caching a mode", () => {
-    const injectInputEventBatch = vi.fn();
-    const host = new LiveKernelHost();
-    attachKgpu(host, { ...makeKmsKernel(), injectInputEventBatch });
-    const handle = host.attachKmsDisplay(makeCanvas())!;
-    handle.sendPointerAbs(100, 100, 1);
-    expect(injectInputEventBatch).not.toHaveBeenCalled();
-    for (const [width, height] of [[960, 540], [800, 600], [1280, 720], [1, 1]]) {
-      showFrame(width, height);
-      handle.sendPointerAbs(NaN, Infinity, 1);
-      expect(injectInputEventBatch).not.toHaveBeenCalled();
-      handle.sendPointerAbs(width + 10, height + 10, 0);
-      expect(injectInputEventBatch.mock.calls).toEqual([[[
-        { device: 1, ev_type: 3, code: 0, value: width > 1 ? 65535 : 0 },
-        { device: 1, ev_type: 3, code: 1, value: height > 1 ? 65535 : 0 },
-        { device: 1, ev_type: 0, code: 0, value: 0 },
-      ]]]);
-      injectInputEventBatch.mockClear();
-    }
-  });
-
-  it("preserves pointer batch failures without fallback duplication or losing a button edge", () => {
-    const failure = new Error("input transport closed");
-    const injectInputEvent = vi.fn();
-    const injectInputEventBatch = vi.fn()
-      .mockImplementationOnce(() => {})
-      .mockImplementationOnce(() => { throw failure; });
-    const host = new LiveKernelHost();
-    attachKgpu(host, { ...makeKmsKernel(), injectInputEvent, injectInputEventBatch });
-    const handle = host.attachKmsDisplay(makeCanvas())!;
-    showFrame(960, 540);
-    expect(() => handle.sendPointerAbs(0, 0, 1)).toThrow(failure);
-    expect(injectInputEvent).not.toHaveBeenCalled();
-    injectInputEventBatch.mockClear();
-    handle.sendPointerAbs(0, 0, 1);
-    expect(injectInputEventBatch).toHaveBeenCalledTimes(2);
-    expect(injectInputEventBatch.mock.calls[1]).toEqual([[
-      { device: 1, ev_type: 1, code: 0x110, value: 1 },
-      { device: 1, ev_type: 0, code: 0, value: 0 },
-    ]]);
-  });
-
-  it("ignores pointer input before scanout and confines it to valid pixels afterwards", () => {
-    withFakeResizeObserver(() => {
-      const injectInputEvent = vi.fn();
-      const host = new LiveKernelHost();
-      attachKgpu(host, { ...makeKmsKernel(), injectInputEvent } as any);
-      const handle = host.attachKmsDisplay(makeCanvas())!;
-      // A real browser can enter the canvas during layout, before the
-      // guest's first frame. Guessed dimensions must not reach evdev.
-      handle.sendPointerAbs(1060, 633, 1);
-      expect(injectInputEvent).not.toHaveBeenCalled();
-      showFrame(960, 540);
-      handle.sendPointerAbs(1060, 633, 1);
-      expect(injectInputEvent.mock.calls).toEqual([
-        [1, 3, 0, 65535], [1, 3, 1, 65535], [1, 0, 0, 0],
-        [1, 1, 0x110, 1], [1, 0, 0, 0],
-      ]);
-      injectInputEvent.mockClear();
-      handle.sendPointerAbs(-10, -2, 0);
-      expect(injectInputEvent.mock.calls).toEqual([
-        [1, 3, 0, 0], [1, 3, 1, 0], [1, 0, 0, 0],
-        [1, 1, 0x110, 0], [1, 0, 0, 0],
-      ]);
-      injectInputEvent.mockClear();
-      handle.sendPointerAbs(NaN, Infinity, 1);
-      expect(injectInputEvent).not.toHaveBeenCalled();
-    });
-  });
-
-  it("encodes changed scanout sizes for clients with cached absolute-device bounds", () => {
-    withFakeResizeObserver(() => {
-      const injectInputEvent = vi.fn();
-      const host = new LiveKernelHost();
-      attachKgpu(host, { ...makeKmsKernel(), injectInputEvent } as any);
-      const handle = host.attachKmsDisplay(makeCanvas())!;
-      for (const [width, height] of [[960, 540], [800, 600], [1280, 720], [3840, 2160]]) {
-        showFrame(width, height);
-        for (const [x, y] of [[0, 0], [width - 1, height - 1], [123, 234]]) {
-          injectInputEvent.mockClear();
-          handle.sendPointerAbs(x, y, 0);
-          const axes = injectInputEvent.mock.calls.filter(call => call[1] === 3);
-          // Use the consumer's integer-division conversion, retaining the
-          // same absinfo maxima before and after every mode change.
-          expect(axes.map((call, i) => Math.floor(call[3] * ([width, height][i] - 1) / 65535)))
-            .toEqual([x, y]);
-        }
-      }
-    });
+    handle.sendPointer({ type: "mousemove", buttons: 0 }, 3, -4, true);
+    handle.releasePointer();
+    expect(records).toEqual([
+      hostPointerRecord(press, { x: 100, y: 100, width: 960, height: 540 }),
+      hostPointerRecord({ type: "mousemove", buttons: 0 }, { x: 3, y: -4, width: 1920, height: 1080, relative: true }),
+      hostPointerLost(),
+    ]);
   });
 
   it("kmsDisplayCanvas keeps one canvas per CRTC for the kernel's lifetime", () => {

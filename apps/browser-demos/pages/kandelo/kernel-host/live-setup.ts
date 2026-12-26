@@ -27,7 +27,6 @@ import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagno
 import { isNoValidOverlayGenerationError, isUnfinishedDiskError } from "@host/vfs/overlay-generation-selection";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
-import { ABSOLUTE_POINTER_EXTENT } from "@host/input/input-source";
 import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
 import { persistentImageProgress, type PersistentImageProgress } from "./persistent-image-progress";
@@ -2748,16 +2747,12 @@ const FRAMEBUFFER_DISPLAY_SELECTOR = '[data-kandelo-display="framebuffer"]';
  * DOM.
  *
  * - `evdev-input` WITH a display feature: that pane owns the pointer (it
- *   feeds framebuffer-positioned absolute events through `sendPointerAbs`, so
+ *   reports where the pointer is on its picture through `sendPointer`, so
  *   this source's window-relative coordinates would fight it). The wheel
- *   stays on — REL_WHEEL carries no coordinates. Capture is scoped to the
+ *   stays on, because it carries no position. Capture is scoped to the
  *   display pane so the dock and sibling panes stay usable.
  * - `evdev-input` ALONE: a global input consumer. Pointer comes from the
  *   window and capture is scoped to the demo stage.
- *
- * KMS uses fixed absolute-axis bounds independent of display modes. Other
- * input consumers use browser-window coordinates, clamped to the image's
- * declared display minimum and republished on resize.
  */
 function attachDeclaredInputSource(
   kernel: BrowserKernel,
@@ -2772,15 +2767,6 @@ function attachDeclaredInputSource(
     : machine.runtime.features.includes("framebuffer")
     ? FRAMEBUFFER_DISPLAY_SELECTOR
     : null);
-  // KMS uses a stable virtual-tablet range, independent of display pixels.
-  // Consumers cache absinfo at open; changing it on resize breaks input.
-  const kms = displaySelector === KMS_DISPLAY_SELECTOR;
-  const dims = () => kms
-    ? { width: ABSOLUTE_POINTER_EXTENT, height: ABSOLUTE_POINTER_EXTENT }
-    : {
-      width: Math.max(window.innerWidth, machine.display?.minWidth ?? 0),
-      height: Math.max(window.innerHeight, machine.display?.minHeight ?? 0),
-    };
   tick("attaching input source...");
   kernel.attachInputSource(
     // Bound to the window for global reach; `shouldCapture` is what keeps the
@@ -2790,12 +2776,6 @@ function attachDeclaredInputSource(
     new BrowserInputSource(window, {
       ...(displaySelector === null ? {} : { pointer: false }),
       wheel: true,
-      ...(kms ? {} : {
-        onResize: () => {
-          const { width, height } = dims();
-          kernel.setInputCanvasDims(width, height);
-        },
-      }),
       shouldCapture: withFocusedKeyboard(
         demoSurfaceCaptureGate(
           () => document.querySelector(displaySelector ?? "main"),
@@ -2847,7 +2827,6 @@ function attachDeclaredInputSource(
         }
         : {}),
     }),
-    dims(),
   );
 }
 

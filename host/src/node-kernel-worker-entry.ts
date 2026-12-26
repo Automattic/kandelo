@@ -1593,17 +1593,8 @@ port.on("message", (msg: MainToKernelMessage) => {
           error: error instanceof Error ? error.message : String(error) }),
       );
       break;
-    case "input_event_inject":
-      kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);
-      break;
     case "input_report":
       kernelWorker.reportInput(msg.records);
-      break;
-    case "input_event_batch_inject":
-      kernelWorker.injectInputEventBatch(msg.records);
-      break;
-    case "set_input_canvas_dims":
-      kernelWorker.setInputCanvasDims(msg.width, msg.height);
       break;
     default: {
       const exhaustive: never = msg;

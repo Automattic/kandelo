@@ -29,6 +29,7 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const clientBin = resolveBinary("programs/wlclient-test.wasm");
 requireSession("cage");
@@ -79,7 +80,7 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
           memoryGroup: SESSION_MEMORY_GROUP,
@@ -92,13 +93,13 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
         expect(out.value).toContain("PRESENTATION_CLOCK id=1");
         expect(out.value).toMatch(/PRESENTED sec=\d+ nsec=\d+ refresh=\d+ seq=\d+/);
 
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_ABS, ABS_X, 40);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, 40);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, 40]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, 40]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         const cageCode = await Promise.race([
           cageExit,
