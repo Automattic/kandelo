@@ -547,7 +547,10 @@ consumer, and the direct call drops them instead of waking the kernel Worker
 for every transfer or lock release. A park that waits for something else, such
 as an idle thread's futex wait, does not keep them. A direct `FUTEX_WAKE` that ends waits the kernel parked
 (`wait_park`) also rings it, so the kernel Worker publishes each waiter's
-result to its channel.
+result to its channel. So does a direct call that leaves a report for the host
+(`wakeup::take_unannounced_reports`): a Kandelo exchange notification, such as
+a reader opening a stream the host must fill, or a change to a file the host
+watches.
 
 ## Failure rules
 
