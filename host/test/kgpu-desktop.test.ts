@@ -601,7 +601,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       // Sway's textures of the client's buffers. The exception is the
       // backend's black texture of a target, a 1x1 (0, 0, 0, 255) that an
       // unbound unit samples, made once and shared by every context for
-      // the worker's life (webgl2-backend.ts `blackTexture`).
+      // the worker's life (webgl/mod.rs `black_texture`).
       const killedAt = Date.now();
       expect(await m.host.signalProcess(client.pid, SIGKILL)).toBe(true);
       await within(client.exit, 30_000, 'the client exit after SIGKILL');
@@ -764,7 +764,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // objects and Sway's textures of its buffers. The one exception is
       // the backend's black texture of a target, a 1x1 (0, 0, 0, 255)
       // that an unbound unit samples, made once and shared by every
-      // context for the worker's life (webgl2-backend.ts `blackTexture`).
+      // context for the worker's life (webgl/mod.rs `black_texture`).
       // The total is not compared with the count before the client came:
       // Sway lays Foot out again afterwards, and its new buffers and its
       // title text are new objects of Sway's own.

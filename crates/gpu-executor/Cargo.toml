@@ -30,6 +30,8 @@ bench = false
 [features]
 standalone = ["dep:dlmalloc"]
 replay-tool = []
+# The renderer's methods as exports, for the host's tests of it.
+renderer-tests = ["standalone"]
 
 [dependencies]
 kgpu-stream = { path = "../kgpu-stream" }

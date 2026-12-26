@@ -7,7 +7,7 @@
 // EXT_color_buffer_float is enabled, reads a floating-point buffer only as
 // RGBA/FLOAT, and does not clamp its clear.
 import { describe, expect, it } from 'vitest';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TEXTURE_2D = 0x0de1, RGBA = 0x1908, RGB = 0x1907, LUMINANCE = 0x1909;
