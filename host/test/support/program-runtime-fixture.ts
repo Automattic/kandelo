@@ -25,7 +25,7 @@ const programModule = new WebAssembly.Module(programBytes.slice());
 const syscallSubmit = await kernelSyscallSubmitModules();
 
 /** Whether the kernel lets a prepared Worker run. */
-export type StartAnswer = "running" | "dead" | "stale";
+export type StartAnswer = ReturnType<CentralizedKernelWorker["workerMayStart"]>;
 
 /**
  * The real program runtime with a kernel that decides about memory and about
@@ -44,7 +44,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const exits: [number, number][] = [];
   const workers: { init: CentralizedWorkerInitMessage; handle: WorkerHandle }[] = [];
   /** What the kernel answers. */
-  const answers = { start: "running" as StartAnswer, lives: true, exitSignal: 0, handoff: false, commit: 0 };
+  const answers = { start: "running" as StartAnswer, lives: true, ended: undefined as number | undefined, handoff: false, commit: 0 };
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
   let startAsked = Promise.withResolvers<void>();
   const program: PreparedProgram = {
@@ -111,9 +111,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
       secureExec: false, retiredChannelOffsets: new Set([CHANNEL]), addressSpaceResult: 0,
     }),
     prepareProcessForExec: (pid) => note(`retire ${pid}`, true),
-    finalizeExecHandoffTermination: () => answers.exitSignal || -1,
-    finishProcessExecHandoff: (pid) => note(`handed over ${pid}`, undefined),
-    finalizePendingChildTermination: () => answers.exitSignal,
+    processExitStatus: () => answers.ended,
     forkLaunch: (program) => ({
       continuation: 3 * PAGE + 32,
       ...(forks.get(program)!.mode === PROCESS_FORK_MODE_VFORK

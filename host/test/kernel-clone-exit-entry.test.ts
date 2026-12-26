@@ -28,17 +28,20 @@ import {
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
+import { reportEnds } from "./support/ended-processes";
 
 const CLONE_PARENT_SETTID = 0x0010_0000;
 const ENOMEM = 12;
 const KERNEL_EXPORT_NAMES = [
   "kernel_commit_process_exit",
   "kernel_dequeue_signal",
+  "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_get_memory_pages",
   "kernel_get_parent_pid",
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
+  "kernel_get_process_exit_status",
   "kernel_get_process_state",
   "kernel_give_back_thread_slot",
   "kernel_handle_channel",
@@ -54,6 +57,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_thread_exit",
   "kernel_thread_launch_failed",
   "kernel_trace_syscall",
+  "kernel_wait_next_timeout_ns",
 ] as const;
 
 afterEach(() => {
@@ -124,6 +128,7 @@ function makeHarness(
     // The kernel records each syscall for its trace and history
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
     kernel_trace_syscall: () => undefined,
+    kernel_wait_next_timeout_ns: () => -1n,
     kernel_syscall_history: () => 0,
     kernel_syscall_history_forget: () => undefined,
     kernel_set_input_canvas_dims: () => 0,
@@ -133,6 +138,7 @@ function makeHarness(
     kernel_thread_exit: () => 0,
     ...implementations,
   };
+  reportEnds(mutableImplementations, kernelMemory, () => 0);
   const gate = new KernelEntryGate();
   const rawInstance = createKernelScratchTestInstance(
     pointerWidth,
@@ -159,8 +165,6 @@ function makeHarness(
     activeChannels: [channel],
     channelTids: new Map([[`${channel.pid}:${channel.channelOffset}`, channel.pid]]),
     currentHandlePid: 0,
-    execHandoffPids: new Set<number>(),
-    hostReaped: new Set<number>(),
     pendingPipeReaders: new Map(),
     pendingPipeWriters: new Map(),
     pendingPollRetries: new Map(),
@@ -341,7 +345,7 @@ describe("clone and exit entry authority", () => {
     expect(commit).toHaveBeenCalledExactlyOnceWith(7);
     expect(onExit).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 7);
     expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(harness.worker.hostReaped.has(harness.channel.pid)).toBe(true);
+    expect(harness.worker.processes.get(harness.channel.pid).ended).toBe(7);
   });
 
   it.each([
@@ -460,7 +464,7 @@ describe("clone and exit entry authority", () => {
         orderAtCallback = [...order];
         expect(pid).toBe(harness.channel.pid);
         expect(status).toBe(7);
-        expect(harness.worker.hostReaped.has(pid)).toBe(true);
+        expect(harness.worker.processes.get(pid).ended).toBe(7);
         expect(channelResult(harness.channel).status).toBe(
           CHANNEL_STATUS_COMPLETE,
         );
@@ -500,13 +504,9 @@ describe("clone and exit entry authority", () => {
 
       harness.worker.handleSyscall(harness.channel);
 
-      // The parent is learned before the first drain: that drain announces
-      // the exit, and a parked parent (or the SA_NOCLDWAIT auto-reap) may
-      // consume the zombie in it.
       expect(orderAtCallback).toEqual([
         "Rust exit commit",
         "Rust state proof",
-        "Rust parent query",
         "Rust wake drain",
         "Rust wake drain",
         "host exit callback",
@@ -617,7 +617,7 @@ describe("clone and exit entry authority", () => {
     // the failing export's exact entry scope has been fully revoked.
     await flushLifecycleContinuations();
     expect(onKernelFatal).toHaveBeenCalledOnce();
-    expect(harness.worker.hostReaped.has(harness.channel.pid)).toBe(false);
+    expect(harness.worker.processes.get(harness.channel.pid).ended).toBeUndefined();
     expect(channelResult(harness.channel).status).toBe(
       CHANNEL_STATUS_PENDING,
     );

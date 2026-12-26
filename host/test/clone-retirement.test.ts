@@ -90,7 +90,7 @@ async function actualCloneRetirementControl(
     workerMayStart() {
       // The launch acts on the answer before the next macrotask.
       setTimeout(observeLaunch);
-      return disposition === "stale" || disposition === "dead" ? disposition : "running";
+      return disposition === "stale" ? disposition : disposition === "dead" ? 137 : "running";
     },
     settleRetiredChannelListeners,
     finalizeThreadExit,

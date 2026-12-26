@@ -326,7 +326,6 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
                     await kernel.waitForMemoryGroupReplicaQuiescence(rootHandle);
                     lifecycleEvidence.push({ kind: 'exec-exit-before-finish', ...await memoryEvidence() });
                   }
-                  await platform.finishHandoff();
                 },
               });
               execHandoffSettlements.push(handoff); return handoff;
@@ -366,7 +365,6 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             onTerminated: signal => {
               if (options.execSignal || options.execFinishExit) {
                 if (kernel.recordMemoryGroupCrash(previousRoot, 'workerLost') !== -3) throw Error('Retired exec accepted a late crash');
-                kernel.finalizeExecHandoffTermination(request.pid);
                 lifecycleEvidence.push({ kind: 'exec-late-exit-finished', code: kernelExit });
               }
               for (const thread of previousThreads) { stoppedWithProcess.add(thread.tid); retiredThreads.add(thread.tid); }
@@ -382,14 +380,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               // public ingress runs after deactivation, while old pages are
               // still owned; it must not publish or replace the cached signal.
               if (options.execSignal === 'commit' || options.execSignal === 'stopped') {
-                const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
+                const status = await retryKernelEntryResult(() => kernel.processExitStatus(request.pid));
                 kernel.notifyHostProcessCrashed(request.pid, 'workerLost');
-                const repeated = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
+                const repeated = await retryKernelEntryResult(() => kernel.processExitStatus(request.pid));
                 const backing = (await memoryEvidence()).backing;
-                if (signal !== 9 || repeated !== 9 || kernelExit !== undefined || backing?.images !== 1) {
-                  throw Error(`Late retirement ingress lost exec ownership: ${signal}/${repeated}/${kernelExit}/${backing?.images}`);
+                if (status !== 137 || repeated !== 137 || kernelExit !== undefined || backing?.images !== 1) {
+                  throw Error(`Late retirement ingress lost exec ownership: ${status}/${repeated}/${kernelExit}/${backing?.images}`);
                 }
-                lifecycleEvidence.push({ kind: 'exec-late-exit-held', signal, repeated, backing });
+                lifecycleEvidence.push({ kind: 'exec-late-exit-held', signal: 9, repeated: 9, backing });
               }
               previousImport?.close();
 

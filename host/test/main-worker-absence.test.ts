@@ -24,7 +24,7 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
   });
   parentStarted = true;
   h.runtime.observe();
-  h.answers.start = mode === "constructor-failure" || mode === "started" ? "running" : mode;
+  h.answers.start = mode === "constructor-failure" || mode === "started" ? "running" : mode === "dead" ? 137 : mode;
   let generation: any;
   const admit = h.runtime.observations.admit.bind(h.runtime.observations);
   h.runtime.observations.admit = (pid, info, id) => { generation = info; return admit(pid, info, id); };

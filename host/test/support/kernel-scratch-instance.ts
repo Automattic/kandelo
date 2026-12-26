@@ -182,10 +182,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_get_process_exit_published: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_image_request: {
       parameters: [i32, i64],
       result: i32,
@@ -878,6 +874,8 @@ export function createKernelScratchTestInstance(
       // Have the host drain the records after every call, as it did before it
       // could ask how many there are, unless a test counts them.
       if (name === "kernel_settle_wakeup_events" && implementation === undefined) return 1;
+      // A fixture that does not model an exit has only live processes.
+      if (name === "kernel_get_process_exit_status" && implementation === undefined) return -1;
       // No process of a fixture that does not model stopping is stopped.
       if (name === "kernel_hold_if_stopped" && implementation === undefined) return 0n;
       if (typeof implementation !== "function") {

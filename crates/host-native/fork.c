@@ -1,6 +1,6 @@
 /* Forks from a deep stack, from a child and from a thread, and vforks to exit
  * and to exec itself from its image, where the kernel finds it as /program.
- * Also stops a child and lets it go on. */
+ * Also stops a child and lets it go on, and ends one with a signal. */
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -158,6 +158,20 @@ int main(int argc, char **argv)
         return fail("a vfork child that execs");
     if (!stopped_child())
         return fail("a child that is stopped and goes on");
+
+    /* Its parent waits already, and still sees what it stored last. */
+    int status;
+    pid = fork();
+    if (pid == 0) {
+        usleep(20000);
+        shared[0] = 77;
+        raise(SIGTERM);
+    }
+    if (waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM || shared[0] != 77)
+        return fail("a child that a signal ends");
+    struct shmid_ds memory;
+    if (shmctl(id, IPC_STAT, &memory) || memory.shm_nattch != 1)
+        return fail("an ended child holds on to shared memory");
     if (waitpid(-1, 0, 0) != -1 || errno != ECHILD)
         return fail("a child is left");
     puts("FORK_PASS");

@@ -1752,7 +1752,7 @@ already allocated.
 A task-binding rejection while the Process is live is a fatal host/kernel
 protocol failure: the host marks the process crashed and terminates its Workers
 without returning a synthetic guest error. Rust must accept that signal-death
-transition before the host records the process as reaped or wakes its parent;
+transition before the host retires its channels or wakes its parent;
 a missing or rejected transition remains a loud protocol failure. Neither a
 normal return nor a legacy compatibility trap from the kernel exit transaction
 is sufficient by itself: the host verifies the Process is actually `Exited`
@@ -2461,20 +2461,18 @@ An exit that an unguarded export produces is applied when the next guarded
 scope begins. Every guest observation of a parent (`getppid()`, `wait()`,
 `/proc`) is a guarded syscall, so no guest can see the dead parent.
 
-Only reaping waits for the host. The host discovers a death by finding the
-zombie record, then retires the process's Workers, so init must not reap a
-zombie before the host has seen it. Every host exit path (normal `exit`,
-signal death, Worker crash, exec-handoff death, and a spawn child that exits
-before its spawn result is published) goes through one host function, and
-that function first calls `kernel_publish_process_exit(pid)`. The call
-acknowledges the exit. If init is already `pid`'s parent, init reaps `pid`
-now; the host's parent lookup then finds no process, so no SIGCHLD is sent
-and no wait is woken. The former parent of an adopted child is never
-signalled. The call also returns how many processes applied exits have hung
-up since the previous acknowledgement. When that is positive, the host
-applies the same follow-up as a guest group `kill()`: it resumes the
-continued members, retries their blocked syscalls, and retires any member
-that the default SIGHUP action terminated.
+The kernel tells the host about every exit, whatever caused it (normal `exit`,
+a signal, a Worker that crashed). `kernel_drain_wait_completions` returns a
+record with `FLAG_ENDED` that holds the pid, the exit status and the parent. It
+comes before anything that the exit lets others do, so the host has retired the
+process's channels before a parent's `wait()` returns. The record says all the
+host needs, so the process can be reaped by then. Taking the record publishes
+the exit: from then on init reaps the process if it is its parent. The former
+parent of an adopted child is never signalled.
+
+A program in a memory group keeps its place there until its Workers have
+stopped. Its host publishes the exit after that, with
+`kernel_publish_process_exit(pid)`.
 
 Reaping on init's behalf uses the same Rust removal and host-cleanup path as a
 `waitpid()` reap, including the resource-free `Limbo` record kept for a
@@ -2485,9 +2483,8 @@ process, so `kernel_get_parent_pid` reports `ESRCH` for it, as
 reaped leader for a live process and miss its exit notification while
 another group member remains alive. The leader's timers ended with the
 reaped process; the host retires its own timer handles for that pid when
-the take reports `ESRCH`. Only the first acknowledgement of an exit has
-effects; a repeat, such as the second arrival for a spawn child that exited
-before its spawn result was published, changes nothing. Removing a process
+the take reports `ESRCH`. Only the first publication of an exit has effects.
+Removing a process
 record for any other reason (for example forced teardown) also reparents
 that process's remaining children to init.
 

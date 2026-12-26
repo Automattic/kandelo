@@ -474,7 +474,6 @@ describe("kernel process registration entry authority", () => {
     harness.worker.registerProcess(75, processMemory(), [65_536]);
     const original = (harness.worker as any).processes.get(75);
     original.channels = [];
-    (harness.worker as any).execHandoffPids = new Set([75]);
     generation = 18n;
     const replacement = processMemory();
     harness.worker.registerProcess(75, replacement, [65_536], {preserveProcessState: true});

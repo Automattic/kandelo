@@ -33,7 +33,6 @@ import {
 import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL } from "./generated/abi";
 import {
   hostProcessFailureCode,
-  hostProcessFailureExitStatus,
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
@@ -1786,7 +1785,8 @@ export interface GroupedExecPlatformEffects {
   waitReady(): Promise<void>;
   deliverLaunch(): void;
   joinReplacement(): Promise<void>;
-  finishHandoff(): void | Promise<void>;
+  /** Runs before the kernel hears that the handoff is done. */
+  finishHandoff?(): Promise<void>;
   discardFuture(): void;
   publishTermination(signal: number, status: number): void;
 }
@@ -1832,8 +1832,13 @@ interface ProcessRegistration {
   memory: WebAssembly.Memory;
   /** Whether the console already heard that it may have no more threads. */
   reportedThreadLimit?: true;
+  /** None between the commit of an exec and the start of the new program. */
   channels: ChannelInfo[];
-  /** Crash diagnostics for the live process, carried across an exec. */
+  /** Set once the process has ended: its exit status, or 128 and the signal
+   * that ended it. */
+  ended?: number;
+  /** The thread of a memory group's program that made it exit. */
+  exitingTid?: number;
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
@@ -3145,9 +3150,6 @@ export class CentralizedKernelWorker {
     ChannelInfo,
     { promise: Promise<void>; resolve: () => void; notified: boolean }
   >();
-  /** Pids whose old image committed exec but whose replacement has no channel yet. */
-  private execHandoffPids = new Set<number>();
-  private execHandoffExitSignals = new Map<number, number>();
   /** Complete old-image transition captured by the successful exec entry. */
   private committedExecTransitions = new Map<number, {
     readonly secureExec: boolean;
@@ -8220,7 +8222,7 @@ export class CentralizedKernelWorker {
         );
         if (flushStatus < 0) errno = -flushStatus;
       }
-      if (this.hostReaped.has(channel.pid)) return result;
+      if (this.#hasEnded(channel.pid)) return result;
       const finish = this.#kernelInstanceForEntry(entry).exports
         .kernel_owned_mapping_finish as
         ((pid: number, tid: number, token: number, transaction: bigint, errno: number) => number)
@@ -9391,7 +9393,7 @@ export class CentralizedKernelWorker {
             platform.discardFuture();
             break;
           case effects.finishHandoff:
-            await platform.finishHandoff();
+            await platform.finishHandoff?.();
             break;
           case effects.publishTermination: {
             const parent = new DataView(reply.payload.buffer, reply.payload.byteOffset, reply.payload.byteLength)
@@ -10196,10 +10198,7 @@ export class CentralizedKernelWorker {
     const brkLimit = options?.brkLimit;
     const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
     const existingRegistration = this.processes.get(pid);
-    const replacingExecImage =
-      preserveProcessState
-      && this.execHandoffPids?.has(pid) === true
-      && existingRegistration?.channels.length === 0;
+    const replacingExecImage = preserveProcessState && this.isExecHandoffActive(pid);
     if (existingRegistration && !replacingExecImage) {
       throw new Error(`Process ${pid} is already registered with the host`);
     }
@@ -10395,9 +10394,6 @@ export class CentralizedKernelWorker {
           // Rust mutation has completed and the entry scope is revoked. Host
           // callbacks and listeners can therefore observe either the old
           // registration or the complete new one, never a partial mixture.
-          // Kernel task IDs are never reused. Clear a stale host lifecycle
-          // marker only as part of the same completed registration commit.
-          this.hostReaped.delete(pid);
           this.processes.set(pid, registration);
           if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
           this.activeChannels.push(...channels);
@@ -11577,8 +11573,6 @@ export class CentralizedKernelWorker {
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
 
     this.processes.delete(pid);
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
 
     // Stop poller if no more processes
@@ -12078,8 +12072,6 @@ export class CentralizedKernelWorker {
     // Failure reports read the history until this exact registration goes.
     const forget = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_history_forget as (pid: number) => void;
     forget(pid);
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
     // Clean up pending poll retries
     this.cleanupPendingPollRetries(pid);
@@ -12088,10 +12080,6 @@ export class CentralizedKernelWorker {
     this.#retireKernelWaitsForProcess(pid, entry);
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-    // Drop the killed-but-not-yet-reaped marker with the retired host
-    // registration. Kernel task IDs are not reused, but retaining stale
-    // transport lifecycle state would still be misleading and wasteful.
-    this.hostReaped.delete(pid);
     return true;
   }
 
@@ -12989,8 +12977,6 @@ export class CentralizedKernelWorker {
       this.#revokeStatLeaseBinding(pid, registration.memory);
       this.releaseProcessViews(pid, registration.memory, "exec");
     }
-    this.execHandoffExitSignals?.delete(pid);
-    (this.execHandoffPids ??= new Set()).add(pid);
     for (const channel of registration?.channels ?? []) {
       this.retireChannelListener(channel);
     }
@@ -13061,7 +13047,7 @@ export class CentralizedKernelWorker {
 
   /** True while exec has committed but the replacement channel is not installed. */
   isExecHandoffActive(pid: number): boolean {
-    return this.execHandoffPids?.has(pid) ?? false;
+    return this.processes.get(pid)?.channels.length === 0;
   }
 
   /** Remove host transport metadata for every pthread in one process image. */
@@ -13072,12 +13058,6 @@ export class CentralizedKernelWorker {
       const channelOffset = Number(key.slice(prefix.length));
       this.releaseThreadChannelOwnership(pid, channelOffset);
     }
-  }
-
-  /** Release the exec guard only after the outer worker generation is installed. */
-  finishProcessExecHandoff(pid: number): void {
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
   }
 
   /**
@@ -13174,7 +13154,7 @@ export class CentralizedKernelWorker {
     pendingThreadChannelAttachments.delete(attachment);
 
     const { pid, tid, memory, source } = pending;
-    if (this.execHandoffPids?.has(pid)) {
+    if (this.isExecHandoffActive(pid)) {
       throw new Error(`Process ${pid} is replacing its image`);
     }
     if (!this.#isProcessExecutionActiveWithinKernelEntry(pid, entry)) {
@@ -13609,7 +13589,7 @@ export class CentralizedKernelWorker {
 
   /** Public liveness guard for async Node/browser worker-entry continuations. */
   isProcessExecutionActive(pid: number): boolean {
-    if (this.hostReaped?.has(pid)) return false;
+    if (this.#hasEnded(pid)) return false;
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError(
@@ -13636,7 +13616,7 @@ export class CentralizedKernelWorker {
     pid: number,
     entry: KernelWorkerEntryContext,
   ): boolean {
-    if (this.hostReaped?.has(pid)) return false;
+    if (this.#hasEnded(pid)) return false;
     try {
       // kernel_get_process_exit_signal returns -1 while the Process is live
       // (Running or Stopped), 0 for a normal zombie, a positive signal for
@@ -13650,24 +13630,24 @@ export class CentralizedKernelWorker {
 
   /**
    * Whether process `pid` may get a Worker that runs on `memory`: not if it
-   * ended (`dead`), or if exec gave it another memory or it is gone (`stale`).
+   * ended, which returns its exit status, or if exec gave it another memory or
+   * it is gone (`stale`).
    * A stopped process may. Its Worker waits at its first system call, as one
    * does that was computing when the process was stopped.
    */
-  workerMayStart(pid: number, memory: WebAssembly.Memory): "running" | "dead" | "stale" {
+  workerMayStart(pid: number, memory: WebAssembly.Memory): "running" | "stale" | number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError("process Worker start");
     }
     if (this.processes.get(pid)?.memory !== memory) return "stale";
-    let state = -ESRCH;
+    let state: "running" | "stale" | number = "stale";
     this.#runImmediateKernelEntry("process Worker start", (entry) => {
-      const getState = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_state as (pid: number) => number;
-      state = getState(pid);
+      state = this.#processExitStatusWithinKernelEntry(pid, entry)
+        ?? (this.#getProcessExitSignal(pid, entry) === -1 ? "running" : "stale");
       return undefined;
     });
-    if (state === PROCESS_STATE_EXITED) return "dead";
-    return state === PROCESS_STATE_RUNNING || state === PROCESS_STATE_STOPPED ? "running" : "stale";
+    return state;
   }
 
   /**
@@ -13691,9 +13671,6 @@ export class CentralizedKernelWorker {
           "workerStartRefused",
           entry,
         );
-        entry.deferProtocolEffect(() => {
-          this.callbacks.onExit?.(pid, hostProcessFailureExitStatus("workerStartRefused"));
-        });
       },
     );
   }
@@ -15202,33 +15179,14 @@ export class CentralizedKernelWorker {
   ): void {
     console.error(`[handleSyscall] FATAL ${reason}`);
     channel.handling = true;
-    try {
-      this.#notifyHostProcessCrashedWithinKernelEntry(
-        channel.pid,
-        "protocolFailure",
-        entry,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      console.error(
-        `[handleSyscall] Failed to record process ${channel.pid} crash in kernel:`,
-        error,
-      );
-      throw error;
-    }
-    // WHY: terminating Workers is externally visible and can synchronously
-    // trigger teardown callbacks. Publish it only after Rust accepted the
-    // signal-death transition and this exact scope has been revoked.
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(channel.pid, hostProcessFailureExitStatus("protocolFailure"));
-    });
+    this.#notifyHostProcessCrashedWithinKernelEntry(channel.pid, "protocolFailure", entry);
   }
 
   /**
    * Settle the narrow mailbox handshake that can race process-wide teardown.
    *
-   * `hostReaped` is set only after Rust has transitioned the authoritative
-   * Process to Exited (or accepted a host-crash transition). Node and browser
+   * `ended` is set only after Rust has transitioned the authoritative
+   * Process to Exited. Node and browser
    * deliberately keep that process's exact channel objects registered until
    * their Workers are gone. During that interval, musl must finish its
    * EXIT_GROUP -> EXIT unwind, while sibling threads may already have posted a
@@ -15242,7 +15200,7 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry?: KernelWorkerEntryContext,
   ): boolean {
-    if (!this.hostReaped?.has(channel.pid)) return false;
+    if (!this.#hasEnded(channel.pid)) return false;
     this.retireChannelHostWaits(channel, entry);
     this.#forgetBlockingRetrySnapshotAfterKernelLifecycle(channel);
     channel.waitHandle = undefined;
@@ -15293,16 +15251,9 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #retireExitedProcessChannels(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    initiatingChannel?: ChannelInfo,
-  ): void {
-    if (!this.hostReaped.has(pid)) return;
-    const registration = this.processes.get(pid);
-    if (!registration) return;
+  /** Answer what the threads of an ended process ask, so that they leave. */
+  #retireExitedProcessChannels(registration: ProcessRegistration, entry: KernelWorkerEntryContext): void {
     for (const channel of registration.channels) {
-      if (channel === initiatingChannel) continue;
       channel.heldResult = undefined;
       const status = this.loadChannelStatus(channel);
       if (status === CH_PENDING) this.handleExitedProcessChannel(channel, entry);
@@ -15433,7 +15384,7 @@ export class CentralizedKernelWorker {
         origArgs,
         entry,
       );
-    if (mayFlushSharedBacking && this.hostReaped?.has(channel.pid)) return;
+    if (mayFlushSharedBacking && this.#hasEnded(channel.pid)) return;
     if (!flushedSharedBacking) {
       this.completeChannel(
         channel,
@@ -16471,7 +16422,7 @@ export class CentralizedKernelWorker {
         rawArgs[5] ?? 0n,
         entry,
       );
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
       if (preparation.kind === "error") {
         // Regular-file host setup is part of mmap. Fail before invoking the
         // kernel so MAP_FIXED cannot destroy an existing interval first.
@@ -16494,7 +16445,7 @@ export class CentralizedKernelWorker {
       if (syscallNr === SYS_MUNMAP && origArgs[1] > 0 && origArgs[0] % 65536 === 0) {
         const flushStatus = this.flushSharedMappings(channel,
           [origArgs[0], alignWasmPageLength(origArgs[1])], entry);
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
         if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           this.completeChannel(channel, syscallNr, origArgs, undefined,
@@ -16532,7 +16483,7 @@ export class CentralizedKernelWorker {
           // any shared mapping there while its bytes are intact.
           const destination = [fixedDestination, alignWasmPageLength(origArgs[2]!)];
           const flushStatus = this.flushSharedMappings(channel, destination, entry);
-          if (this.hostReaped?.has(channel.pid)) return;
+          if (this.#hasEnded(channel.pid)) return;
           if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
           if (flushStatus < 0) {
             this.completeChannel(channel, syscallNr, origArgs, undefined,
@@ -16554,7 +16505,7 @@ export class CentralizedKernelWorker {
             ],
             entry,
           );
-          if (this.hostReaped?.has(channel.pid)) {
+          if (this.#hasEnded(channel.pid)) {
             if (fileSharedMmapPreparation?.kind === "prepared") {
               this.releasePreparedSharedMmap(
                 fileSharedMmapPreparation.context,
@@ -16791,7 +16742,7 @@ export class CentralizedKernelWorker {
           );
           fileSharedMmapPreparation = null;
         }
-        this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return;
       }
 
@@ -16884,7 +16835,7 @@ export class CentralizedKernelWorker {
           ],
           entry,
         );
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
       // --- mmap: keep shared intervals equal to what they map ---
@@ -16920,7 +16871,7 @@ export class CentralizedKernelWorker {
                     entry,
                   );
           fileSharedMmapPreparation = null;
-          if (this.hostReaped?.has(channel.pid)) return;
+          if (this.#hasEnded(channel.pid)) return;
           if (sharedResult.kind === "error") {
             // The kernel has already reserved the interval. Undo that
             // allocation and report the backing's failure truthfully;
@@ -16936,7 +16887,7 @@ export class CentralizedKernelWorker {
                 ],
                 entry,
               );
-              if (this.hostReaped?.has(channel.pid)) return;
+              if (this.#hasEnded(channel.pid)) return;
             } catch (error) {
               this.#rethrowKernelEntryFatal(error);
               // Preserve the original mmap failure even if rollback itself
@@ -16968,7 +16919,7 @@ export class CentralizedKernelWorker {
             errVal = -status;
           }
         }
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
       // --- munmap: flush + clean up shared mapping tracking ---
@@ -17020,7 +16971,7 @@ export class CentralizedKernelWorker {
             : undefined,
           entry,
         );
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
       // --- POSIX mqueue notification ---
@@ -17179,16 +17130,8 @@ export class CentralizedKernelWorker {
       // thread parked in a host-owned blocking operation. They can also apply
       // process-wide stop/continue/terminate actions synchronously.
       //
-      // Two follow-ups are required:
-      //   (a) Wake any blocked syscalls on the target (pipe/poll/select) so
-      //       their handlers observe the new exit state and complete with the
-      //       right errno (handled by scheduleWakeBlockedRetries).
-      //   (b) For any process the kernel marked Exited but that is still
-      //       blocked outside a retry path (most importantly a kernel-owned
-      //       sleep or futex park), call handleProcessTerminated directly so the
-      //       parent's wait4 actually sees the killed child. Without this,
-      //       a `kill` of a sleeping child can leave the parent blocked even
-      //       though Rust has marked the child as an Exited zombie.
+      // Blocked syscalls of the target that this host retries (pipe, poll,
+      // select) have to look again (scheduleWakeBlockedRetries).
       if (
         errVal === 0 &&
         (syscallNr === SYS_KILL ||
@@ -17199,7 +17142,6 @@ export class CentralizedKernelWorker {
         // syscall. `kill` has no descriptor output, so this scratch reuse is safe.
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         this.scheduleWakeBlockedRetries(entry);
-        this.reapKilledProcessesAfterSyscall(entry);
         // Kernel-parked waits (wait4/waitid, sigtimedwait, sigsuspend,
         // futex, sleeps) are decided by the kernel's own signal settle, which
         // the drain above already ran.
@@ -17382,7 +17324,7 @@ export class CentralizedKernelWorker {
     }
     // The combined export encodes termination with the signal number.
     if (combined ? completion > RECORD_COMPLETION_EXIT : this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -17698,11 +17640,14 @@ export class CentralizedKernelWorker {
 
     // This consumes process STOPPED/CONTINUED transitions before deciding
     // whether CH_STATUS may be published.
+    const ended = this.#hasEnded(channel.pid);
     if (entry) {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } else {
       this.drainAndProcessWakeupEvents();
     }
+    // Its process ended just now, which answered the channel.
+    if (!ended && this.#hasEnded(channel.pid)) return;
     if (channel.source instanceof GroupProcessAddressSpace) {
       this.#completeGroupChannel(channel, prepared.retVal, prepared.errVal, entry!);
     } else if (entry) {
@@ -17711,7 +17656,7 @@ export class CentralizedKernelWorker {
       const publisher = this.#statLeasePublisher;
       if (this.#holdIfStopped(channel, entry, prepared)) return;
       if (statLeaseRequest && publisher && prepared.errVal === 0
-          && !this.#terminalProcessTeardown && !this.execHandoffPids.has(channel.pid)
+          && !this.#terminalProcessTeardown
           && this.isRegisteredChannel(channel)
           // These processes need the ordinary shared-mapping boundary.
           && this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
@@ -17749,7 +17694,7 @@ export class CentralizedKernelWorker {
     // Groups have their own owner in the kernel. A machine that ends waits for
     // nobody, and an ended thread only has to leave.
     if (!this.#someoneStopped || channel.source instanceof GroupProcessAddressSpace || this.#terminalProcessTeardown
-      || this.hostReaped?.has(channel.pid) || !this.isRegisteredChannel(channel)) return false;
+      || this.#hasEnded(channel.pid) || !this.isRegisteredChannel(channel)) return false;
     const hold = this.#kernelInstanceForEntry(entry).exports.kernel_hold_if_stopped as (pid: number, tid: number) => bigint;
     const generation = Number(hold(channel.pid, this.guestTidForChannel(channel)));
     if (generation === 0) return false;
@@ -18190,7 +18135,7 @@ export class CentralizedKernelWorker {
     const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
       .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
     for (const registration of this.processes.values()) {
-      const alreadyExited = this.hostReaped?.has(registration.pid)
+      const alreadyExited = this.#hasEnded(registration.pid)
         || (getExitStatus !== undefined && getExitStatus(registration.pid) !== -1);
       // Exited processes can still own parked Workers. Their duplicate exit
       // transport preserves Rust's recorded status while those Workers unwind.
@@ -18354,7 +18299,7 @@ export class CentralizedKernelWorker {
 
     const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
       .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
-    const alreadyExited = this.hostReaped?.has(pid)
+    const alreadyExited = this.#hasEnded(pid)
       || (getExitStatus !== undefined && getExitStatus(pid) !== -1);
 
     for (const channel of registration.channels) {
@@ -18644,7 +18589,7 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     alreadyExited = false,
   ): boolean {
-    if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.hostReaped.has(channel.pid)) {
+    if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.#hasEnded(channel.pid)) {
       const mark = entry.instance.exports.kernel_mark_process_failed as (pid: number, cause: number, trap: number) => number;
       const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
       if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
@@ -18652,15 +18597,14 @@ export class CentralizedKernelWorker {
       this.wakeExitedChannelForRetirement(channel, entry);
       return true;
     }
-    if (alreadyExited || this.hostReaped?.has(channel.pid)) {
+    if (alreadyExited || this.#hasEnded(channel.pid)) {
       this.wakeExitedChannelForRetirement(channel, entry);
       return true;
     }
     if (channel.kernelWaitGeneration !== undefined) {
       const registration = this.processes.get(channel.pid);
       if (!registration || registration.memory !== channel.memory
-        || !this.isRegisteredChannel(channel)
-        || this.execHandoffPids?.has(channel.pid)) return false;
+        || !this.isRegisteredChannel(channel)) return false;
       const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
       if (generation instanceof Error) {
         this.#failBlockingRetryProtocol(
@@ -18890,11 +18834,14 @@ export class CentralizedKernelWorker {
       exitHandshake,
     };
     this.materializePreparedChannelCompletion(channel, prepared, entry);
+    const ended = this.#hasEnded(channel.pid);
     if (entry) {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } else {
       this.drainAndProcessWakeupEvents();
     }
+    // Its process ended just now, which answered the channel.
+    if (!ended && this.#hasEnded(channel.pid)) return;
     if (channel.source instanceof GroupProcessAddressSpace) {
       this.#completeGroupChannel(channel, prepared.retVal, prepared.errVal, entry!, exitHandshake !== false);
     } else if (entry) {
@@ -19217,6 +19164,10 @@ export class CentralizedKernelWorker {
       const tid = record.getUint32(F.tid.offset, true);
       const value = record.getInt32(F.value.offset, true);
       const flags = record.getUint32(F.flags.offset, true);
+      if ((flags & WAIT_COMPLETION_FLAGS.ended) !== 0) {
+        this.#processEndedWithinKernelEntry(pid, tid, value, entry);
+        continue;
+      }
       // Invariant 1 of wait_queue.rs: publish only into the exact park. A
       // channel that exec'd, exited or completed otherwise no longer carries
       // this generation, so a stale decision cannot reach a later request.
@@ -19317,16 +19268,6 @@ export class CentralizedKernelWorker {
   #drainAndProcessWakeupEventsWithinKernelEntry(
     entry: KernelWorkerEntryContext,
   ): void {
-    // A kernel-owned wait can reap the process while an ordinary exec has
-    // no installed replacement channel. Retain only the authoritative signal
-    // for that in-flight handoff, before the wait results can be consumed.
-    for (const pid of this.execHandoffPids ?? []) {
-      if (this.execHandoffExitSignals?.has(pid)) continue;
-      const registration = this.processes.get(pid);
-      if (!registration || registration.grouped || registration.channels.length !== 0) continue;
-      const signal = this.#getProcessExitSignal(pid, entry);
-      if (signal > 0) (this.execHandoffExitSignals ??= new Map()).set(pid, signal);
-    }
     // The kernel retains this coalesced flag until it is consumed. With no
     // parked waiters, leave it there rather than adding a scoped export call
     // to every syscall. A new wait checks authoritative readiness before it
@@ -19432,26 +19373,11 @@ export class CentralizedKernelWorker {
       if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {
         needWaitCompletionDrain = true;
       }
-      const lifecycleEvent =
-        wakeType & (
-          WAKEUP_EVENT_TYPES.processStopped
-          | WAKEUP_EVENT_TYPES.processContinued
-        );
-      const lifecycleSupersededByExit =
-        lifecycleEvent !== 0 &&
-        this.finalizeExitedProcessBeforeLifecycleNotification(wakeIdx, entry);
-
-      if (
-        !lifecycleSupersededByExit
-        && wakeType & WAKEUP_EVENT_TYPES.processStopped
-      ) {
+      if (wakeType & WAKEUP_EVENT_TYPES.processStopped) {
         this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
 
-      if (
-        !lifecycleSupersededByExit
-        && wakeType & WAKEUP_EVENT_TYPES.processContinued
-      ) {
+      if (wakeType & WAKEUP_EVENT_TYPES.processContinued) {
         // The kernel lets its held threads go on with the completions below.
         needWaitCompletionDrain = true;
         if (this.#resumeGroupedChannels(wakeIdx, entry) === undefined) this.#wakeGroupedLaunches(wakeIdx);
@@ -20482,14 +20408,8 @@ export class CentralizedKernelWorker {
       return false;
     }
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    const signal = this.#getProcessExitSignal(channel.pid, entry);
-    if (signal > 0 && !this.hostReaped.has(channel.pid)) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else {
-      // Another channel owns normal-exit publication. This exact guest must
-      // remain parked until that process-wide lifecycle callback terminates it.
-      channel.handling = true;
-    }
+    // The kernel reports the end, which answers this channel, unless it has.
+    if (!this.handleExitedProcessChannel(channel, entry)) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     return true;
   }
 
@@ -20579,7 +20499,7 @@ export class CentralizedKernelWorker {
     }
 
     if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -20652,7 +20572,7 @@ export class CentralizedKernelWorker {
         undefined,
         entry,
       );
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
     }
 
     this.completeChannel(
@@ -21417,7 +21337,7 @@ export class CentralizedKernelWorker {
     // deliver_pending_signals marks the target as Exited.
     if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
       this.closeWaitDeadline(channel, entry);
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -22253,7 +22173,7 @@ export class CentralizedKernelWorker {
         result.retVal, result.errVal,
         syscallNr === SYS_PWRITE ? BigInt(request.adjustedArgs[3] ?? 0) : undefined,
         undefined, entry);
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
     }
     this.completeChannel(channel, syscallNr, origArgs, undefined,
       result.retVal, result.errVal, [], entry);
@@ -22420,7 +22340,8 @@ export class CentralizedKernelWorker {
           const result = pending.store.operation(pending.receipt, MEMORY_GROUP_PROTOCOL.driver.commands.forkLaunched,
             pending.operation!, 0, next);
           if (!result) this.#memoryGroupProtocolError('Missing fork launch completion effect');
-          this.#finalizePendingChildTerminationWithinKernelEntry(child.pid, next);
+          const ended = this.#processExitStatusWithinKernelEntry(child.pid, next);
+          if (ended !== undefined) this.#processEndedWithinKernelEntry(child.pid, pending.receipt.pid, ended, next);
           this.#consumeGroupForkEffect(pending, result, next); return undefined;
         }, pending);
       }, reject);
@@ -23515,7 +23436,6 @@ export class CentralizedKernelWorker {
       || this.processes.get(channel.pid) !== registration
       || registration.memory !== state.memory || channel.memory !== state.memory
       || registration.source !== state.source || channel.source !== state.source
-      || this.execHandoffPids?.has(channel.pid)
       || !this.isRegisteredChannel(channel) || channel.handling !== true
       || this.activeChannelRequests.get(channel) !== state.request
     ) return false;
@@ -23710,12 +23630,7 @@ export class CentralizedKernelWorker {
       }
     }
     this.releaseAllSharedMemoryForProcess(channel.pid, false, entry);
-    if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      if (!this.hostReaped.has(channel.pid)) {
-        this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-      }
-      return;
-    }
+    if (this.#finishSignalTermination(channel, entry)) return;
 
     // The guest-facing kernel_exit export must trap to implement `_Noreturn`.
     // The host adapter instead uses the ABI-43 returning boundary: treating an
@@ -23765,52 +23680,11 @@ export class CentralizedKernelWorker {
     // Drop the now-dead image's detached plans without issuing a second
     // numeric release against an Exited process.
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    // The next drain announces the exit and may let a parked parent reap the
-    // zombie; learn the parent while the zombie still names it.
-    const exitParentPid = this.getParentPid(channel.pid, entry);
-
-    // Closing descriptors during exit can release process, OFD, and flock
-    // records. Rust publishes the generic advisory-lock wake while doing so;
-    // consume it before parent notification and host-worker teardown.
+    const registration = this.processes.get(channel.pid);
+    if (registration?.grouped) registration.exitingTid = this.guestTidForChannel(channel);
+    // The kernel reports the end as it does any other, and that answers this
+    // channel too.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-
-    // Main thread exit or exit_group: record exit status for waitpid,
-    // queue SIGCHLD to parent, then notify the host callback.
-    const exitingPid = channel.pid;
-    // Idempotency: this guard is shared with handleProcessTerminated so a
-    // SYS_KILL that races a clean SYS_EXIT from the same process doesn't
-    // produce two SIGCHLDs / two parent wake-ups. Cleared by
-    // deactivateProcess and registerProcess.
-    if (!this.hostReaped.has(exitingPid)) {
-      // An already-reaped zombie is normal here (see above).
-      this.#retireProcessHostTimersWithinKernelEntry(exitingPid, entry, true);
-      this.hostReaped.add(exitingPid);
-      if (!this.processes.get(exitingPid)?.grouped) this.notifyParentOfExitedProcess(exitingPid, entry, exitParentPid);
-    }
-
-    // Complete the channel so the worker unblocks from Atomics.wait().
-    // Without this, the worker stays blocked and Node.js aborts when
-    // trying to terminate worker threads during process.exit().
-    this.completeProcessExitHandshake(channel, syscallNr, entry);
-    this.#retireExitedProcessChannels(exitingPid, entry, channel);
-
-    const groupedExit = this.processes.get(exitingPid);
-    if (groupedExit?.grouped) {
-      this.#beginGroupProcessExit(groupedExit, this.guestTidForChannel(channel), entry);
-      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
-      return;
-    }
-    // Wake any processes blocked on pipe reads/polls — the exiting process's
-    // FDs were closed by the kernel (sys_exit), so pipes with no remaining
-    // writers should now return EOF to readers.
-    entry.deferProtocolEffect(() => {
-      // WHY: retry scheduling and lifecycle callbacks may synchronously reach
-      // arbitrary host code. Publish them only after the exit scope and its
-      // Rust/process-memory ownership have both been revoked.
-      this.scheduleWakeBlockedRetries();
-      this.callbacks.onExit?.(exitingPid, exitStatus);
-      return undefined;
-    });
   }
 
   /** Rust has committed exit, but a grouped image can still execute.
@@ -23859,121 +23733,65 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle a process that was terminated by a signal while blocking on a
-   * syscall retry. Rust already owns the Exited state and wait status; the
-   * host only wakes the parent waiter and terminates the Worker.
+   * The kernel reported that process `pid`, a child of `parentPid`, ended with
+   * `status`. Answers whatever its threads still ask, so that they leave, and
+   * tells the embedder. The process may be reaped already.
    */
-  private handleProcessTerminated(
-    channel: ChannelInfo,
+  #processEndedWithinKernelEntry(
+    pid: number, parentPid: number, status: number, entry: KernelWorkerEntryContext,
   ): void {
-    this.#runOrDeferKernelEntry(
-      `signal termination pid=${channel.pid}`,
-      (entry) => {
-        this.#handleProcessTerminatedWithinKernelEntry(
-          channel,
-          entry,
-        );
-        return undefined;
-      },
-      channel,
-    );
-  }
-
-  #handleProcessTerminatedWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const exitingPid = channel.pid;
-    const registration = this.processes.get(exitingPid);
-    if (this.#holdCommittedGroupExecTermination(exitingPid, entry) !== undefined) return;
-    const signal = this.#getProcessExitSignal(exitingPid, entry);
-    const canQuiesceBorrowedWorker =
-      registration?.borrowedAddressSpace === true
-      && registration.channels.length === 1
-      && registration.channels[0] === channel
-      && Atomics.load(
-          new Int32Array(channel.memory.buffer, channel.channelOffset),
-          CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-        ) === CH_PENDING;
-    // Idempotency guard — both handleExit and reapKilledProcessesAfterSyscall
-    // can route here for the same pid; do the parent-wakeup work exactly
-    // once for this kernel task ID. The allocator never recycles task IDs;
-    // deactivateProcess and same-PID exec registration only clear retired
-    // host transport state.
-    if (this.hostReaped.has(exitingPid)) return;
-    // Mark the transition before publishing shared mappings. A final writeback
-    // can itself cross the kernel and rediscover the same Exited process; the
-    // early guard prevents recursive termination cleanup.
-    // Capture the signal before notifying the parent: a synchronous wait can
-    // consume and reap the zombie, after which the kernel query returns ESRCH.
-    // Likewise the parent: the drain below may let it reap the zombie.
-    const parentPid = this.getParentPid(exitingPid, entry);
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(exitingPid);
-    this.#retireProcessHostTimersWithinKernelEntry(exitingPid, entry, true);
-    this.hostReaped.add(exitingPid);
-    this.releaseAllSharedMemoryForProcess(exitingPid, true, entry);
-    // Default signal delivery has already transitioned the Rust Process to
-    // Exited and released its process/OFD/flock records. Consume that generic
-    // kernel wake before a parent waiter or host exit callback can run.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    if (!registration?.grouped) this.notifyParentOfExitedProcess(exitingPid, entry, parentPid);
-    this.#retireExitedProcessChannels(exitingPid, entry,
-      canQuiesceBorrowedWorker ? channel : undefined);
-    if (registration?.grouped) {
-      this.#beginGroupProcessExit(registration, undefined, entry);
+    const registration = this.processes.get(pid);
+    if (registration?.ended !== undefined
+      || this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
+    // First, because writing back what it shared enters the kernel again.
+    if (registration) registration.ended = status;
+    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
+    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
+    this.releaseAllSharedMemoryForProcess(pid, true, entry);
+    const running = registration !== undefined && registration.channels.length > 0;
+    if (running && registration.grouped) {
+      this.#retireExitedProcessChannels(registration, entry);
+      this.#beginGroupProcessExit(registration, registration.exitingTid, entry);
+      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
       return;
     }
-
-    if (canQuiesceBorrowedWorker) {
-      // WHY: forced Worker termination cannot prove that a vfork child has
-      // stopped touching its parent's shared Memory. At an exact pending
-      // syscall boundary, replace the dead process's result with Kandelo's
-      // private exit marker. Libc enters kernel_exit before any user
-      // instruction can run, the wrapper publishes memory_quiescent, and the
-      // original Rust signal status remains authoritative for waitpid().
-      this.wakeChannelForTeardownExit(channel, entry, true);
-    }
-
-    // The terminal marker suppresses a second SYS_EXIT/exit message. Start
-    // exact-generation teardown from Rust's authoritative signal status.
-    // Entry-layer teardown wakes every parked channel through the exited
-    // transport and awaits exact Worker fences. A compute-only straggler
-    // still uses forced termination/containment when no fence arrives.
+    if (registration?.grouped) this.notifyParentOfExitedProcess(pid, entry, parentPid);
+    else this.#wakeParentForSigchld(parentPid, entry);
+    if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(
-        exitingPid,
-        signal > 0 ? 128 + signal : -1,
-      );
+      // The kernel closed its descriptors, which others may wait for.
+      this.scheduleWakeBlockedRetries();
+      if (!running) this.cleanupTcpListeners(pid);
+      this.callbacks.onExit?.(pid, status);
+      return undefined;
     });
   }
 
-  /**
-   * A stop/continue wake can be superseded by signal death in the same kernel
-   * dispatch (for example retained SIGTERM delivered immediately by SIGCONT).
-   * Finalize host teardown before any parent waiter can consume/reap that exit,
-   * and suppress the stale lifecycle notification.
-   */
-  private finalizeExitedProcessBeforeLifecycleNotification(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const getState = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_state as
-      ((pid: number) => number) | undefined;
-    if (!getState || getState(pid) !== PROCESS_STATE_EXITED) return false;
+  #hasEnded(pid: number): boolean {
+    return this.processes.get(pid)?.ended !== undefined;
+  }
 
-    if (this.hostReaped.has(pid)) return true;
-
-    const channel = this.processes.get(pid)?.channels[0];
-    if (channel && entry) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else if (entry) {
-      this.#finalizeExecHandoffTerminationWithinKernelEntry(pid, entry);
-    } else if (channel) {
-      this.handleProcessTerminated(channel);
-    } else {
-      this.finalizeExecHandoffTermination(pid);
+  /** The exit status of process `pid`, or 128 and the signal that ended it.
+   * Undefined while it lives, or if it is unknown. */
+  processExitStatus(pid: number): number | undefined {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
+      throw new KernelReentrantEntryError(`exit status query pid=${pid}`);
     }
-    return true;
+    let status: number | undefined;
+    this.#runImmediateKernelEntry(`exit status query pid=${pid}`, (entry) => {
+      status = this.#processExitStatusWithinKernelEntry(pid, entry);
+      return undefined;
+    });
+    return status;
+  }
+
+  #processExitStatusWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): number | undefined {
+    const known = this.processes.get(pid)?.ended;
+    if (known !== undefined) return known;
+    const read = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_status as (pid: number) => number;
+    const status = read(pid);
+    return status < 0 ? undefined : status;
   }
 
   /**
@@ -23995,9 +23813,8 @@ export class CentralizedKernelWorker {
    * wakes any parked `waitpid` / `waitid`. An indirect-call `trap` the engine
    * reported refines the death to SIGILL.
    *
-   * Idempotent via `hostReaped`: if the kernel already saw a clean
-   * SYS_EXIT for this pid, this is a no-op (the kernel's exit
-   * status wins). Host-side cleanup (channel removal, timer
+   * If the process has ended already, this does nothing: the kernel's exit
+   * status wins. Host-side cleanup (channel removal, timer
    * cancellation) is still the caller's responsibility — call
    * `deactivateProcess` after this if the pid is going away.
    */
@@ -24006,7 +23823,7 @@ export class CentralizedKernelWorker {
     cause: HostProcessFailureCause = "workerLost",
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.hostReaped.has(pid)) return;
+    if (this.#hasEnded(pid)) return;
     this.#runOrDeferKernelEntry(
       "host process crash",
       (entry) => {
@@ -24027,7 +23844,7 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.hostReaped.has(pid)) return;
+    if (this.#processExitStatusWithinKernelEntry(pid, entry) !== undefined) return;
     // A late old-Worker error cannot overwrite an already recorded exec
     // signal, or re-enter Rust after the cancelled future permits reaping.
     if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
@@ -24038,75 +23855,15 @@ export class CentralizedKernelWorker {
       throw new Error("Kernel missing required kernel_mark_process_failed export");
     }
     const result = markFailed(pid, hostProcessFailureCode(cause), trap ?? 0);
+    // A child that ended before it had an image may be reaped.
+    if (result === -ESRCH && !this.processes.has(pid)) return;
     if (result !== 0) {
       const detail = result < 0 ? `errno ${-result}` : `invalid result ${result}`;
       throw new Error(
         `Kernel rejected signal-death transition for process ${pid}: ${detail}`,
       );
     }
-    if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-    // The drain below may let a parked parent reap the zombie; learn the
-    // parent while the zombie still names it.
-    const parentPid = this.getParentPid(pid, entry);
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
-    this.hostReaped.add(pid);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    // Signal termination closes Rust-owned advisory locks. Consume that wake
-    // even for a root/no-parent process, where SIGCHLD routing cannot provide
-    // an incidental kernel event drain.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    const registration = this.processes.get(pid);
-    if (!registration?.grouped) this.notifyParentOfExitedProcess(pid, entry, parentPid);
-    this.#retireExitedProcessChannels(pid, entry);
-    if (registration?.grouped) this.#beginGroupProcessExit(registration, undefined, entry);
-  }
-
-  /**
-   * After SYS_KILL completes, scan for processes the kernel just marked
-   * Exited that the host hasn't reaped. Without this, a `kill` of a
-   * sleeping child (or any process not blocked in poll/select/pipe — those
-   * are handled by scheduleWakeBlockedRetries) silently reaps the process
-   * at the kernel level but can leave the host-side blocked wait queue
-   * asleep — wait4(-1) then blocks forever.
-   *
-   * The kernel exposes the termination signal separately from the normal exit
-   * status, so exit codes 128..255 cannot be mistaken for signal death.
-   */
-  private reapKilledProcessesAfterSyscall(
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    // Snapshot the registered pids so we can mutate this.processes safely
-    // inside the loop (handleProcessTerminated calls onExit which can
-    // remove entries).
-    const pids = Array.from(this.processes.keys());
-    for (const pid of pids) {
-      const signal = this.#getProcessExitSignal(pid, entry);
-      // -ESRCH: the kernel already reaped this signal-killed zombie (a parent
-      // parked in wait4/waitid consumed it, or SA_NOCLDWAIT auto-reaped it,
-      // in the drain that followed the kill). Its host transport still needs
-      // the same teardown. An exec handoff keeps the kernel process, so a
-      // missing one there is not a death.
-      const reapedByKernel = signal === -ESRCH && !this.execHandoffPids?.has(pid);
-      if (signal <= 0 && !reapedByKernel) continue;
-      if (this.hostReaped.has(pid)) continue; // already handled for this task ID
-
-      const proc = this.processes.get(pid);
-      const ch = proc?.channels[0];
-      // handleProcessTerminated re-checks hostReaped and adds the pid
-      // itself, so passing through here is idempotent if two reap
-      // events fire close together.
-      if (ch && entry) {
-        this.#handleProcessTerminatedWithinKernelEntry(ch, entry);
-      } else if (ch) {
-        this.handleProcessTerminated(ch);
-      } else if (proc?.grouped && entry && signal > 0) {
-        this.#holdCommittedGroupExecTermination(pid, entry, signal);
-      }
-    }
   }
 
   #getProcessExitSignal(
@@ -24126,113 +23883,11 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry?: KernelWorkerEntryContext,
   ): boolean {
-    if (this.#getProcessExitSignal(channel.pid, entry) <= 0) return false;
-    if (entry) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else {
-      this.handleProcessTerminated(channel);
-    }
+    if (!this.#hasEnded(channel.pid) && this.#getProcessExitSignal(channel.pid, entry) <= 0) return false;
+    // The kernel reports the end, which answers this channel.
+    if (entry) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    else this.drainAndProcessWakeupEvents();
     return true;
-  }
-
-  /**
-   * Finalize a signal death that occurred while exec had no registered host
-   * channel. The kernel Process is already an Exited zombie; this performs the
-   * parent notification and host exit callback exactly once. The caller must
-   * not install a replacement worker when the returned signal is positive.
-   */
-  finalizeExecHandoffTermination(pid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // Result-bearing reverse calls cannot truthfully report a value while
-      // another entry owns Rust state. Their caller must retry from a later
-      // host turn instead of queuing a side effect behind a fabricated result.
-      throw new KernelReentrantEntryError("exec handoff finalization");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `exec handoff finalization pid=${pid}`,
-      (entry) => {
-        result = this.#finalizeExecHandoffTerminationWithinKernelEntry(
-          pid,
-          entry,
-        );
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("exec handoff finalization");
-    }
-    return result;
-  }
-
-  #finalizeExecHandoffTerminationWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const held = this.#holdCommittedGroupExecTermination(pid, entry);
-    if (held !== undefined) return held;
-    const currentSignal = this.#getProcessExitSignal(pid, entry);
-    const reaped = currentSignal === -ESRCH;
-    const signal = reaped ? this.execHandoffExitSignals?.get(pid) ?? currentSignal : currentSignal;
-    if (signal <= 0) return signal;
-    // Grouped exec retires the old registration before its final callback.
-    // Rust's existing publication bit survives that removal; no per-PID host
-    // tombstone is needed to suppress a later generic finalizer.
-    if (!reaped && this.#isKernelProcessExitPublished(pid, entry)) return signal;
-    if (this.hostReaped.has(pid)) return signal;
-
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
-    this.hostReaped.add(pid);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    if (!reaped) this.notifyParentOfExitedProcess(pid, entry, this.getParentPid(pid, entry));
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(pid, 128 + signal);
-    });
-    return signal;
-  }
-
-  /**
-   * Finalize a signal that reached a fork/spawn child while its async Worker
-   * launch had no dispatchable channel. The child remains a real zombie for
-   * parent wait semantics, but eager host fd mirrors must be retired.
-   */
-  finalizePendingChildTermination(pid: number): number {
-    const exitSignal = this.finalizeExecHandoffTermination(pid);
-    if (exitSignal !== -1) {
-      this.cleanupTcpListeners(pid);
-    }
-    return exitSignal;
-  }
-
-  #finalizePendingChildTerminationWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const exitSignal =
-      this.#finalizeExecHandoffTerminationWithinKernelEntry(pid, entry);
-    if (exitSignal !== -1) {
-      entry.deferProtocolEffect(() => {
-        this.cleanupTcpListeners(pid);
-        return undefined;
-      });
-    }
-    return exitSignal;
-  }
-
-  /** Track pids the host has already reaped (prevents double-reaping
-   *  when reapKilledProcessesAfterSyscall is called multiple times for
-   *  the same already-Exited process). Kernel task IDs are monotonic and
-   *  never reused; entries are cleared only with retired host transport state. */
-  private hostReaped = new Set<number>();
-
-  #isKernelProcessExitPublished(pid: number, entry: KernelWorkerEntryContext): boolean {
-    const readPublished = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_published;
-    if (typeof readPublished !== 'function') this.#memoryGroupProtocolError('Missing kernel exit publication query');
-    const status = readPublished(pid);
-    if (status === 0) return false;
-    if (status === 1 || status === -ESRCH) return true;
-    return this.#memoryGroupProtocolError('Invalid kernel exit publication query result');
   }
 
   private getParentPid(
@@ -24272,36 +23927,15 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Route a child's exit to its parent's host-owned waits.
-   *
-   * The kernel announces the exit itself (SIGCHLD, or the SA_NOCLDWAIT /
-   * SIG_IGN auto-reap) once its status is observable, before any wait is
-   * decided (`wait_child::announce_exit`). Grouped execution custody defers
-   * both the status and announcement; the host never generates exit SIGCHLD.
-   * What remains here is transitional: until every wait is kernel-owned
-   * (step 5 of docs/plans/2026-09-27-guest-waits-into-rust.md), a parent
-   * thread parked in a host-owned wait (poll, select, accept, a blocking
-   * pipe I/O) learns of the pending SIGCHLD only through
-   * `sendSignalToProcess`'s interrupt arms, run here without generating.
-   *
-   * Callers that drain before this learn `parentPid` before that drain:
-   * the drain announces the exit and may let a parked parent (or the
-   * auto-reap) consume the zombie, after which its parent is unknown. No
-   * parent means nothing to route. `sendSignalToProcess` drains first, so
-   * the kernel's announcement always precedes the routing.
+   * The Workers of a program in a memory group have stopped, so its exit
+   * counts from now on. The kernel publishes other exits by itself, once it
+   * has told the host.
    */
   private notifyParentOfExitedProcess(
     pid: number,
     entry: KernelWorkerEntryContext,
     parentPid: number | undefined,
   ): void {
-    // Rust reparented this process's children to synthetic init when it
-    // became Exited. Publishing acknowledges that the host has seen the
-    // exit, which is when init may reap: its adopted children were waiting
-    // for this, and so is this process if init is its parent. Every exit
-    // path publishes through here; Rust publication is idempotent, so a
-    // spawn child that exited before its spawn result was published may
-    // safely arrive twice.
     if (this.#publishKernelProcessExit(pid, entry) > 0) {
       // An applied exit made the kernel send SIGHUP and SIGCONT to a newly
       // orphaned stopped group. Apply the same follow-up as a guest group
@@ -24309,15 +23943,19 @@ export class CentralizedKernelWorker {
       // retire any member the default SIGHUP action terminated.
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       this.scheduleWakeBlockedRetries(entry);
-      this.reapKilledProcessesAfterSyscall(entry);
     }
     this.#wakeParentForSigchld(parentPid, entry);
   }
 
-  /** The kernel may have sent the parent SIGCHLD. */
+  /**
+   * The kernel may have sent the parent SIGCHLD. A thread of it that waits in
+   * the host (poll, select, accept, a blocking pipe) learns of that only here,
+   * until every wait is the kernel's (step 5 of
+   * docs/plans/2026-09-27-guest-waits-into-rust.md).
+   */
   #wakeParentForSigchld(parentPid: number | undefined, entry: KernelWorkerEntryContext): void {
-    // Synthetic init has no guest thread to interrupt.
-    if (parentPid === undefined || parentPid === SYNTHETIC_INIT_PID) return;
+    // Neither the host (0) nor synthetic init has a guest thread to interrupt.
+    if (!parentPid || parentPid === SYNTHETIC_INIT_PID) return;
     this.sendSignalToProcess(parentPid, SIGCHLD, false, entry);
   }
 
@@ -24658,16 +24296,8 @@ export class CentralizedKernelWorker {
     // query or blocked-syscall retry observes the target.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
 
-    // Default terminating actions are applied inside the kernel generation
-    // boundary.
-    // Retire a newly exited worker before considering any blocking-channel
-    // wakeup; guest code must not resume after signal death.
-    this.reapKilledProcessesAfterSyscall(entry);
-    // Teardown may synchronously wake a waiting parent, which can consume the
-    // zombie before this signal ingress continues. hostReaped is the exact
-    // host-side proof that routing for this monotonic task ID is complete; do
-    // not ask the now-absent Rust process to select a sleeper.
-    if (this.hostReaped.has(targetPid)) return;
+    // A default action may have ended it. The drain above retired its Workers.
+    if (this.#hasEnded(targetPid)) return;
     if (this.#getProcessExitSignal(targetPid, entry) > 0) return;
 
     // Select the exact eligible thread before waking a per-thread blocking
@@ -28294,19 +27924,6 @@ export class CentralizedKernelWorker {
       const next = waited.async ? waited.value : Promise.resolve("not-equal");
       void next.then(() => {
         this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
-          // A direct syscall that ended its process (SIGPIPE, SIGXFSZ, a
-          // default action applied at signal handoff) left the pid here; run
-          // the same termination the channel path runs after such a call.
-          const takeExited = this.#kernelInstanceForEntry(entry).exports
-            .kernel_direct_take_exited as (() => number) | undefined;
-          for (let pid = takeExited?.() ?? 0; pid !== 0; pid = takeExited?.() ?? 0) {
-            const channel = this.processes.get(pid)?.channels[0];
-            if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-              ?.KANDELO_DIRECT_DEBUG === "1") {
-              console.error(`[direct] pid ${pid} exited in a direct syscall; terminating`);
-            }
-            if (channel) this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-          }
           this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
           return undefined;
         });
