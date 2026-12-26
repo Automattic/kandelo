@@ -10,6 +10,7 @@ import type {
   DecodedWasmExportDescriptor,
   DecodedWasmImportDescriptor,
   WasmFunctionImportType,
+  WasmFunctionSignature,
 } from "./constants";
 import { describeLibrary, type DylinkMetadata } from "./dylink";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";
@@ -34,7 +35,7 @@ export interface LibraryImage {
   readonly module: WebAssembly.Module;
   readonly bytes: SharedArrayBuffer;
   /**
-   * `LibraryFacts` as JSON. A launch message carries every live image, and
+   * `LibraryFacts` as JSON (`EncodedFacts`). A launch message carries every live image, and
    * most programs use few of them, so the facts travel as one shared buffer
    * and are decoded on first use.
    */
@@ -43,12 +44,52 @@ export interface LibraryImage {
   readonly templateId: Uint8Array;
 }
 
-const encodeFacts = (facts: LibraryFacts): SharedArrayBuffer => {
-  const text = new TextEncoder().encode(JSON.stringify(facts, (_key, value: unknown) =>
+/**
+ * `LibraryFacts` as its JSON holds them.
+ *
+ * WHY not the facts themselves: each function import repeats its `imports`
+ * entry and carries a whole signature, though a library uses few different
+ * ones. Every thread of a GTK program decodes the facts of about 20 libraries
+ * and keeps them while it lives, and three quarters of those 6 MB were these
+ * repeats.
+ */
+interface EncodedFacts extends Omit<LibraryFacts, "functionImports"> {
+  readonly signatures: readonly WasmFunctionSignature[];
+  /** The place in `signatures` of each function in `imports`, in order. */
+  readonly functionSignatures: readonly number[];
+}
+
+const encodeFacts = ({ functionImports, ...facts }: LibraryFacts): SharedArrayBuffer => {
+  const places = new Map<string, number>();
+  const signatures: WasmFunctionSignature[] = [];
+  const functionSignatures = functionImports.map(({ signature }) => {
+    const key = JSON.stringify(signature);
+    let place = places.get(key);
+    if (place === undefined) {
+      places.set(key, place = signatures.length);
+      signatures.push(signature);
+    }
+    return place;
+  });
+  const encoded: EncodedFacts = { ...facts, signatures, functionSignatures };
+  const text = new TextEncoder().encode(JSON.stringify(encoded, (_key, value: unknown) =>
     value instanceof Set ? [...value] : value));
   const shared = new SharedArrayBuffer(text.byteLength);
   new Uint8Array(shared).set(text);
   return shared;
+};
+
+const decodeFunctionImports = (
+  { imports, signatures, functionSignatures }: EncodedFacts,
+): readonly WasmFunctionImportType[] => {
+  const functionImports: WasmFunctionImportType[] = [];
+  imports.forEach(({ module, name, kind }, importOrdinal) => {
+    if (kind !== "function") return;
+    const functionIndex = functionImports.length;
+    const signature = signatures[functionSignatures[functionIndex]!]!;
+    functionImports.push({ module, name, importOrdinal, functionIndex, signature });
+  });
+  return functionImports;
 };
 
 const decodedFacts = new WeakMap<SharedArrayBuffer, LibraryFacts>();
@@ -58,9 +99,11 @@ export function libraryFacts(image: LibraryImage): LibraryFacts {
   if (!facts) {
     // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode
     // a copy.
-    const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(image.encodedFacts).slice()));
+    const { signatures, functionSignatures, ...parsed } =
+      JSON.parse(new TextDecoder().decode(new Uint8Array(image.encodedFacts).slice()));
     facts = {
       ...parsed,
+      functionImports: decodeFunctionImports({ ...parsed, signatures, functionSignatures }),
       metadata: {
         ...parsed.metadata,
         tlsExports: new Set(parsed.metadata.tlsExports),
