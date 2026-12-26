@@ -562,21 +562,6 @@ class KernelExitCommitProtocolError extends Error {
 }
 
 /**
- * A failed shmat rollback leaves Rust attachment accounting and the process
- * address space with no provable common owner.
- *
- * Converting this to one syscall's errno would let the generation continue
- * after losing track of an attachment. The error must escape the entry scope
- * so the gate poisons the complete generation.
- */
-class KernelIpcShmatRollbackError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "KernelIpcShmatRollbackError";
-  }
-}
-
-/**
  * Rust returned EAGAIN but the host cannot recover or consume the exact
  * kernel-owned target that must be retained for the retry.
  *
@@ -1057,7 +1042,6 @@ const MSG_DONTWAIT = 0x0040;
 
 /** mmap flags */
 const MAP_SHARED = 0x01;
-const PROT_READ = 0x01;
 const PROT_WRITE = 0x02;
 const MAP_FIXED = 0x10;
 const MAP_ANONYMOUS = 0x20;
@@ -1118,7 +1102,6 @@ const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
 const SYS_CLOSE = ABI_SYSCALLS.Close;
 
-const SHM_RDONLY = 0o10000;
 
 const F_GETLK = 5;
 const F_SETLK = 6;
@@ -15677,14 +15660,6 @@ export class CentralizedKernelWorker {
         this.#failKernelInstance(err);
         return;
       }
-      if (err instanceof KernelIpcShmatRollbackError) {
-        // Rust accepted the attachment, but the host could not prove that both
-        // its process mapping and Rust's attachment count were restored.
-        // Continuing would make later ownership decisions from split state.
-        console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
-        this.#failKernelInstance(err);
-        return;
-      }
       if (err instanceof KernelTaskBindingError) {
         // A live channel that cannot bind to a kernel-owned task is a broken
         // host/kernel identity invariant. Continuing with an arbitrary EIO
@@ -16700,11 +16675,6 @@ export class CentralizedKernelWorker {
     // kernel reads the caller's `struct flock` itself and parks a blocking
     // request (runtime_core::wait_retry).)
 
-    // --- SysV IPC: shmat needs host-side process memory allocation ---
-    if (syscallNr === SYS_SHMAT) {
-      this.handleIpcShmat(channel, origArgs, rawArgs, entry);
-      return;
-    }
     // (SysV msgsnd/msgrcv/msgctl/shmctl/semctl and the POSIX mqueue syscalls
     // now go through the normal kernel path. Their caller structures —
     // `msgbuf`'s native `long` prefix, the cmd-dependent `msqid_ds`/`shmid_ds`
@@ -18024,84 +17994,64 @@ export class CentralizedKernelWorker {
         if (this.hostReaped?.has(channel.pid)) return;
       }
 
-      // --- mmap backing: populate files and register shared-memory intervals ---
+      // --- mmap: keep shared intervals equal to what they map ---
       if (syscallNr === SYS_MMAP && retVal > 0) {
         const mmapFd = origArgs[4];
         const mmapFlags = origArgs[3] >>> 0;
         const anonymousShared =
           (mmapFlags & MAP_SHARED) !== 0 && (mmapFlags & MAP_ANONYMOUS) !== 0;
-        if (anonymousShared || (mmapFd >= 0 && (mmapFlags & MAP_ANONYMOUS) === 0)) {
-          if ((mmapFlags & MAP_SHARED) !== 0) {
-            const sharedResult = anonymousShared
-              ? this.registerAnonymousSharedMmap(channel, retVal, origArgs, entry)
-              : fileSharedMmapPreparation?.kind === "prepared"
-                ? this.registerPreparedSharedMmap(
+        if (anonymousShared || (mmapFd >= 0 && (mmapFlags & MAP_SHARED) !== 0)) {
+          const sharedResult = anonymousShared
+            ? this.registerAnonymousSharedMmap(channel, retVal, origArgs, entry)
+            : fileSharedMmapPreparation?.kind === "prepared"
+              ? this.registerPreparedSharedMmap(
+                  channel,
+                  retVal,
+                  fileSharedMmapPreparation.context,
+                  entry,
+                )
+              : fileSharedMmapPreparation?.kind === "kernel-file"
+                ? this.registerKernelFileSharedMmap(
                     channel,
                     retVal,
                     fileSharedMmapPreparation.context,
                     entry,
                   )
-                : fileSharedMmapPreparation?.kind === "kernel-file"
-                  ? this.registerKernelFileSharedMmap(
-                      channel,
-                      retVal,
-                      fileSharedMmapPreparation.context,
-                      entry,
-                    )
-                  : fileSharedMmapPreparation?.kind === "unsupported"
-                    ? fileSharedMmapPreparation
-                    : this.mapSharedMmapFromFile(
-                      channel,
-                      retVal,
-                      origArgs,
-                      rawArgs[5] ?? 0n,
-                      entry,
-                    );
-            fileSharedMmapPreparation = null;
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (sharedResult.kind === "unsupported") {
-              this.populateMmapFromFile(
+                : fileSharedMmapPreparation?.kind === "unsupported"
+                  ? fileSharedMmapPreparation
+                  : this.mapSharedMmapFromFile(
+                    channel,
+                    retVal,
+                    origArgs,
+                    rawArgs[5] ?? 0n,
+                    entry,
+                  );
+          fileSharedMmapPreparation = null;
+          if (this.hostReaped?.has(channel.pid)) return;
+          if (sharedResult.kind === "error") {
+            // The kernel has already reserved the interval. Undo that
+            // allocation and report the backing's failure truthfully;
+            // silently leaving an untracked MAP_SHARED mapping would lose
+            // writes and violate fd-close/fork coherence.
+            try {
+              this.runSyntheticMemorySyscall(
                 channel,
-                retVal,
-                origArgs,
-                rawArgs[5] ?? 0n,
+                SYS_MUNMAP,
+                [
+                  retVal,
+                  alignWasmPageLength(origArgs[1]),
+                ],
                 entry,
               );
               if (this.hostReaped?.has(channel.pid)) return;
-            } else if (sharedResult.kind === "error") {
-              // The kernel has already reserved the interval. Undo that
-              // allocation and report the backing's failure truthfully;
-              // silently leaving an untracked MAP_SHARED mapping would lose
-              // writes and violate fd-close/fork coherence.
-              try {
-                this.runSyntheticMemorySyscall(
-                  channel,
-                  SYS_MUNMAP,
-                  [
-                    retVal,
-                    alignWasmPageLength(origArgs[1]),
-                  ],
-                  entry,
-                );
-                if (this.hostReaped?.has(channel.pid)) return;
-              } catch (error) {
-                this.#rethrowKernelEntryFatal(error);
-                // Preserve the original mmap failure even if rollback itself
-                // cannot be completed. The guest must not observe success.
-              }
-              retVal = -1;
-              publicationRetVal = -1;
-              errVal = sharedResult.errno;
+            } catch (error) {
+              this.#rethrowKernelEntryFatal(error);
+              // Preserve the original mmap failure even if rollback itself
+              // cannot be completed. The guest must not observe success.
             }
-          } else {
-            this.populateMmapFromFile(
-              channel,
-              retVal,
-              origArgs,
-              rawArgs[5] ?? 0n,
-              entry,
-            );
-            if (this.hostReaped?.has(channel.pid)) return;
+            retVal = -1;
+            publicationRetVal = -1;
+            errVal = sharedResult.errno;
           }
         }
       }
@@ -18142,7 +18092,7 @@ export class CentralizedKernelWorker {
         );
       }
 
-      if (syscallNr === SYS_SHMDT && retVal === 0) {
+      if ((syscallNr === SYS_SHMAT && retVal > 0) || (syscallNr === SYS_SHMDT && retVal === 0)) {
         this.#refreshKernelSharedMappingPid(channel.pid, entry);
       }
       if (syscallNr === SYS_MREMAP && retVal > 0) {
@@ -27495,52 +27445,6 @@ export class CentralizedKernelWorker {
     return inherit(parentPid, childPid, childMemoryLen);
   }
 
-  /** Call `kernel_shared_mapping_sysv_track`. */
-  #ksmSysvTrack(
-    pid: number,
-    addr: KernelPointer,
-    segId: number,
-    size: number,
-    readOnly: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvTrack = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_track as
-      | ((pid: number, addr: KernelPointer, segId: number, size: number, readOnly: number) => number)
-      | undefined;
-    if (!sysvTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvTrack(pid, addr, segId, size, readOnly);
-  }
-
-  /** Call `kernel_shared_mapping_sysv_sync_segment`. */
-  #ksmSysvSyncSegment(
-    segId: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvSyncSegment = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_sync_segment as
-      | ((segId: number) => number)
-      | undefined;
-    if (!sysvSyncSegment) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvSyncSegment(segId);
-  }
-
-  /** Call `kernel_shared_mapping_sysv_drop_mapping`. */
-  #ksmSysvDropMapping(
-    pid: number,
-    addr: KernelPointer,
-    segId: number,
-    size: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvDropMapping = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_drop_mapping as
-      | ((pid: number, addr: KernelPointer, segId: number, size: number) => number)
-      | undefined;
-    if (!sysvDropMapping) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvDropMapping(pid, addr, segId, size);
-  }
-
   /** Call `kernel_shared_mapping_file_track`. */
   #ksmFileTrack(
     pid: number,
@@ -27759,9 +27663,8 @@ export class CentralizedKernelWorker {
     const errno = -this.#kernelSharedMappingResult("track", result);
     if (errno === 0) return { kind: "mapped" };
     // ENOTSUP: a kernel-owned regular file the table cannot keep (a procfs
-    // snapshot, a synthetic regular file). It is populated once, like
-    // MAP_PRIVATE, which is what main does for every file without a host
-    // handle; see the `mmap()` row of docs/posix-status.md.
+    // snapshot, a synthetic regular file). The kernel filled the mapping once,
+    // like a private one; see the `mmap()` row of docs/posix-status.md.
     if (errno === ENOTSUP) return { kind: "unsupported" };
     return { kind: "error", errno };
   }
@@ -29752,117 +29655,6 @@ export class CentralizedKernelWorker {
     // host-held state of theirs for a callback to invalidate between prepare
     // and commit.
     return null;
-  }
-
-  /**
-   * Populate a file-backed mmap region by reading from the file fd via pread.
-   * Called after the kernel allocates the anonymous region and the host zeroes it.
-   * Reads in CH_DATA_SIZE chunks using the kernel's pread handler.
-   */
-  private populateMmapFromFile(
-    channel: ChannelInfo,
-    mmapAddr: number,
-    origArgs: number[],
-    rawPageOffset: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const fd = origArgs[4];
-    const mapLen = origArgs[1];
-    // musl sends page offset (off / 4096) as arg[5]
-    const fileOffsetBig = rawPageOffset * 4096n;
-    if (
-      rawPageOffset < 0n
-      || fileOffsetBig > BigInt(Number.MAX_SAFE_INTEGER)
-    ) {
-      throw new KernelScratchError(
-        "mmap file offset exceeds the host backend position domain",
-        EOVERFLOW,
-      );
-    }
-    let fileOffset = Number(fileOffsetBig);
-
-    const scratch = this.#requireMainScratchRegion();
-
-    let written = 0;
-    while (written < mapLen) {
-      const chunkSize = Math.min(CH_DATA_SIZE, mapLen - written);
-
-      let attempt: { bytesRead: number; bytes: Uint8Array };
-      try {
-        attempt = scratch.withLease((lease) => {
-          const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-          kernelView.setUint32(CH_SYSCALL, SYS_PREAD, true);
-          kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
-          lease.writeAddress(
-            CH_ARGS + CH_ARG_SIZE,
-            CH_DATA,
-            chunkSize,
-            "u64-le",
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 2 * CH_ARG_SIZE,
-            BigInt(chunkSize),
-            true,
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 3 * CH_ARG_SIZE,
-            BigInt(fileOffset),
-            true,
-          );
-          kernelView.setBigInt64(CH_ARGS + 4 * CH_ARG_SIZE, 0n, true);
-          kernelView.setBigInt64(CH_ARGS + 5 * CH_ARG_SIZE, 0n, true);
-
-          this.#bindKernelTidForChannel(channel, entry);
-          this.currentHandlePid = channel.pid;
-          try {
-            this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_handle_channel",
-              [
-                lease.exportPointer(0, CH_TOTAL_SIZE),
-                CH_TOTAL_SIZE,
-                channel.pid,
-                0n,
-              ],
-            );
-          } finally {
-            this.currentHandlePid = 0;
-          }
-          const bytesRead = Number(
-            lease.dataView(0, CH_TOTAL_SIZE).getBigInt64(CH_RETURN, true),
-          );
-          if (
-            !Number.isSafeInteger(bytesRead)
-            || bytesRead < 0
-            || bytesRead > chunkSize
-          ) {
-            return { bytesRead, bytes: new Uint8Array(0) };
-          }
-          return {
-            bytesRead,
-            bytes: lease.copyOut(CH_DATA, bytesRead),
-          };
-        });
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        break; // pread failed, leave rest as zeros
-      }
-      if (this.#finishSignalTermination(channel, entry)) return;
-
-      const { bytesRead } = attempt;
-      if (!Number.isSafeInteger(bytesRead) || bytesRead <= 0) break;
-      if (bytesRead > chunkSize) break;
-
-      // The lease ended with owned bytes; the destination is a guest
-      // virtual address even when this image shares physical storage.
-      writeProcessBytes(channel.source, mmapAddr + written, attempt.bytes);
-
-      written += bytesRead;
-      fileOffset += bytesRead;
-
-      if (bytesRead < chunkSize) break; // short read = EOF
-    }
   }
 
   /**
@@ -34430,20 +34222,7 @@ export class CentralizedKernelWorker {
     );
   }
 
-  // =========================================================================
-  // SysV IPC attach allocates guest memory and transfers the initial bytes.
-  //
-  // The host still provides mmap address allocation
-  // and data transfer between kernel and process memory.
-  //
-  // msgsnd/msgrcv, msgctl/shmctl and semctl used to be intercepted too,
-  // because their caller structures are caller-native and, for the control
-  // calls, cmd-dependent in both direction and size. Those arguments are now
-  // declared KernelDereferenced: the kernel reads and writes the caller's
-  // memory itself, so the layout knowledge lives beside the Rust types that
-  // define it rather than in a second copy here.
-  // =========================================================================
-
+  /** Run a system call the program did not ask for, as the thread of `channel`. */
   private runSyntheticMemorySyscall(
     channel: ChannelInfo,
     syscallNr: number,
@@ -34492,274 +34271,6 @@ export class CentralizedKernelWorker {
       return { retVal: -EINTR_ERRNO, errVal: EINTR_ERRNO };
     }
     return captured;
-  }
-
-  /**
-   * Restore both process-address-space and Rust attachment ownership after a
-   * partially completed shmat.
-   *
-   * WHY: this helper receives the one exact lexical entry explicitly. It may
-   * not capture or reuse ambient Wasm authority, and an unproven rollback must
-   * poison the generation instead of being converted to an ordinary errno.
-   */
-  #rollbackIpcShmatWithinKernelEntry(
-    channel: ChannelInfo,
-    shmid: number,
-    size: number,
-    allocatedAddr: number | null,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (allocatedAddr !== null) {
-      const unmap = this.runSyntheticMemorySyscall(
-        channel,
-        SYS_MUNMAP,
-        [allocatedAddr, size],
-        entry,
-      );
-      if (this.hostReaped.has(channel.pid)) return;
-      if (
-        !Number.isSafeInteger(unmap.retVal)
-        || unmap.retVal < 0
-        || unmap.errVal !== 0
-      ) {
-        throw new KernelIpcShmatRollbackError(
-          `cannot roll back shmat process mapping for pid=${channel.pid}`,
-        );
-      }
-    }
-
-    const kernelShmdt = this.#kernelInstanceForEntry(entry).exports
-      .kernel_ipc_shmdt_for_process as
-      ((pid: number, shmid: number) => number) | undefined;
-    if (!kernelShmdt) {
-      throw new KernelIpcShmatRollbackError(
-        "kernel lacks required shmat rollback export",
-      );
-    }
-    const result = kernelShmdt(channel.pid, shmid);
-    if (!Number.isSafeInteger(result) || result !== 0) {
-      throw new KernelIpcShmatRollbackError(
-        `cannot roll back shmat attachment ${shmid} for pid=${channel.pid}`,
-      );
-    }
-  }
-
-  /** shmat: allocate a process interval and attach it to authoritative bytes. */
-  private handleIpcShmat(
-    channel: ChannelInfo,
-    args: number[],
-    rawArgs: readonly bigint[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const [shmid, shmaddr, flags] = args;
-    let checkedShmaddr: number;
-    try {
-      // WHY: Number(rawArg) followed by >>> 0 silently aliases a valid wasm64
-      // address to its low 32 bits. Preserve the channel's i64 value until the
-      // caller-width and lossless host-index checks have both succeeded.
-      checkedShmaddr = checkedWasmPointer(
-        rawArgs?.[1] ?? shmaddr,
-        this.getPtrWidth(channel.pid),
-        "shmat address",
-      );
-    } catch (error) {
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
-    const callerTid = this.guestTidForChannel(channel);
-    this.validateKernelTid(channel.pid, callerTid, entry);
-
-    // A previously sole observer may not have published at ordinary boundaries.
-    // Force it current before this new attachment reads the segment.
-    this.#ksmSysvSyncSegment(shmid, entry);
-
-    const kernelShmat = this.#kernelInstanceForEntry(entry).exports.kernel_ipc_shmat_for_task as
-      (pid: number, tid: number, shmid: number, shmaddr: number, flags: number) => number;
-    const sizeOrErr = kernelShmat(
-      channel.pid,
-      callerTid,
-      shmid,
-      // The kernel owns attachment accounting but not the process mapping
-      // address; this legacy ABI slot is intentionally ignored by Rust.
-      0,
-      flags,
-    );
-    if (sizeOrErr < 0) {
-      this.completeChannelRawAndRelisten(
-        channel,
-        sizeOrErr,
-        -sizeOrErr,
-        entry,
-      );
-      return;
-    }
-    const size = sizeOrErr;
-
-    const readOnly = (flags & SHM_RDONLY) !== 0;
-    const prot = readOnly ? PROT_READ : PROT_READ | PROT_WRITE;
-    let allocatedAddr: number | null = null;
-
-    try {
-      const mmap = this.runSyntheticMemorySyscall(channel, SYS_MMAP, [
-        checkedShmaddr,
-        size,
-        prot,
-        0x22, // MAP_PRIVATE | MAP_ANONYMOUS: host supplies sharing.
-        -1,
-        0,
-      ], entry);
-      if (this.hostReaped.has(channel.pid)) return;
-      if (mmap.retVal < 0) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        const errno = mmap.errVal || ENOMEM;
-        this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-        return;
-      }
-      allocatedAddr = checkedWasmPointer(
-        mmap.retVal,
-        this.getPtrWidth(channel.pid),
-        "shmat mapped address",
-      );
-      // Unlike mmap, a non-null shmat address is not merely a fallback hint.
-      if (checkedShmaddr !== 0 && allocatedAddr !== checkedShmaddr) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EINVAL, EINVAL, entry);
-        return;
-      }
-
-      // Validate the kernel-side identity before materializing either bytes or
-      // a host mirror. If a memory64 address cannot fit the kernel's pointer
-      // model, the catch path can still roll back the raw nattch and mmap
-      // without leaving non-authoritative state behind.
-      const kernelAllocatedAddr = this.toKernelPtr(allocatedAddr);
-
-      let mappedRangeValid = false;
-      try {
-        this.checkedProcessRange(
-          channel,
-          allocatedAddr,
-          size,
-          "shmat mapped range",
-        );
-        mappedRangeValid = true;
-      } catch {}
-      if (!mappedRangeValid) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-        return;
-      }
-
-      // The kernel reads its own segment bytes and seeds the process's mapped
-      // range from them, so the snapshot no longer travels back to the host
-      // through chunked `kernel_ipc_shm_read_chunk` scratch round trips.
-      const trackResult = this.#ksmSysvTrack(
-        channel.pid,
-        kernelAllocatedAddr,
-        shmid,
-        size,
-        readOnly ? 1 : 0,
-        entry,
-      );
-      this.#refreshKernelSharedMappingPid(channel.pid, entry);
-      if (!Number.isSafeInteger(trackResult) || trackResult > 0) {
-        throw new Error(
-          `Invalid SysV mirror registration result from the kernel: ${trackResult}`,
-        );
-      }
-      if (trackResult < 0) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-        return;
-      }
-      const recordMapping = this.#kernelInstanceForEntry(entry).exports
-        .kernel_ipc_shm_record_mapping_for_task as
-        ((
-          pid: number,
-          tid: number,
-          addr: KernelPointer,
-          shmid: number,
-          size: number,
-        ) => number) | undefined;
-      const recordResult = recordMapping
-        ? recordMapping(
-          channel.pid,
-          callerTid,
-          kernelAllocatedAddr,
-          shmid,
-          size,
-        )
-        : -EIO;
-      if (!Number.isSafeInteger(recordResult) || recordResult !== 0) {
-        // Unwind the mirror without publishing: these bytes are the segment's
-        // own, and the attachment they belong to is about to be released.
-        this.#ksmSysvDropMapping(
-          channel.pid,
-          kernelAllocatedAddr,
-          shmid,
-          size,
-          entry,
-        );
-        this.#refreshKernelSharedMappingPid(channel.pid, entry);
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        const errno = Number.isSafeInteger(recordResult) && recordResult < 0
-          ? -recordResult
-          : EIO;
-        this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-        return;
-      }
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      if (err instanceof KernelIpcShmatRollbackError) throw err;
-      console.error(`[handleIpcShmat] mmap failed for pid=${channel.pid}:`, err);
-      this.#rollbackIpcShmatWithinKernelEntry(
-        channel,
-        shmid,
-        size,
-        allocatedAddr,
-        entry,
-      );
-      if (this.hostReaped.has(channel.pid)) return;
-      const errno = err instanceof KernelScratchError ? EIO : ENOMEM;
-      this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-      return;
-    }
-
-    this.completeChannelRawAndRelisten(channel, allocatedAddr!, 0, entry);
   }
 
   // =========================================================================

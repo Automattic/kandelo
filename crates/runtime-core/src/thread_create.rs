@@ -12,7 +12,7 @@ use wasm_posix_shared::{Errno, ProcessMemoryAccess};
 use crate::guest_ptr::read_guest_bytes_into_at_any_address;
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
-use crate::thread_slots::{SlotUse, ThreadSlot};
+use crate::thread_slots::{SlotUse, ThreadSlot, take_ready};
 
 const CLONE_PARENT_SETTID: u32 = 0x0010_0000;
 
@@ -112,7 +112,7 @@ pub fn create(
 
     let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
     let threads = proc.threads.len() + 1;
-    let slot = proc.thread_slots.take(&mut proc.memory, SlotUse::Thread, threads)?;
+    let slot = take_ready(proc, host, SlotUse::Thread, threads)?;
     let tid = match table.create_thread(pid, caller, request.stack, tls, clear_tid) {
         Ok(tid) => tid,
         Err(error) => {
@@ -171,6 +171,7 @@ pub fn launch_failed(
 mod tests {
     use super::*;
     use crate::process::test_host::GuestMemoryHost;
+    use wasm_posix_shared::retirement::WORD_OFFSET;
 
     const CHANNEL: u64 = 0x1_0000;
     const PARENT_WORD: u64 = 0x3_0000;
@@ -254,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_that_cannot_grow_gets_no_thread() {
+        let (mut table, mut host, pid) = setup(1);
+        ask(&mut host, FLAGS, PARENT_WORD, CHILD_WORD);
+        host.grow_limit = Some(0);
+        assert_eq!(create(&mut table, &mut host, pid, pid, CHANNEL), Err(Errno::ENOMEM));
+        assert!(table.get(pid).unwrap().threads.is_empty());
+        host.grow_limit = None;
+        create(&mut table, &mut host, pid, pid, CHANNEL).unwrap();
+        assert!(host.cleared.is_empty());
+    }
+
+    #[test]
     fn a_failed_launch_leaves_no_trace() {
         let (mut table, mut host, pid) = setup(1);
         ask(&mut host, FLAGS, PARENT_WORD, CHILD_WORD);
@@ -264,6 +277,12 @@ mod tests {
 
         let second = create(&mut table, &mut host, pid, pid, CHANNEL).unwrap();
         assert_eq!(second.slot.address, first.slot.address);
+        // Nothing of the first thread is left there.
+        let end = second.slot.address + second.slot.length;
+        let channel = second.slot.address + 0x2_0000;
+        assert_eq!(host.cleared, [(second.slot.address as u64, second.slot.length as u64)]);
+        assert_eq!(host.memory.len(), end - CHANNEL as usize);
+        assert_eq!(host.peek((channel + WORD_OFFSET) as u64, 8), (channel as u64).to_le_bytes());
         // A Worker may still write to this slot, and the caller reused its word.
         host.poke(PARENT_WORD, &9u32.to_le_bytes());
         launch_failed(&mut table, &mut host, pid, second.tid, true).unwrap();

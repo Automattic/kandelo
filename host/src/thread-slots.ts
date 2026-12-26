@@ -1,11 +1,9 @@
 /**
- * The host's part in a thread's own memory (`runtime_core::thread_slots`).
- *
- * The kernel decides how large a thread's slot is, where, and when it may be
- * used again. The host makes the memory there ready, because only the engine
- * can grow it.
+ * A thread's own memory, as the kernel hands it out
+ * (`runtime_core::thread_slots`): how large it is, where, and when it may be
+ * used again. The host only finds its parts.
  */
-import { PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { WASM_PAGE_SIZE } from "./constants";
 import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE,
@@ -14,8 +12,6 @@ import {
   THREAD_SLOT_RECORD_BYTES,
 } from "./generated/abi";
 import { readRecordFields } from "./kernel-record";
-import { growMemoryToCover } from "./process-memory";
-import { fillProcessBytes, prepareChannel } from "./process-memory-views";
 
 export interface ThreadTlsAllocation {
   readonly offset: number;
@@ -76,15 +72,4 @@ export function decodeThreadLaunch(record: Uint8Array): KernelThreadLaunch {
   const [tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr] =
     readRecordFields(record, THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).slice(THREAD_SLOT_RECORD_BYTES / 8);
   return { slot: decodeThreadSlot(record), tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr };
-}
-
-/** Grow the memory over a new slot and clear what its last owner left. */
-export function prepareThreadSlot(memory: WebAssembly.Memory, slot: ThreadSlot, ptrWidth: 4 | 8): void {
-  growMemoryToCover(memory, slot.address + slot.byteLength, ptrWidth);
-  prepareChannel(memory, slot.channelOffset);
-  fillProcessBytes(memory, slot.controlOffset, WASM_PAGE_SIZE, 0);
-  fillProcessBytes(memory, slot.forkSaveOffset, WASM_PAGE_SIZE, 0);
-  if (slot.byteLength > PAGES_PER_THREAD * WASM_PAGE_SIZE) {
-    fillProcessBytes(memory, slot.tls.offset, slot.tls.byteLength, 0);
-  }
 }

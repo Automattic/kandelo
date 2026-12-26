@@ -316,7 +316,6 @@ mod wasm_api_source_guards {
         for context in [
             "fn checked_channel_pointer(raw: i64) -> Result<usize, Errno> {",
             "checked_channel_pointer(channel_scalar::process_address_argument(",
-            "match checked_channel_pointer(args[$index]) {",
         ] {
             assert_eq!(
                 channel_dispatch_source.matches(context).count(),
@@ -328,7 +327,7 @@ mod wasm_api_source_guards {
             channel_dispatch_source
                 .matches("checked_channel_pointer(")
                 .count(),
-            3,
+            2,
             "review every new direct widened-channel pointer conversion"
         );
         // The SysV IPC control buffers used to be command-dependent SCRATCH
@@ -384,12 +383,7 @@ mod wasm_api_source_guards {
                 2,
             ),
             (
-                r#"let _shmaddr = conditional_process_address!(1);
-            kernel_ipc_shmat(a1, a2, a3)"#,
-                1,
-            ),
-            (
-                r#"let shmaddr = conditional_process_address!(0);
+                r#"let shmaddr = process_address!(0);
             kernel_ipc_shmdt_addr(shmaddr)"#,
                 1,
             ),

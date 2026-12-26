@@ -14,7 +14,6 @@ import { prepareChannel } from "../src/process-memory-views";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 import { NodePlatformIO } from "../src/platform/node";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { prepareThreadSlot } from "../src/thread-slots";
 import type { ProcessLayout } from "../src/process-layout";
 import { detectPtrWidth } from "../src/constants";
 import {
@@ -1106,7 +1105,6 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
         if (processChannelOffset === undefined) {
           throw new Error(`Unknown process channel for pid ${clonePid}`);
         }
-        prepareThreadSlot(memory, slot, clonePtrWidth);
         kernelWorker.attachThreadChannel(attachment, slot.channelOffset, slot.byteLength);
         const processGeneration = externrefGenerations.get(clonePid);
         if (!processGeneration) {

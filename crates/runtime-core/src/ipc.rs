@@ -24,7 +24,7 @@ const IPC_STAT: i32 = 2;
 const IPC_R: u32 = 0o400;
 const IPC_W: u32 = 0o200;
 const IPC_PERM_MASK: u32 = 0o777;
-const SHM_RDONLY: u32 = 0o10000;
+pub const SHM_RDONLY: u32 = 0o10000;
 
 // msgrcv flags
 const MSG_NOERROR: u32 = 0o10000;

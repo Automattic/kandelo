@@ -75,7 +75,6 @@ export {
 export { parseDylinkSection, loadSharedLibrary, loadSharedLibrarySync, DynamicLinker } from "./dylink";
 export type { DylinkMetadata, LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
 export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
-export { prepareThreadSlot } from "./thread-slots";
 export type { KernelThreadSlot, ThreadSlot } from "./thread-slots";
 export type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 export {

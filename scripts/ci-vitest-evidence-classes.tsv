@@ -302,7 +302,6 @@ host/test/kernel-exec-entry.test.ts	source-only
 host/test/kernel-export-failure-audit.test.ts	source-only
 host/test/kernel-host-destroy.test.ts	prepared-product
 host/test/kernel-initialization-lifetime.test.ts	source-only
-host/test/kernel-ipc-shmat-entry.test.ts	source-only
 host/test/kernel-large-transfer-protocol.test.ts	source-only
 host/test/kernel-late-channel.test.ts	prepared-product
 host/test/kernel-native-comparison-fallback.test.ts	prepared-product

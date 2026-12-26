@@ -3774,8 +3774,7 @@ pub mod sync_force {
 ///
 /// Not fenced, deliberately: `stat`/`fstat` (a store never changes the size,
 /// and POSIX lets the timestamps lag), `close`, locks and `lseek` (no
-/// content), and file-change notifications. `mmap` of a private copy
-/// populates through `pread`, which is fenced.
+/// content), and file-change notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorFence {
     /// The syscall touches no file content.
@@ -3800,6 +3799,7 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         SYS_COPY_FILE_RANGE, SYS_FALLOCATE, SYS_PREADV, SYS_PREADV2, SYS_PWRITEV, SYS_PWRITEV2,
         SYS_SENDFILE, SYS_SPLICE,
     };
+    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
     // Named as the host names them, so the parity check can compare lists.
     const SYS_READ: u32 = S::Read as u32;
     const SYS_WRITE: u32 = S::Write as u32;
@@ -3813,6 +3813,7 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
     const SYS_TRUNCATE: u32 = S::Truncate as u32;
     const SYS_OPEN: u32 = S::Open as u32;
     const SYS_OPENAT: u32 = S::Openat as u32;
+    const SYS_MMAP: u32 = S::Mmap as u32;
     let fd = |index: usize| Some(args[index] as i32);
     match nr {
         SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_READV | SYS_WRITEV
@@ -3823,6 +3824,9 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         // splice / copy_file_range (fd_in, off_in, fd_out, off_out, ...).
         SYS_SPLICE | SYS_COPY_FILE_RANGE => DescriptorFence::Fds([fd(0), fd(2)]),
         SYS_FSYNC | SYS_FDATASYNC | SYS_TRUNCATE => DescriptorFence::InExport,
+        // A private mapping is filled from its file. One that is shared pulls
+        // the others when it joins them.
+        SYS_MMAP if (args[3] as u32) & (MAP_SHARED | MAP_ANONYMOUS) == 0 => DescriptorFence::Fds([fd(4), None]),
         SYS_OPEN if (args[1] as u32) & wasm_posix_shared::flags::O_TRUNC != 0 => {
             DescriptorFence::AllMappedFiles
         }
@@ -5269,21 +5273,21 @@ impl SharedMappingTable {
 
     /// Track a new SysV attachment. The kernel owns the segment's identity,
     /// lifetime and bytes; this records what the attachment last observed.
-    pub fn track_sysv_mapping(
+    pub(crate) fn track_sysv_mapping(
         &mut self,
         pid: u32,
         map_addr: u64,
         seg_id: i32,
         size: usize,
         read_only: bool,
-        io: &mut dyn SharedMappingIo,
+        io: &mut (impl SysvMappingIo + ?Sized),
     ) -> Result<(), Errno> {
         if self.sysv_mapping(pid, map_addr).is_some() { return Err(Errno::EEXIST); }
         let version = if self.sysv_versions.contains_key(&seg_id) { None } else {
             Some(self.sysv_versions.prepare_io(seg_id, 0)?)
         };
         let mut snapshot = IoBuffer::try_filled(size, 0)?;
-        io.shm_read(seg_id, 0, &mut snapshot)?;
+        io.read_sysv_segment(seg_id, 0, &mut snapshot)?;
         let seen_version = self.sysv_segment_version(seg_id);
         let process = if self.sysv.contains_key(&pid) { None } else {
             Some(self.sysv.prepare_io(pid, ProcessMappings::new(PreparedMap::new()))?)
@@ -5301,7 +5305,7 @@ impl SharedMappingTable {
                 segment_offset: 0,
             },
         )?;
-        io.write_process(pid, map_addr, &prepared.value().snapshot)?;
+        io.write_sysv_process(pid, map_addr, &prepared.value().snapshot)?;
         if let Some(version) = version { self.sysv_versions.publish_io(version); }
         if let Some(process) = process { self.sysv.publish_io(process); }
         self.sysv.get_mut(&pid).expect("prepared process missing").publish_io(prepared);
@@ -9622,9 +9626,14 @@ mod shared_mapping_tests {
         assert_eq!(descriptor_fence_for(S::Open as u32, &args(0, rdwr, 0)), DescriptorFence::None);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, trunc)), DescriptorFence::AllMappedFiles);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, rdwr)), DescriptorFence::None);
-        for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32, S::Mmap as u32] {
+        for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32] {
             assert_eq!(descriptor_fence_for(nr, &args(3, 0, 0)), DescriptorFence::None);
         }
+        let map = |flags: u32| descriptor_fence_for(S::Mmap as u32, &[0, 4096, 1, flags as i64, 9, 0]);
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED};
+        assert_eq!(map(MAP_PRIVATE), one(9));
+        assert_eq!(map(MAP_SHARED), DescriptorFence::None);
+        assert_eq!(map(MAP_PRIVATE | MAP_ANONYMOUS), DescriptorFence::None);
     }
 
     /// Hazard 1: a newcomer's join used to refresh every existing observer

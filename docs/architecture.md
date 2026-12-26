@@ -200,13 +200,6 @@ kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
 kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
 kernel_take_vfork_slot(pid, out_ptr, out_len) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot) → 0 | -errno
-kernel_ipc_shmat_for_task(pid, tid, shmid, addr, flags) → segment_size | -errno
-kernel_ipc_shm_record_mapping_for_task(pid, tid, addr, shmid, size) → 0 | -errno
-kernel_ipc_shm_lookup_mapping_for_task(pid, tid, addr) → packed_size_and_shmid | -errno
-kernel_ipc_shmdt_addr_for_task(pid, tid, addr) → 0 | -errno
-kernel_ipc_shmat_for_process(pid, shmid, addr, flags) → segment_size | -errno
-kernel_ipc_shm_record_mapping_for_process(pid, addr, shmid, size) → 0 | -errno
-kernel_ipc_shmdt_addr_for_process(pid, addr) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 kernel_transfer_scratch_begin(minimum_capacity) → reservation_token | -errno
 kernel_transfer_scratch_pointer(reservation_token) → kernel_owned_pointer | 0
@@ -2925,7 +2918,7 @@ TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
 
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
-`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The kernel makes the process `WebAssembly.Memory` large enough before it commits a `brk`, `mmap` or `mremap`, so one that cannot be backed fails with `ENOMEM` and changes nothing. It clears only the pages that existed before, since new ones are zero, and moves the bytes of an `mremap` itself. The host still grows the memory for a pthread slot.
+`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The kernel makes the process `WebAssembly.Memory` large enough before it commits a `brk`, `mmap` or `mremap`, so one that cannot be backed fails with `ENOMEM` and changes nothing. It clears only the pages that existed before, since new ones are zero, and moves the bytes of an `mremap` itself. It fills a private file mapping from its file and attaches a SysV segment in the same call. A pthread slot is grown and cleared the same way when the kernel hands it out.
 
 For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
@@ -7006,7 +6999,7 @@ Split metadata and additional references are acquired before destructive
 cleanup, so reference overflow leaves the mappings unchanged. All guest
 mappings stay inside disposable workers.
 Fixed anonymous, private-file and new device mappings retire the affected
-device interval before the host populates replacement bytes. DRI admission
+device interval before the replacement gets its bytes. DRI admission
 stages new metadata, then commits clipped views with their canonical
 offsets. Allocation rejection returns temporary references and restores the old allocator and device
 bindings; accepted retirement cannot revoke the newly installed view.

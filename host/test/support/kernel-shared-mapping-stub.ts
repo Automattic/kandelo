@@ -42,21 +42,6 @@ export interface SysvMirrorStubOptions {
    * refusal path without needing a kernel that can actually fail.
    */
   readonly fail?: Partial<Record<SysvMirrorEntryName, number>>;
-  /**
-   * Stand in for the one visible side effect of a successful `track`: the
-   * kernel seeds the process's mapped range from the segment's authoritative
-   * bytes. Tests that assert the guest saw those bytes supply this; tests that
-   * only care about call ordering leave it out.
-   *
-   * Runs before the attachment is recorded, matching the kernel, where a
-   * failed seed means no attachment is tracked at all.
-   */
-  readonly seedProcessBytes?: (
-    pid: number,
-    addr: number,
-    segId: number,
-    size: number,
-  ) => void;
 }
 
 export type SysvMirrorEntryName =
@@ -64,10 +49,6 @@ export type SysvMirrorEntryName =
   | "kernel_shared_mapping_sync_process"
   | "kernel_shared_mapping_release_process"
   | "kernel_shared_mapping_inherit"
-  | "kernel_shared_mapping_sysv_track"
-  | "kernel_shared_mapping_sysv_sync_segment"
-  | "kernel_shared_mapping_sysv_publish_mapping"
-  | "kernel_shared_mapping_sysv_drop_mapping"
   | "kernel_shared_mapping_file_track"
   | "kernel_shared_mapping_flush"
   | "kernel_shared_mapping_unmap"
@@ -82,10 +63,6 @@ export const SYSV_MIRROR_EXPORT_NAMES: readonly SysvMirrorEntryName[] = [
   "kernel_shared_mapping_sync_process",
   "kernel_shared_mapping_release_process",
   "kernel_shared_mapping_inherit",
-  "kernel_shared_mapping_sysv_track",
-  "kernel_shared_mapping_sysv_sync_segment",
-  "kernel_shared_mapping_sysv_publish_mapping",
-  "kernel_shared_mapping_sysv_drop_mapping",
   "kernel_shared_mapping_file_track",
   "kernel_shared_mapping_flush",
   "kernel_shared_mapping_unmap",
@@ -104,7 +81,7 @@ export interface SysvMirrorStub {
   readonly calls: SysvMirrorStubCall[];
   /** Drop-in `kernelExports` entries. */
   readonly exports: Record<string, unknown>;
-  /** Seed an attachment without going through `track`. */
+  /** Add an attachment, as `shmat` would have. */
   seed(pid: number, addr: number, attachment: StubSysvAttachment): void;
   /** Shared-mapping count for one process, as the kernel would report it. */
   count(pid: number): number;
@@ -137,10 +114,6 @@ export function createKernelSharedMappingStub(
     return map;
   };
 
-  const retire = (pid: number): void => {
-    if (attachments.get(pid)?.size === 0) attachments.delete(pid);
-  };
-
   const count = (pid: number): number =>
     (attachments.get(pid)?.size ?? 0) + (fileMappings.get(pid)?.size ?? 0);
 
@@ -166,78 +139,11 @@ export function createKernelSharedMappingStub(
         toldFd: number,
       ): number =>
         record("kernel_report_host_mapping_writeback_error", [pid, mapAddr, dev, ino, toldFd]) ?? 0,
-      kernel_shared_mapping_sysv_track: (
-        pid: number,
-        addr: number | bigint,
-        segId: number,
-        size: number,
-        readOnly: number,
-      ): number => {
-        const forced = record("kernel_shared_mapping_sysv_track", [
-          pid,
-          addr,
-          segId,
-          size,
-          readOnly,
-        ]);
-        if (forced !== null) return forced;
-        options.seedProcessBytes?.(pid, Number(addr), segId, size);
-        pidMap(pid).set(Number(addr), {
-          segId,
-          size,
-          readOnly: readOnly !== 0,
-        });
-        return 0;
-      },
       kernel_shared_mapping_sync_process: (
         pid: number,
         force: number,
       ): number =>
         record("kernel_shared_mapping_sync_process", [pid, force]) ?? 0,
-      kernel_shared_mapping_sysv_sync_segment: (segId: number): number =>
-        record("kernel_shared_mapping_sysv_sync_segment", [segId]) ?? 0,
-      kernel_shared_mapping_sysv_publish_mapping: (
-        pid: number,
-        addr: number | bigint,
-        segId: number,
-        size: number,
-      ): number => {
-        const forced = record("kernel_shared_mapping_sysv_publish_mapping", [
-          pid,
-          addr,
-          segId,
-          size,
-        ]);
-        if (forced !== null) return forced;
-        const mapping = attachments.get(pid)?.get(Number(addr));
-        // The kernel refuses when its two authorities disagree; mirror that,
-        // because the host's shmdt path depends on the refusal.
-        if (!mapping || mapping.segId !== segId || mapping.size !== size) {
-          return -EIO;
-        }
-        return 0;
-      },
-      kernel_shared_mapping_sysv_drop_mapping: (
-        pid: number,
-        addr: number | bigint,
-        segId: number,
-        size: number,
-      ): number => {
-        const forced = record("kernel_shared_mapping_sysv_drop_mapping", [
-          pid,
-          addr,
-          segId,
-          size,
-        ]);
-        if (forced !== null) return forced;
-        const mapping = attachments.get(pid)?.get(Number(addr));
-        if (!mapping || mapping.segId !== segId || mapping.size !== size) {
-          return -EIO;
-        }
-        attachments.get(pid)!.delete(Number(addr));
-        retire(pid);
-        return 0;
-      },
       kernel_shared_mapping_release_process: (
         pid: number,
         publish: number,
