@@ -2,7 +2,8 @@
 
 Status: **approved by the maintainer on 2026-12-25; steps 1, 3 and 4 are
 implemented. Step 2 follows #2079.**
-See [Decisions](#decisions). It continues Frontier D of the
+See [Decisions](#decisions). The [whole plan](2026-12-25-host-typescript-to-rust.md)
+extends it to the rest of the host. It continues Frontier D of the
 [Rust-first design](2026-08-25-rust-first-runtime-design.md), which left fork
 and exec for last.
 
