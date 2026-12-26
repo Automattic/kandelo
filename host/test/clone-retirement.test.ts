@@ -54,7 +54,11 @@ async function actualCloneRetirementControl(
   // The mocked Worker never executes the module. Clone admission still
   // compiles a real Wasm module through the same cache as the host entry.
   const programBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]).buffer;
-  const info = { memory, memoryLease, programBytes, ptrWidth, channelOffset: 0,
+  const programModule = new WebAssembly.Module(programBytes);
+  // What the kernel read when it checked these bytes for the main Worker.
+  const functionImports = [{ module: "env", name: "read", importOrdinal: 0, functionIndex: 0, signature: { params: [], results: [] } }];
+  const programArtifactPolicy = vi.fn(() => ({ failures: [], functionImports, abiMarkerMissing: false }));
+  const info = { memory, memoryLease, programBytes, programModule, ptrWidth, channelOffset: 0,
     externrefGeneration: { id: 1 }, libraries: [], secureExec: false,
   };
   const processes = new Map<number, any>([[pid, info]]);
@@ -86,6 +90,7 @@ async function actualCloneRetirementControl(
     forkResumeStatus: () => forkResumeStatus,
     // Only a JavaScriptCore host has a rewriter.
     retirementChecksModule: () => undefined,
+    programArtifactPolicy,
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
     // With direct syscalls off no thread holds an in-thread kernel instance.
@@ -112,7 +117,7 @@ async function actualCloneRetirementControl(
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
-    "directAttachment" | "releaseDirectThread" |
+    "directAttachment" | "releaseDirectThread" | "programArtifactPolicy" |
     "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
     "failDeferredCloneLaunch"
   >);
@@ -157,7 +162,7 @@ async function actualCloneRetirementControl(
       get forkSaveOffset() { exec("clone attachment"); return 65536; },
     },
   } as ThreadChannelAttachment);
-  return { pending, launched, info, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
+  return { pending, launched, info, programModule, programBytes, functionImports, programArtifactPolicy, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
     attachThreadChannel, finalizeThreadExit, diagnostics, retirementNotices,
     get admitted() { return admitted; }, start: () => start(), cancel: () => cancel(),
     /** End the process. It has no main Worker here; only its thread counts. */
@@ -278,6 +283,18 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.retirementNotices).toMatchObject([{ retirementMode: "quiescent", ptrWidth }]);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
+  });
+
+  it(`${host} actual clone sends the program's function imports, so its Worker need not parse the program (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    expect(r.programArtifactPolicy).toHaveBeenCalledWith(r.programModule, r.programBytes);
+    expect(r.createWorker.mock.calls[0]![0]).toMatchObject({ programFunctionImports: r.functionImports });
+    r.createWorker.mock.results[0].value.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
+    await r.pending;
+    r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
+    await r.admitted.termination;
+    await r.retire();
   });
 
   it(`${host} actual batch cancels a starting pthread until its realm acknowledges retirement (${ptrWidth})`, async () => {

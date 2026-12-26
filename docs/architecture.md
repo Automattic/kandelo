@@ -2745,8 +2745,11 @@ Within one artifact-policy check, the import declarations, export names,
 and custom-section names are read once for the checks that use them. The
 program-extension and fork-contract checks share one successful decode of
 the detailed fork artifact facts. The same Worker can use the decoded
-function signatures when routing the admitted main module's imports. It
-also carries the ABI-marker absence from admission to the legacy warning
+function signatures when routing the admitted main module's imports, and each
+thread Worker of the program receives them with its launch. Reading them again
+would leave about 50 MB of garbage for a 36 MB program, which a thread keeps:
+it soon blocks in a system call, and engines collect nothing in a blocked
+Worker. The main Worker also carries the ABI-marker absence from admission to the legacy warning
 after instantiation. ABI mismatches are rejected before instantiation.
 The Worker uses these facts for that invocation's owned bytes.
 See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).

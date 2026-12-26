@@ -16,6 +16,8 @@ export interface GroupedThreadWorkerOptions {
   readonly imports: ForkHostImportOwnerRuntime;
   readonly generation: ForkExternrefGeneration;
   readonly programBytes: SharedArrayBuffer;
+  /** The module compiled from `programBytes`. */
+  readonly programModule: WebAssembly.Module;
   readonly terminationProvesQuiescence: boolean;
   readonly isCurrent: (thread: GroupedWorkerObjects) => boolean;
   readonly retain: (thread: GroupedWorkerObjects) => void;
@@ -75,6 +77,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         threadModule = undefined;
       });
       init = { type: 'centralized_thread_init', pid: exact.pid, tid: exact.tid, programBytes: options.programBytes,
+        // Only the imports: the grouped Worker decides which program it admits.
+        programFunctionImports: kernel.programArtifactPolicy(options.programModule, options.programBytes)?.functionImports,
         processChannelOffset: plan.processChannelOffset, channelOffset: plan.allocation.channelOffset,
         secureExec, externrefGenerationId: options.generation.id, forkHostImports: endpoint.init,
         fnPtr: plan.entry.fnPtr, argPtr: plan.entry.argPtr, stackPtr: plan.entry.stackPtr, tlsPtr: plan.entry.tlsPtr,
