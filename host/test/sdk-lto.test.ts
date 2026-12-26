@@ -115,6 +115,18 @@ describe("link-time optimization", () => {
     await passes(await instrument(linked));
   }, TIMEOUT);
 
+  it.each(["-fno-lto", "-flto"])("makes one ordinary object with -r and %s", async (lto) => {
+    const directory = join(scratch, `relocatable${lto}`);
+    mkdirSync(directory);
+    const part = join(directory, "part.o");
+    await sdk("cc", "-O2", lto, "-r", walk, visit, "-o", part);
+    expect(isBitcode(part)).toBe(false);
+    expect(facts(part)).toMatch(/^F\twalk\t/m);
+    const linked = join(directory, "program.wasm");
+    await sdk("cc", "-O2", main, part, "-o", linked);
+    await passes(await instrument(linked));
+  }, TIMEOUT);
+
   it.each(["-flto=thin", "-flto"])("builds a shared library that forks with %s", async (lto) => {
     const library = join(scratch, `library${lto}.so`);
     await sdk("cc", "-shared", "-fPIC", "-O2", lto, `-I${join(root, "libc/glue")}`,

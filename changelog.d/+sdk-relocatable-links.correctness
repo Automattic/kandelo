@@ -1,0 +1,1 @@
+**Combine object files with `wasm32posix-cc -r`.** The SDK's compilers now make one object of several, as compilers do on macOS, Linux and the BSDs. They used to pass the linker options for a finished program, and the linker refused them. [Linker flags](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md#linker-flags-injected-automatically)
