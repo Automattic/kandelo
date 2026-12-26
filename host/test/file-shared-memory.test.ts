@@ -462,31 +462,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect(harness.kernelShared.callsTo("kernel_shared_mapping_unmap")).toEqual([]);
   });
 
-  it("fails MAP_FIXED before the kernel when process memory cannot cover it", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const oldAddr = 0x1000;
-    const fixedAddr = 0x10000;
-    const channel = h.channels.get(pid)!;
-    expect(h.map(pid, 4, oldAddr)).toBe(true);
-    const originalMap = (h.kw as any).sharedMappings.get(pid);
-    const backing = Array.from((h.kw as any).sharedMmapBackings.values())[0];
-    const { completeChannel, kernelHandle } = configureKernelSyscallHarness(h, pid);
-    const args = [fixedAddr, 4096, PROT_WRITE, MAP_SHARED | MAP_FIXED, 9, 0];
-    writeChannelSyscall(channel, ABI_SYSCALLS.Mmap, args);
-
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel as any);
-
-    expect(kernelHandle).not.toHaveBeenCalled();
-    expect(h.io.write).not.toHaveBeenCalled();
-    expect(completeChannel).toHaveBeenCalledWith(
-      channel, ABI_SYSCALLS.Mmap, args, undefined, -1, 12,
-    );
-    expect((h.kw as any).sharedMappings.get(pid)).toBe(originalMap);
-    expect(backing.refCount).toBe(1);
-    expect(h.close).not.toHaveBeenCalledWith(backing.handle);
-  });
-
   it("releases a prepared reservation when pre-kernel MAP_FIXED flush fails", () => {
     const h = createFileHarness();
     const pid = h.pids[0];

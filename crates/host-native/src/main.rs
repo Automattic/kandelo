@@ -39,7 +39,6 @@ use wasm_posix_shared::{
     },
     channel::*,
     clock, direct_entry,
-    mmap::MAP_ANONYMOUS,
     mode, syscall_submit, wait_completion_wire as wait,
 };
 use wasmtime::{
@@ -420,6 +419,47 @@ fn link_kernel(
                 return -(Errno::EFAULT as i32);
             }
             0
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_proc_grow_memory",
+        |caller: Caller<'_, KernelHost>, pid: u32, end: u64| -> i64 {
+            let host = caller.data();
+            let Some(guest) = host.guest.as_ref().filter(|_| pid == host.process) else {
+                return -(Errno::ESRCH as i64);
+            };
+            let before = guest.data_size() as i64;
+            match cover(guest, end) {
+                Ok(()) => before,
+                Err(_) => -(Errno::ENOMEM as i64),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_proc_clear_memory",
+        |caller: Caller<'_, KernelHost>, pid: u32, addr: u64, len: u64| -> i32 {
+            let host = caller.data();
+            let guest = host.guest.as_ref().filter(|_| pid == host.process);
+            let Some(range) = guest.and_then(|guest| memory_range(guest, addr, len as usize))
+            else {
+                return -(Errno::EFAULT as i32);
+            };
+            write_range(range, &vec![0; len as usize]);
+            0
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_proc_copy_memory",
+        |caller: Caller<'_, KernelHost>, pid: u32, from: u64, to: u64, len: u64| -> i32 {
+            let host = caller.data();
+            let Some(guest) = host.guest.as_ref().filter(|_| pid == host.process) else {
+                return -(Errno::ESRCH as i32);
+            };
+            let copied = read(guest, from, len as usize).and_then(|bytes| write(guest, to, &bytes));
+            if copied.is_ok() { 0 } else { -(Errno::EFAULT as i32) }
         },
     )?;
     for (name, read_guest) in [
@@ -823,9 +863,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         } else {
             let via_guest_io = scalar_io.contains(&number);
             let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
-            let mapping = (number == Syscall::Mmap as u32)
-                .then(|| mapping_length(&request))
-                .flatten();
             if !is_record && !via_guest_io {
                 stage_raw_request(&guest_mem, scratch, number, &mut request)?;
             }
@@ -854,17 +891,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                 )?;
                 continue;
             }
-            // The kernel gave out addresses. Those that the guest used before
-            // still have their old bytes.
-            if number == Syscall::Brk as u32 && errno == 0 {
-                cover(&guest_mem, value as u64)?;
-            }
-            if let (Some(length), 0) = (mapping, errno) {
-                cover(&guest_mem, value as u64 + length as u64)?;
-                let range = memory_range(&guest_mem, value as u64, length)
-                    .context("the kernel mapped memory the guest does not have")?;
-                write_range(range, &vec![0; length]);
-            }
             write_answer(&guest_mem, channel, value, errno, data.as_deref())?;
         }
         let cpu = cpu(&mut store, tid);
@@ -878,13 +904,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
 
 fn cpu(store: &mut Store<KernelHost>, tid: u32) -> &mut TaskCpu {
     store.data_mut().task_cpu.entry(tid).or_default()
-}
-
-/// The bytes an anonymous `mmap` asks for, in whole Wasm pages.
-fn mapping_length(request: &[u8]) -> Option<usize> {
-    let argument = |index: usize| i64_at(request, ARGS_OFFSET + index * ARG_SIZE);
-    (argument(3) as u32 & MAP_ANONYMOUS != 0)
-        .then(|| (argument(1) as u32 as usize).next_multiple_of(PAGE_BYTES))
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.

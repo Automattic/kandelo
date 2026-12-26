@@ -277,6 +277,8 @@ pub enum MmapRefusal {
     /// memory budget or the kernel heap is exhausted. Which of the two is not
     /// known here: both surface as `ENOMEM` from the allocation.
     KernelMemoryExhausted,
+    /// The host could not make the process's memory that large.
+    HostMemoryExhausted,
 }
 
 impl MemoryManager {

@@ -31,6 +31,7 @@ describe("kernel shared-mapping lazy boundaries", () => {
       io: new VirtualPlatformIO([], new NodeTimeProvider()),
       callbacks: {
         getProcessMemory: () => processMemory,
+        growProcessMemory: () => processMemory.buffer.byteLength,
         getProcessQuiescentEpoch: () => epoch,
         onProcessMemoryChanged: () => { memoryChanges++; if (epoch >= 0n) epoch++; },
       },

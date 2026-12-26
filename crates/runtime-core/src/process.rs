@@ -590,6 +590,26 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
+    /// Make sure that the memory of the process that the kernel serves now
+    /// reaches `end`, and say how large it was: pages from there on are new,
+    /// so they are zero.
+    #[allow(unused_variables)]
+    fn proc_grow_memory(&mut self, pid: i32, end: u64) -> Result<u64, Errno> {
+        Ok(u64::MAX)
+    }
+
+    /// Write zeroes over `len` bytes of that process's memory, which has them.
+    #[allow(unused_variables)]
+    fn proc_clear_memory(&mut self, pid: i32, addr: u64, len: u64) -> i32 {
+        0
+    }
+
+    /// Copy `len` bytes within that process's memory, which has both ranges.
+    #[allow(unused_variables)]
+    fn proc_copy_memory(&mut self, pid: i32, from: u64, to: u64, len: u64) -> i32 {
+        0
+    }
+
     /// The kgpu outbox went from empty to non-empty (`crate::dri::kgpu`).
     ///
     /// The kernel calls this synchronously, from inside the kernel entry
@@ -3284,6 +3304,10 @@ pub mod test_host {
     /// non-zero base is deliberate: it keeps a test from passing merely because
     /// an offset happened to equal an address.
     pub struct GuestMemoryHost {
+        /// How far the memory can grow.
+        pub grow_limit: Option<u64>,
+        /// The ranges that were cleared: start and length.
+        pub cleared: Vec<(u64, u64)>,
         pub base: u64,
         pub memory: alloc::vec::Vec<u8>,
         pub write_denied: bool,
@@ -3300,6 +3324,8 @@ pub mod test_host {
             Self {
                 base,
                 memory: alloc::vec![0u8; len],
+                grow_limit: None,
+                cleared: Vec::new(),
                 write_denied: false,
                 write_fault: None,
                 entropy_calls: 0,
@@ -3334,6 +3360,25 @@ pub mod test_host {
     }
 
     impl HostIO for GuestMemoryHost {
+        fn proc_grow_memory(&mut self, _pid: i32, end: u64) -> Result<u64, Errno> {
+            let before = self.base + self.memory.len() as u64;
+            if self.grow_limit.is_some_and(|limit| end > limit) { return Err(Errno::ENOMEM); }
+            if end > before { self.memory.resize((end - self.base) as usize, 0); }
+            Ok(before)
+        }
+        fn proc_clear_memory(&mut self, _pid: i32, addr: u64, len: u64) -> i32 {
+            let Some(range) = self.range(addr, len as usize) else { return -(Errno::EFAULT as i32) };
+            self.cleared.push((addr, len));
+            self.memory[range].fill(0);
+            0
+        }
+        fn proc_copy_memory(&mut self, _pid: i32, from: u64, to: u64, len: u64) -> i32 {
+            let (Some(from), Some(to)) = (self.range(from, len as usize), self.range(to, len as usize)) else {
+                return -(Errno::EFAULT as i32);
+            };
+            self.memory.copy_within(from, to.start);
+            0
+        }
         fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
             if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
         }

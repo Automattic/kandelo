@@ -548,8 +548,8 @@ mod tests {
         assert_eq!(syscalls::sys_munmap(proc, &mut host, address, P), Err(Errno::EOPNOTSUPP));
         assert_eq!(syscalls::sys_mremap(proc, &mut host, address, P, 2 * P, 1, 0), Err(Errno::EOPNOTSUPP));
         assert_eq!(syscalls::sys_mprotect(proc, address, P, 0), Err(Errno::EOPNOTSUPP));
-        assert_eq!(syscalls::sys_brk(proc, old_break + P), old_break);
-        assert_eq!(syscalls::sys_brk(proc, 0), old_break);
+        assert_eq!(syscalls::sys_brk(proc, &mut host, old_break + P), old_break);
+        assert_eq!(syscalls::sys_brk(proc, &mut host, 0), old_break);
         assert_eq!(proc.memory.mappings().iter().map(|m| (m.addr, m.len, m.prot, m.flags)).collect::<alloc::vec::Vec<_>>(), before);
         assert_eq!(proc.memory.reserved_regions(), reserved);
         assert_eq!(proc.memory.get_brk(), old_break);
