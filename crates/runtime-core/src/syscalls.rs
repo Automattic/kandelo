@@ -5561,7 +5561,6 @@ pub fn sys_read(
 
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
-    let status_flags = ofd.status_flags();
     match file_type {
         // /dev/dsp is playback-only. It accepts the standard OSS O_RDWR open,
         // but has no capture source, so a read can never yield audio. Return
@@ -5825,21 +5824,11 @@ pub fn sys_read(
                             }
                             let input = input_state(proc, ofd_idx)?;
                             let mut ring = input.ring.borrow_mut();
-                            // Empty ring: O_NONBLOCK gets EAGAIN; a blocking
-                            // read returns Ok(0) (not a kernel park) so the
-                            // host retries on its poll timer — the
-                            // read-until-empty drain loop and the host's retry
-                            // path depend on it. This is a known divergence
-                            // from Linux, whose evdev read blocks; DriCard0
-                            // blocks as Linux does. (Returning
-                            // EAGAIN for the blocking case instead parks the
-                            // read until the next injected event, which hangs a
-                            // drain that has already consumed the whole ring.)
+                            // Nothing queued. As for DriCard0, the host
+                            // returns EAGAIN to an O_NONBLOCK caller and
+                            // parks a blocking one until an event arrives.
                             if ring.event_ring.is_empty() && !ring.dropped {
-                                if status_flags & O_NONBLOCK != 0 {
-                                    return Err(Errno::EAGAIN);
-                                }
-                                return Ok(0);
+                                return Err(Errno::EAGAIN);
                             }
                             let mut written = 0;
                             // Producer overflowed: prepend SYN_DROPPED to
@@ -64620,18 +64609,6 @@ impl HostIO for RelSymlinkMock {
         assert!(r.is_err(), "/dev/input/event2 must NOT open as a virtual device");
     }
 
-    #[test]
-    fn read_eventN_returns_zero_before_any_event() {
-        let mut proc = Process::new(401);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/input/event0", O_RDONLY, 0).unwrap();
-        let mut buf = [0u8; 24];
-        // Blocking read of an empty ring returns Ok(0) (the host retries on its
-        // poll timer); the read-until-empty drain loop relies on this.
-        let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
-        assert_eq!(n, 0);
-    }
-
     const fn evioc(dir: u32, nr: u32, size: u32) -> u32 {
         (dir << 30) | (size << 16) | ((b'E' as u32) << 8) | nr
     }
@@ -65410,6 +65387,19 @@ impl HostIO for RelSymlinkMock {
         let mut buf = [0u8; 24];
         let err = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap_err();
         assert_eq!(err, Errno::EAGAIN);
+    }
+
+    /// 0 would be end-of-file. EAGAIN is how the kernel tells the host to
+    /// park a blocking read until an event arrives.
+    #[test]
+    fn a_blocking_read_of_an_empty_ring_waits() {
+        use wasm_posix_shared::input::{EV_KEY, KEY_A};
+        let (mut proc, mut host, fd) = open_evdev(713, b"/dev/input/event0");
+        let mut buf = [0u8; 24];
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        push_event_into_ofd(&mut proc, ofd_idx, EV_KEY, KEY_A, 1);
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Ok(24));
     }
 
     #[test]
