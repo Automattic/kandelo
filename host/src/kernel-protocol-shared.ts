@@ -69,15 +69,14 @@ export interface GetWasmModuleCacheStatsRequestMessage {
 }
 
 /** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
- * response comes once its renderer is set again. */
+ * response comes once it serves. */
 export interface RestartGpuRequestMessage {
   type: "restart_gpu";
   requestId: number;
 }
 
 /** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
- * kernel worker relays what `kernel_kgpu_reset` and the restart decided
- * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+ * kernel worker relays what the kernel tells (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
 export interface GpuDeviceStateMessage {
   type: "gpu_device_state";
   state: GpuDeviceState;
@@ -89,6 +88,22 @@ export interface GpuDeviceStateMessage {
 export interface GetGpuStatusRequestMessage {
   type: "get_gpu_status";
   requestId: number;
+}
+
+/** Read the in-thread kernel's per-syscall counters
+ * (`getDirectSyscallCounts`): for each syscall with at least one offer, how
+ * many calls ran directly and how many went back to the channel. `null`
+ * without a direct-entry kernel. Inspection only. */
+export interface GetDirectSyscallCountsRequestMessage {
+  type: "get_direct_syscall_counts";
+  requestId: number;
+}
+
+/** One syscall's in-thread kernel counters. */
+export interface DirectSyscallCount {
+  nr: number;
+  direct: number;
+  fallback: number;
 }
 
 /** Snapshot the kernel's process table. The kernel-worker forwards to
@@ -132,7 +147,7 @@ export interface KmsAttachStatsMessage {
 export interface InitErrorMessage {
   type: "init_error";
   error: string;
-  recovery?: "no-valid-overlay-generation";
+  recovery?: "no-valid-overlay-generation" | "unfinished-disk" | "older-computer";
 }
 
 /** The dedicated kernel instance is poisoned and has stopped permanently. */
@@ -303,6 +318,16 @@ export interface WriteVfsFileMessage {
   path: string;
   data: Uint8Array;
   mode: number;
+}
+
+/** Give a directory an owner and a mode, making it if it is missing. */
+export interface PrepareVfsDirectoryMessage {
+  type: "prepare_vfs_directory";
+  requestId: number;
+  path: string;
+  mode: number;
+  uid: number;
+  gid: number;
 }
 
 /** Read a bounded positioned range from a regular file in the live VFS. */

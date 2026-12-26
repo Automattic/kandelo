@@ -33,14 +33,11 @@ async function main() {
     configure: (fs) => configureWordPressRuntime(fs, {
       port,
       freshSqliteDatabase: false,
-      phpFpmWorkers: 6,
     }),
     env: [
       "HOME=/root",
       "TERM=xterm-256color",
       "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin",
-      "WP_APP_PATH=/",
-      "WP_PROTO=http",
     ],
   });
 

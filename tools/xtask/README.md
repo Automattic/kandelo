@@ -19,13 +19,13 @@ it routes work through these commands. Key subcommands:
   options. It accepts directories, resident files, standalone lazy files,
   symlinks, eager ZIPs, and deferred ZIP and Zstandard archives.
   With `--base <disk>`, it applies the manifest and each
-  `--manifest-fragment` in order. By default it inherits the base's metadata,
-  byte ceiling, and inode capacity. `--metadata-json` takes the product's exact
+  `--manifest-fragment` in order. By default it inherits the base's metadata
+  and byte ceiling. `--metadata-json` takes the product's exact
   JSON bytes and checks the inherited ABI identity. `--eager-overlay` expands
   deferred archive declarations and installs package artifacts as resident
   files. It requires a fully resident base and accepts `--created-by <name>`
-  to supply the output metadata's builder label. `--max-size` and
-  `--inode-capacity` control the two capacities. Use `file.kandelo-manifest#section` to select
+  to supply the output metadata's builder label. `--max-size` sets the byte
+  ceiling. Use `file.kandelo-manifest#section` to select
   one section headed by `# @section section`. `--selection` accepts the package
   list format from `xtask partial-image`. `--resolver-artifacts` reads package
   artifacts and archives from the owning package's resolver output directory.
@@ -68,11 +68,22 @@ it routes work through these commands. Key subcommands:
   [fork instrumentation](../../docs/fork-instrumentation.md).
 - `perf-program` — benchmark a guest command or a declared package workload.
   See [program workloads](../../docs/profiling.md#program-workloads).
-- `archive-extract-member` — stream one exact regular member from a package
-  `.tar.zst` archive into a new file, publishing it only after the complete
-  archive has validated.
-- `compute-cache-key-sha` — print one package's cache-key sha to stdout.
-- `set-build-commit` — stamp `[build].commit` in a `package.toml`.
+- `php-test prepare-fixtures <php-src> <fixture-root>` — apply Kandelo's
+  PHPT fixture maintenance to a php-src copy. `php-test stage <dir> --runtime
+  <runtime.json>` stages the inputs of `php-test.kandelo-disk` for
+  `images/vfs/scripts/build-php-test-vfs-image.sh`; `--print-fingerprint`
+  prints the inputs' fingerprint.
+- `mariadb-test stage <dest> curated|all <bootstrap-dir>` — stage the
+  mysql-test tree and bootstrap SQL fixtures of `mariadb-test.kandelo-disk`
+  for `images/vfs/scripts/build-mariadb-test-vfs-image.sh`. `curated-names`
+  prints the image's curated tests; `stage-stock` and `stage-results` prepare
+  the stock mysql-test-run tree and the expected results the direct runners
+  compare.
+- `image-family stage web-stack|wordpress-family <stage-dir> --activities
+  <json> --component <package>=<disk>...` — render the dinit services, nginx
+  configurations and service-activity files of `web-stack-vfs` or
+  `wordpress-family-vfs` from their component disks, for
+  `images/vfs/scripts/build-image-family.sh`.
 - `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora
   (`data/gles2/shaders/*.test` and `data/gles3/shaders/*.test`, into
   `gles2/` and `gles3/`, from the graphics-cts package's pinned
@@ -80,6 +91,10 @@ it routes work through these commands. Key subcommands:
   `crates/kandelo-glsl/tests/deqp_corpus.rs`.
 - `stamp-abi-contract` — stamp locally built programs with the current ABI
   contract digest; refuses an existing mismatched stamp.
+- `artifact-policy <wasm>...` — judge artifacts with the `wasm-artifact`
+  policy, including the fork-artifact contract. `--requests <file|->` takes a
+  JSON batch and prints JSON results; `host/test/artifact-policy-parity.test.ts`
+  uses it to compare the Rust and TypeScript policies.
 
 ## Always build/test xtask with `--target <host>`
 

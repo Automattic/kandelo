@@ -13,19 +13,6 @@ int __kandelo_psync_v1(uint32_t *info, unsigned capacity, unsigned flags);
 
 static volatile int request_number;
 
-/*
- * The channel glue calls this only after delivery of an EINTR completion
- * with SA_RESTART. Match the negotiated request without making the base
- * glue link the extension or depend on its adapter-specific number.
- */
-__attribute__((visibility("hidden")))
-int __kandelo_psync_restartable(long request, long long operation)
-{
-	int cached = __atomic_load_n(&request_number, __ATOMIC_ACQUIRE);
-	return cached > 0 && request == cached
-		&& (operation == KANDELO_PSYNC_SEM_WAIT || operation == KANDELO_PSYNC_SEM_TIMEDWAIT);
-}
-
 static int negotiate(void)
 {
 	uint32_t info[KANDELO_PSYNC_PACKET_BYTES / sizeof(uint32_t)];

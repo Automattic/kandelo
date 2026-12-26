@@ -5,6 +5,23 @@ export const ABI_VERSION = 56 as const;
 export const ABI_CUSTOM_SECTION = "wasm-posix-abi" as const;
 export const ABI_KERNEL_EXPORT = "__abi_version" as const;
 
+/** The in-thread kernel entry's results (wasm_posix_shared::direct_entry). */
+export const DIRECT_DONE = 0 as const;
+export const DIRECT_FALLBACK = 1 as const;
+export const DIRECT_EXITED = 2 as const;
+
+/** The syscalls the in-thread kernel entry may run (wasm_posix_shared::direct_entry::SYSCALLS). */
+export const DIRECT_OFFERED_SYSCALLS: readonly number[] = [28, 29, 229, 40, 6, 11, 12, 93, 22, 97, 382, 1, 69, 2, 3, 4, 64, 65, 5, 119, 200, 10, 121, 37, 41, 124, 82, 81, 55, 56, 62, 63, 137, 138, 60, 251, 241, 103, 252, 53, 384, 378, 239, 240, 59, 58, 114, 115, 57, 122, 7, 8, 77, 9, 78, 36, 260, 203, 223, 202, 214, 89, 91, 30, 31, 32, 33, 74, 75, 23, 46, 47, 49, 48];
+
+/** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */
+export const SYSCALL_SUBMIT_HOST_MODULE = "kandelo_syscall_submit_host" as const;
+export const SYSCALL_SUBMIT_HOST_HEAP_SAFEPOINT = "heap_safepoint" as const;
+export const SYSCALL_SUBMIT_HOST_DIRECT = "direct" as const;
+export const SYSCALL_SUBMIT_EXPORT_CHANNEL_UNBOUNDED = "submit_channel_unbounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_CHANNEL_BOUNDED = "submit_channel_bounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_DIRECT_UNBOUNDED = "submit_direct_unbounded" as const;
+export const SYSCALL_SUBMIT_EXPORT_DIRECT_BOUNDED = "submit_direct_bounded" as const;
+
 export const GL_QUERY_REPLY_MAGIC = 1196510259 as const;
 export const GL_IMAGE_MUTATION_LEGACY_REPLY_BYTES = 12 as const;
 export const GL_IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES = 16 as const;
@@ -253,9 +270,12 @@ export const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF = 8 as const;
 export const WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF = 9 as const;
 export const WPK_FORK_CAPABILITIES_SECTION = "kandelo.wpk_fork.capabilities" as const;
 export const WPK_FORK_CAPABILITIES_VERSION = 1 as const;
+export const WPK_FORK_RESUME_MAP_SECTION = "kandelo.wpk_fork.resume_map" as const;
+export const WPK_FORK_RESUME_HEADER_SECTION = "kandelo.wpk_fork.resume_header" as const;
 export const WPK_FORK_CAP_SIDE_ENTRY = 1 as const;
 export const WPK_FORK_CAP_DYLINK_MAIN = 2 as const;
 export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = 4 as const;
+export const WPK_FORK_CAP_ON_DEMAND_RESUME = 8 as const;
 export const WPK_FORK_CAP_KNOWN_MASK = 7 as const;
 export const WPK_FORK_CAP_REQUIRED_FLAGS = 4 as const;
 export const WPK_FORK_EXCEPTION_CODEC_SECTION = "kandelo.wpk_fork.exception_codec" as const;
@@ -289,6 +309,40 @@ export const WPK_FORK_RESUME_IMPORT_TABLE = "__wpk_fork_resume_table" as const;
 export const WPK_FORK_BOUNDARY_IMPORT = "__wpk_fork_boundary" as const;
 export const WPK_FORK_RESUME_SINK_EXPORT = "wpk_fork_resume_sink" as const;
 export const WPK_FORK_BOUNDARIES_SECTION = "kandelo.wpk_fork.boundaries" as const;
+export const WPK_FORK_RESUME_FUNCTIONS_EXPORT = "__wpk_fork_resume_functions" as const;
+export const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE = "program" as const;
+export const WPK_FORK_RESUME_GENERATED_RESUME_MODULE = "resume" as const;
+export const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX = "__wpk_fork_resume_function_" as const;
+export const WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT = "cursor" as const;
+export const WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT = "depth" as const;
+export const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT = "leaf" as const;
+export const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT = "resume" as const;
+export const WPK_FORK_RESUME_GENERATED_BASE_IMPORT = "base" as const;
+export const WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT = "host_exception" as const;
+export const WPK_FORK_RESUME_MODULE_MEMORY_MODULE = "env" as const;
+export const WPK_FORK_RESUME_MODULE_MEMORY_NAME = "memory" as const;
+export const WPK_FORK_RESUME_MODULE_IMPORT_READ = "fr_read" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_VERSION = "fr_version" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS = "fr_sections" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_LOAD = "fr_load" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_STACK = "fr_stack" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_SITES = "fr_sites" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE = "fr_generate" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES = "fr_generate_sites" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT = "fr_output" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR = "fr_error" as const;
+export const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH = "fr_error_length" as const;
+export const WPK_FORK_RESUME_MODULE_VERSION = 6 as const;
+export const WPK_FORK_RESUME_MODULE_INITIAL_PAGES = 32 as const;
+export const WPK_FORK_RESUME_MODULE_MAX_PAGES = 8192 as const;
+export const WPK_FORK_RESUME_MAP_VERSION = 7 as const;
+export const WPK_FORK_RESUME_MAP_VERSION_6 = 6 as const;
+export const WPK_FORK_RESUME_HEADER_VERSION = 1 as const;
+export const WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET = 8 as const;
+export const WPK_FORK_RESUME_HEADER_SIZE = 12 as const;
+export const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET = 24 as const;
+export const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 = 32 as const;
+export const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET = 8 as const;
 export const WPK_FORK_IMPORTED_GLOBALS_MAGIC = [75, 70, 73, 71] as const;
 export const WPK_FORK_IMPORTED_GLOBALS_VERSION = 2 as const;
 export const WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE = 16 as const;
@@ -334,6 +388,7 @@ export const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE = "wpk_fork_module_stat
 export const WPK_FORK_EXPORT_MODULE_STATE_RESTORE = "wpk_fork_module_state_restore" as const;
 export const WPK_FORK_EXPORT_MODULE_STATE_SAVE = "wpk_fork_module_state_save" as const;
 export const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP = "wpk_fork_module_thread_bootstrap" as const;
+export const WPK_FORK_EXPORT_MODULE_TABLE_BASELINE = "wpk_fork_module_table_baseline" as const;
 export const WPK_FORK_EXPORT_RESUME_START = "wpk_fork_resume_start" as const;
 export const WPK_FORK_EXPORT_RESUME_THREAD = "wpk_fork_resume_thread" as const;
 export const WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF = "__wpk_fork_ref_decode_anyref" as const;
@@ -511,7 +566,15 @@ export const WAKEUP_EVENT_FIELDS = {
 } as const;
 export const WAKEUP_EVENT_RESERVED_INDICES = {
   fenceReady: 4294967295,
+  deviceNotice: 4294967294,
 } as const;
+export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
+
+export const DEVICE_NOTICE_WIRE = {"gpuState":{"downAtLimit":2,"downTimedOut":3,"restarting":1,"up":0},"gpuWorker":{"start":1,"stop":0},"kinds":{"audioState":3,"clipboardGuestText":2,"clipboardOffer":1,"gpuState":5,"gpuWorker":4},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
+
+export const KGPU_HOST_CONTRACT = {"attach":{"renders":2,"runs":1},"restartDelayMs":100,"workerEvent":{"gone":2,"ready":1},"workerStates":{"down":3,"idle":0,"parked":4,"resetting":2,"running":1}} as const;
+
+export const HOST_INPUT_WIRE = {"headerBytes":24,"keyFlags":{"alt":16,"capsLockOff":128,"ctrl":4,"down":1,"meta":32,"modifiersKnown":64,"outside":256,"pasteChord":512,"repeat":2,"shift":8},"kinds":{"evdev":8,"evdevRange":9,"key":1,"keyboardLost":4,"modifiers":2,"pasteEnd":3,"pointer":5,"pointerLost":6,"wheel":7},"maxTextBytes":32,"pasteDone":1,"pointerFlags":{"anyButton":8,"down":16,"left":1,"middle":4,"outside":64,"relative":32,"right":2},"wheelLines":1} as const;
 
 export const WAIT_COMPLETION_RECORD_BYTES = 24 as const;
 export const KERNEL_WAIT_PARKED_ERRNO = 65536 as const;
@@ -527,6 +590,8 @@ export const WAIT_COMPLETION_FLAGS = {
   suppressRestart: 1,
   cancelled: 2,
   published: 4,
+  continued: 8,
+  ended: 16,
 } as const;
 
 export const POLL_EVENTS = {
@@ -705,6 +770,8 @@ export const PROCESS_STARTUP_MAX_ARGV_COUNT = 4096 as const;
 export const PROCESS_STARTUP_MAX_ENVP_COUNT = 4096 as const;
 export const PROCESS_METADATA_KIND_ARGV = 0 as const;
 export const PROCESS_METADATA_KIND_ENVIRONMENT = 1 as const;
+export const PROCESS_METADATA_KIND_EXEC_NAME = 2 as const;
+export const PROCESS_METADATA_KIND_EXEC_REFUSAL = 3 as const;
 export const POSIX_NGROUPS_MAX = 32 as const;
 export const SYSV_MSG_MAX_BYTES = 8192 as const;
 export const MAX_REPORTABLE_TRANSFER_BYTES = 2147483647 as const;
@@ -810,12 +877,25 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 58 as const;
+export const HOST_ADAPTER_VERSION = 113 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
+/** Host-observed process failures: the cause the host reports to
+ * kernel_mark_process_failed, and the signal the kernel decides it
+ * means (runtime_core::host_process_failure::signal). The host reads
+ * the signal only to report the same status the kernel records. */
+export const HOST_PROCESS_FAILURES = {"addressSpaceContained":{"cause":7,"signal":11},"arithmeticTrap":{"cause":5,"signal":8},"execTransitionFailed":{"cause":8,"signal":11},"hostTeardown":{"cause":10,"signal":9},"illegalInstruction":{"cause":6,"signal":4},"memoryFault":{"cause":4,"signal":11},"protocolFailure":{"cause":9,"signal":11},"workerLost":{"cause":3,"signal":11},"workerStartRefused":{"cause":1,"signal":9},"workerStartupFailed":{"cause":2,"signal":11}} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
+/**
+ * What the kernel and a host tell each other about programs that end:
+ * facts go in, effects come out (shared::program_control).
+ */
+export const PROGRAM_CONTROL = {"detach":{"keepProcess":0,"removeProcess":1},"detached":{"done":0,"failed":2,"superseded":1},"drops":{"ended":0,"removed":1,"stays":2},"effects":{"awaitContent":18,"cancelStartup":3,"child":19,"clearTimer":6,"contain":25,"detach":8,"drop":23,"endWorker":7,"finished":12,"fork":24,"makeMemory":16,"prepare":21,"publishExit":2,"reap":11,"recordFailure":1,"refuseMemory":17,"releaseMemory":10,"releaseViews":9,"setTimer":5,"shutdownDone":14,"shutdownProgress":13,"start":22,"stopped":15,"tryImage":20,"wake":4},"facts":{"content":20,"detached":7,"ended":1,"fence":5,"imageTried":21,"live":11,"memoryCollected":19,"memoryEnded":18,"memoryLimits":13,"memoryMade":15,"memoryRefused":16,"memoryReleased":25,"memoryUnwanted":17,"memoryWanted":14,"prepared":22,"returned":24,"shutdown":10,"started":23,"startupCanceled":3,"succeeded":12,"timer":9,"viewsReleased":8,"woken":4,"worker":2,"workerGone":6},"fences":{"never":2,"noneYet":0,"proven":1},"fields":{"a":16,"b":20,"c":24,"kind":0,"program":8,"task":4},"kernel_programs":1099511627776,"outcomes":{"exact":0,"forced":1,"retained":2},"reasons":{"abandoned":3,"exited":1,"failed":2,"replaced":4},"record_bytes":32} as const;
+
 export const MEMORY_GROUP_PROTOCOL = {"access":{"bounds":-1,"busy":-4,"metadata":-3,"module":"kandelo.host-memory.v2","protection":-2,"publicationFailed":-5,"version":2},"capability_admission":1,"completion":{"commands":{"ack":7,"bind":1,"capture":2,"captureDispatch":14,"captureExecute":15,"complete":3,"detach":5,"dispatch":11,"interrupted":8,"observed":6,"poll":4,"resume":9,"returned":12,"signal":10,"terminal":13},"effects":{"acknowledged":9,"cancelObservation":5,"captured":1,"discarded":7,"dispatch":13,"fatal":8,"interrupt":2,"observe":4,"published":6,"resumed":10,"retry":12,"signal":11,"stopped":3},"flags":{"automatic":4,"executed":16,"invalid":8,"relisten":1,"terminal":2},"reply_bytes":112,"reply_fields":{"address":80,"channel":28,"delay":96,"effect":0,"errno":24,"expected":84,"flags":4,"observation":72,"receipt":32,"requestFlags":92,"resource":64,"syscall":88,"token":8,"value":16},"request_bytes":80,"request_fields":{"argument":68,"channel":36,"command":32,"errno":64,"observation":48,"receipt":0,"token":40,"value":56},"retirement_codes":{"exec":1262835794,"exit":1262835796}},"driver":{"commands":{"ack":4,"begin":1,"cancel":3,"forkDetached":9,"forkImageRetired":8,"forkLaunched":7,"forkNativeCompleted":12,"forkNativeConstructorUnknown":17,"forkNativeEntered":11,"forkNativeFailed":13,"forkNativeNoMemory":16,"forkNativeNotApplied":19,"forkNativePoll":10,"forkNativeProtocolFailed":15,"forkNativeTimeout":14,"forkNativeValidate":18,"forkSetupFailed":20,"forkSetupNoMemory":21,"poll":2,"threadBindingEnter":24,"threadBindingFailed":22,"threadBindingNoMemory":23,"threadBound":5,"threadDetached":6,"threadNativeCompleted":27,"threadNativeConstructorUnknown":32,"threadNativeEntered":26,"threadNativeFailed":28,"threadNativeNoMemory":31,"threadNativeNotApplied":34,"threadNativePoll":25,"threadNativeProtocolFailed":30,"threadNativeTimeout":29,"threadNativeValidate":33,"threadSetupFailed":35,"threadSetupNoMemory":36,"threadSetupUnavailable":37},"effects":{"complete":1,"detachThreadBinding":6,"forkBind":26,"forkCancelNative":34,"forkConnect":28,"forkContain":37,"forkDeactivate":39,"forkDeliver":31,"forkDispose":40,"forkFailed":42,"forkFatal":43,"forkLaunch":8,"forkObjects":24,"forkPublish":25,"forkReady":30,"forkReferences":38,"forkRegister":27,"forkRemoveTransport":10,"forkReplay":32,"forkRetireTransport":9,"forkRuntime":33,"forkSeal":35,"forkStart":29,"forkSucceeded":41,"forkWaitStop":36,"native":2,"operation":4,"prepareThreadBinding":5,"threadBind":45,"threadCancelNative":51,"threadConnect":46,"threadContain":52,"threadDeliver":50,"threadDispose":54,"threadFailed":56,"threadFatal":57,"threadLaunch":13,"threadObjects":44,"threadReady":48,"threadReferences":53,"threadRuntime":49,"threadStart":47,"threadSucceeded":55,"yield":3},"flags":{"deliver":1,"nativeExecute":32,"nativePending":64,"ownedPacket":2,"threadExecution":16,"threadRetired":8},"fork_continuations":{"main":0,"thread":1},"fork_layout":{"argPtr":12,"channelOffset":24,"fnPtr":8,"forkBufAddr":4,"kind":0,"slotLen":20,"slotStart":16},"fork_layout_offset":32,"fork_loader_control_words_wasm32":[12,20,24,32,28],"kinds":{"clone":6,"fork":5,"mapping":1,"ownedMapping":3},"native_event_limit":64,"payload_bytes":320,"reply_bytes":512,"reply_fields":{"delay":28,"effect":0,"errno":24,"flags":4,"length":164,"operation":8,"payload":168,"payloadBytes":160,"receipt":48,"storage":80,"value":16,"waitAddress":40,"waitExpected":44,"waitToken":32},"request_bytes":384,"request_fields":{"args":8,"kind":0,"payload":64,"reserved":60,"reservedTask":56,"syscall":4},"thread_layout":{"argPtr":32,"basePage":4,"channelOffset":20,"ctidPtr":44,"fnPtr":28,"forkSaveOffset":16,"processChannelOffset":24,"slotStartPage":0,"stackPtr":36,"tlsAllocAddr":12,"tlsOffset":8,"tlsPtr":40},"thread_receipt_offset":48,"transport_gone":2147483648},"exec_control":{"commands":{"ack":13,"begin":1,"cancel":3,"enterNative":17,"handoff":5,"installed":10,"platformCompleted":15,"platformFailed":16,"poll":2,"status":14,"validate":4,"validateInstall":9},"effects":{"bindReplacement":18,"cancelPreparation":27,"containFailure":23,"deliverLaunch":25,"detachPrevious":14,"discardFuture":20,"finishHandoff":22,"installReplacement":16,"joinPrevious":15,"joinReplacement":29,"publishTermination":21,"retirePrevious":17,"retireReplacement":30,"sealReplacement":26,"startReplacement":19,"waitReady":24,"waitReplacement":28,"waitWorkers":13,"wakeReplacement":31},"exit_status":152,"flags":{"exitHeld":128},"layout_fields":{"brkBase":48,"brkLimit":64,"channelOffset":32,"channelPage":40,"controlBase":16,"controlEnd":24,"firstThreadBasePage":88,"firstThreadSlotPage":80,"initialPages":0,"maxAddr":72,"maximumPages":8,"mmapBase":56,"threadArenaEndPage":96,"threadSlotCount":104},"parent":144,"phases":{"cancelled":7,"cancelling":6,"committed":3,"contained":12,"finished":11,"handoff":4,"installed":10,"oldStopped":5,"prepared":2,"preparing":1,"retiringInstalled":13,"terminatedFuture":9,"terminating":8},"signal":148,"source":112},"exec_preparation":{"actions":{"cancel":2,"finishCancellation":3,"validate":1},"bytes":40,"capability":8,"fields":{"initialPages":32,"maximumPages":36,"receipt":0},"version":1},"layout":{"bytes":96,"capability":4,"fields":{"brkBase":40,"brkLimit":56,"channel":80,"controlBase":64,"controlEnd":72,"initialPages":32,"maximumPages":36,"mmapBase":48,"mode":88,"receipt":0,"reserved":92},"modes":{"fresh":0,"inherited":1},"version":1},"mapping":{"capability":2,"description_bytes":136,"description_fields":{"address":48,"flags":88,"kind":40,"length":56,"oldAddress":64,"oldLength":72,"populationAddress":96,"populationLength":104,"prot":44,"receipt":0,"reserved":92,"result":80,"sharedLength":120,"sharedObject":112,"sharedOffset":128,"token":32},"kinds":{"break":5,"map":1,"protect":3,"remap":4,"unmap":2},"request_bytes":64,"request_fields":{"args":8,"observedPages":56,"reserved":4,"syscall":0,"tailReserved":60},"version":6},"receipt_bytes":32,"receipt_fields":{"generation":24,"group":0,"pid":4,"reserved":12,"serial":16,"tid":8},"retirement_control":{"cancel_exec_transport":15,"commands":{"ack":5,"ackStop":11,"beginImage":1,"beginReferences":13,"beginStop":8,"beginThread":2,"bindReferences":12,"nativeJoin":16,"noteWorkerAbsence":6,"platformDetached":4,"poll":3,"pollStop":10,"prepareDeactivation":7,"referencesDetached":14,"sealedAbsence":17,"workerContained":18,"workerFence":15,"workersStopped":9},"contain_worker":18,"detach_platform":14,"detach_references":17,"join_image_retirement":20,"native_join_capability":1,"publish_exit":1,"stop_accepted":2,"wait_thread_retirement":19,"wait_workers":16,"worker_joined":1,"worker_messages":{"cancel":"kandelo.memory-group.worker-cancel.v3","launch":"kandelo.memory-group.worker-launch.v3","prepare":"kandelo.memory-group.worker-prepare.v3","ready":"kandelo.memory-group.worker-ready.v3"}},"root_control":{"commands":{"ack":5,"begin":1,"cancel":3,"enterNative":11,"launch":6,"platformCompleted":7,"platformFailed":8,"poll":2},"effects":{"bindWorker":14,"cancelPreparedWorker":24,"connectImports":16,"containFailure":21,"deliverLaunch":23,"discardTransport":20,"publishTransport":13,"registerProcess":15,"retireImage":19,"scheduleStart":17,"sealAbsence":18,"waitReady":22},"phases":{"cancelled":4,"cancelling":3,"contained":8,"finished":7,"launching":5,"prepared":2,"preparing":1,"waiting":6}},"snapshot_bytes":40,"snapshot_fields":{"accepting":16,"backings":32,"group":0,"images":36,"maximumPages":4,"maximumProcesses":8,"maximumTasks":12,"processes":20,"quarantinedTasks":28,"tasks":24},"storage":{"actions":{"beginImageOperation":26,"beginImagePause":4,"containImage":25,"describe":1,"finishImageOperation":28,"imageOperationReady":27,"imagePauseAcknowledged":5,"inspectWait":22,"noteQuiescent":9,"pausedExtent":15,"pinChannel":23,"pinNative":12,"pinQueue":24,"progressBarrier":19,"progressLocks":20,"progressPool":21,"publish":2,"quarantine":16,"reclaimRemoved":17,"releaseStoppedImage":11,"resumeImage":6,"revokeSource":10,"settleNative":13,"status":14,"stopImage":8,"stopReplica":7,"sweepObjects":18},"mapping":{"cancel":4,"commit":3,"populate":2,"stage":1},"reply_bytes":80,"reply_fields":{"maximumPhysicalPages":52,"maximumVirtualPages":56,"receipt":0,"replica":44,"resource":32,"root":40,"scratch":48,"scratchBytes":60,"value":64,"waitAddress":72,"waitExpected":76},"snapshot_bytes":84,"snapshot_fields":["group","images","replicas","exposedReplicas","quarantinedReplicas","allocatedPages","pendingWaitDrains","nativeObservers","mappingStagingBytes","retainedMappingReferences","sharedObjects","sharedPages","sharedImageReferences","maximumPages","highWaterPages","physicalExtentPages","pausedImages","unacknowledgedReplicas","waitQueueLock","waitQueueNodes","pendingCompletions"],"status":{"imageStopped":4,"imageUnexposed":64,"paused":8,"prepared":1,"sourceLive":32,"stopped":2,"stopping":16}},"task_actions":{"beginRetirement":2,"cancelUnconstructed":5,"quarantine":4,"retireQuiescent":3,"start":1},"version":1} as const;
 export const ENTROPY_READ_PENDING = -2147483648 as const;
+export const IMAGE_REQUEST_CURRENT = 0 as const;
+export const IMAGE_REQUEST_EXEC_RETIRED = 1 as const;
 export const HOST_ADAPTER_MANIFEST_MAGIC = 1296781399 as const;
 export const HOST_ADAPTER_MANIFEST_VERSION = 1 as const;
 export const HOST_ADAPTER_MANIFEST_SIZE = 40 as const;
@@ -834,17 +914,26 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_background_step",
   "kernel_blocking_retry_release",
   "kernel_blocking_retry_token",
+  "kernel_clipboard_await_guest_text",
+  "kernel_clipboard_guest_read",
+  "kernel_clipboard_offer",
+  "kernel_clipboard_stage",
   "kernel_commit_process_exit",
   "kernel_create_process",
   "kernel_create_process_with_stdio",
   "kernel_dequeue_signal",
   "kernel_device_pinned_frames",
+  "kernel_disk_compact",
+  "kernel_disk_maintain",
+  "kernel_disk_name",
+  "kernel_disk_open",
+  "kernel_disk_reply",
+  "kernel_disk_stop",
   "kernel_drain_wait_completions",
   "kernel_entropy_read_cancel",
   "kernel_entropy_read_step",
   "kernel_exchange_activate",
   "kernel_exchange_add_entry",
-  "kernel_exchange_agent_failed",
   "kernel_exchange_begin",
   "kernel_exchange_cancel",
   "kernel_exchange_commit",
@@ -862,51 +951,48 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
   "kernel_exchange_take_pending",
-  "kernel_exec_commit",
-  "kernel_exec_target_admit",
+  "kernel_exec_request_caller",
+  "kernel_exec_request_read",
+  "kernel_exec_request_resolve_image",
   "kernel_exec_target_cancel",
-  "kernel_exec_target_prepare",
+  "kernel_exec_target_layout",
   "kernel_exec_target_read",
   "kernel_exec_target_size",
-  "kernel_fork_launch_errno",
-  "kernel_fork_process",
-  "kernel_get_cwd",
-  "kernel_get_dirfd_path",
-  "kernel_get_fd_path",
+  "kernel_fork_launch",
+  "kernel_fork_resume_module32_len",
+  "kernel_fork_resume_module32_ptr",
   "kernel_get_parent_pid",
   "kernel_get_process_exec_generation",
-  "kernel_get_process_exit_published",
   "kernel_get_process_exit_signal",
   "kernel_get_process_state",
   "kernel_get_socket_timeout_ms",
+  "kernel_give_back_thread_slot",
   "kernel_handle_channel",
   "kernel_handle_channel_record",
   "kernel_handle_guest_io",
-  "kernel_has_sa_nocldstop",
+  "kernel_hold_if_stopped",
   "kernel_host_adapter_manifest_len",
   "kernel_host_adapter_manifest_ptr",
-  "kernel_initial_exec_commit",
+  "kernel_host_program_layout",
+  "kernel_image_request",
+  "kernel_input_report",
   "kernel_install_host_stdin_pipe",
-  "kernel_ipc_shm_lookup_mapping_for_task",
-  "kernel_ipc_shm_record_mapping_for_process",
-  "kernel_ipc_shm_record_mapping_for_task",
-  "kernel_ipc_shmat_for_process",
-  "kernel_ipc_shmat_for_task",
-  "kernel_ipc_shmdt_addr_for_process",
-  "kernel_ipc_shmdt_addr_for_task",
-  "kernel_ipc_shmdt_for_process",
-  "kernel_ipc_shmdt_for_task",
   "kernel_is_fd_nonblock",
+  "kernel_kgpu_attach",
+  "kernel_kgpu_backing",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
-  "kernel_kgpu_reset",
-  "kernel_kgpu_set_display",
-  "kernel_kgpu_set_renderer",
-  "kernel_kgpu_watchdog",
+  "kernel_kgpu_readback",
+  "kernel_kgpu_restart",
+  "kernel_kgpu_state",
+  "kernel_kgpu_worker_event",
   "kernel_kms_report_display",
-  "kernel_mark_process_signaled",
+  "kernel_launch_exec",
+  "kernel_launch_first",
+  "kernel_launch_fork",
+  "kernel_launch_spawn",
+  "kernel_mark_process_failed",
   "kernel_pcm_claim_transport",
-  "kernel_pcm_clock_update",
   "kernel_pcm_reconcile",
   "kernel_pcm_transport_len",
   "kernel_pcm_transport_ptr",
@@ -919,31 +1005,42 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_process_metadata_begin",
   "kernel_process_metadata_cancel",
   "kernel_process_metadata_commit",
-  "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
   "kernel_process_secure_exec",
-  "kernel_psync_admit_image",
+  "kernel_program_report",
   "kernel_publish_process_exit",
-  "kernel_publish_spawn_child",
   "kernel_reap_exited_child",
   "kernel_remove_process",
   "kernel_report_tcp_peer_reset",
   "kernel_reset_tcp_connection",
   "kernel_resolve_data",
   "kernel_resolve_end",
-  "kernel_resolve_restart",
+  "kernel_retirement_checks_module32_len",
+  "kernel_retirement_checks_module32_ptr",
+  "kernel_rootfs_check_image",
+  "kernel_rootfs_export_image",
+  "kernel_rootfs_storage_digest",
   "kernel_rootfs_take_compaction_request",
   "kernel_set_current_tid",
   "kernel_set_cwd",
   "kernel_set_main_channel_addr",
-  "kernel_spawn_exec_commit",
-  "kernel_spawn_exec_target_prepare",
-  "kernel_spawn_exec_target_prepare_handle",
-  "kernel_spawn_process",
+  "kernel_signal_suppress_restart",
+  "kernel_syscall_history",
+  "kernel_syscall_history_forget",
+  "kernel_syscall_submit_module32_len",
+  "kernel_syscall_submit_module32_ptr",
+  "kernel_syscall_submit_module64_len",
+  "kernel_syscall_submit_module64_ptr",
+  "kernel_syscall_trace_drain",
+  "kernel_syscall_trace_set",
+  "kernel_take_device_notices",
   "kernel_take_process_timer_cleanup",
   "kernel_tcp_connection_id",
+  "kernel_thread_create",
   "kernel_thread_exit",
   "kernel_thread_has_deliverable",
+  "kernel_thread_launch_failed",
+  "kernel_trace_syscall",
   "kernel_transfer_channel_execute",
   "kernel_transfer_io_execute",
   "kernel_transfer_scratch_begin",
@@ -955,11 +1052,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
 ] as const;
 
 export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
-  "kernel_clipboard_ack",
-  "kernel_clipboard_guest_generation",
-  "kernel_clipboard_guest_read",
-  "kernel_clipboard_offer",
-  "kernel_clipboard_stage",
   "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
@@ -980,6 +1072,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_retirement_control",
   "kernel_group_root_control",
   "kernel_handle_channel_record_complete",
+  "kernel_library_variant_admit",
   "kernel_memory_group_capabilities",
   "kernel_memory_group_prepare_process",
   "kernel_memory_group_protocol_version",
@@ -994,30 +1087,14 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_memory_group_task_action",
   "kernel_memory_group_task_receipt",
   "kernel_owned_mapping_finish",
-  "kernel_reserve_host_region",
-  "kernel_reserve_host_region_at",
-  "kernel_rootfs_activate_kifs_handoff",
-  "kernel_rootfs_activate_kifs_journal_handoff",
-  "kernel_rootfs_cancel_kifs_handoff",
-  "kernel_rootfs_cancel_kifs_journal_handoff",
-  "kernel_rootfs_compact_kifs_v3",
-  "kernel_rootfs_export_portable_read",
   "kernel_rootfs_format_version",
-  "kernel_rootfs_initialize_saved_kifs_journal",
-  "kernel_rootfs_kifs_compaction_needed",
-  "kernel_rootfs_mount_kifs_v3",
-  "kernel_rootfs_mount_kifs_v3_journaled",
-  "kernel_rootfs_prepare_kifs_handoff",
-  "kernel_rootfs_prepare_kifs_journal_checkpoint",
-  "kernel_rootfs_prepare_kifs_journal_log",
+  "kernel_rootfs_inspect_file_version",
   "kernel_rootfs_rename_file",
-  "kernel_rootfs_stage_saved_kifs_v3",
   "kernel_rootfs_stat_lease",
   "kernel_rootfs_supports_stat_lease",
   "kernel_set_cpu_count",
   "kernel_set_machine_usage",
   "kernel_set_max_addr",
-  "kernel_set_mmap_base",
   "kernel_settle_wakeup_events",
   "kernel_signal_dequeue_has_work",
   "kernel_wait_park_followup",
@@ -1045,7 +1122,7 @@ export const PCM_FORMAT_U8 = 1 as const;
 export const PCM_FORMAT_S16_LE = 2 as const;
 export const PCM_FORMAT_S16_BE = 3 as const;
 export const PCM_TRANSPORT_UNCLAIMED = 0 as const;
-export const PCM_TRANSPORT_LEGACY_PULL = 1 as const;
+export const PCM_TRANSPORT_SILENT = 1 as const;
 export const PCM_TRANSPORT_SHARED_CLOCK = 2 as const;
 export const PCM_FLAG_CONFIGURING = 1 as const;
 export const PCM_FLAG_UNDERRUN_ACTIVE = 2 as const;
@@ -1252,6 +1329,14 @@ export const INPUT_CODES = {
   KEY_PAUSECD: 201,
   KEY_BRIGHTNESSDOWN: 224,
   KEY_BRIGHTNESSUP: 225,
+  KEY_MAIL: 155,
+  KEY_BOOKMARKS: 156,
+  KEY_COMPUTER: 157,
+  KEY_BACK: 158,
+  KEY_FORWARD: 159,
+  KEY_HOMEPAGE: 172,
+  KEY_SEARCH: 217,
+  KEY_MEDIA: 226,
   KEY_MICMUTE: 248,
   BTN_LEFT: 272,
   BTN_RIGHT: 273,
@@ -1324,6 +1409,25 @@ export const CH_DATA_SIZE = 65536 as const;
 export const CH_HEADER_SIZE = 72 as const;
 export const CH_TOTAL_SIZE = 65608 as const;
 
+/** The retirement word and its rewriter (wasm_posix_shared::retirement). */
+export const RETIREMENT_WORD_OFFSET = 65608 as const;
+export const RETIREMENT_REASON_OFFSET = 65616 as const;
+export const CH_REGION_SIZE = 65620 as const;
+export const RETIREMENT_PROCESS_ENDED = 1 as const;
+export const RETIREMENT_IMAGE_REPLACED = 2 as const;
+export const RETIREMENT_CHECKS_VERSION = 1 as const;
+export const RETIREMENT_CHECKS_INITIAL_PAGES = 32 as const;
+export const RETIREMENT_CHECKS_MAX_PAGES = 1024 as const;
+export const RETIREMENT_CHECKS_BASE_CHANNEL_GLOBAL = 0 as const;
+export const RETIREMENT_CHECKS_BASE_ADDRESS = 1 as const;
+export const RETIREMENT_CHECKS_BASE_IMPORT = 2 as const;
+export const RETIREMENT_CHECKS_BASE_MEMORY64 = 256 as const;
+export const RETIREMENT_CHECKS_PLAN_REWRITE = 0 as const;
+export const RETIREMENT_CHECKS_PLAN_NO_CHANNEL_BASE = 1 as const;
+export const RETIREMENT_IMPORT_MODULE = "kandelo.retirement" as const;
+export const RETIREMENT_IMPORT_CHANNEL = "channel" as const;
+export const RETIREMENT_IMPORT_MEMORY = "memory" as const;
+
 export const PROCESS_MEMORY_WASM_PAGE_SIZE = 65536 as const;
 export const PROCESS_MEMORY_DEFAULT_MAX_PAGES = 16384 as const;
 export const PROCESS_MEMORY_DEFAULT_INITIAL_PAGES = 17 as const;
@@ -1351,6 +1455,25 @@ export const PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE = 1 as const;
 export const PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE = 2 as const;
 export const PROCESS_MEMORY_THREAD_SLOT_CHANNEL_SPILL_PAGE = 3 as const;
 export const PROCESS_MEMORY_PAGES_PER_THREAD_SLOT = 4 as const;
+
+export const THREAD_SLOT_RECORD_BYTES = 40 as const;
+export const THREAD_SLOT_LAUNCH_RECORD_BYTES = 96 as const;
+export const DISK_OPEN_INSTALL = 1 as const;
+export const DISK_OPEN_WITHOUT_IMAGE = 2 as const;
+export const DISK_OPEN_REQUIRE_EXISTING = 4 as const;
+export const DISK_OPEN_HAS_BASE = 8 as const;
+export const DISK_OPEN_NOSUID = 16 as const;
+export const DISK_DONE_MOUNTED = 0 as const;
+export const DISK_DONE_OLDER_FORMAT = 1 as const;
+export const DISK_DONE_NO_GENERATION = 2 as const;
+export const DISK_DONE_UNFINISHED = 3 as const;
+export const DISK_DONE_UNCONFIRMED = 4 as const;
+export const DISK_DONE_MOUNT_FAILED = 5 as const;
+export const DISK_DONE_INSTALL_FAILED = 6 as const;
+export const DISK_DONE_FAILED = 7 as const;
+export const DISK_DONE_STOPPED = 8 as const;
+export const PROCESS_LAYOUT_RECORD_BYTES = 32 as const;
+export const FORK_LAUNCH_RECORD_BYTES = 64 as const;
 
 export const CH_SIG_BASE = 65552 as const;
 export const CH_SIG_AREA_SIZE = 56 as const;
@@ -1751,6 +1874,8 @@ export const CHANNEL_SCALAR_SLOT_CONTRACTS: Readonly<
   342: { 2: "process-size", },
   343: { 3: "process-address", },
   344: { 1: "process-size", },
+  345: { 1: "process-address", },
+  346: { 0: "process-address", },
   347: { 2: "process-address", },
   350: { 3: "process-size", },
   351: { 2: "process-size", },
@@ -1775,6 +1900,7 @@ export const CHANNEL_RESULT_CONTRACTS: Readonly<
   48: "process-address",
   66: "i64",
   126: "process-address",
+  345: "process-address",
 } as const;
 
 export const PATHCONF_NAMES = {
@@ -1877,6 +2003,15 @@ export const ERRNO = {
   EOWNERDEAD: 130,
   ENOTRECOVERABLE: 131,
 } as const;
+
+/** Kernel syscall trace record layout (wasm_posix_shared::syscall_trace_wire). */
+export const SYSCALL_TRACE_T_NS_OFFSET = 0 as const;
+export const SYSCALL_TRACE_PID_OFFSET = 8 as const;
+export const SYSCALL_TRACE_TID_OFFSET = 12 as const;
+export const SYSCALL_TRACE_NR_OFFSET = 16 as const;
+export const SYSCALL_TRACE_TEXT_LEN_OFFSET = 20 as const;
+export const SYSCALL_TRACE_ARGS_OFFSET = 24 as const;
+export const SYSCALL_TRACE_HEADER_BYTES = 72 as const;
 
 export const ABI_SYSCALL_NAMES: Record<number, string> = {
   1: "open",

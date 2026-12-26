@@ -39,6 +39,9 @@ fn reserved_section(name: &str) -> bool {
             | abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION
             | abi::WPK_FORK_IMPORTED_TABLES_SECTION
             | abi::WPK_FORK_IMPORTED_GLOBALS_SECTION
+            // A program with continuations but no fork has only these two.
+            | abi::WPK_FORK_RESUME_HEADER_SECTION
+            | abi::WPK_FORK_RESUME_MAP_SECTION
             | instrument::RESUME_CATALOG_SECTION
             | static_reference_catalog::FORMAT_SECTION
             | instrument::BOUNDARIES_SECTION

@@ -1,5 +1,5 @@
 /**
- * Playwright test — runs PHP CLI in a real Chromium browser via kandelo.
+ * Playwright test — runs PHP CLI in a real browser (Chromium, Firefox, WebKit) via kandelo.
  *
  * This verifies the browser code path: a kernel-owned image built with
  * KandeloImageFs + BrowserTimeProvider + SharedArrayBuffer, which differs from the
@@ -10,7 +10,7 @@
  *
  * Run the default suite:
  *   npx playwright test --config packages/registry/php/test/browser/playwright.config.ts
- * Both cases resolve their complete PHP package closure through the normal
+ * Every case resolves its complete PHP package closure through the normal
  * local/published binary mirrors.
  */
 
@@ -187,4 +187,21 @@ test("PHP intl and ICU data survive browser side-module fork replay", async ({ p
   expect(results.intlFork).toContain("child=French");
   expect(results.intlFork).toContain("parent=French:apple,banana,cherry");
   expect(runtimeErrors).toEqual([]);
+});
+
+test("PHP fibers switch, suspend inside curl.so and fork in the browser", async ({ page }) => {
+  test.skip(!hasCurlSo, "curl.so is not built or fetched");
+
+  await page.goto("/?fibers=1");
+  await page.waitForFunction(
+    () => ["done", "error"].includes(document.getElementById("status")?.textContent ?? ""),
+    { timeout: 120_000 },
+  );
+
+  expect(await page.locator("#stderr").textContent()).toBe("");
+  expect(await page.locator("#status").textContent()).toBe("done");
+  expect(JSON.parse((await page.locator("#results").textContent())!)).toEqual({
+    fibers: "11,22,33\ntrue resumed from-libcurl\n3 done",
+  });
+  expect(await page.locator("#exit-code").textContent()).toBe("0");
 });

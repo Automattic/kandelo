@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { crc32, createDeflateRaw } from "node:zlib";
-import type { ZipEntry } from "../../src/vfs/zip";
+import type { ZipEntry } from "../../../images/vfs/lib/zip";
 import type { DeferredByteServer } from "./deferred-byte-server";
 
 export interface DeferredArchiveServer extends DeferredByteServer {

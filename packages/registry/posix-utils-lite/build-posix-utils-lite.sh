@@ -27,7 +27,7 @@ source "$REPO_ROOT/sdk/activate.sh"
 UTILITIES=(
   ar asa cal cflow compress ctags cxref ed ex fuser gencat getconf gettext
   iconv ipcrm ipcs locale man more msgfmt ngettext nm pax
-  pgrep ps renice strings strip uncompress uudecode uuencode what xgettext
+  strings strip uncompress uudecode uuencode what xgettext
 )
 
 if ! command -v wasm32posix-cc &>/dev/null; then

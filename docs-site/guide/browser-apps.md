@@ -11,10 +11,10 @@ Kandelo browser apps have four moving pieces:
 3. process workers for guest programs;
 4. a VFS image that contains the filesystem and boot program.
 
-The preferred boot path is kernel-owned VFS:
+Boot a machine from an image:
 
 ```ts
-const kernel = new BrowserKernel({ kernelOwnedFs: true });
+const kernel = new BrowserKernel();
 const { pid, exit } = await kernel.boot({
   vfsImage,
   argv: ["bash", "-l", "-i"],
@@ -25,7 +25,7 @@ const { pid, exit } = await kernel.boot({
 });
 ```
 
-In this mode, the main thread never owns the filesystem. It passes the VFS image bytes to the kernel worker, and the worker restores the filesystem internally before starting the first process.
+The kernel always owns the filesystem, and the main thread never does. It passes the VFS image bytes to the kernel worker, and the worker restores the filesystem internally before starting the first process.
 
 ## Current Source-Checkout Import
 
@@ -55,7 +55,6 @@ const vfsImage = new Uint8Array(
 );
 
 const kernel = new BrowserKernel({
-  kernelOwnedFs: true,
   onStdout: (data) => {
     log.textContent += decoder.decode(data);
   },

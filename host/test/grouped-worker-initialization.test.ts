@@ -14,7 +14,7 @@ const P = 65536;
 function fixture() {
   const receipt = { group: 7, pid: 100, tid: 100, serial: (1n << 55n) + 1n, generation: (1n << 54n) + 3n };
   const { handle, launch, owner, memory, close } = groupMemoryLayout({ receipt });
-  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new ArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096, secureExec: false };
   return { handle, launch, owner, expected: launch.expectation, init, memory, close };
 }
 function leb(value: number): number[] { const out: number[] = []; do { const byte = value & 127; value >>>= 7; out.push(byte | (value ? 128 : 0)); } while (value); return out; }
@@ -54,7 +54,7 @@ describe('normal grouped Worker initialization', () => {
     inspect(posts[0]); expect(posts[0].receipt.serial).toBe(f.expected.receipt.serial);
     const worker = new MockWorkerHandle(), prepared = waitForGroupedWorkerReady(worker, f.expected);
     worker.simulateMessage(posts[0]); await prepared;
-    next(createGroupedWorkerLaunch(f.init, f.launch.envelope));
+    next(createGroupedWorkerLaunch(f.init, f.launch.envelope, new WasmModuleCache()));
     const received = await initialization;
     expect(received.init!.memory).toBe(f.launch.envelope.memory);
     expect(received.grouped!.descriptor.receipt).toEqual(f.expected.receipt);
@@ -84,7 +84,7 @@ describe('normal grouped Worker initialization', () => {
   });
   it('refuses memory-bearing launch without a preceding expectation', async () => {
     const f = fixture(), receive = vi.fn(), post = vi.fn();
-    await expect(receiveGroupedWorkerInitialization(createGroupedWorkerLaunch(f.init, f.launch.envelope), receive, post)).rejects.toThrow('without its readiness');
+    await expect(receiveGroupedWorkerInitialization(createGroupedWorkerLaunch(f.init, f.launch.envelope, new WasmModuleCache()), receive, post)).rejects.toThrow('without its readiness');
     expect(receive).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled(); f.close();
   });
   it.each([undefined, HOST_ADAPTER_VERSION - 1, HOST_ADAPTER_VERSION + 1])('refuses stale Worker cancellation capability before memory delivery (%s)', async hostAdapter => {
@@ -118,7 +118,7 @@ describe('normal grouped Worker initialization', () => {
     const launch = thread ? groupMemoryLayout({ receipt: task, memory: f.memory, replicaPage: 5 }).launch : f.launch;
     const { expectation: expected } = launch;
     const init = thread ? { ...f.init, type: 'centralized_thread_init', tid: 101 } : f.init;
-    const message = createGroupedWorkerLaunch(init as any, launch.envelope);
+    const message = createGroupedWorkerLaunch(init as any, launch.envelope, new WasmModuleCache());
     Atomics.store(new Int32Array(launch.envelope.memory.buffer,
       expected.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0, 0);
     const received = await receiveGroupedWorkerInitialization(createGroupedWorkerPrepare(expected), async () => message, () => {});
@@ -131,7 +131,7 @@ describe('normal grouped Worker initialization', () => {
     f.close();
   });
   it.each(['serial', 'generation', 'pid', 'root', 'run'])('refuses a stopped launch with mismatched %s', async field => {
-    const f = fixture(), message = createGroupedWorkerLaunch(f.init, f.launch.envelope);
+    const f = fixture(), message = createGroupedWorkerLaunch(f.init, f.launch.envelope, new WasmModuleCache());
     const view = new DataView(f.launch.envelope.memory.buffer, f.expected.replica, G.MEMORY_GROUP_REPLICA_BYTES);
     view.setUint32(G.MEMORY_GROUP_REPLICA_RUN, field === 'run' ? 2 : 0, true);
     if (field === 'serial') view.setBigUint64(G.MEMORY_GROUP_REPLICA_SERIAL, f.expected.receipt.serial + 1n, true);
@@ -173,11 +173,11 @@ describe('normal grouped Worker initialization', () => {
     expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('Incompatible');
     runtime.detach(); f.close();
   });
-  it('delivers only a cached program from the exact admitted buffer and consumes it once', async () => {
+  it('delivers only a cached program from the exact shared image and consumes it once', async () => {
     const f = fixture(), cache = new WasmModuleCache();
-    const bytes = artifact(), unrelated = new WebAssembly.Module(artifact({}, true));
-    const compiled = await cache.programModule(bytes);
-    async function prepared(programBytes: ArrayBuffer) {
+    const source = artifact(), unrelated = new WebAssembly.Module(artifact({}, true));
+    const compiled = await cache.programModule(source), bytes = cache.sharedProgramImage(source);
+    async function prepared(programBytes: SharedArrayBuffer) {
       const message = createGroupedWorkerLaunch({ ...f.init, programBytes, programModule: unrelated }, f.launch.envelope, cache);
       const { grouped } = await receiveGroupedWorkerInitialization(createGroupedWorkerPrepare(f.expected), async () => message, () => {});
       return grouped!;
@@ -185,7 +185,7 @@ describe('normal grouped Worker initialization', () => {
     try {
       // An older parent can send the ordinary programModule field. The
       // grouped receiver compiles its paired bytes in that case.
-      const legacy = createGroupedWorkerLaunch({ ...f.init, programBytes: bytes }, f.launch.envelope) as { init: Record<string, unknown> };
+      const legacy = createGroupedWorkerLaunch({ ...f.init, programBytes: bytes }, f.launch.envelope, new WasmModuleCache()) as { init: Record<string, unknown> };
       legacy.init.programModule = unrelated;
       const received = await receiveGroupedWorkerInitialization(createGroupedWorkerPrepare(f.expected), async () => legacy, () => {});
       expect(received.grouped!.takePreparedProgram(bytes)).toBeUndefined();
@@ -207,6 +207,39 @@ describe('normal grouped Worker initialization', () => {
       released.detach();
     } finally { cache.clear(); f.close(); }
   });
+  it.each(['program', 'thread'] as const)('gives a Worker the shared image, its compiled %s module and its key', async variant => {
+    // Across a real message boundary: the Worker must receive the kernel's one
+    // image, not a copy, and still recognize the module paired with it. A miss
+    // here makes every Worker of a group compile the whole program again.
+    const f = fixture(), cache = new WasmModuleCache(), { port1, port2 } = new MessageChannel();
+    const receipt = variant === 'thread' ? { ...f.expected.receipt, tid: 101, serial: f.expected.receipt.serial + 1n } : f.expected.receipt;
+    const { launch } = variant === 'thread' ? groupMemoryLayout({ receipt, memory: f.memory, replicaPage: 5 }) : f;
+    const source = artifact(), program = await cache.programModule(source), image = cache.sharedProgramImage(source);
+    await cache.threadModule(image, () => artifact({ sourceSha256: '2'.repeat(64) }));
+    const init = variant === 'program' ? { ...f.init, programBytes: image, programModule: program } : {
+      type: 'centralized_thread_init' as const, pid: 100, tid: 101, programBytes: image, programModule: program,
+      processChannelOffset: 4096, channelOffset: 8192, secureExec: false, fnPtr: 0, argPtr: 0,
+      stackPtr: 32768, tlsPtr: 0, ctidPtr: 0, tls: { offset: 16384, byteLength: 16384 },
+    };
+    try {
+      port1.postMessage(createGroupedWorkerLaunch(init as any, launch.envelope, cache));
+      const message = await new Promise(resolve => port2.once('message', resolve));
+      const { init: received, grouped } = await receiveGroupedWorkerInitialization(
+        createGroupedWorkerPrepare(launch.expectation), async () => message, () => {});
+      const bytes = received!.programBytes;
+      expect(bytes).toBeInstanceOf(SharedArrayBuffer);
+      new Uint8Array(image)[image.byteLength - 1]! ^= 0xff;
+      expect(new Uint8Array(bytes).at(-1)).toBe(new Uint8Array(image).at(-1));
+      new Uint8Array(image)[image.byteLength - 1]! ^= 0xff;
+      const module = grouped!.takePreparedProgram(bytes);
+      expect(module).toBeInstanceOf(WebAssembly.Module);
+      const metadata = new TextDecoder().decode(WebAssembly.Module.customSections(module!, G.MEMORY_GROUP_SECTION)[0]);
+      expect(metadata.includes('2'.repeat(64))).toBe(variant === 'thread');
+      // Without the kernel's key the Worker would copy the program to hash it.
+      expect(received!.programTemplateId).toEqual(cache.programTemplateId(image));
+      grouped!.detach();
+    } finally { port1.close(); port2.close(); cache.clear(); f.close(); }
+  });
   it('refuses a start section before binding controls or executing Wasm', () => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact({}, true);
     expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('defer its start');
@@ -215,9 +248,9 @@ describe('normal grouped Worker initialization', () => {
   it('transports the cached thread variant instead of the main program', async () => {
     const f = fixture(), receipt = { ...f.expected.receipt, tid: 101, serial: f.expected.receipt.serial + 1n };
     const { launch } = groupMemoryLayout({ receipt, memory: f.memory, replicaPage: 5 });
-    const bytes = artifact(), cache = new WasmModuleCache();
-    const main = await cache.programModule(bytes);
-    async function prepared(programBytes: ArrayBuffer) {
+    const source = artifact(), cache = new WasmModuleCache();
+    const main = await cache.programModule(source), bytes = cache.sharedProgramImage(source);
+    async function prepared(programBytes: SharedArrayBuffer) {
       const message = createGroupedWorkerLaunch({
         type: 'centralized_thread_init', pid: 100, tid: 101, programBytes, programModule: main,
         processChannelOffset: 4096, channelOffset: 8192, secureExec: false, fnPtr: 0, argPtr: 0,

@@ -19,6 +19,9 @@
  * (a 1 ms timeout cannot cost less than 1 ms). They are still worth tracking:
  * a regression in retry overhead shows up as the figure drifting away from
  * the timeout it was asked for.
+ *
+ * The nanosleep figures are the same kind: the whole length of a sleep, at a
+ * request shorter than a host timer's millisecond and at one that is not.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +31,7 @@
 #include <sys/select.h>
 #include <sys/epoll.h>
 #include <sys/time.h>
+#include <time.h>
 
 #define READY_ITERATIONS 2000
 #define TIMEOUT_ITERATIONS 200
@@ -41,6 +45,16 @@ static long long now_us(void) {
 
 static void report(const char *name, long long elapsed_us, int iterations) {
     printf("%s=%f\n", name, (double)elapsed_us / iterations);
+}
+
+/* Mean length of a sleep of `request_us`, or -1 if one failed. */
+static double sleep_length_us(long request_us) {
+    struct timespec request = { 0, request_us * 1000 };
+    long long start = now_us();
+    for (int i = 0; i < TIMEOUT_ITERATIONS; i++) {
+        if (nanosleep(&request, NULL) != 0) return -1;
+    }
+    return (double)(now_us() - start) / TIMEOUT_ITERATIONS;
 }
 
 int main(void) {
@@ -134,6 +148,14 @@ int main(void) {
     }
     t1 = now_us();
     report("epoll_ready_us_per_op", t1 - t0, READY_ITERATIONS);
+
+    double sleep_100us = sleep_length_us(100);
+    double sleep_1ms = sleep_length_us(1000);
+    if (sleep_100us < 0 || sleep_1ms < 0) {
+        fprintf(stderr, "blocking-wait: nanosleep failed\n");
+        return 1;
+    }
+    printf("nanosleep_100us_us=%f\nnanosleep_1ms_us=%f\n", sleep_100us, sleep_1ms);
 
     close(epfd);
     close(idle[0]);

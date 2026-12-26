@@ -45,6 +45,7 @@ fn hooks(tables: impl IntoIterator<Item = u32>) -> StateHooks {
             .into_iter()
             .map(|t| (t, TableMarkers { mark: 1, grow: 2 }))
             .collect(),
+        private: Default::default(),
         data: BTreeMap::new(),
         elements: BTreeMap::new(),
     }

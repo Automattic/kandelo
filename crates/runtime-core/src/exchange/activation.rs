@@ -26,6 +26,11 @@ use super::batches::{self, Notification};
 /// The platform–image contract: an executable here means the machine accepts
 /// files.
 pub const AGENT_PATH: &[u8] = b"/usr/libexec/kandelo/exchange-agent";
+/// What the agent finds in its environment.
+pub const AGENT_ENVIRONMENT: &[&str] = &[
+    "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "KANDELO_EXCHANGE=/run/kandelo/exchange",
+];
 pub const INITIAL_BACKOFF_MS: u64 = 250;
 pub const MAX_BACKOFF_MS: u64 = 5_000;
 /// A consumer ready this long clears the failure count.

@@ -15,8 +15,8 @@ use wasm_posix_program_abi::abi::{
     WPK_FORK_FRAME_IMPORT_RESERVE, WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
 };
 use wasmparser::{
-    CompositeInnerType, Encoding, ExternalKind, FuncType, FunctionBody, Operator, Parser, Payload,
-    TypeRef, ValType,
+    CompositeInnerType, Dylink0SectionReader, Dylink0Subsection, Encoding, ExternalKind, FuncType,
+    FunctionBody, KnownCustom, Operator, Parser, Payload, TypeRef, ValType,
 };
 
 /// One import from a namespace Kandelo reserves for itself: the
@@ -40,22 +40,45 @@ pub struct ReservedEnvImport {
 ///   Rust GL driver `scripts/build-musl.sh` installs as libEGL and
 ///   libGLESv2. The host implements none of these by name; guests reach
 ///   the real implementations through `/dev/dri/*` ioctls and the kgpu
-///   extension, so an import here is always an unresolved symbol.
+///   extension, so an import here is an unresolved symbol. The one
+///   exception is a library that is linked against the shared GL driver
+///   ([`GL_DRIVER_SONAME`]): its EGL and GLES imports are how it reaches it.
 ///
 /// The library families match on an uppercase letter (or `_` for GBM) after
 /// the prefix, which is how their upstream naming works and which keeps
 /// ordinary lowercase symbols such as `glob` or `drmgetenv`-shaped names out
 /// of the set.
 fn is_reserved_env_import_name(name: &str) -> bool {
-    fn tail_starts_upper(name: &str, prefix: &str) -> bool {
-        name.strip_prefix(prefix)
-            .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_uppercase()))
-    }
     name.starts_with("__wasm_posix_")
         || name.starts_with("gbm_")
         || tail_starts_upper(name, "drm")
-        || tail_starts_upper(name, "egl")
-        || tail_starts_upper(name, "gl")
+        || is_gl_driver_name(name)
+}
+
+fn is_gl_driver_name(name: &str) -> bool {
+    tail_starts_upper(name, "egl") || tail_starts_upper(name, "gl")
+}
+
+fn tail_starts_upper(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|tail| tail.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// The `-soname` of the shared GL driver (`packages/registry/kandelo-gl`),
+/// which a library linked against it names in its `dylink.0` section.
+const GL_DRIVER_SONAME: &str = "libkandelo-gl.so.1";
+
+fn needs_gl_driver(dylink: Dylink0SectionReader<'_>) -> Result<bool> {
+    for subsection in dylink {
+        if let Dylink0Subsection::Needed(names) =
+            subsection.context("parsing dylink.0 for reserved import inventory")?
+        {
+            if names.contains(&GL_DRIVER_SONAME) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The exact tab-separated inventory consumed by `wasm-artifact-guards.sh`.
@@ -387,6 +410,9 @@ pub fn artifact_identity(bytes: &[u8]) -> Result<ArtifactIdentity> {
 /// identity owns this structural check as well.
 pub fn reserved_env_imports(bytes: &[u8]) -> Result<Vec<ReservedEnvImport>> {
     let mut reserved = Vec::new();
+    // `dylink.0` is a side module's first section, so it is read before the
+    // imports.
+    let mut has_gl_driver = false;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.context("parsing wasm structure for reserved import inventory")? {
             Payload::Version { encoding, .. } => {
@@ -394,10 +420,18 @@ pub fn reserved_env_imports(bytes: &[u8]) -> Result<Vec<ReservedEnvImport>> {
                     bail!("reserved import inventory requires a core wasm module");
                 }
             }
+            Payload::CustomSection(section) => {
+                if let KnownCustom::Dylink0(dylink) = section.as_known() {
+                    has_gl_driver |= needs_gl_driver(dylink)?;
+                }
+            }
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
                     let import = import.context("parsing reserved import section")?;
-                    if import.module != "env" || !is_reserved_env_import_name(import.name) {
+                    if import.module != "env"
+                        || !is_reserved_env_import_name(import.name)
+                        || (has_gl_driver && is_gl_driver_name(import.name))
+                    {
                         continue;
                     }
                     if import.name.bytes().any(|byte| matches!(byte, b'\t' | b'\n' | b'\r')) {

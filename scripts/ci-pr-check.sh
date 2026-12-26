@@ -10,7 +10,6 @@ case "$check" in
         # Use the locked nixpkgs tools without realizing the full SDK shell.
         nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
         ;;
-    scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
     changelog)
         scripts/dev-shell.sh --shell changelog-render python3 -m unittest discover -s tests/changelog -v
         ;;
@@ -22,7 +21,6 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
-        bash scripts/test-resolve-binary-bundle.sh
         ;;
     test-classes)
         # Listing files needs Vitest and its config's imports, but no built
@@ -37,8 +35,7 @@ case "$check" in
         npm --prefix apps/browser-demos ci --no-audit --no-fund
         (
             cd apps/browser-demos
-            # The network worker test needs the compiled VFS image module.
-            git ls-files -z -- '*.test.ts' ':!pages/network/network-demo-worker.test.ts' |
+            git ls-files -z -- '*.test.ts' |
                 xargs -0 node --import tsx/esm --test --
         )
         ;;
@@ -63,7 +60,20 @@ case "$check" in
                     # glslangValidator from flake.nix. Type-check the
                     # selected package here; the cargo-workspace suite runs
                     # its tests in the dev shell daily and before merge.
-                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|runtime-core|xtask)
+                    # kandelo-syscall-submit is a Wasm-only binary with no
+                    # host tests (`test = false`) and no library target.
+                    runtime-core)
+                        cargo check --locked --package "$crate" --target "$target"
+                        # The in-thread kernel's runtime-core half exists only
+                        # with this feature. Its kandelo half is Wasm-only; the
+                        # cargo-workspace suite builds it.
+                        cargo check --locked --package "$crate" --target "$target" \
+                            --features direct-entry,lock-order ;;
+                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|kandelo-syscall-submit|xtask)
+                        cargo check --locked --package "$crate" --target "$target" ;;
+                    # The syscall submit module is a binary with no library
+                    # or tests; the kernel build compiles it for wasm32.
+                    kandelo-syscall-submit)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;
@@ -87,7 +97,7 @@ case "$check" in
             cargo test --locked --package kandelo-cc --target "$target" --test delegate_sandbox'
         ;;
     package-inputs)
-        # The matcher parses build.toml during selection. Also parse package
+        # Selection parses build.toml. Also parse package
         # recipes here to catch TOML syntax errors before source builds.
         python3 -c 'from pathlib import Path; import tomllib
 for path in sorted(Path("packages/registry").glob("*/package.toml")):

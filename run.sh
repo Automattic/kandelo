@@ -34,14 +34,6 @@
 #   ./run.sh list                 Show available targets and examples
 #   ./run.sh test [suite...]      Run test suites
 #
-# Top-level flags (recognized anywhere in the argument list):
-#   --already-materialized        Retired browser selection mode; rejected by
-#                                  browser commands.
-#   --source-rootfs-shell         Retired browser selection mode; rejected by
-#                                  browser commands.
-#   --pr-staging                  Use the current PR's staging binary index for
-#                                  fetch/package commands. Browser rejects it.
-#
 # Environment:
 #   KANDELO_SOURCE_CACHE_ROOT     Absolute path to this worktree's own
 #                                 SourceOnly build cache. Unset (default) shares
@@ -92,11 +84,10 @@ KANDELO_XTASK_FRESH_MARKER="$(mktemp -u "${TMPDIR:-/tmp}/kandelo-xtask-fresh.XXX
 # `[ -z "$host" ] && return 1` guard then fires its normal caller error.
 KANDELO_XTASK_HOST_TRIPLE="$(rustc -vV 2>/dev/null | awk '/^host/ {print $2}')" || true
 
-# Best-effort cleanup for the freshness marker. Some subcommands
-# (cmd_local_build, the source-rootfs-shell browser path) install their own
-# EXIT trap and later clear it with `trap - EXIT INT TERM`, which would
-# clobber this one for the remainder of their run; and `exec`-terminated paths
-# never fire it at all. Both are harmless now: the marker has a unique random
+# Best-effort cleanup for the freshness marker. `cmd_local_build` installs its
+# own EXIT trap and later clears it with `trap - EXIT INT TERM`, which clobbers
+# this one for the rest of its run; and `exec`-terminated paths never fire it
+# at all. Both are harmless now: the marker has a unique random
 # name, so a lingering file cannot make any other `./run.sh` invocation skip
 # its own freshness check.
 trap 'rm -f -- "$KANDELO_XTASK_FRESH_MARKER"' EXIT
@@ -113,6 +104,7 @@ source "$REPO_ROOT/scripts/browser-memory64-example-fixtures.sh"
 source "$REPO_ROOT/sdk/activate.sh"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
+source "$REPO_ROOT/scripts/program-build-inputs.sh"
 
 # ─── Colors ───────────────────────────────────────────────────────────────────
 
@@ -127,84 +119,6 @@ info()  { echo "${GREEN}[OK]${RESET} $*"; }
 warn()  { echo "${YELLOW}[>>]${RESET} $*"; }
 err()   { echo "${RED}[!!]${RESET} $*" >&2; }
 step()  { echo "${CYAN}${BOLD}=== $* ===${RESET}"; }
-
-# ─── Top-level flag parsing ──────────────────────────────────────────────────
-#
-# Scrub top-level flags from $@ and turn them into env vars so downstream
-# fetch/build commands inherit them. Browser commands reject retired binary
-# selection modes and always use the local SourceOnly graph.
-ALREADY_MATERIALIZED=0
-SOURCE_ROOTFS_SHELL=0
-USE_PR_STAGING=0
-NEW_ARGS=()
-for a in "$@"; do
-    case "$a" in
-        --already-materialized)
-            ALREADY_MATERIALIZED=1
-            ;;
-        --source-rootfs-shell)
-            SOURCE_ROOTFS_SHELL=1
-            ;;
-        --pr-staging)
-            USE_PR_STAGING=1
-            ;;
-        *)
-            NEW_ARGS+=("$a")
-            ;;
-    esac
-done
-set -- "${NEW_ARGS[@]+"${NEW_ARGS[@]}"}"
-if [ "${WASM_POSIX_ALREADY_MATERIALIZED:-0}" = "1" ]; then
-    ALREADY_MATERIALIZED=1
-fi
-CI_BROWSER_SOURCE_AUTHORITY="${WASM_POSIX_CI_BROWSER_SOURCE_AUTHORITY:-}"
-unset WASM_POSIX_CI_BROWSER_SOURCE_AUTHORITY
-export WASM_POSIX_ALREADY_MATERIALIZED=$ALREADY_MATERIALIZED
-export WASM_POSIX_SOURCE_ROOTFS_SHELL=$SOURCE_ROOTFS_SHELL
-if [ "${WASM_POSIX_USE_PR_STAGING:-0}" = "1" ]; then
-    USE_PR_STAGING=1
-fi
-export WASM_POSIX_USE_PR_STAGING=$USE_PR_STAGING
-
-case "${1:-}" in
-    browser|prepare-browser|build-browser)
-        if [ "$ALREADY_MATERIALIZED" -eq 1 ] ||
-            [ "$SOURCE_ROOTFS_SHELL" -eq 1 ] ||
-            [ "$USE_PR_STAGING" -eq 1 ] ||
-            [ -n "$CI_BROWSER_SOURCE_AUTHORITY" ]; then
-            err "browser commands use local SourceOnly builds; legacy binary-selection modes are not supported."
-            exit 2
-        fi
-        ;;
-esac
-
-if [ "$SOURCE_ROOTFS_SHELL" -eq 1 ]; then
-    [ "$#" -eq 1 ] && [ "${1:-}" = "prepare-browser" ] || {
-        err "--source-rootfs-shell is internal to the GitHub Pages prepare-browser job."
-        exit 2
-    }
-    if [ "$ALREADY_MATERIALIZED" -eq 1 ] ||
-        [ "$USE_PR_STAGING" -eq 1 ]; then
-        err "--source-rootfs-shell cannot combine with already-materialized or PR-staging modes."
-        exit 2
-    fi
-fi
-
-validate_ci_browser_source_authority() {
-    [ -n "$CI_BROWSER_SOURCE_AUTHORITY" ] || return 0
-    if [ "$CI_BROWSER_SOURCE_AUTHORITY" != source-rootfs-mirror-state-v1 ]; then
-        err "Unknown internal browser source authority."
-        return 2
-    fi
-    if [ "$#" -ne 1 ] || [ "${1:-}" != prepare-browser ] ||
-        [ "$ALREADY_MATERIALIZED" -ne 1 ] ||
-        [ "$SOURCE_ROOTFS_SHELL" -ne 0 ] ||
-        [ "$USE_PR_STAGING" -ne 0 ]; then
-        err "Internal browser source authority requires isolated CI preparation."
-        return 2
-    fi
-}
-validate_ci_browser_source_authority "$@" || exit $?
 
 # ─── Artifact checks ─────────────────────────────────────────────────────────
 
@@ -326,7 +240,7 @@ pkg_has_output() {
     rel=$(pkg_output_rel "$pkg" "$wasm" "$arch") || return 1
     if [ "$arch" = "wasm32" ]; then
         # `has_resolvable programs/<x>` injects `wasm32/` per the
-        # default-arch shim (matches host/src/binary-resolver.ts). No
+        # default-arch shim (matches crates/artifact-resolver). No
         # explicit arch segment needed.
         has_resolvable "programs/$rel"
     else
@@ -351,7 +265,16 @@ has_benchmark_programs() {
     done
 }
 
+# True when scripts/build-programs.sh last ran on the current inputs. A
+# program checked only for existence would keep a build from before a source,
+# fixture, SDK or libc change, and the suites would test it silently.
+programs_current() {
+    local stamp="$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP"
+    build_step_is_current "$stamp" "$stamp" "$(program_build_input_hash "$REPO_ROOT")"
+}
+
 has_programs() {
+    programs_current &&
     has_resolvable programs/fork-exec.wasm &&
     has_resolvable programs/fbtest.wasm &&
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
@@ -382,15 +305,12 @@ has_redis()         { pkg_has_output redis redis-server.wasm || [ -f "$REPO_ROOT
 has_dinit()         { pkg_has_output dinit dinit.wasm || [ -f "$REPO_ROOT/packages/registry/dinit/bin/dinit.wasm" ]; }
 has_msmtpd()        { pkg_has_output msmtpd msmtpd.wasm || [ -f "$REPO_ROOT/packages/registry/msmtpd/bin/msmtpd.wasm" ]; }
 has_cpython()       { pkg_has_output cpython python.wasm || [ -f "$REPO_ROOT/packages/registry/cpython/bin/python.wasm" ]; }
-has_python_vfs()    { pkg_has_output python-vfs python-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk" ]; }
-has_perl_vfs()      { pkg_has_output perl-vfs perl-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk" ]; }
 has_shell_vfs()     {
     pkg_has_output shell shell.kandelo-disk
 }
 has_node()          { pkg_has_output node node.wasm; }
 has_spidermonkey_node() { pkg_has_output spidermonkey-node node.wasm || [ -f "$REPO_ROOT/packages/registry/spidermonkey-node/bin/node.wasm" ]; }
 has_erlang()        { pkg_has_output erlang erlang.wasm || [ -f "$REPO_ROOT/packages/registry/erlang/bin/beam.wasm" ]; }
-has_erlang_vfs()    { pkg_has_output erlang-vfs erlang-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk" ]; }
 has_lamp_vfs()      { pkg_has_output lamp lamp.kandelo-disk; }
 has_mariadb_test_vfs() { pkg_has_output mariadb-test mariadb-test.kandelo-disk; }
 has_bc()            { pkg_has_output bc bc.wasm || [ -f "$REPO_ROOT/packages/registry/bc/bin/bc.wasm" ]; }
@@ -424,9 +344,6 @@ has_texlive_vfs()   { pkg_has_output texlive texlive-bundle.json || [ -f "$REPO_
 
 # Non-package targets — these live outside the package system; their
 # layout is hand-rolled and doesn't go through `output-path`.
-has_nginx_vfs()     { has_resolvable programs/nginx-vfs.kandelo-disk; }
-has_redis_vfs()     { has_resolvable programs/redis-vfs.kandelo-disk; }
-has_nginx_php_vfs() { has_resolvable programs/nginx-php-vfs.kandelo-disk; }
 has_web_stack_vfs() { has_resolvable programs/web-stack-vfs.kandelo-disk; }
 has_wordpress_family_vfs() { has_resolvable programs/wordpress-family-vfs.kandelo-disk; }
 has_ncurses()       { pkg_has_output ncurses clear.wasm && pkg_has_output ncurses tic.wasm && pkg_has_output ncurses tput.wasm; }
@@ -718,45 +635,6 @@ build_cpython() {
     bootstrap_target cpython
 }
 
-build_python_vfs() {
-    # NOT folded: "python-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("retired standalone browser
-    # product") — a pre-existing product decision predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-python.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if has_python_vfs; then
-        info "Python VFS image"
-        return
-    fi
-    build_cpython
-    step "Building Python VFS image"
-    bash "$REPO_ROOT/images/vfs/scripts/build-python-vfs-image.sh"
-    info "Python VFS image built"
-}
-
-build_perl_vfs() {
-    # NOT folded: "perl-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("retired standalone browser
-    # product") — a pre-existing product decision predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-perl.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if ! has_perl_vfs; then
-        if [ ! -f "$REPO_ROOT/packages/registry/perl/perl-src/lib/strict.pm" ]; then
-            warn "Perl source not found, skipping perl VFS image"
-            return
-        fi
-        step "Building Perl VFS image"
-        bash "$REPO_ROOT/images/vfs/scripts/build-perl-vfs-image.sh"
-        info "Perl VFS image built"
-    else
-        info "Perl VFS image"
-    fi
-}
-
 build_node() {
     if has_node; then
         info "node"
@@ -833,483 +711,7 @@ build_nethack_zip() {
     info "nethack.zip built ($(du -h "$REPO_ROOT/apps/browser-demos/public/nethack.zip" | cut -f1))"
 }
 
-SOURCE_ROOTFS_SHELL_WORK_ROOT=""
-SOURCE_ROOTFS_SHELL_WORK_PREFIX=""
-SOURCE_ROOTFS_SHELL_STAGE_BINARIES=""
-SOURCE_ROOTFS_SHELL_CANDIDATE=""
-SOURCE_ROOTFS_SHELL_OVERRIDE_PATH=""
-SOURCE_ROOTFS_SHELL_OVERRIDE_TARGET=""
-SOURCE_ROOTFS_SHELL_OVERRIDE_SHELL_DIR_CREATED=0
-SOURCE_ROOTFS_SHELL_OVERRIDE_LOCAL_LIBS_CREATED=0
-SOURCE_ROOTFS_SHELL_FETCHED_MIRROR=""
-SOURCE_ROOTFS_SHELL_TRANSIENT_FETCHED_TARGET=""
-SOURCE_ROOTFS_SHELL_PUBLIC_TEMP=""
-SOURCE_ROOTFS_SHELL_RUNNER_TEMP=""
-SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED=0
-
-validate_source_rootfs_shell_pages_mode() {
-    SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED=0
-    [ "${WASM_POSIX_SOURCE_ROOTFS_SHELL_ISOLATION:-}" = "pages-exact-main-v1" ] || {
-        err "--source-rootfs-shell requires the Pages exact-main isolation contract."
-        return 2
-    }
-    [ "${GITHUB_ACTIONS:-}" = "true" ] &&
-        [ "${GITHUB_WORKFLOW:-}" = "Deploy GitHub Pages" ] &&
-        [ "${GITHUB_JOB:-}" = "deploy" ] || {
-        err "--source-rootfs-shell is restricted to the Deploy GitHub Pages/deploy job."
-        return 2
-    }
-    [ "${GITHUB_SERVER_URL:-}" = "https://github.com" ] || {
-        err "--source-rootfs-shell requires a supported github.com Pages event."
-        return 2
-    }
-    case "${GITHUB_EVENT_NAME:-}" in
-        push|workflow_dispatch) ;;
-        *)
-            err "--source-rootfs-shell requires a supported github.com Pages event."
-            return 2
-            ;;
-    esac
-    [ "${GITHUB_REF:-}" = "refs/heads/main" ] &&
-        [ "${GITHUB_REF_NAME:-}" = "main" ] || {
-        err "--source-rootfs-shell requires the exact main branch checkout."
-        return 2
-    }
-    [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] &&
-        [[ "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]] || {
-        err "--source-rootfs-shell requires a real GitHub Actions run identity."
-        return 2
-    }
-    [ "${WASM_POSIX_SOURCE_ROOTFS_SHELL_RUNNER_ENVIRONMENT:-}" = "github-hosted" ] &&
-        [ "${RUNNER_OS:-}" = "Linux" ] || {
-        err "--source-rootfs-shell requires the attested GitHub-hosted Linux Pages runner."
-        return 2
-    }
-
-    local workspace="${GITHUB_WORKSPACE:-}"
-    local workspace_physical
-    local repo_physical
-    [ -d "$workspace" ] && [ ! -L "$workspace" ] || {
-        err "--source-rootfs-shell requires a real GITHUB_WORKSPACE directory."
-        return 2
-    }
-    workspace_physical="$(cd "$workspace" && pwd -P)"
-    repo_physical="$(cd "$REPO_ROOT" && pwd -P)"
-    [ "$workspace_physical" = "$repo_physical" ] || {
-        err "--source-rootfs-shell must run at the GitHub Actions workspace root."
-        return 2
-    }
-
-    local github_repository="${GITHUB_REPOSITORY:-}"
-    local source_repository="${WASM_POSIX_SOURCE_ROOTFS_SHELL_REPOSITORY:-}"
-    local source_commit="${WASM_POSIX_SOURCE_ROOTFS_SHELL_COMMIT:-}"
-    [[ "$github_repository" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] &&
-        [ "$source_repository" = "https://github.com/$github_repository" ] || {
-        err "--source-rootfs-shell repository provenance must match GITHUB_REPOSITORY."
-        return 2
-    }
-    [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
-        [ "$source_commit" = "$GITHUB_SHA" ] &&
-        [ "$(git -C "$REPO_ROOT" rev-parse HEAD)" = "$GITHUB_SHA" ] || {
-        err "--source-rootfs-shell commit provenance must match the checked-out GITHUB_SHA."
-        return 2
-    }
-
-    [ "$ALREADY_MATERIALIZED" -eq 0 ] &&
-        [ "$USE_PR_STAGING" -eq 0 ] || {
-        err "--source-rootfs-shell cannot combine with already-materialized or PR-staging modes."
-        return 2
-    }
-
-    local runner_temp="${RUNNER_TEMP:-}"
-    case "$runner_temp" in
-        /*) ;;
-        *)
-            err "--source-rootfs-shell requires an absolute RUNNER_TEMP."
-            return 2
-            ;;
-    esac
-    [ "$runner_temp" != "/" ] &&
-        [ -d "$runner_temp" ] &&
-        [ ! -L "$runner_temp" ] || {
-        err "--source-rootfs-shell requires a real, non-root RUNNER_TEMP directory."
-        return 2
-    }
-    local runner_physical
-    runner_physical="$(cd "$runner_temp" && pwd -P)"
-    [ "$runner_physical" = "$runner_temp" ] || {
-        err "--source-rootfs-shell requires a canonical RUNNER_TEMP path."
-        return 2
-    }
-
-    local cache_root="${WASM_POSIX_BINARY_CACHE_ROOT:-}"
-    case "$cache_root" in
-        /*) ;;
-        *)
-            err "--source-rootfs-shell requires an absolute fresh cache path."
-            return 2
-            ;;
-    esac
-    [ "$cache_root" = "$runner_temp/$(basename "$cache_root")" ] &&
-        [ ! -e "$cache_root" ] &&
-        [ ! -L "$cache_root" ] || {
-        err "--source-rootfs-shell cache must be a nonexistent direct child of RUNNER_TEMP."
-        return 2
-    }
-
-    local path
-    for path in \
-        "$REPO_ROOT/local-binaries" \
-        "$REPO_ROOT/binaries" \
-        "$REPO_ROOT/local-libs" \
-        "$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
-    do
-        if [ -e "$path" ] || [ -L "$path" ]; then
-            err "--source-rootfs-shell requires an unmaterialized Pages workspace: $path"
-            return 2
-        fi
-    done
-    [ -d "$REPO_ROOT/apps/browser-demos/public" ] &&
-        [ ! -L "$REPO_ROOT/apps/browser-demos/public" ] || {
-        err "--source-rootfs-shell requires the checked-in browser public directory."
-        return 2
-    }
-
-    SOURCE_ROOTFS_SHELL_RUNNER_TEMP="$runner_temp"
-    SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED=1
-}
-
-release_source_rootfs_shell_runtime_override() {
-    local failed=0
-    clear_source_rootfs_shell_transient_fetched_mirror || failed=1
-    if [ -n "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH" ]; then
-        if [ -L "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH" ]; then
-            if [ "$(readlink "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH")" = "$SOURCE_ROOTFS_SHELL_OVERRIDE_TARGET" ]; then
-                if ! rm -- "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH"; then
-                    err "Could not remove the source-rootfs shell resolver override"
-                    failed=1
-                fi
-            else
-                err "Refusing to remove a changed source-rootfs shell resolver override"
-                failed=1
-            fi
-        elif [ -e "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH" ]; then
-            err "Refusing to remove a replaced source-rootfs shell resolver override"
-            failed=1
-        fi
-        if [ "$failed" -eq 0 ] &&
-            [ "$SOURCE_ROOTFS_SHELL_OVERRIDE_SHELL_DIR_CREATED" -eq 1 ]; then
-            if [ -d "$REPO_ROOT/local-libs/shell" ] &&
-                [ ! -L "$REPO_ROOT/local-libs/shell" ]; then
-                if ! rmdir "$REPO_ROOT/local-libs/shell" 2>/dev/null; then
-                    err "Source-rootfs shell override directory gained unexpected contents"
-                    failed=1
-                fi
-            elif [ -e "$REPO_ROOT/local-libs/shell" ] ||
-                [ -L "$REPO_ROOT/local-libs/shell" ]; then
-                err "Source-rootfs shell override directory was replaced"
-                failed=1
-            fi
-        fi
-        if [ "$failed" -eq 0 ] &&
-            [ "$SOURCE_ROOTFS_SHELL_OVERRIDE_LOCAL_LIBS_CREATED" -eq 1 ]; then
-            if [ -d "$REPO_ROOT/local-libs" ] &&
-                [ ! -L "$REPO_ROOT/local-libs" ]; then
-                if ! rmdir "$REPO_ROOT/local-libs" 2>/dev/null; then
-                    err "Source-rootfs local-libs directory gained unexpected contents"
-                    failed=1
-                fi
-            elif [ -e "$REPO_ROOT/local-libs" ] ||
-                [ -L "$REPO_ROOT/local-libs" ]; then
-                err "Source-rootfs local-libs directory was replaced"
-                failed=1
-            fi
-        fi
-    fi
-    if [ "$failed" -eq 0 ]; then
-        SOURCE_ROOTFS_SHELL_OVERRIDE_PATH=""
-        SOURCE_ROOTFS_SHELL_OVERRIDE_TARGET=""
-        SOURCE_ROOTFS_SHELL_OVERRIDE_SHELL_DIR_CREATED=0
-        SOURCE_ROOTFS_SHELL_OVERRIDE_LOCAL_LIBS_CREATED=0
-        SOURCE_ROOTFS_SHELL_FETCHED_MIRROR=""
-        SOURCE_ROOTFS_SHELL_TRANSIENT_FETCHED_TARGET=""
-    fi
-    return "$failed"
-}
-
-cleanup_source_rootfs_shell_work_root() {
-    local failed=0
-    release_source_rootfs_shell_runtime_override || failed=1
-    if [ -n "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ]; then
-        if [ -f "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] &&
-            [ ! -L "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ]; then
-            if ! rm -- "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP"; then
-                err "Could not remove the source-rootfs public temporary file"
-                failed=1
-            fi
-        elif [ -e "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
-            [ -L "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ]; then
-            err "Refusing to remove a replaced source-rootfs public temporary file"
-            failed=1
-        fi
-    fi
-    if [ -n "$SOURCE_ROOTFS_SHELL_WORK_ROOT" ]; then
-        case "$SOURCE_ROOTFS_SHELL_WORK_PREFIX:$SOURCE_ROOTFS_SHELL_WORK_ROOT" in
-            "$SOURCE_ROOTFS_SHELL_RUNNER_TEMP/kandelo-source-rootfs-shell.":"$SOURCE_ROOTFS_SHELL_RUNNER_TEMP/kandelo-source-rootfs-shell."*)
-                if ! rm -rf -- "$SOURCE_ROOTFS_SHELL_WORK_ROOT"; then
-                    err "Could not remove the source-rootfs shell work root"
-                    failed=1
-                fi
-                ;;
-            *)
-                err "Refusing to remove unexpected source-rootfs shell work root: $SOURCE_ROOTFS_SHELL_WORK_ROOT"
-                failed=1
-                ;;
-        esac
-    fi
-    SOURCE_ROOTFS_SHELL_WORK_ROOT=""
-    SOURCE_ROOTFS_SHELL_WORK_PREFIX=""
-    SOURCE_ROOTFS_SHELL_STAGE_BINARIES=""
-    SOURCE_ROOTFS_SHELL_CANDIDATE=""
-    SOURCE_ROOTFS_SHELL_PUBLIC_TEMP=""
-    SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED=0
-    return "$failed"
-}
-
-source_rootfs_shell_exit_cleanup() {
-    local original_status=$?
-    local cleanup_status=0
-    trap - EXIT INT TERM
-    cleanup_source_rootfs_shell_work_root || cleanup_status=$?
-    if [ "$original_status" -ne 0 ]; then
-        exit "$original_status"
-    fi
-    exit "$cleanup_status"
-}
-
-initialize_source_rootfs_shell_pages_mode() {
-    validate_source_rootfs_shell_pages_mode
-    [ "$SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED" -eq 1 ] || {
-        err "Internal error: source-rootfs Pages preflight did not complete"
-        return 1
-    }
-    SOURCE_ROOTFS_SHELL_WORK_PREFIX="$SOURCE_ROOTFS_SHELL_RUNNER_TEMP/kandelo-source-rootfs-shell."
-    SOURCE_ROOTFS_SHELL_WORK_ROOT="${SOURCE_ROOTFS_SHELL_WORK_PREFIX}${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}.${BASHPID:-$$}"
-    [ ! -e "$SOURCE_ROOTFS_SHELL_WORK_ROOT" ] &&
-        [ ! -L "$SOURCE_ROOTFS_SHELL_WORK_ROOT" ] || {
-        err "Source-rootfs shell work directory already exists"
-        return 2
-    }
-
-    # WHY: a failed or cancelled Pages step cannot advance to build, seal, or
-    # deploy. The runner is disposable; cleanup owns only runtime links and
-    # transaction-unique temporary paths, never broad package/cache state.
-    trap source_rootfs_shell_exit_cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    mkdir "$SOURCE_ROOTFS_SHELL_WORK_ROOT"
-    SOURCE_ROOTFS_SHELL_STAGE_BINARIES="$SOURCE_ROOTFS_SHELL_WORK_ROOT/binaries"
-    mkdir "$SOURCE_ROOTFS_SHELL_STAGE_BINARIES"
-    mkdir "$WASM_POSIX_BINARY_CACHE_ROOT"
-}
-
-stage_source_rootfs_shell_vfs() {
-    [ "$SOURCE_ROOTFS_SHELL" -eq 1 ] || {
-        err "Internal error: source-rootfs shell staging was not explicitly selected"
-        return 1
-    }
-    [ "$SOURCE_ROOTFS_SHELL_PREFLIGHT_VALIDATED" -eq 1 ] || {
-        err "Internal error: source-rootfs Pages preflight was bypassed"
-        return 1
-    }
-    if [ -n "$SOURCE_ROOTFS_SHELL_CANDIDATE" ]; then
-        [ -f "$SOURCE_ROOTFS_SHELL_CANDIDATE" ] &&
-            [ ! -L "$SOURCE_ROOTFS_SHELL_CANDIDATE" ] || {
-            err "The staged source-rootfs shell candidate is no longer a regular file"
-            return 1
-        }
-        return 0
-    fi
-
-    err "Local source-rootfs shell archive staging was retired; provide a pre-staged candidate via SOURCE_ROOTFS_SHELL_CANDIDATE."
-    return 1
-}
-
-activate_source_rootfs_shell_resolver_override() {
-    local resolved
-    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.kandelo-disk)" || {
-        err "Could not pin the installed canonical shell generation"
-        return 1
-    }
-    if [ ! -f "$resolved" ] || [ -L "$resolved" ] ||
-        ! cmp "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$resolved"; then
-        err "The canonical local shell generation is not the verified bridge artifact"
-        return 1
-    fi
-
-    local local_libs="$REPO_ROOT/local-libs"
-    local shell_dir="$local_libs/shell"
-    if [ -e "$local_libs" ] || [ -L "$local_libs" ]; then
-        err "Source-rootfs Pages mode cannot replace an existing local-libs path"
-        return 1
-    fi
-
-    local override_path="$shell_dir/build"
-    local override_target
-    override_target="$(dirname "$resolved")"
-    local output_rel
-    output_rel="$(pkg_output_rel shell shell.kandelo-disk wasm32)" || return 1
-    local fetched_mirror="$REPO_ROOT/binaries/programs/wasm32/$output_rel"
-    # WHY: the resolver canonicalizes a local-libs scalar target before it
-    # creates the fetched-tier mirror. Cleanup must bind the resulting
-    # immutable generation path, not the lexical override path.
-    local transient_fetched_target="$override_target/shell.kandelo-disk"
-    if [ -e "$override_path" ] || [ -L "$override_path" ]; then
-        err "Source-rootfs mode cannot replace an existing local-libs/shell/build override"
-        return 1
-    fi
-    # Register exact ownership before the first mkdir/link. An EXIT/TERM trap
-    # can therefore remove any prefix of this runtime-only activation.
-    SOURCE_ROOTFS_SHELL_OVERRIDE_PATH="$override_path"
-    SOURCE_ROOTFS_SHELL_OVERRIDE_TARGET="$override_target"
-    SOURCE_ROOTFS_SHELL_OVERRIDE_LOCAL_LIBS_CREATED=1
-    SOURCE_ROOTFS_SHELL_OVERRIDE_SHELL_DIR_CREATED=1
-    SOURCE_ROOTFS_SHELL_FETCHED_MIRROR="$fetched_mirror"
-    SOURCE_ROOTFS_SHELL_TRANSIENT_FETCHED_TARGET="$transient_fetched_target"
-    mkdir "$local_libs"
-    mkdir "$shell_dir"
-    # WHY: transitive browser image recipes declare `shell@0.1.0`. Route those
-    # normal resolver reads through its supported local-libs override so a
-    # full-registry fetch cannot execute the canonical bottle recipe while the
-    # explicit bridge mode is active.
-    ln -s "$override_target" "$override_path"
-}
-
-install_source_rootfs_shell_vfs() {
-    initialize_source_rootfs_shell_pages_mode
-    stage_source_rootfs_shell_vfs
-    local xtask
-    xtask="$(pkg_xtask_bin)" || return 1
-    local work_suffix="${SOURCE_ROOTFS_SHELL_WORK_ROOT##*.}"
-    local install_session="source-rootfs-shell-${WASM_POSIX_SOURCE_ROOTFS_SHELL_COMMIT:0:12}-${work_suffix}-${BASHPID:-$$}"
-    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
-
-    # WHY: browser imports intentionally keep the public canonical shell path.
-    # Publish only the already-inspected bridge bytes through the package
-    # installer; direct copies would bypass the resolver's ownership rules.
-    WASM_POSIX_LOCAL_INSTALL_SOURCE="$SOURCE_ROOTFS_SHELL_CANDIDATE" \
-    WASM_POSIX_LOCAL_INSTALL_SESSION="$install_session" \
-        "$xtask" build-deps --arch wasm32 \
-            --binaries-dir "$REPO_ROOT/local-binaries" \
-            install-local-artifact shell shell.kandelo-disk
-    activate_source_rootfs_shell_resolver_override
-    if [ -e "$browser_copy" ] || [ -L "$browser_copy" ]; then
-        err "Refusing to replace the public source-rootfs shell path"
-        return 1
-    fi
-    local public_dir
-    public_dir="$(dirname "$browser_copy")"
-    SOURCE_ROOTFS_SHELL_PUBLIC_TEMP="$public_dir/.shell.kandelo-disk.source-rootfs-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}.${BASHPID:-$$}"
-    if [ -e "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
-        [ -L "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ]; then
-        err "Source-rootfs public temporary path already exists"
-        return 1
-    fi
-    (set -o noclobber; : >"$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP") || {
-        err "Could not claim the source-rootfs public temporary path"
-        return 1
-    }
-    # WHY: Vite's resolver import emits a hashed module asset, while the sealed
-    # Pages product deliberately boots `/shell.kandelo-disk`. Verify the complete
-    # temporary copy, then publish it with one same-directory atomic rename.
-    cp -- "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP"
-    if [ ! -f "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
-        [ -L "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
-        ! cmp "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP"; then
-        err "Source-rootfs public temporary copy did not preserve candidate bytes"
-        return 1
-    fi
-    if [ -e "$browser_copy" ] || [ -L "$browser_copy" ]; then
-        err "Public source-rootfs shell path appeared before publication"
-        return 1
-    fi
-    mv -- "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" "$browser_copy"
-    SOURCE_ROOTFS_SHELL_PUBLIC_TEMP=""
-    verify_source_rootfs_shell_runtime_vfs
-    info "Source-rootfs Shell VFS bridge installed"
-}
-
-clear_source_rootfs_shell_transient_fetched_mirror() {
-    [ -n "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR" ] || return 0
-    if [ -L "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR" ] &&
-        [ "$(readlink "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR")" = "$SOURCE_ROOTFS_SHELL_TRANSIENT_FETCHED_TARGET" ]; then
-        # The fetched program-cache tier must never retain a local-generation
-        # identity. Own and remove only the exact lexical link emitted while
-        # the source-mode local-libs override is active.
-        if ! rm -- "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR"; then
-            err "Could not remove the source-rootfs fetched-tier link"
-            return 1
-        fi
-    elif [ -e "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR" ] ||
-        [ -L "$SOURCE_ROOTFS_SHELL_FETCHED_MIRROR" ]; then
-        err "Refusing to clear a changed source-rootfs fetched-tier path"
-        return 1
-    fi
-}
-
-verify_source_rootfs_shell_vfs() {
-    [ -n "$SOURCE_ROOTFS_SHELL_CANDIDATE" ] &&
-        [ -f "$SOURCE_ROOTFS_SHELL_CANDIDATE" ] &&
-        [ ! -L "$SOURCE_ROOTFS_SHELL_CANDIDATE" ] || {
-        err "The explicit source-rootfs shell candidate is unavailable"
-        return 1
-    }
-    local resolved
-    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.kandelo-disk)" || {
-        err "The installed source-rootfs shell is not resolvable at the canonical browser path"
-        return 1
-    }
-    if [ ! -f "$resolved" ] ||
-        ! cmp "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$resolved"; then
-        err "The canonical browser shell path no longer contains the verified source-rootfs bytes"
-        return 1
-    fi
-    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
-    if [ ! -f "$browser_copy" ] || [ -L "$browser_copy" ] ||
-        ! cmp "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$browser_copy"; then
-        err "The stable public shell path no longer contains the verified source-rootfs bytes"
-        return 1
-    fi
-}
-
-verify_source_rootfs_shell_runtime_vfs() {
-    verify_source_rootfs_shell_vfs
-    if [ ! -L "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH" ] ||
-        [ "$(readlink "$SOURCE_ROOTFS_SHELL_OVERRIDE_PATH")" != "$SOURCE_ROOTFS_SHELL_OVERRIDE_TARGET" ]; then
-        err "The source-rootfs shell resolver override changed during browser preparation"
-        return 1
-    fi
-}
-
-verify_source_rootfs_shell_browser_closure() {
-    verify_source_rootfs_shell_vfs
-}
-
-verify_source_rootfs_shell_runtime_browser_closure() {
-    verify_source_rootfs_shell_browser_closure
-    verify_source_rootfs_shell_runtime_vfs
-}
-
 build_shell_vfs() {
-    if [ "$SOURCE_ROOTFS_SHELL" -eq 1 ]; then
-        # WHY: this branch must return before the canonical `bootstrap_target`
-        # fallback below. The explicit bridge was staged, provenance-checked,
-        # and installed by prepare-browser before any browser target ran.
-        verify_source_rootfs_shell_runtime_browser_closure
-        info "Source-rootfs Shell VFS image"
-        return
-    fi
-
     # Declared VFS product (packages/sets/local-supported.toml); the engine
     # resolves the "shell" package closure and validates it against
     # images/vfs/products/browser-main-shell.toml, whose declared builder is
@@ -1346,41 +748,11 @@ build_erlang() {
     fi
 }
 
-build_erlang_vfs() {
-    # NOT folded: "erlang-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("deferred product"), and its
-    # underlying "erlang" source package is separately excluded ("deferred
-    # software") — pre-existing product decisions predating this stage, not
-    # an engine limitation (its images/vfs/products/browser-erlang.toml
-    # manifest already exists and validates fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if has_erlang_vfs; then
-        info "Erlang VFS image"
-        return
-    fi
-    build_erlang
-    step "Building Erlang VFS image"
-    bash "$REPO_ROOT/images/vfs/scripts/build-erlang-vfs-image.sh"
-    info "Erlang VFS image built"
-}
-
 build_lamp_vfs() {
     # Declared VFS product; see build_wp_vfs above. The engine resolves
     # shell/mariadb/nginx/php/dinit/msmtpd/kernel and runs
     # packages/registry/lamp/build-lamp.sh (unchanged script).
     bootstrap_target browser-lamp
-}
-
-build_nginx_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/dinit and runs
-    # images/vfs/scripts/build-nginx-vfs-image.sh (unchanged script), which
-    # is also the nginx-vfs package's own [build] script_path.
-    bootstrap_target browser-nginx
-}
-
-build_redis_vfs() {
-    bootstrap_target browser-redis
 }
 
 build_web_stack_vfs() {
@@ -1389,27 +761,6 @@ build_web_stack_vfs() {
 
 build_wordpress_family_vfs() {
     bootstrap_target browser-wordpress-family
-}
-
-build_nginx_php_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/php/dinit and
-    # runs images/vfs/scripts/build-nginx-php-vfs-image.sh (unchanged
-    # script), which is also the nginx-php-vfs package's own build script.
-    bootstrap_target browser-nginx-php
-}
-
-build_nginx_python_vfs() {
-    # Declared VFS product; the engine resolves shell/nginx/cpython/dinit and
-    # runs images/vfs/scripts/build-nginx-python-vfs-image.sh (unchanged
-    # script), which is also the nginx-python-vfs package's own build script.
-    bootstrap_target browser-nginx-python
-}
-
-build_ruby_todo_vfs() {
-    # Declared VFS product; the engine resolves ruby and runs
-    # images/vfs/scripts/build-ruby-todo-vfs-image.sh, the ruby-todo-vfs
-    # package's own build script.
-    bootstrap_target browser-ruby-todo
 }
 
 build_texlive() {
@@ -1795,23 +1146,15 @@ build_target() {
         dinit)      build_dinit ;;
         msmtpd)     build_msmtpd ;;
         cpython)    build_cpython ;;
-        python-vfs) build_python_vfs ;;
-        perl-vfs)   build_perl_vfs ;;
         shell-vfs)  build_shell_vfs ;;
         node)       build_node ;;
         spidermonkey-node) build_spidermonkey_node ;;
         wordpress)  build_wordpress ;;
         wp-vfs)     build_wp_vfs ;;
         erlang)     build_erlang ;;
-        erlang-vfs) build_erlang_vfs ;;
         lamp-vfs)   build_lamp_vfs ;;
-        nginx-vfs)  build_nginx_vfs ;;
-        redis-vfs)  build_redis_vfs ;;
         web-stack-vfs) build_web_stack_vfs ;;
         wordpress-family-vfs) build_wordpress_family_vfs ;;
-        nginx-php-vfs) build_nginx_php_vfs ;;
-        nginx-python-vfs) build_nginx_python_vfs ;;
-        ruby-todo-vfs) build_ruby_todo_vfs ;;
         bc)         build_bc ;;
         file)       build_file ;;
         less)       build_less ;;
@@ -1861,7 +1204,7 @@ build_target() {
 # sysroot/sysroot64 are NOT listed: they're toolchain prerequisites for source
 # builds, and any `build_X` whose prebuilt is missing calls `need_sysroot`
 # lazily.
-BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx nginx-vfs php php-fpm nginx-php-vfs nginx-python-vfs mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs ruby-todo-vfs redis-vfs web-stack-vfs wordpress-family-vfs foot)
+BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx php php-fpm mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs web-stack-vfs wordpress-family-vfs foot)
 
 build_browser() {
     for t in "${BROWSER_DEPS[@]}"; do
@@ -1900,28 +1243,21 @@ build_all() {
     build_nethack
     build_git
     build_nginx
-    build_nginx_vfs
     build_php
     build_php_fpm
-    build_nginx_php_vfs
-    build_nginx_python_vfs
     build_mariadb
     build_mariadb_vfs
     build_redis
-    build_redis_vfs
     build_dinit
     build_msmtpd
     build_cpython
-    build_python_vfs
     build_perl
-    build_perl_vfs
     build_ruby
     build_shell_vfs
     build_wordpress
     build_wp_vfs
     build_lamp_vfs
     build_erlang
-    build_erlang_vfs
     build_texlive
     build_texlive_vfs
     build_dlopen
@@ -2081,12 +1417,6 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/cpython/cpython-install" \
                    "$REPO_ROOT/packages/registry/cpython/bin"
             warn "Cleaned CPython" ;;
-        python-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk"
-            warn "Cleaned Python VFS image" ;;
-        perl-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk"
-            warn "Cleaned Perl VFS image" ;;
         shell-vfs)
             # "shell-vfs" maps to the browser-main-shell product the same way
             # `build_shell_vfs` maps it to `bootstrap_target browser-main-shell`.
@@ -2124,32 +1454,15 @@ clean_target() {
             rm -f "$REPO_ROOT/apps/browser-demos/public/lamp.kandelo-disk" \
                   "$REPO_ROOT/local-binaries/programs/wasm32/lamp.kandelo-disk"
             warn "Cleaned LAMP VFS image" ;;
-        nginx-vfs)
-            xtask_clean_target nginx-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-vfs.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-vfs.kandelo-disk"
-            warn "Cleaned nginx VFS image" ;;
-        redis-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/redis.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/redis-vfs.kandelo-disk"
-            warn "Cleaned Redis VFS image" ;;
         web-stack-vfs|wordpress-family-vfs)
             xtask_clean_target "$target"
             pkg_remove_local_output "$target" "$target.kandelo-disk" wasm32
             warn "Cleaned $target image" ;;
-        nginx-php-vfs)
-            xtask_clean_target nginx-php-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-php-vfs.kandelo-disk" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk"
-            warn "Cleaned nginx + PHP-FPM VFS image" ;;
         erlang)
             rm -rf "$REPO_ROOT/packages/registry/erlang/erlang-src" \
                    "$REPO_ROOT/packages/registry/erlang/erlang-install" \
                    "$REPO_ROOT/packages/registry/erlang/bin"
             warn "Cleaned Erlang" ;;
-        erlang-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk"
-            warn "Cleaned Erlang VFS image" ;;
         bc)
             xtask_clean_target bc
             rm -rf "$REPO_ROOT/packages/registry/bc/bc-src" \
@@ -2337,7 +1650,7 @@ clean_target() {
                 clean_target "$t"
             done ;;
         all)
-            for t in kernel sysroot sysroot64 host rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano ncurses zlib openssl libcurl vim vim-zip git nginx php php-fpm mariadb mariadb-vfs mariadb64 mariadb64-vfs redis dinit msmtpd cpython python-vfs perl perl-vfs ruby shell-vfs node wordpress wp-vfs lamp-vfs erlang erlang-vfs texlive texlive-vfs dlopen; do
+            for t in kernel sysroot sysroot64 host rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano ncurses zlib openssl libcurl vim vim-zip git nginx php php-fpm mariadb mariadb-vfs mariadb64 mariadb64-vfs redis dinit msmtpd cpython perl ruby shell-vfs node wordpress wp-vfs lamp-vfs erlang texlive texlive-vfs dlopen; do
                 clean_target "$t"
             done ;;
         *)  err "Unknown clean target: $target"; exit 1 ;;
@@ -2636,7 +1949,7 @@ cmd_setup() {
 cmd_partial() {
     if [ $# -eq 0 ]; then
         err "Usage: $0 partial <image> [package...] [--with-tests] [--jobs N]"
-        err "Images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family"
+        err "Images: shell, wordpress, lamp, web-stack, wordpress-family"
         exit 1
     fi
     local_build_events_env
@@ -2661,8 +1974,8 @@ cmd_run() {
 
     case "$example" in
         nginx)
-            build_nginx_vfs
-            step "Starting nginx"
+            build_web_stack_vfs
+            step "Starting nginx (the Web Stack static site)"
             exec npx tsx "$REPO_ROOT/packages/registry/nginx/demo/serve.ts" "$@"
             ;;
         mariadb)
@@ -2681,8 +1994,8 @@ cmd_run() {
             exec npx tsx "$REPO_ROOT/packages/registry/mariadb/demo/serve.ts" "$@"
             ;;
         redis)
-            build_redis_vfs
-            step "Starting Redis"
+            build_web_stack_vfs
+            step "Starting Redis (the Web Stack Redis service)"
             exec npx tsx "$REPO_ROOT/packages/registry/redis/demo/serve.ts" "$@"
             ;;
         wordpress)
@@ -3167,19 +2480,14 @@ cmd_list() {
     echo "  fbdoom      fbDOOM (framebuffer DOOM via /dev/fb0) $(has_fbdoom && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  git         Git 2.47.1                             $(has_git && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  nginx       nginx 1.24 Wasm binary                $(has_nginx && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  nginx-vfs   nginx service VFS image               $(has_nginx_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  php         PHP 8.3 CLI binary                    $(has_php && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  php-fpm     PHP-FPM Wasm binary                   $(has_php_fpm && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  nginx-php-vfs nginx + PHP-FPM VFS image           $(has_nginx_php_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  mariadb     MariaDB 10.5 Wasm binary (wasm32)     $(has_mariadb && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  mariadb64   MariaDB 10.5 Wasm binary (wasm64)     $(has_mariadb64 && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  redis       Redis 7.2 Wasm binary                 $(has_redis && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  redis-vfs   Redis service VFS image               $(has_redis_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dinit       dinit service supervisor              $(has_dinit && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  msmtpd      Local SMTP capture server             $(has_msmtpd && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  cpython     CPython 3.13 Wasm binary              $(has_cpython && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  python-vfs  Python stdlib VFS image               $(has_python_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  perl-vfs    Perl stdlib VFS image                 $(has_perl_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  shell-vfs   Shell environment VFS image           $(has_shell_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  node        SpiderMonkey Node compatibility binary $(has_node && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  spidermonkey-node  SpiderMonkey Node-compatible binary $(has_spidermonkey_node && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
@@ -3191,7 +2499,6 @@ cmd_list() {
     echo "  perl        Perl 5.40                              $(has_perl && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  ruby        Ruby                                   $(has_ruby && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  erlang      Erlang/OTP 28 BEAM VM                   $(has_erlang && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  erlang-vfs  Erlang OTP VFS image                  $(has_erlang_vfs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dlopen      dlopen shared library example          $(has_dlopen && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  browser     All browser demo dependencies"
     echo "  all         Build everything"
@@ -3201,15 +2508,10 @@ cmd_list() {
     echo "  ./run.sh clean all                   Remove all build artifacts"
     echo "  ./run.sh rebuild <target...>         Clean + rebuild specific targets"
     echo ""
-    echo "${BOLD}Top-level flags:${RESET}"
-    echo "  --pr-staging                         Use the current PR's staging binary"
-    echo "                                        index for fetch/package commands."
-    echo "                                        Browser commands reject this mode."
-    echo ""
     echo "${BOLD}Run examples:${RESET}"
     echo "  ./run.sh run shell                   Interactive shell (dash + coreutils + grep + sed)"
-    echo "  ./run.sh run nginx [port]            nginx HTTP server"
-    echo "  ./run.sh run redis [port]            Redis key-value store"
+    echo "  ./run.sh run nginx [port]            nginx static site from the Web Stack image"
+    echo "  ./run.sh run redis [port]            Redis from the Web Stack image"
     echo "  ./run.sh run mariadb                 MariaDB standalone"
     echo "  ./run.sh run wordpress [port]        WordPress (nginx + PHP-FPM + SQLite)"
     echo "  ./run.sh run wordpress-nginx [port]  WordPress (nginx + PHP-FPM + SQLite)"

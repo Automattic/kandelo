@@ -164,6 +164,9 @@ front. Start the paragraph with the bold label shown below. A
 ```
 
 Update-assembly PRs consume already-reviewed fragments and need no new entry.
+PRs opened by Dependabot need neither: they only bump dependency versions,
+and the bot cannot write a fragment or a reason. A dependency change that
+readers would notice gets its entry from the PR that adopts it.
 An omission is appropriate for internal maintenance and test-only changes.
 The check also accepts the original `Changelog: none <reason>` format.
 A branch created before this check lacks `scripts/changelog`; the check
@@ -267,5 +270,4 @@ the development workflow. Hosted behavior still needs verification after
 the CI transition and operator enablement.
 
 The documentation page ships with the normal guide publication. This change
-does not introduce a separate website deployment. The existing
-`binaries-abi-v…` releases continue to serve package artifacts independently.
+does not introduce a separate website deployment.

@@ -46,7 +46,7 @@ fn cached_call_selection_tracks_selectors_but_reads_current_effect_summaries() {
                         ..Default::default()
                     },
                     false,
-                    usize::MAX,
+                    u64::MAX,
                 )
                 .unwrap();
             assert!(!result.unsupported);
@@ -129,7 +129,7 @@ fn native_sink_budgets_reject_before_publishing_partial_results() {
         (
             Limits {
                 // Admit the body, then exhaust work during interpretation.
-                work: body.instructions.len(),
+                work: body.instructions.len() as u64,
                 ..Default::default()
             },
             "requested",
@@ -327,6 +327,36 @@ fn unsupported_gc_is_explicit_and_never_proves_a_sink() {
     )
     .unwrap();
     assert!(result.unsupported);
+}
+
+/// The SDK emits this before a call through an unprototyped pointer.
+#[test]
+fn function_type_tests_are_supported_with_an_unknown_result() {
+    let input = wat::parse_str(
+        r#"(module (type $t (func)) (table 1 funcref)
+          (func (param i32) (result i32)
+            local.get 0 table.get 0 ref.test (ref $t))
+          (func (param i32) (result i32)
+            local.get 0 table.get 0 ref.test (ref null $t)))"#,
+    )
+    .unwrap();
+    let scan = scan(&input).unwrap();
+    for function in 0..2 {
+        let body = scan
+            .body_provider(Default::default())
+            .load(function)
+            .unwrap();
+        let result = evaluate(
+            &scan,
+            &body,
+            &mut Env,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert!(!result.unsupported);
+        assert_eq!(result.returned, Some(Value::Unknown));
+    }
 }
 
 fn table_matrix(functions: usize, tables: usize) -> Vec<u8> {
@@ -1165,6 +1195,15 @@ fn native_cancellation_policy_requires_absence_of_local_writers() {
         let mut program = Program::build(&scan, &mut store, Default::default()).unwrap();
         let plan = PolicyPlan::build(&mut program, Default::default(), Default::default()).unwrap();
         assert_eq!(plan.cancel_cut(caller, callee), cut, "{writer}");
+        // In rewritten code the writer may have been inlined.
+        let mut store = FactsStore::empty(Default::default()).unwrap();
+        let mut program = Program::build(&scan, &mut store, Default::default()).unwrap();
+        let rewritten = fork_instrument::sink::SinkPolicy {
+            linked_code: false,
+            ..Default::default()
+        };
+        let rewritten = PolicyPlan::build(&mut program, rewritten, Default::default()).unwrap();
+        assert!(!rewritten.cancel_cut(caller, callee), "{writer}");
         let selected = plan
             .resolve(
                 ProgramPoint {
@@ -1197,7 +1236,10 @@ fn native_signal_policy_records_required_gates_and_excludes_tail_dispatch() {
     for policy in [SignalPolicy::Gate, SignalPolicy::Strict] {
         let plan = PolicyPlan::build(
             &mut program,
-            SinkPolicy { signal: policy },
+            SinkPolicy {
+                signal: policy,
+                ..Default::default()
+            },
             Default::default(),
         )
         .unwrap();

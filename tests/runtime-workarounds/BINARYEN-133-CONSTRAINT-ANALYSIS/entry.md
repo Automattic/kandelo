@@ -65,9 +65,10 @@ involved.
 Every `wasm-opt` run Kandelo makes at a level that can schedule the pass
 gets `--skip-pass=constraint-analysis`. Tagged sites:
 
-- `crates/fork-instrument/src/cli/optimize.rs`: `SKIP_CONSTRAINT_ANALYSIS`,
+- `crates/fork-instrument/src/pipeline/optimize.rs`: `SKIP_CONSTRAINT_ANALYSIS`,
   and its use in `run`, which passes it after the `--post-optimize` level on
-  every run.
+  every run: the CLI's, and the SDK driver's when it instruments a
+  fork-capable program it links for a Kandelo guest.
 - `crates/kandelo-cc/src/driver.rs`: `SKIP_CONSTRAINT_ANALYSIS` and
   `post_link_wasm_opt_job`, which appends it to clang's scheduled post-link
   job for modules that do not fork, and the call to `post_link_wasm_opt_job`

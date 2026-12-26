@@ -21,7 +21,7 @@ const RECIPES: u64 = (abi::WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE
 pub(super) struct Body<'a> {
     pub(super) plan: &'a NativeTableState,
     pub(super) function: Function,
-    pub(super) work: usize,
+    pub(super) work: crate::limits::Work,
     pub(super) limit: usize,
 }
 impl Body<'_> {
@@ -160,7 +160,13 @@ impl Body<'_> {
         Ok(())
     }
 }
-pub(super) fn snapshot(plan: &NativeTableState, restore: bool, limit: usize) -> Result<Function> {
+/// Save or restore the shared tables, or with `private` the private ones.
+pub(super) fn snapshot(
+    plan: &NativeTableState,
+    restore: bool,
+    private: bool,
+    limit: usize,
+) -> Result<Function> {
     let mut body = Body {
         plan,
         work: plan.limits.work,
@@ -177,7 +183,7 @@ pub(super) fn snapshot(plan: &NativeTableState, restore: bool, limit: usize) -> 
             ValType::I32,
         ]),
     };
-    for table in &plan.tables {
+    for table in plan.tables.iter().filter(|table| table.private == private) {
         body.emit([
             I::I32Const(table.owner as i32),
             I::Call(plan.host.owned),

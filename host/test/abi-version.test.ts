@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { detectPtrWidth } from "../src/constants";
+import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
+import { CentralizedKernelWorker } from "../src/kernel-worker";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
@@ -39,78 +41,29 @@ describe("ABI version marker", () => {
     );
   }
 
-  /**
-   * Declared page minimum of the module's memory import. The linker derives it
-   * from `-Wl,-z,stack-size`, so reading it here keeps the stub memory below
-   * correct without re-tuning this test whenever that flag moves.
-   */
+  /** Declared page minimum of the module's memory import. */
   function memoryImportPages(bytes: Uint8Array): number {
-    let at = 8;
-    const uleb = (): number => {
-      let value = 0;
-      let shift = 0;
-      for (;;) {
-        const byte = bytes[at++]!;
-        value |= (byte & 0x7f) << shift;
-        if ((byte & 0x80) === 0) return value;
-        shift += 7;
-      }
-    };
-    const skipRefType = (): void => {
-      const head = bytes[at++]!;
-      if (head === 0x63 || head === 0x64) uleb();
-    };
-    const skipLimits = (): void => {
-      const flags = uleb();
-      uleb();
-      if ((flags & 1) !== 0) uleb();
-    };
-    while (at < bytes.length) {
-      const sectionId = bytes[at++]!;
-      const sectionSize = uleb();
-      const sectionEnd = at + sectionSize;
-      if (sectionId !== 2) {
-        at = sectionEnd;
-        continue;
-      }
-      for (let remaining = uleb(); remaining > 0; remaining--) {
-        // Skip the module and field names. `at += uleb()` would read `at`
-        // before uleb() advances it past the length, dropping that byte.
-        for (let name = 0; name < 2; name++) {
-          const length = uleb();
-          at += length;
-        }
-        const kind = bytes[at++]!;
-        if (kind === 0x02) {
-          uleb();
-          return uleb();
-        }
-        if (kind === 0x00) uleb();
-        else if (kind === 0x01) { skipRefType(); skipLimits(); }
-        else if (kind === 0x03) { skipRefType(); at++; }
-        else { at++; uleb(); }
-      }
-      at = sectionEnd;
-    }
-    throw new Error("module declares no memory import");
+    const limits = readImportedMemoryLimits(toArrayBuffer(bytes));
+    if (limits === null) throw new Error("module declares no memory import");
+    return limits.minimum;
   }
 
   async function instantiateKernelOnly(
     bytes: Uint8Array,
   ): Promise<WebAssembly.Instance> {
     const ptrWidth = detectPtrWidth(toArrayBuffer(bytes));
-    // Match host/src/kernel.ts. Keep headroom above the kernel Wasm's
-    // linker-derived minimum without re-tuning this test per change.
+    // Match host/src/kernel.ts: start at the kernel Wasm's declared minimum.
+    const initial = memoryImportPages(bytes);
     const memory =
       ptrWidth === 8
         ? new WebAssembly.Memory({
-            initial: 24n,
+            initial: BigInt(initial),
             maximum: 16384n,
             shared: true,
             address: "i64",
           } as unknown as WebAssembly.MemoryDescriptor)
         : new WebAssembly.Memory({
-            initial: 24,
+            initial,
             maximum: 16384,
             shared: true,
           });
@@ -131,6 +84,16 @@ describe("ABI version marker", () => {
     return await WebAssembly.instantiate(module, importObject);
   }
 
+  it("gives launches a contract digest without the kernel's file behind it", async () => {
+    const kernel = new CentralizedKernelWorker(
+      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, new NodePlatformIO());
+    await kernel.init(toArrayBuffer(kernelWasm));
+    const digest = kernel.getKernelAbiContractDigest();
+    expect(digest).not.toBeNull();
+    // Every launch posts it, and a posted view takes its whole buffer along.
+    expect(digest!.buffer.byteLength).toBe(digest!.byteLength);
+  });
+
   it("kernel exports __abi_version as a function returning u32", async () => {
     const instance = await instantiateKernelOnly(kernelWasm);
     const fn = instance.exports.__abi_version as (() => number) | undefined;
@@ -140,7 +103,7 @@ describe("ABI version marker", () => {
     expect(value).toBeGreaterThan(0);
   });
 
-  it("built kernel requires paired append and true positioned host I/O imports", async () => {
+  it("built kernel requires positioned host I/O and no host file position", async () => {
     const module = await WebAssembly.compile(kernelWasm as BufferSource);
     const envFunctionImports = new Set(
       WebAssembly.Module.imports(module)
@@ -150,19 +113,12 @@ describe("ABI version marker", () => {
         .map((entry) => entry.name),
     );
 
-    // WHY: append returns its exact end through a paired scalar import, while
-    // seek/read/seek is not pread and rounds wasm64 offsets if the split i64
-    // crosses JavaScript's safe-integer boundary. Keep this built-artifact
-    // guard beside the ABI marker because kernel imports are required host
-    // capabilities but are not represented in abi/snapshot.json.
-    expect([...envFunctionImports]).toEqual(
-      expect.arrayContaining([
-        "host_append",
-        "host_append_position",
-        "host_pread",
-        "host_pwrite",
-      ]),
-    );
+    // WHY: the kernel owns the position of every host file. A host that kept
+    // one of its own could disagree with it, and seek/read/seek is not pread.
+    for (const name of ["host_append", "host_pread", "host_pwrite"]) expect(envFunctionImports).toContain(name);
+    for (const name of ["host_append_position", "host_seek"]) {
+      expect(envFunctionImports).not.toContain(name);
+    }
   });
 
   it("freshly-built user programs export a matching __abi_version", async () => {

@@ -1,3 +1,4 @@
+import { WasmModuleCache } from '../src/wasm-module-cache';
 import { expect, it, vi } from 'vitest';
 import { GroupedWorkerObjects } from '../src/grouped-worker-objects';
 import { createGroupedWorkerCancellation, receiveGroupedWorkerInitialization } from '../src/grouped-worker-initialization';
@@ -52,8 +53,8 @@ it('does not turn a constructor exception into absence or a Node join', async ()
 
 it('observes readiness from construction and delivers only to the exact started Worker', async () => {
   const h = objects();
-  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new ArrayBuffer(0), channelOffset: 4096, secureExec: false };
-  expect(() => h.execution.deliverLaunch(init)).toThrow('lost its exact Worker');
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  expect(() => h.execution.deliverLaunch(init, new WasmModuleCache())).toThrow('lost its exact Worker');
   expect(h.worker.start()).toBe(true);
   const native = h.adapter.lastWorker!;
   let receiveLaunch!: (value: unknown) => void;
@@ -61,13 +62,13 @@ it('observes readiness from construction and delivers only to the exact started 
     () => new Promise(resolve => { receiveLaunch = resolve; }), ready => native.simulateMessage(ready));
   expect(native.sentMessages).toHaveLength(0);
   await h.execution.waitReady();
-  h.execution.deliverLaunch(init);
+  h.execution.deliverLaunch(init, new WasmModuleCache());
   expect(native.sentMessages).toHaveLength(1);
   receiveLaunch(native.sentMessages[0]);
   const result = await initialized;
   expect(result.init?.memory).toBe(h.fixture.memory);
   result.grouped?.detach();
-  expect(() => h.execution.deliverLaunch(init)).toThrow('lost its exact Worker');
+  expect(() => h.execution.deliverLaunch(init, new WasmModuleCache())).toThrow('lost its exact Worker');
   expect(native.sentMessages).toHaveLength(1);
   await h.execution.contain();
   h.execution.disposeReferences();
@@ -76,10 +77,10 @@ it('observes readiness from construction and delivers only to the exact started 
 
 it('refuses a pending memory delivery after native termination', async () => {
   const h = objects();
-  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new ArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096, secureExec: false };
   h.worker.start();
   await h.execution.contain();
-  expect(() => h.execution.deliverLaunch(init)).toThrow('lost its exact Worker');
+  expect(() => h.execution.deliverLaunch(init, new WasmModuleCache())).toThrow('lost its exact Worker');
   expect(h.adapter.lastWorker?.sentMessages).toHaveLength(0);
   h.execution.disposeReferences();
   h.fixture.close();
@@ -119,7 +120,7 @@ it('keeps terminal observation and reference disposal separate from native termi
 });
 
 it('retires a prepared Worker over its initialization channel only before launch', async () => {
-  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new ArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new SharedArrayBuffer(0), channelOffset: 4096, secureExec: false };
   const prepared = objects();
   prepared.execution.cancelPreparedWorker();
   expect(prepared.worker.start()).toBe(true);
@@ -131,7 +132,7 @@ it('retires a prepared Worker over its initialization channel only before launch
   const launched = objects();
   launched.worker.start();
   const launchedNative = launched.adapter.lastWorker!;
-  launched.execution.deliverLaunch(init);
+  launched.execution.deliverLaunch(init, new WasmModuleCache());
   launched.execution.cancelPreparedWorker();
   expect(launchedNative.sentMessages).toHaveLength(1);
   expect(launchedNative.sentMessages[0]).not.toEqual(createGroupedWorkerCancellation(launched.receipt));

@@ -45,9 +45,6 @@ impl HostIO for PairHost {
     fn host_write(&mut self, _handle: i64, _bytes: &[u8]) -> Result<usize, Errno> {
         panic!("host write")
     }
-    fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-        panic!("host seek")
-    }
     fn host_pread(&mut self, handle: i64, bytes: &mut [u8], offset: i64) -> Result<usize, Errno> {
         assert!(!self.closed.contains(&handle));
         let data = self.data(handle);
@@ -102,11 +99,8 @@ impl HostIO for PairHost {
     fn host_ftruncate(&mut self, _handle: i64, _length: i64) -> Result<(), Errno> {
         panic!("truncate")
     }
-    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
+    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
         panic!("chmod")
-    }
-    fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
-        panic!("chown")
     }
     fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
         panic!("alarm")

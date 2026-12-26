@@ -21,7 +21,7 @@ function memoryImportModule(pointerWidth: 4 | 8): Uint8Array<ArrayBuffer> {
     0x01, 0x6d, // field "m"
     0x02, // memory import
     pointerWidth === 8 ? 0x04 : 0x00, // memory64 flag
-    0x01, // minimum one page
+    0x02, // minimum two pages, which hold the scratch region
   ]);
 }
 
@@ -86,7 +86,7 @@ afterEach(() => {
 
 describe("WasmPosixKernel initialization lifetime", () => {
   it.each([4, 8] as const)(
-    "keeps wasm%d public and audio scratch bound to its first generation",
+    "keeps wasm%d public scratch bound to its first generation",
     async (pointerWidth) => {
       let allocationIndex = 0;
       let activeMemory: WebAssembly.Memory;
@@ -106,24 +106,9 @@ describe("WasmPosixKernel initialization lifetime", () => {
         )).toEqual(new Uint8Array([1, 2, 3, 4]));
         return length;
       });
-      const drainAudio = vi.fn((
-        pointer: number | bigint,
-        length: number,
-      ) => {
-        const output = new Uint8Array(
-          activeMemory.buffer,
-          Number(pointer),
-          Math.min(length, 4),
-        );
-        output.set([9, 8, 7, 6]);
-        return output.byteLength;
-      });
       const engine = installSuccessfulEngine(
         pointerWidth,
-        {
-          kernel_send: send,
-          kernel_drain_audio: drainAudio,
-        },
+        { kernel_send: send },
         allocator,
       );
       const instance = kernel(engine.engine);
@@ -139,9 +124,6 @@ describe("WasmPosixKernel initialization lifetime", () => {
       );
 
       expect(instance.send(7, new Uint8Array([1, 2, 3, 4]))).toBe(4);
-      const firstAudio = new Uint8Array(4);
-      expect(instance.drainAudio(firstAudio)).toBe(4);
-      expect(firstAudio).toEqual(new Uint8Array([9, 8, 7, 6]));
 
       const replacement = instance.init(memoryImportModule(pointerWidth));
       await expect(replacement).rejects.toThrow(/already initialized/i);
@@ -152,12 +134,8 @@ describe("WasmPosixKernel initialization lifetime", () => {
       expect(instance.getKernelPtrWidth()).toBe(pointerWidth);
 
       expect(instance.send(7, new Uint8Array([1, 2, 3, 4]))).toBe(4);
-      const secondAudio = new Uint8Array(4);
-      expect(instance.drainAudio(secondAudio)).toBe(4);
-      expect(secondAudio).toEqual(new Uint8Array([9, 8, 7, 6]));
-      expect(allocator).toHaveBeenCalledTimes(2);
+      expect(allocator).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledTimes(2);
-      expect(drainAudio).toHaveBeenCalledTimes(2);
     },
   );
 

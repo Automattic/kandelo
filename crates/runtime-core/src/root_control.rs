@@ -78,6 +78,10 @@ impl ProcessTable {
         let artifact =
             crate::exec_target::attached_group_artifact(self.get(pid).ok_or(Errno::ESRCH)?, host)?;
         let layout = Layout::configured(artifact, ceiling, default_slots)?;
+        // A commit has done this for a program that came through one.
+        if artifact.psync {
+            self.get_mut(pid).ok_or(Errno::ESRCH)?.admit_psync()?;
+        }
         let slot = PreparedMapSlot::new_in(&IO_MEMORY, 0)?;
         let admission = self.prepare_process_memory_group(id, pid)?;
         let record = admission.record();

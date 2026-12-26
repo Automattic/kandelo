@@ -9,15 +9,26 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 runtime-core = { path = "../runtime-core", default-features = false }
-sha2 = { version = "0.10", default-features = false }
 spin = { version = "=0.12.2", default-features = false, features = ["mutex", "spin_mutex"] }
 wasm-posix-shared = { path = "../shared" }
+
+[build-dependencies]
+wasm-posix-shared = { path = "../shared" }
+# Same pin as tools/xtask: the build checks the embedded syscall submit module.
+wasmparser = "0.247"
 
 [target.'cfg(any(target_arch = "wasm32", target_arch = "wasm64"))'.dependencies]
 dlmalloc = { version = "0.2.14", default-features = false }
 
 [features]
-default = ["vfs-events"]
+default = ["vfs-events", "direct-entry"]
 vfs-events = ["runtime-core/vfs-events"]
 # Diagnostic build: see runtime-core's feature of the same name.
 shared-mapping-proof-verify = ["runtime-core/shared-mapping-proof-verify"]
+# In-thread kernel (docs/in-thread-kernel.md): process and pthread Workers
+# instantiate the kernel on the shared kernel memory and call
+# `kernel_direct_syscall` themselves. On in shipped kernels; an embedder that
+# does not run guests on several threads may build without it.
+direct-entry = ["runtime-core/direct-entry"]
+# Debug builds of the in-thread kernel: check kernel lock order (lockdep-style).
+lock-order = ["direct-entry", "runtime-core/lock-order"]

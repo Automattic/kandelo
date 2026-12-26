@@ -134,7 +134,6 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
     prepareGuestWritableWorkspace(buildFs, "/var/lib/kandelo-tests/php", uid, gid);
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
     const nextKernel = new BrowserKernel({
-      kernelOwnedFs: true,
       maxWorkers: 4,
       corsProxy: import.meta.env.VITE_PHP_TEST_APP_CORS_PROXY === "1"
         ? resolveBrowserCorsProxyConfig({

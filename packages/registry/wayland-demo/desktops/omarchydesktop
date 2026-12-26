@@ -16,20 +16,26 @@
 # D-Bus and fontconfig configurations. Nothing is staged by the page.
 set -u
 
-SOCKET=/tmp/wayland-0
-BUS=/tmp/dbus-session.socket
-HYPR_IPC=/tmp/hypr/wlcompositor/.socket.sock
+uid=$(id -u) || exit 1
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$uid}
+if [ "${XDG_RUNTIME_DIR#/}" = "$XDG_RUNTIME_DIR" ] ||
+   [ ! -d "$XDG_RUNTIME_DIR" ] ||
+   [ "$(stat -c %u:%a -- "$XDG_RUNTIME_DIR")" != "$uid:700" ]; then
+    echo "omarchydesktop: expected a private runtime directory at $XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+case ${WAYLAND_DISPLAY:-wayland-0} in
+    /*) SOCKET=$WAYLAND_DISPLAY ;;
+    *) SOCKET=$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0} ;;
+esac
+BUS=$XDG_RUNTIME_DIR/bus
+HYPR_IPC=$XDG_RUNTIME_DIR/hypr/wlcompositor/.socket.sock
 DATA=/usr/share/kandelo
 
 # Every desktop process gets the session bus: notify-send (the compositor's
 # theme hook) reaches the shell's notification server over it.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
 export FONTCONFIG_FILE="$DATA/fonts/fonts.conf"
-# The session's runtime directory. A login manager normally provides it; here
-# the desktop's session script does. Stock clients (Quickshell, foot) find
-# the compositor's socket as $XDG_RUNTIME_DIR/wayland-0, and /tmp is the one
-# directory every uid can write under this kernel (see wldesktop).
-export XDG_RUNTIME_DIR=/tmp
 # The launcher lists $XDG_DATA_DIRS/applications/*.desktop. An entry here
 # replaces a system entry with the same desktop-file ID: kandelo-terminal,
 # scummvm and wayland-demo (Paint) are the IDs the SFWBar desktops install

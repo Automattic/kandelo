@@ -13,6 +13,11 @@ retired backing, and exact Worker/channel/framebuffer fences determine when the
 host may drop its references. The RSS runs show that those references are in
 fact collectible. They do **not** establish a portable collection deadline.
 
+A later record,
+[process-memory retirement admission](2026-12-14-process-memory-retirement-admission.md),
+measures the retirement gate and the hook together in a long Node build
+workload, where the hook alone was not enough.
+
 The resulting default is a coalesced 4 MiB pressure allocation:
 
 - 4 MiB was the smallest size tested repeatedly on Node/V8 and Chromium/V8,

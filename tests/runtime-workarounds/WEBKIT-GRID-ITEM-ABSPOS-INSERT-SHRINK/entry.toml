@@ -1,0 +1,26 @@
+id = "WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit"]
+summary = "A stretched flex grid item shrinks to its content height when an absolutely positioned child is added"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+timeout_seconds = 60
+
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-19
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Known-limitations section describing the defect and the computer view's flex workspace."

@@ -1,4 +1,4 @@
-import type { ForkResumeTarget } from "./fork-replay-events";
+import type { ForkResumeSource, ForkResumeTarget } from "./fork-replay-events";
 
 export const FORK_RESUME_CATALOG_SECTION =
   "kandelo.wpk_fork.resume_catalog";
@@ -9,14 +9,7 @@ export const FORK_RESUME_CATALOG_RECORD_SIZE = 8;
 
 const FORK_RESUME_CATALOG_MAGIC = 0x4352_464b; // "KFRC", little endian.
 
-export interface ForkResumeCatalogRecord {
-  readonly functionOrdinal: number;
-  readonly localCatalogSlot: number;
-}
-
-export interface ForkResumeCatalogTarget extends ForkResumeTarget {
-  readonly localCatalogSlot: number;
-}
+export type ForkResumeCatalogRecord = ForkResumeTarget;
 
 function requireCatalogTable(instance: WebAssembly.Instance): WebAssembly.Table {
   const value = instance.exports[FORK_RESUME_CATALOG_EXPORT];
@@ -98,14 +91,15 @@ export function readForkResumeCatalog(
 }
 
 /**
- * Resolve one fresh module instance's local catalog to process registration
- * targets. No function object is serialized; each child performs this pairing
- * again after instantiation.
+ * Pair one fresh module instance's local catalog with its table. No function
+ * object is serialized or read here; each child performs this pairing again
+ * after instantiation, and `ForkResumeTable` reads a thunk only when replay
+ * selects it.
  */
-export function forkResumeTargetsFromInstance(
+export function forkResumeSourceFromInstance(
   module: WebAssembly.Module,
   instance: WebAssembly.Instance,
-): readonly ForkResumeCatalogTarget[] {
+): ForkResumeSource {
   const records = readForkResumeCatalog(module);
   const table = requireCatalogTable(instance);
   if (table.length !== records.length) {
@@ -113,22 +107,12 @@ export function forkResumeTargetsFromInstance(
       `fork resume catalog table has length ${table.length}, expected ${records.length}`,
     );
   }
-  return records.map(({ functionOrdinal, localCatalogSlot }) => {
+  for (const { localCatalogSlot } of records) {
     if (localCatalogSlot >= table.length) {
       throw new Error(
         `fork resume catalog slot ${localCatalogSlot} is out of bounds`,
       );
     }
-    const thunk = table.get(localCatalogSlot);
-    if (typeof thunk !== "function") {
-      throw new Error(
-        `fork resume catalog slot ${localCatalogSlot} is not a Wasm function`,
-      );
-    }
-    return {
-      functionOrdinal,
-      localCatalogSlot,
-      thunk: thunk as CallableFunction,
-    };
-  });
+  }
+  return { table, targets: records };
 }

@@ -1,0 +1,100 @@
+syscall: Define every Kandelo errno value
+
+Package syscall named only the errno values the Kandelo port used
+itself. Code shared with other Unix systems also names values such
+as EHOSTDOWN, which the kernel can return through the syscall
+channel. Define the rest of musl's generic errno values, with musl's
+messages where musl has one.
+
+diff --git a/src/syscall/tables_kandelo.go b/src/syscall/tables_kandelo.go
+index 43559899..61b38e4b 100644
+--- a/src/syscall/tables_kandelo.go
++++ b/src/syscall/tables_kandelo.go
+@@ -96,6 +96,64 @@ const (
+ 
+ 	EWOULDBLOCK Errno = EAGAIN
+ 
++	// The remaining errno values of musl's generic bits/errno.h.
++	ENOTBLK         Errno = 15
++	ECHRNG          Errno = 44
++	EL2NSYNC        Errno = 45
++	EL3HLT          Errno = 46
++	EL3RST          Errno = 47
++	ELNRNG          Errno = 48
++	EUNATCH         Errno = 49
++	ENOCSI          Errno = 50
++	EL2HLT          Errno = 51
++	EBADE           Errno = 52
++	EBADR           Errno = 53
++	EXFULL          Errno = 54
++	ENOANO          Errno = 55
++	EBADRQC         Errno = 56
++	EBADSLT         Errno = 57
++	EBFONT          Errno = 59
++	ENOSTR          Errno = 60
++	ENODATA         Errno = 61
++	ETIME           Errno = 62
++	ENOSR           Errno = 63
++	ENONET          Errno = 64
++	ENOPKG          Errno = 65
++	EREMOTE         Errno = 66
++	EADV            Errno = 68
++	ESRMNT          Errno = 69
++	ECOMM           Errno = 70
++	EDOTDOT         Errno = 73
++	ENOTUNIQ        Errno = 76
++	EREMCHG         Errno = 78
++	ELIBACC         Errno = 79
++	ELIBBAD         Errno = 80
++	ELIBSCN         Errno = 81
++	ELIBMAX         Errno = 82
++	ELIBEXEC        Errno = 83
++	ERESTART        Errno = 85
++	ESTRPIPE        Errno = 86
++	EUSERS          Errno = 87
++	ESOCKTNOSUPPORT Errno = 94
++	EPFNOSUPPORT    Errno = 96
++	ESHUTDOWN       Errno = 108
++	ETOOMANYREFS    Errno = 109
++	EHOSTDOWN       Errno = 112
++	EUCLEAN         Errno = 117
++	ENOTNAM         Errno = 118
++	ENAVAIL         Errno = 119
++	EISNAM          Errno = 120
++	EREMOTEIO       Errno = 121
++	ENOMEDIUM       Errno = 123
++	EMEDIUMTYPE     Errno = 124
++	ENOKEY          Errno = 126
++	EKEYEXPIRED     Errno = 127
++	EKEYREVOKED     Errno = 128
++	EKEYREJECTED    Errno = 129
++	ERFKILL         Errno = 132
++	EHWPOISON       Errno = 133
++	EDEADLOCK       Errno = EDEADLK
++
+ 	// ENOTCAPABLE is a WASI concept with no Linux/musl equivalent. It is not
+ 	// emitted by the Kandelo kernel; it is defined only so code shared with the
+ 	// wasip1 port still compiles. Use a sentinel outside the errno range.
+@@ -180,6 +238,22 @@ var errorstr = [...]string{
+ 	ECANCELED:       "Operation canceled",
+ 	EOWNERDEAD:      "Owner died",
+ 	ENOTRECOVERABLE: "State not recoverable",
++	ENOTBLK:         "Block device required",
++	ENOSTR:          "Device not a stream",
++	ENODATA:         "No data available",
++	ETIME:           "Device timeout",
++	ENOSR:           "Out of streams resources",
++	ESOCKTNOSUPPORT: "Socket type not supported",
++	EPFNOSUPPORT:    "Protocol family not supported",
++	ESHUTDOWN:       "Cannot send after socket shutdown",
++	EHOSTDOWN:       "Host is down",
++	EREMOTEIO:       "Remote I/O error",
++	ENOMEDIUM:       "No medium found",
++	EMEDIUMTYPE:     "Wrong medium type",
++	ENOKEY:          "Required key not available",
++	EKEYEXPIRED:     "Key has expired",
++	EKEYREVOKED:     "Key has been revoked",
++	EKEYREJECTED:    "Key was rejected by service",
+ }
+ 
+ // Do the interface allocations only once for common

@@ -41,9 +41,8 @@ function parseValue(raw, context) {
 }
 
 function parseTables(text) {
-  const root = {};
   const tables = new Map();
-  let target = root;
+  let target = {};
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = stripComment(lines[index]).trim();
@@ -67,33 +66,12 @@ function parseTables(text) {
     }
     target[entry[1]] = parseValue(raw, `local-supported.toml line ${index + 1}`);
   }
-  return { root, tables };
+  return tables;
 }
 
-/**
- * `{ builtPackages, activeProducts }` for the supported set's text.
- * `builtPackages` is every package the set builds: its `[[packages]]`, its
- * `dependency_only` sources, and the packages its products bind, less its
- * `[[exclusions]]`. `activeProducts` is its `[[products]]` ids.
- */
+/** `{ activeProducts }`, the `[[products]]` ids of the supported set's text. */
 export function readLocalSupportedSet(text) {
-  const { root, tables } = parseTables(text);
-  const rows = (name) => tables.get(name) ?? [];
-  const excluded = new Set(rows("exclusions").map((row) => row.name));
-  const built = new Set([
-    ...rows("packages").map((row) => row.name),
-    ...(root.dependency_only ?? []),
-  ]);
-  for (const product of rows("products")) {
-    built.add(product.package);
-    for (const name of product.package_dependencies ?? []) built.add(name);
-    for (const name of product.root_mirror_packages ?? []) built.add(name);
-  }
-  for (const name of excluded) built.delete(name);
-  built.delete(undefined);
-  const activeProducts = new Set(rows("products").map((row) => row.id));
-  if (built.size === 0 || activeProducts.size === 0) {
-    throw new Error("local-supported.toml declares no packages or no products");
-  }
-  return { builtPackages: built, activeProducts };
+  const activeProducts = new Set((parseTables(text).get("products") ?? []).map((row) => row.id));
+  if (activeProducts.size === 0) throw new Error("local-supported.toml declares no products");
+  return { activeProducts };
 }

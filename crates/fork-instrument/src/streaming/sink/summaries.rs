@@ -73,7 +73,7 @@ pub struct Summary {
 pub struct SummaryLimits {
     pub metadata_bytes: usize,
     pub evaluations_per_function: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 
 impl Default for SummaryLimits {
@@ -91,7 +91,7 @@ pub struct SummaryContext<'a> {
     pub summaries: &'a [Summary],
     pub exception_locals: &'a [Tags],
     pub disable_frame_tracking: bool,
-    pub work_remaining: usize,
+    pub work_remaining: crate::limits::Work,
 }
 
 #[derive(Debug)]
@@ -101,7 +101,7 @@ pub struct Summaries {
     pub frame_escaped: Vec<bool>,
     pub unsupported: BTreeSet<u32>,
     pub evaluations: usize,
-    pub work_steps: usize,
+    pub work_steps: crate::limits::Work,
 }
 
 /// Solve summaries using the caller's complete normal-mode policy environment.

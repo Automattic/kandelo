@@ -28,8 +28,11 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use wasm_posix_shared::Errno;
 
-use crate::kandelo_image_fs::{file_type, BlockSource, KandeloImageFs, ROOT_INO};
+use crate::block_source::BlockSource;
+use crate::image_reader::{ImageReader, file_type};
+use crate::kifs_v3::ROOT_INODE;
 
 /// What a product image must still have free when it ships.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,11 +43,8 @@ pub struct Headroom {
 
 /// A headroom verdict WITH the numbers behind it, whether or not it passed.
 ///
-/// [`PolicyViolation`] carries numbers only on failure, which is right for a
-/// gate: a passing check has nothing to report. A caller that wants to PRINT
-/// the margin — "3.2 MiB free against 1 MiB required" — needs them either way,
-/// and recomputing them on the other side of an ABI boundary would be a second
-/// implementation of the same arithmetic.
+/// A caller that wants to print the margin — "3.2 MiB free against 1 MiB
+/// required" — needs them either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyOutcome {
     pub met: bool,
@@ -61,13 +61,6 @@ pub struct PolicyOutcome {
 /// ("lamp.vfs lacks runtime VFS headroom") is not the one a kernel wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyViolation {
-    /// The image ships with less free space than its profile requires.
-    Headroom {
-        free_bytes: u64,
-        required_bytes: u64,
-        free_inodes: u64,
-        required_inodes: u64,
-    },
     /// The image carries Wasm artifacts that fail the publication policy, or
     /// declares a policy for a path it does not contain. One violation lists
     /// every failing path: an image with four stale binaries should not need
@@ -89,60 +82,12 @@ impl PolicyViolation {
     pub fn breached(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         match self {
-            PolicyViolation::Headroom {
-                free_bytes,
-                required_bytes,
-                free_inodes,
-                required_inodes,
-            } => {
-                if free_bytes < required_bytes {
-                    out.push("free bytes");
-                }
-                if free_inodes < required_inodes {
-                    out.push("free inodes");
-                }
-            }
             PolicyViolation::Capacity { .. } => out.push("growth ceiling"),
             PolicyViolation::StaleWasmArtifacts { .. } => out.push("wasm artifacts"),
             PolicyViolation::DeclaredAbi { .. } => out.push("declared kernel ABI"),
         }
         out
     }
-}
-
-/// Require a mounted image to still carry its declared runtime headroom.
-///
-/// Both limits are evaluated before returning, and both numbers ride in the
-/// violation. The TypeScript original collects both failures and joins them,
-/// and it is right to: telling a build "you are short on bytes", waiting for a
-/// rebuild, then telling it "you are also short on inodes" wastes the slowest
-/// loop in the project.
-pub fn check_headroom<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
-    headroom: &Headroom,
-) -> Result<(), PolicyViolation> {
-    let st = fs.statfs().map_err(|_| PolicyViolation::Headroom {
-        // A statfs that cannot be read is not "zero free": it is an image whose
-        // own superblock is unreadable, and reporting it as a headroom breach
-        // is the truthful outcome for a publication gate. `KandeloImageFs::statfs`
-        // already refuses a superblock claiming more free than total, so this
-        // arm cannot be reached by a merely-full image.
-        free_bytes: 0,
-        required_bytes: headroom.minimum_free_bytes,
-        free_inodes: 0,
-        required_inodes: headroom.minimum_free_inodes,
-    })?;
-
-    let free_bytes = st.f_bfree.saturating_mul(st.f_frsize as u64);
-    if free_bytes < headroom.minimum_free_bytes || st.f_ffree < headroom.minimum_free_inodes {
-        return Err(PolicyViolation::Headroom {
-            free_bytes,
-            required_bytes: headroom.minimum_free_bytes,
-            free_inodes: st.f_ffree,
-            required_inodes: headroom.minimum_free_inodes,
-        });
-    }
-    Ok(())
 }
 
 /// Require an image's encoded growth ceiling to be exactly the one its product
@@ -152,11 +97,11 @@ pub fn check_headroom<S: BlockSource>(
 /// as wrong as one built smaller: the profile is the size the product was
 /// tested against, and a quietly roomier image is a difference nobody reviewed.
 pub fn check_capacity<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
+    fs: &ImageReader<'_, S>,
     expected_bytes: u64,
 ) -> Result<(), PolicyViolation> {
     let actual_bytes = fs
-        .growth_ceiling_bytes()
+        .capacity_bytes()
         .map_err(|_| PolicyViolation::Capacity { actual_bytes: 0, expected_bytes })?;
     if actual_bytes != expected_bytes {
         return Err(PolicyViolation::Capacity { actual_bytes, expected_bytes });
@@ -189,34 +134,18 @@ const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6d];
 /// validated at registration and materialization instead. Reading one here
 /// would either fail or, worse, inspect a zero-length stub and pronounce it
 /// fine. The TypeScript original skips them for the same reason.
-///
-/// Deferral is read from the in-body SDEF section, which is what `KandeloImageWriter`
-/// produces. An image whose deferred files are recorded only in the trailing
-/// KLZY JSON is a TypeScript-written image, and this path does not produce
-/// one.
 pub fn check_wasm_artifacts<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
+    fs: &ImageReader<'_, S>,
     kernel_abi: u32,
     declarations: &[WasmArtifactDeclaration<'_>],
 ) -> Result<(), PolicyViolation> {
     let mut failures: Vec<String> = Vec::new();
 
-    let deferred: Vec<u32> = match fs.deferred_section() {
-        Ok(Some(section)) => section.records.iter().map(|r| r.ino).collect(),
-        Ok(None) => Vec::new(),
-        Err(_) => {
-            failures.push(String::from(
-                "image declares a deferred-file section that cannot be decoded",
-            ));
-            Vec::new()
-        }
-    };
-
     let mut unused: Vec<usize> = (0..declarations.len()).collect();
     // Explicit stack rather than recursion: image trees are deep and this runs
     // in the kernel's Wasm stack, where a recursive walk is a crash waiting for
     // a sufficiently nested image.
-    let mut stack = alloc::vec![(ROOT_INO, Vec::<u8>::new())];
+    let mut stack = alloc::vec![(ROOT_INODE, Vec::<u8>::new())];
     while let Some((dir_ino, prefix)) = stack.pop() {
         let entries = match fs.read_dir(dir_ino) {
             Ok(entries) => entries,
@@ -229,14 +158,11 @@ pub fn check_wasm_artifacts<S: BlockSource>(
             }
         };
         for entry in entries {
-            if entry.name == b"." || entry.name == b".." {
-                continue;
-            }
             let mut path = prefix.clone();
             path.push(b'/');
             path.extend_from_slice(&entry.name);
 
-            let st = match fs.stat_ino(entry.ino) {
+            let st = match fs.stat(entry.inode) {
                 Ok(st) => st,
                 Err(_) => {
                     failures.push(format!(
@@ -247,7 +173,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 }
             };
             if file_type(st.mode) == 0x4000 {
-                stack.push((entry.ino, path));
+                stack.push((entry.inode, path));
                 continue;
             }
             if file_type(st.mode) != 0x8000 {
@@ -258,7 +184,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
             if let Some(index) = declared {
                 unused.retain(|&i| i != index);
             }
-            if deferred.contains(&entry.ino) {
+            if fs.deferred_file(entry.inode).is_some() {
                 continue;
             }
 
@@ -271,7 +197,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 continue;
             }
             bytes.resize(st.size as usize, 0u8);
-            if fs.read_at(entry.ino, 0, &mut bytes).is_err() {
+            if fs.read_at(entry.inode, 0, &mut bytes).is_err() {
                 failures.push(format!(
                     "{}: cannot read while inspecting artifacts",
                     String::from_utf8_lossy(&path)
@@ -298,6 +224,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
                 required_exports: &[],
                 forbidden_exports: &[],
                 forbid_fork_instrumentation: disabled,
+                fork_contract: wasm_artifact::policy::ForkContractCheck::Skip,
             };
             let report = wasm_artifact::describe_artifact_policy_failures(&bytes, &policy);
             for failure in report.failures {
@@ -325,8 +252,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
 ///
 /// # Why this scans instead of parsing
 ///
-/// `kandelo_image_fs::metadata_span` hands back the metadata section as opaque
-/// bytes, and says why: the section is JSON with a deliberately OPEN shape, so
+/// An image's metadata is opaque bytes: it is JSON with a deliberately OPEN shape, so
 /// a reader that parsed it into a struct and re-serialized would silently drop
 /// every field it did not know about. That argument is about a PARSER. It is
 /// not an argument against reading one number.
@@ -463,87 +389,245 @@ pub fn check_declared_abi(metadata: Option<&[u8]>, expected: u32) -> Result<(), 
     Err(PolicyViolation::DeclaredAbi { declared, expected })
 }
 
+/// The guest paths a Kandelo-provided image must not use
+/// (docs/filesystem-layout.md). Each predates the FHS layout and has a
+/// documented home now.
+const RETIRED_ROOTS: [&str; 7] = [
+    "/data",
+    "/sqlite",
+    "/php-src",
+    "/mysql-test",
+    "/var/www",
+    "/usr/etc",
+    "/usr/wasm32posix",
+];
+
+const REQUIRED_DIRECTORIES: &[&str] = &[
+    "/bin", "/boot", "/etc", "/etc/opt", "/lib", "/media", "/mnt", "/opt",
+    "/run", "/sbin", "/srv", "/tmp",
+    "/usr", "/usr/bin", "/usr/lib", "/usr/local", "/usr/sbin", "/usr/share",
+    "/usr/local/bin", "/usr/local/etc", "/usr/local/games", "/usr/local/include",
+    "/usr/local/lib", "/usr/local/man", "/usr/local/sbin", "/usr/local/share",
+    "/usr/local/share/man", "/usr/local/share/misc", "/usr/local/src",
+    "/usr/share/man", "/usr/share/misc",
+    "/var", "/var/cache", "/var/lib", "/var/lib/misc", "/var/local", "/var/lock",
+    "/var/log", "/var/opt", "/var/run", "/var/spool", "/var/tmp",
+];
+
+// /dev is mounted at boot. See docs/filesystem-layout.md for command gaps.
+const ESSENTIAL_COMMANDS: &[&str] = &[
+    "cat", "chgrp", "chmod", "chown", "cp", "date", "dd", "df", "dmesg", "echo", "false",
+    "hostname", "kill", "ln", "login", "ls", "mkdir", "mknod", "more", "mv", "ps", "pwd",
+    "rm", "rmdir", "sed", "sh", "stty", "sync", "true", "uname",
+];
+
+const S_IFMT: u32 = 0o170000;
+const S_IFDIR: u32 = 0o040000;
+const S_IFREG: u32 = 0o100000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayoutScope {
+    Product,
+    GeneralPurpose,
+}
+
+pub struct LayoutMetadata {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// The names and metadata a layout audit reads. It never reads file
+/// contents, so a deferred file is judged without being fetched.
+///
+/// Two trees implement it: an [`ImageReader`] (the build tools
+/// auditing a finished image) and the image module's working tree (Node and
+/// browser code auditing an image they composed). One rule serves both.
+pub trait LayoutTree {
+    /// Metadata at `path`, or `None` when it does not exist.
+    fn metadata(&self, path: &[u8], follow: bool) -> Result<Option<LayoutMetadata>, Errno>;
+    /// The entry names of the directory `path` names, following a final
+    /// symlink as `opendir` does. `.` and `..` may be included.
+    fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno>;
+}
+
+impl<S: BlockSource> LayoutTree for ImageReader<'_, S> {
+    fn metadata(&self, path: &[u8], follow: bool) -> Result<Option<LayoutMetadata>, Errno> {
+        match self.resolve(path, follow).and_then(|inode| self.stat(inode)) {
+            Ok(stat) => Ok(Some(LayoutMetadata { mode: stat.mode, uid: stat.uid, gid: stat.gid })),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn names(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
+        let inode = self.resolve(path, true)?;
+        Ok(self.read_dir(inode)?.into_iter().map(|entry| entry.name).collect())
+    }
+}
+
+/// A layout audit that could not read the tree. It is never reported as a
+/// missing path: an unreadable directory is not an empty one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutInspectError {
+    pub path: String,
+    pub errno: Errno,
+}
+
+/// Check an image against the Kandelo filesystem layout rules that names and
+/// metadata can show (docs/filesystem-layout.md):
+///
+/// * `/usr/local` belongs to the administrator: shipped images may create
+///   empty directories there but no files.
+/// * `/usr` is static: no directory under it is world-writable.
+/// * A command lives in `/bin` or `/usr/bin` (`/sbin` or `/usr/sbin`), not
+///   both.
+/// * The retired nonstandard roots are absent.
+/// * Dinit has a root-owned private socket directory.
+/// * An image that people start has the home directories they start in.
+/// * General-purpose images contain the directory skeleton and essential commands.
+///
+/// Every violation is collected and returned, so one build reports them all.
+pub fn layout_violations(
+    tree: &impl LayoutTree,
+    scope: LayoutScope,
+) -> Result<Vec<String>, LayoutInspectError> {
+    let mut violations = Vec::new();
+    administrator_tree(tree, "/usr/local", &mut violations)?;
+    static_tree(tree, "/usr", &mut violations)?;
+    for (essential, ordinary) in [("/bin", "/usr/bin"), ("/sbin", "/usr/sbin")] {
+        for name in entries(tree, essential)? {
+            if lstat_mode(tree, &format!("{ordinary}/{name}"))?.is_some() {
+                violations.push(format!("{essential}/{name} duplicates {ordinary}/{name}"));
+            }
+        }
+    }
+    for path in RETIRED_ROOTS {
+        if lstat_mode(tree, path)?.is_some() {
+            violations.push(format!("{path}: use the documented FHS location"));
+        }
+    }
+    if lstat_mode(tree, "/sbin/dinit")?.is_some() {
+        let directory = "/run/kandelo-services";
+        match metadata(tree, directory, false)? {
+            None => violations.push(format!("{directory}: Dinit needs a private runtime directory")),
+            Some(stat) if stat.mode == (S_IFDIR | 0o700) && stat.uid == 0 && stat.gid == 0 => {}
+            Some(_) => violations.push(format!("{directory}: expected a root-owned directory with mode 0700")),
+        }
+    }
+    // The demo configuration is what makes the browser app start an image.
+    if lstat_mode(tree, "/etc/kandelo/demo.json")?.is_some() {
+        for (path, mode, owner) in [("/home", 0o755, 0), ("/home/maker", 0o755, 1000), ("/root", 0o700, 0)] {
+            if !metadata(tree, path, false)?.is_some_and(|stat| {
+                (stat.mode, stat.uid, stat.gid) == (S_IFDIR | mode, owner, owner)
+            }) {
+                violations.push(format!(
+                    "{path}: expected a directory with mode {mode:04o} and owner {owner}:{owner}"
+                ));
+            }
+        }
+    }
+    if scope == LayoutScope::GeneralPurpose {
+        for path in REQUIRED_DIRECTORIES {
+            if !metadata(tree, path, true)?.is_some_and(|stat| stat.mode & S_IFMT == S_IFDIR) {
+                violations.push(format!("{path}: expected a directory"));
+            }
+        }
+        for name in ESSENTIAL_COMMANDS {
+            let path = format!("/bin/{name}");
+            if !metadata(tree, &path, true)?
+                .is_some_and(|stat| stat.mode & S_IFMT == S_IFREG && stat.mode & 0o111 != 0)
+            {
+                violations.push(format!("{path}: expected an executable essential command"));
+            }
+        }
+    }
+    Ok(violations)
+}
+
+fn metadata(
+    tree: &impl LayoutTree,
+    path: &str,
+    follow: bool,
+) -> Result<Option<LayoutMetadata>, LayoutInspectError> {
+    tree.metadata(path.as_bytes(), follow)
+        .map_err(|errno| LayoutInspectError { path: path.into(), errno })
+}
+
+fn lstat_mode(tree: &impl LayoutTree, path: &str) -> Result<Option<u32>, LayoutInspectError> {
+    Ok(metadata(tree, path, false)?.map(|stat| stat.mode))
+}
+
+fn existing_mode(tree: &impl LayoutTree, path: &str) -> Result<u32, LayoutInspectError> {
+    lstat_mode(tree, path)?.ok_or_else(|| LayoutInspectError { path: path.into(), errno: Errno::ENOENT })
+}
+
+/// The names in `path`, or none when `path` does not exist.
+fn entries(tree: &impl LayoutTree, path: &str) -> Result<Vec<String>, LayoutInspectError> {
+    if lstat_mode(tree, path)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let names = tree
+        .names(path.as_bytes())
+        .map_err(|errno| LayoutInspectError { path: path.into(), errno })?;
+    Ok(names
+        .into_iter()
+        .filter(|name| name != b"." && name != b"..")
+        .map(|name| String::from_utf8_lossy(&name).into_owned())
+        .collect())
+}
+
+fn administrator_tree(
+    tree: &impl LayoutTree,
+    path: &str,
+    violations: &mut Vec<String>,
+) -> Result<(), LayoutInspectError> {
+    for name in entries(tree, path)? {
+        let child = format!("{path}/{name}");
+        if existing_mode(tree, &child)? & S_IFMT == S_IFDIR {
+            administrator_tree(tree, &child, violations)?;
+        } else {
+            violations.push(format!("{child}: /usr/local is reserved for the administrator"));
+        }
+    }
+    Ok(())
+}
+
+fn static_tree(
+    tree: &impl LayoutTree,
+    path: &str,
+    violations: &mut Vec<String>,
+) -> Result<(), LayoutInspectError> {
+    for name in entries(tree, path)? {
+        let child = format!("{path}/{name}");
+        let mode = existing_mode(tree, &child)?;
+        if mode & S_IFMT == S_IFDIR {
+            if mode & 0o002 != 0 {
+                violations.push(format!(
+                    "{child}: mutable data must not use a world-writable directory in /usr"
+                ));
+            }
+            static_tree(tree, &child, violations)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kandelo_image_fs::unwrap_vfsi;
+    use crate::test_fixtures::ImageBuilder;
 
-    /// A small `/` image built at test time by the Rust image writer; see
-    /// `crate::test_fixtures::tiny_vfs` for its tree.
-    fn tiny_vfs() -> &'static [u8] {
-        crate::test_fixtures::tiny_vfs()
-    }
-
-    fn mount() -> KandeloImageFs<Vec<u8>> {
-        KandeloImageFs::mount(unwrap_vfsi(tiny_vfs()).expect("unwrap").to_vec()).expect("mount")
-    }
-
-    #[test]
-    fn a_zero_requirement_always_passes() {
-        let fs = mount();
-        assert_eq!(
-            check_headroom(
-                &fs,
-                &Headroom { minimum_free_bytes: 0, minimum_free_inodes: 0 }
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn the_fixtures_real_headroom_is_accepted() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        // Ask for exactly what it has: the boundary must pass, not fail.
-        assert_eq!(
-            check_headroom(
-                &fs,
-                &Headroom {
-                    minimum_free_bytes: free_bytes,
-                    minimum_free_inodes: st.f_ffree,
-                }
-            ),
-            Ok(()),
-            "requiring exactly the free space present must pass",
-        );
-    }
-
-    #[test]
-    fn one_byte_beyond_the_free_space_is_refused() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        let err = check_headroom(
-            &fs,
-            &Headroom { minimum_free_bytes: free_bytes + 1, minimum_free_inodes: 0 },
-        )
-        .expect_err("one byte too many must fail");
-        assert_eq!(err.breached(), alloc::vec!["free bytes"]);
-    }
-
-    /// Both limits are reported together. A gate that surfaces one breach per
-    /// rebuild costs a full image build to learn the second.
-    #[test]
-    fn both_breaches_are_reported_from_one_run() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        let err = check_headroom(
-            &fs,
-            &Headroom {
-                minimum_free_bytes: free_bytes + 1,
-                minimum_free_inodes: st.f_ffree + 1,
-            },
-        )
-        .expect_err("both limits breached");
-        assert_eq!(err.breached(), alloc::vec!["free bytes", "free inodes"]);
+    /// Open a finished image.
+    fn open(image: Vec<u8>) -> ImageReader<'static, &'static [u8]> {
+        let image: &'static [u8] = image.leak();
+        ImageReader::open(alloc::boxed::Box::leak(alloc::boxed::Box::new(image))).expect("open")
     }
 
     #[test]
     fn the_encoded_growth_ceiling_is_accepted_when_it_matches() {
-        let fs = mount();
-        let ceiling = fs.growth_ceiling_bytes().expect("ceiling");
+        let fs = open(crate::test_fixtures::tiny_image().to_vec());
+        let ceiling = fs.capacity_bytes().expect("ceiling");
         assert_eq!(check_capacity(&fs, ceiling), Ok(()));
     }
 
@@ -551,8 +635,8 @@ mod tests {
     /// pass the roomier image silently.
     #[test]
     fn a_ceiling_that_differs_either_way_is_refused() {
-        let fs = mount();
-        let ceiling = fs.growth_ceiling_bytes().expect("ceiling");
+        let fs = open(crate::test_fixtures::tiny_image().to_vec());
+        let ceiling = fs.capacity_bytes().expect("ceiling");
         for wrong in [ceiling - 1, ceiling + 1] {
             let err = check_capacity(&fs, wrong).expect_err("mismatch must fail");
             assert_eq!(err.breached(), alloc::vec!["growth ceiling"]);
@@ -564,28 +648,13 @@ mod tests {
         }
     }
 
-    // The ceiling's own VALUE is pinned in `image.rs` against literals, not
-    // here: a test in this module that derives its expectation from
-    // `growth_ceiling_bytes` can only show the function equals itself, which
-    // is exactly how two mutants of it survived the first time round.
-
     /// Build a small image containing the given (path, bytes) regular files.
-    fn image_with(files: &[(&[u8], &[u8])]) -> KandeloImageFs<Vec<u8>> {
-        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 256 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 256 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
+    fn image_with(files: &[(&[u8], &[u8])]) -> ImageReader<'static, &'static [u8]> {
+        let mut image = ImageBuilder::new();
         for (name, bytes) in files {
-            let leaf = &name[1..]; // these fixtures are all top-level
-            w.create_file(root, leaf, 0o644, Content::Bytes(bytes)).expect("create");
+            image.file(ImageBuilder::ROOT, &name[1..], 0o644, bytes); // these are all top-level
         }
-        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        KandeloImageFs::mount(body).expect("mount")
+        open(image.finish())
     }
 
     fn failures_of(err: &PolicyViolation) -> &[String] {
@@ -659,21 +728,11 @@ mod tests {
     /// is on its full path.
     #[test]
     fn a_stale_artifact_in_a_subdirectory_is_found() {
-        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 256 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 256 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
-        let usr = w.mkdir(root, b"usr", 0o755).expect("mkdir /usr");
-        let bin = w.mkdir(usr, b"bin", 0o755).expect("mkdir /usr/bin");
-        w.create_file(bin, b"prog.wasm", 0o755, Content::Bytes(b"\0asm\x01\x00\x00\x00garbage"))
-            .expect("create");
-        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        let fs = KandeloImageFs::mount(body).expect("mount");
+        let mut image = ImageBuilder::new();
+        let usr = image.mkdir(ImageBuilder::ROOT, b"usr", 0o755);
+        let bin = image.mkdir(usr, b"bin", 0o755);
+        image.file(bin, b"prog.wasm", 0o755, b"\0asm\x01\x00\x00\x00garbage");
+        let fs = open(image.finish());
 
         let err = check_wasm_artifacts(&fs, 44, &[]).expect_err("a stale nested artifact must fail");
         assert!(
@@ -704,17 +763,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_inode_breach_alone_is_refused() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let err = check_headroom(
-            &fs,
-            &Headroom { minimum_free_bytes: 0, minimum_free_inodes: st.f_ffree + 1 },
-        )
-        .expect_err("inode shortfall must fail");
-        assert_eq!(err.breached(), alloc::vec!["free inodes"]);
-    }
     #[test]
     fn reads_the_abi_an_image_declares() {
         assert_eq!(
@@ -816,5 +864,106 @@ mod tests {
     fn the_violation_names_the_limit_it_breached() {
         let err = check_declared_abi(Some(br#"{"kernelAbi":1}"#), 44).expect_err("mismatch");
         assert_eq!(err.breached(), alloc::vec!["declared kernel ABI"]);
+    }
+
+    /// Build an image from directories (mode given) and regular files.
+    fn layout_image(dirs: &[(&str, u32)], files: &[&str], links: &[(&str, &str)]) -> ImageReader<'static, &'static [u8]> {
+        let mut image = ImageBuilder::new();
+        let mut inos = alloc::collections::BTreeMap::from([(String::new(), ImageBuilder::ROOT)]);
+        let split = |path: &str| {
+            let (parent, leaf) = path.rsplit_once('/').unwrap();
+            (String::from(parent), String::from(leaf))
+        };
+        for (path, mode) in dirs {
+            let (parent, leaf) = split(path);
+            let ino = image.mkdir(inos[&parent], leaf.as_bytes(), *mode);
+            inos.insert(String::from(*path), ino);
+        }
+        for path in files {
+            let (parent, leaf) = split(path);
+            image.file(inos[&parent], leaf.as_bytes(), 0o755, b"x");
+        }
+        for (path, target) in links {
+            let (parent, leaf) = split(path);
+            image.symlink(inos[&parent], leaf.as_bytes(), target.as_bytes());
+        }
+        open(image.finish())
+    }
+
+    const STANDARD_DIRS: &[(&str, u32)] = &[
+        ("/bin", 0o755),
+        ("/sbin", 0o755),
+        ("/usr", 0o755),
+        ("/usr/bin", 0o755),
+        ("/usr/sbin", 0o755),
+        ("/usr/local", 0o755),
+        ("/usr/local/bin", 0o755),
+        ("/var", 0o755),
+        ("/var/games", 0o755),
+        ("/var/games/quake", 0o777),
+        ("/tmp", 0o1777),
+    ];
+
+    #[test]
+    fn a_standard_tree_with_empty_administrator_directories_passes() {
+        let fs = layout_image(STANDARD_DIRS, &["/bin/sh", "/usr/bin/vim"], &[("/usr/bin/vi", "vim")]);
+        assert_eq!(layout_violations(&fs, LayoutScope::Product), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn every_violation_is_reported_from_one_run() {
+        let mut dirs = STANDARD_DIRS.to_vec();
+        dirs.extend([("/usr/share", 0o755), ("/usr/share/quake", 0o777), ("/var/www", 0o755)]);
+        let fs = layout_image(
+            &dirs,
+            &["/bin/cat", "/usr/bin/cat", "/usr/local/bin/editor", "/sbin/init"],
+            &[("/usr/sbin/init", "/sbin/init")],
+        );
+        assert_eq!(
+            layout_violations(&fs, LayoutScope::Product),
+            Ok(alloc::vec![
+                String::from("/usr/local/bin/editor: /usr/local is reserved for the administrator"),
+                String::from("/usr/share/quake: mutable data must not use a world-writable directory in /usr"),
+                String::from("/bin/cat duplicates /usr/bin/cat"),
+                String::from("/sbin/init duplicates /usr/sbin/init"),
+                String::from("/var/www: use the documented FHS location"),
+            ]),
+        );
+    }
+
+    #[test]
+    fn every_retired_root_is_refused() {
+        for root in RETIRED_ROOTS {
+            // Create the root and its parents as ordinary directories.
+            let mut dirs = Vec::new();
+            for (at, _) in root.match_indices('/').skip(1) {
+                dirs.push((&root[..at], 0o755));
+            }
+            dirs.push((root, 0o755));
+            let fs = layout_image(&dirs, &[], &[]);
+            assert_eq!(
+                layout_violations(&fs, LayoutScope::Product),
+                Ok(alloc::vec![alloc::format!("{root}: use the documented FHS location")]),
+            );
+        }
+    }
+
+    /// A tree that fails to answer is an error, never "absent".
+    struct Unreadable;
+    impl LayoutTree for Unreadable {
+        fn metadata(&self, _path: &[u8], _follow: bool) -> Result<Option<LayoutMetadata>, Errno> {
+            Err(Errno::EIO)
+        }
+        fn names(&self, _path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
+            Err(Errno::EIO)
+        }
+    }
+
+    #[test]
+    fn an_unreadable_tree_is_an_error_not_an_empty_one() {
+        assert_eq!(
+            layout_violations(&Unreadable, LayoutScope::Product),
+            Err(LayoutInspectError { path: String::from("/usr/local"), errno: Errno::EIO }),
+        );
     }
 }

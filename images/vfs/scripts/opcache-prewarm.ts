@@ -1,4 +1,4 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 /**
  * Build-time opcache prewarmer for PHP VFS images.
  *
@@ -34,7 +34,7 @@ import { dirname } from "node:path";
 import { NodeKernelHost } from "../../../host/src/node-kernel-host";
 import { encodeOpcachePaths, opcacheCompileScript, startOpcacheCompiler } from "./opcache-fpm";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import { writeVfsBinary, ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
+import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 
 export interface OpcachePrewarmOptions {

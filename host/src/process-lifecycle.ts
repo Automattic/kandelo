@@ -19,45 +19,15 @@
  * posting a message are already abstracted behind `worker-adapter.ts` and
  * `process-memory.ts` — so "this differs between the hosts" is usually a
  * statement about how the code was written, not about the platform.
- *
- * ## Host differences are declared, not implied
- *
- * Where a real platform boundary exists it is named in
- * `ProcessLifecycleHost`, so a reader can see the whole list. The important
- * one is `terminationProvesQuiescence`:
- *
- * On Node, `await worker.terminate()` is a genuine ownership fence. This is
- * measured, not assumed: a worker parked in `Atomics.wait` on a
- * `SharedArrayBuffer` does not resume once it resolves, while the same
- * `Atomics.notify` wakes a live parked thread. In the browser,
- * `Worker.terminate()` returns `void`, offers no completion signal, and
- * `worker-adapter-browser.ts` has to fabricate the `exit` event itself.
- *
- * That single asymmetry is the real source of three of the four
- * "bug-shaped" divergences the K4 grounding catalogued — thread-slot
- * reclaim, exec-replacement lease release, and the browser-only
- * `memoryRetirementSafe` flag. Declaring it once means the safety model is
- * universal, with Node simply being the host where the predicate always
- * holds, rather than a browser-specific quirk the Node entry appears to be
- * missing.
  */
-import { streamLazyResourceBytes, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
-import { StorageMetadataMap } from "./vfs/storage-memory-budget";
-import type { PersistentImageReadBinding } from "./vfs/image-integrity";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
-import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
-import type { ProcessMemoryLayout, ProcessMemoryLease } from "./process-memory";
-import type { ExactProcessGenerationDetachLedger } from "./process-generation-detach";
-import { ThreadPageAllocator, type ThreadTlsRequirements } from "./thread-allocator";
-import type {
-  VforkExactCompletionReason,
-  VforkLifetimeCoordinator,
-} from "./vfork-lifetime";
+import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
+import type { ProcessMemoryLease } from "./process-memories";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
-import { WASM_PAGE_SIZE } from "./constants";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
@@ -65,25 +35,15 @@ import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
-  buildRootfsResolution,
-  waitForDeferredFetch,
+  deferredFetches,
   type DeferredProgress,
-  type ResolveBytes,
-} from "./vfs/rootfs-lazy-archives";
-
-/** Bytes one pthread slot (TLS, stack and channel pages) occupies. */
+  type LazyPrepare,
+} from "./vfs/deferred-fetch";
 
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
   memory: WebAssembly.Memory;
   memoryLease: ProcessMemoryLease;
-}
-
-/** A parent's control slot, borrowed until exact vfork exec/exit teardown. */
-export interface VforkWorkspaceOwnership {
-  readonly allocator: ThreadPageAllocator;
-  readonly slotStartPage: number;
-  released: boolean;
 }
 
 /**
@@ -94,7 +54,7 @@ export interface VforkWorkspaceOwnership {
  */
 export interface ProcessLifecycleInfo extends ProcessGenerationOwnership {
   channelOffset: number;
-  vforkWorkspace?: VforkWorkspaceOwnership;
+  ptrWidth: 4 | 8;
 }
 
 /** The narrow slice of a host's outbound message union this module posts. */
@@ -111,33 +71,10 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   /** Send a message to the main thread. */
   post(message: ProcessLifecycleOutboundMessage): void;
 
-  /**
-   * Whether an awaited worker termination proves the worker has stopped.
-   *
-   * `true` on Node, where `await worker.terminate()` joins the thread.
-   * `false` in the browser, where `Worker.terminate()` reports nothing and a
-   * guest parked in `Atomics.wait` cannot be observed to have stopped. When
-   * this is `false`, a slot or a memory backing released after termination
-   * must be force-retired rather than exactly released.
-   *
-   * NOT YET CONSUMED. Both hosts declare it correctly, but the code that
-   * should branch on it — thread-slot reclaim in `handleClone`, the exec
-   * rollback's lease release, and the browser's `memoryRetirementSafe`
-   * bookkeeping — still lives in the two entries and has not been moved here.
-   * It is declared now because it is the adjudicated form of that behaviour
-   * and the next tranche derives all three from it; until then it documents
-   * the boundary rather than enforcing it.
-   */
-  readonly terminationProvesQuiescence: boolean;
-
   /** Whether `traceVforkMechanism` should emit. Read per call, not cached. */
   isVforkMechanismTraceEnabled(): boolean;
 
-  readonly vforkLifetimes: VforkLifetimeCoordinator<Info>;
   readonly vmInterruptTimers: VmInterruptTimerManager<Info>;
-
-  /** Reserve a host-owned region for one thread slot, returning its page. */
-  reserveThreadSlotStartPage(pid: number, bytes: number): number;
 
   /** Owner registry for the fork host-import protocol, keyed by worker. */
   readonly forkHostImportsByWorker: WeakMap<object, ForkHostImportOwnerWorker>;
@@ -161,37 +98,6 @@ export async function prepareProcessPty(
 }
 
 /**
- * Retire exec's discarded image through the same owner as exit and terminate.
- * Call only after the kernel accepted the replacement registration and exec
- * finished the old worker/channel retirement. The old image is superseded;
- * this operation must never remove or reap the replacement's persistent PID.
- */
-export async function retireSupersededExecGeneration<T extends ProcessGenerationOwnership>(
-  ledger: ExactProcessGenerationDetachLedger<T>,
-  pid: number,
-  generation: T,
-  quiescent: boolean,
-): Promise<void> {
-  const result = await ledger.detach({
-    pid,
-    generation,
-    memory: generation.memory,
-    // The caller's successful replacement registration already proved this.
-    // Exec owns the old channel cleanup; repeating a kernel detach here could
-    // delay launching the replacement without adding an ownership proof.
-    detach: () => false,
-    settle: () => {},
-    retire: commit => {
-      if (quiescent) generation.memoryLease.release();
-      else generation.memoryLease.releaseAfterForcedTermination();
-      commit(quiescent ? "quiescent" : "forced");
-    },
-  });
-  if (result.status !== "released") throw result.error;
-  if ("postCommitError" in result) throw result.postCommitError;
-}
-
-/**
  * The signal encoded in a shell-style wait status, or null for a plain exit.
  */
 export function signalFromExitStatus(exitStatus: number): number | null {
@@ -207,14 +113,7 @@ export function isMissingPathError(err: unknown): boolean {
   const errno = rootfsErrno(err);
   if (errno === ROOTFS_ENOENT_ERRNO || errno === ROOTFS_ENOTDIR_ERRNO) return true;
   const code = (err as { code?: unknown }).code;
-  if (code === -2 || code === "ENOENT") return true;
-  // The kernel owns `/`, so the host mount table holds only the host-backed
-  // mounts beneath it. A path none of them covers reaches `VirtualPlatformIO`
-  // with no mount ("ENOENT: no mount for path: ..."), which is a missing path,
-  // not a hard failure.
-  const message = (err as { message?: unknown }).message;
-  return typeof message === "string" &&
-    message.startsWith("ENOENT: no mount for path");
+  return code === -2 || code === "ENOENT";
 }
 
 // ── Host-parameterised lifecycle ────────────────────────────────────────────
@@ -264,68 +163,6 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.vmInterruptTimers.handleRequest(pid, process, msg);
   }
 
-  /** Return a borrowed vfork control slot to its owning allocator, once. */
-  function releaseVforkWorkspace(info: Info): void {
-    const workspace = info.vforkWorkspace;
-    if (!workspace || workspace.released) return;
-    workspace.released = true;
-    workspace.allocator.free(workspace.slotStartPage);
-  }
-
-  /**
-   * Close out a vfork child's generation.
-   *
-   * `exact` says whether the caller holds a real quiescence fence for the
-   * child. Without one the address space must stay contained rather than be
-   * handed back, because the borrowed backing is the *parent's*.
-   */
-  function completeVforkGenerationTeardown(
-    info: Info,
-    exact: boolean,
-    reason: VforkExactCompletionReason,
-    cause?: unknown,
-  ): void {
-    const phase = host.vforkLifetimes.phaseForChild(info);
-    if (phase === undefined) return;
-    if (!exact) {
-      host.vforkLifetimes.requireAddressSpaceContainment(
-        info,
-        cause ?? new Error("vfork child teardown lacked an exact quiescence fence"),
-      );
-      return;
-    }
-    traceVforkMechanism(
-      "exact_teardown",
-      `child_channel=${info.channelOffset} reason=${reason}`,
-    );
-    releaseVforkWorkspace(info);
-    if (phase === "starting") {
-      host.vforkLifetimes.completeWithoutBorrow(
-        info,
-        reason === "exit" ? "exit" : "signal",
-      );
-    } else {
-      host.vforkLifetimes.completeAfterExactTeardown(info, reason);
-    }
-  }
-
-  function threadAllocatorForLayout(
-    layout: ProcessMemoryLayout,
-    ptrWidth: 4 | 8,
-    pid: number,
-    tlsRequirements: ThreadTlsRequirements,
-  ): ThreadPageAllocator {
-    return new ThreadPageAllocator({
-      firstSlotStartPage: layout.firstThreadSlotPage,
-      maxPageExclusive: layout.threadArenaEndPage,
-      ptrWidth,
-      reservedSlots: layout.threadSlotCount,
-      tlsRequirements,
-      reserveSlotStartPage: (byteLength) =>
-        host.reserveThreadSlotStartPage(pid, byteLength) / WASM_PAGE_SIZE,
-    });
-  }
-
   function bindForkHostImports(
     worker: object,
     owner: ForkHostImportOwnerWorker,
@@ -351,20 +188,14 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
 
   return {
     bindForkHostImports,
-    completeVforkGenerationTeardown,
     dispatchForkHostImport,
     handleVmInterruptTimer,
-    releaseVforkWorkspace,
     reportHostDiagnostic,
     respond,
     respondError,
-    threadAllocatorForLayout,
     traceVforkMechanism,
   };
 }
-
-export type ProcessLifecycle<Info extends ProcessLifecycleInfo> =
-  ReturnType<typeof createProcessLifecycle<Info>>;
 
 
 // ── Kernel-owned root filesystem ────────────────────────────────────────────
@@ -397,7 +228,6 @@ export function configureRootfsOverlayFromImage(
   options: {
     /** Report lazy transfer progress. The fetch is the host's, so its progress is too. */
     onLazyProgress?: DeferredProgress;
-    foreignPrefixes: string[];
     nosuid: boolean;
     lazyFetcher?: LazyFetch;
     /** Local work before `lazyFetcher` can fetch an address; see `LazyPrepare`. */
@@ -416,15 +246,9 @@ export function configureRootfsOverlayFromImage(
     /** Read the image at a CONTAINER offset; `0` at or past the end. */
     imageRead: (at: number, dest: Uint8Array) => number;
     imageLength: number;
-    persistentImageBinding?: PersistentImageReadBinding;
+    integrity?: ImageIntegrity;
   } | { standaloneVolume: true }),
-): (standalone?: boolean) => Map<string, number> {
-  let declaredSizes = "standaloneVolume" in options;
-  let resourceLimits: Map<string, number> | undefined;
-  const metadataBudget = kernel.rootfsTransportMetadataBudget();
-  const installedLazyFetcher = options.lazyFetcher;
-  const installedLazyPrepare = options.lazyPrepare;
-  const onLazyProgress = options.onLazyProgress;
+): void {
   const lazyUrlBase = options.lazyUrlBase;
   const lazyUrlMap = options.lazyUrlMap;
   const lazyAssetDirectory = options.lazyAssetDirectory;
@@ -445,36 +269,10 @@ export function configureRootfsOverlayFromImage(
     if (!uri) throw new Error("The lazy resource has no address");
     return new URL(resolveAddress(uri), globalThis.location?.href);
   });
-  // Resolve an address the image records: map it to where this deployment
-  // serves it and stream it to the kernel, which owns the bytes from there.
-  const resolveBytes: ResolveBytes = async (url, size, reload, sink, onProgress, signal) => {
-    if (installedLazyFetcher === undefined) {
-      // With no transport installed a lazy read genuinely cannot succeed;
-      // the kernel reports EIO to the guest rather than hanging.
-      throw new Error("no lazy transport configured");
-    }
-    const resolved = resolveAddress(url);
-    const limit = declaredSizes ? size : resourceLimits?.get(url);
-    if (limit === undefined) throw new Error(`No native lazy resource bound for ${url}`);
-    const prepare: LazyPrepare | undefined = installedLazyPrepare === undefined
-      ? undefined
-      : (_address, prepareSignal) => installedLazyPrepare(resolved, prepareSignal);
-    return streamLazyResourceBytes(
-      (_address, init) => installedLazyFetcher(resolved, reload ? { ...init, cache: "reload" } : init),
-      url, limit, sink, onProgress, { prepare, signal },
-    );
-  };
   const store = options.resolvedStore ?? memoryResolvedStore();
-  const { resolution, inFlight, dispose } = buildRootfsResolution(
-    resolveBytes,
-    () => kernel.rootfsResolutionKernel(),
-    onLazyProgress === undefined
-      ? undefined
-      : (event) => onLazyProgress({
-          ...event,
-          url: resolveAddress(event.url),
-        }),
-  );
+  const { resolution, dispose } = deferredFetches(options.lazyFetcher, () => kernel.rootfsResolutionKernel(), {
+    prepare: options.lazyPrepare, address: resolveAddress, onProgress: options.onLazyProgress,
+  });
   let disposed = false;
   const close = (): void => {
     if (disposed) return;
@@ -482,42 +280,21 @@ export function configureRootfsOverlayFromImage(
     dispose();
     // A memory store is this transport's own; a file store's owner closes it.
     if (options.resolvedStore === undefined) void store.close();
-    if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-    else resourceLimits?.clear();
-    resourceLimits = undefined;
   };
   if ("standaloneVolume" in options) {
-    kernel.configureRootfsTransport(resolution, store, options.foreignPrefixes, options.nosuid,
-      inFlight, close);
-    // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
-    return () => new Map<string, number>();
+    kernel.configureRootfsTransport(resolution, store, options.nosuid,
+      close);
+    return;
   }
   kernel.configureRootfsOverlay(
     resolution,
     store,
-    options.foreignPrefixes,
     options.nosuid,
     options.imageLength,
     options.imageRead,
-    inFlight,
     close,
-    options.persistentImageBinding,
+    options.integrity,
   );
-  // Populate only after native image validation, outside Wasm imports. These
-  // are transfer bounds, never a second filesystem or content authority.
-  return (standalone = false) => {
-    if (disposed) throw new Error("Root filesystem deferred transport is disposed");
-    if (standalone) {
-      declaredSizes = true;
-      if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-      resourceLimits = undefined;
-      return new Map<string, number>();
-    }
-    const next = kernel.rootfsLazyResourceLimits(metadataBudget);
-    if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-    resourceLimits = next;
-    return next;
-  };
 }
 
 const ROOTFS_EAGAIN_ERRNO = 11;
@@ -528,18 +305,17 @@ const ROOTFS_ETIMEDOUT_ERRNO = 110;
 /**
  * A lazy file under `/` whose bytes have not arrived reads as EAGAIN; the
  * fetch runs on this worker's event loop, so a retry waits for it to settle
- * (`waitForDeferredFetch`) rather than spinning on microtasks. Only an EAGAIN
- * with no fetch in flight — which this pipe does not produce — falls back to
- * this plain timer between retries. Matches `readPreparedExecTarget` in
+ * rather than spinning on microtasks. Only an EAGAIN with no fetch in flight,
+ * which this pipe does not produce, falls back to this plain timer between
+ * retries. Matches `untilArrived` in
  * `host/src/exec-target.ts`.
  */
 const ROOTFS_RETRY_DELAY_MS = 10;
 /**
  * Budget for EAGAIN while no deferred fetch is in flight, which this pipe does
  * not produce. It counts only that time: a fetch in flight is bounded by the
- * transport's own preparation and idle deadlines (`withLazyResponse` in
- * `vfs/lazy-fetch-bytes.ts`), so a second clock here could only misjudge a
- * slow but healthy fetch as stuck.
+ * kernel, which gives up on a silent source, so a second clock here could only
+ * misjudge a slow but healthy fetch as stuck.
  */
 const ROOTFS_RETRY_MAX_WAIT_MS = 30_000;
 
@@ -630,7 +406,7 @@ async function readKernelFileWithRetry(
         throw new RootfsReadTimeoutError(path, idleWaitedMs);
       }
       const started = performance.now();
-      await waitForDeferredFetch(null, ROOTFS_RETRY_DELAY_MS);
+      await new Promise((resolve) => setTimeout(resolve, ROOTFS_RETRY_DELAY_MS));
       idleWaitedMs += performance.now() - started;
     }
   }

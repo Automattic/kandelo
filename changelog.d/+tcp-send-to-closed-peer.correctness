@@ -1,0 +1,7 @@
+**Programs now learn when a TCP peer in the same machine has gone away.**
+Everything sent to a closed peer used to succeed and was lost. Now, as on
+macOS, Linux and the BSDs, the first send after the close may succeed and later
+ones fail with `EPIPE` and `SIGPIPE`. `recv`, `poll`, `epoll` and `SO_ERROR`
+report the reset. A peer that closes without reading everything it received
+resets the connection at once. `select` also reports a disconnected socket as
+ready for writing.

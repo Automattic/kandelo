@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,6 +65,12 @@ int main(void)
     puts("");
     return 0;
 #else
+#ifdef ROUND_TRIP_SHARED_MAPPING
+    /* Held for the whole run: what a program that shares memory pays. */
+    volatile char *shared = mmap(0, 65536, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shared == MAP_FAILED) return 4;
+    shared[0] = 1;
+#endif
     const int fd = open("/tmp/syscall-round-trip", O_RDWR | O_CREAT | O_EXCL, 0600);
     if (pid <= 0 || fd < 0 || write(fd, "k", 1) != 1 || run_batch(pid, fd, -1))
         return 1;

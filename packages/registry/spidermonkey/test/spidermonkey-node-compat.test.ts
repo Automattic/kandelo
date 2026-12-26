@@ -384,6 +384,39 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("node:5");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Kandelo's counterpart to the long-linked-list case in Node's
+  // test/parallel/test-util-inspect.js:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-util-inspect.js#L2092-L2109
+  // Node asserts 500 < depth < 10,000, a ceiling sized to V8's native
+  // stack. JIT-less SpiderMonkey keeps interpreter frames on its own heap
+  // stack and reaches about 16,400 levels, so the upstream test fails its
+  // ceiling; that failure is an accepted platform difference. This test
+  // keeps the behavior the upstream test protects (inspection is cut short
+  // instead of throwing) and replaces the ceiling with a floor: the guest
+  // must recurse at least as deep as V8's ceiling allows, so a smaller
+  // engine frame budget fails here.
+  it("inspects a 100k linked list at least 10,000 levels deep without throwing", async () => {
+    const result = await runNode(
+      [
+        "const util = require('util')",
+        "const list = {}",
+        "let head = list",
+        "for (let i = 0; i < 100000; i++) head = head.next = {}",
+        "const text = util.inspect(list, { depth: Infinity })",
+        "console.log(JSON.stringify({",
+        "  depth: text.match(/next/g).length,",
+        "  interrupted: text.includes('[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]'),",
+        "}))",
+      ].join("\n"),
+      LONG_TIMEOUT,
+    );
+
+    expect(result.exitCode).toBe(0);
+    const { depth, interrupted } = JSON.parse(result.stdout.trim());
+    expect(interrupted).toBe(true);
+    expect(depth).toBeGreaterThanOrEqual(10_000);
+  }, LONG_TEST_TIMEOUT);
+
   it("resolves events.once for streams that replay cached events from on()", async () => {
     const result = await runNode(
       [

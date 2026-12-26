@@ -53,7 +53,6 @@ for (const { stopped, resume } of [
           const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
           const boot = async (requireExisting: boolean) => {
             const kernel = new BrowserKernel({
-              kernelOwnedFs: true,
               maxWorkers: 4,
               onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
               onProcessEvent: (event: { kind: string; exitStatus?: number }) => {

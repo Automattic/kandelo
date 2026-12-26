@@ -1,0 +1,248 @@
+# Purpose: let an embedding word the RangeErrors that the ArrayBuffer and
+# SharedArrayBuffer constructors raise for a rejected byteLength or
+# maxByteLength.
+# js/public/RealmOptions.h adds the realm's ArrayBufferLengthErrorReporter.
+# js/src/vm/ArrayBufferObject.{h,cpp} and SharedArrayObject.cpp route the
+# constructors' ToIndex failures, engine-limit checks and byteLength >
+# maxByteLength check through it.
+#
+# Reason: V8 reports these as "Invalid array buffer length" and "Invalid
+# array buffer max length". Node code and tests use that wording to
+# recognize a buffer the platform cannot allocate; on wasm32 the engine
+# limit is far below 4 GiB. SpiderMonkey reports "invalid array length" or
+# "invalid or out-of-range index", so Node tests such as
+# sequential/test-buffer-creation-regression fail instead of skipping.
+#
+# [KANDELO-MUST-REPLACE] Tolerated, not accepted: Node compatibility
+# belongs in the Node bridge, not in SpiderMonkey's core behavior. Kept
+# only until the bridge can do this itself (PR #2120 review, 2026-12-20).
+# Exit names the replacement.
+#
+# Justification: the bridge has no hook yet to reword an error the engine
+# creates. The limits and checks are unchanged; only the wording is
+# delegated. Without a reporter the engine reports its own messages.
+#
+# Exit: drop when the bridge produces V8's messages without changing
+# engine behavior, for example by rewording the engine's RangeError by
+# error number, or when Node stops matching V8's wording for rejected
+# buffer lengths. Tracked in the spidermonkey-core README.
+--- a/js/public/RealmOptions.h
++++ b/js/public/RealmOptions.h
+@@ -281,6 +281,21 @@ class JS_PUBLIC_API RealmCreationOptions {
+     return *this;
+   }
+ 
++  // Called when an ArrayBuffer or SharedArrayBuffer constructor rejects its
++  // byteLength or maxByteLength: not an index, beyond the engine's limit, or
++  // (for MaxByteLength) smaller than byteLength.
++  enum class ArrayBufferLengthKind { ByteLength, MaxByteLength };
++  using ArrayBufferLengthErrorReporter = void (*)(JSContext*,
++                                                  ArrayBufferLengthKind);
++  ArrayBufferLengthErrorReporter getArrayBufferLengthErrorReporter() const {
++    return arrayBufferLengthErrorReporter_;
++  }
++  RealmCreationOptions& setArrayBufferLengthErrorReporter(
++      ArrayBufferLengthErrorReporter reporter) {
++    arrayBufferLengthErrorReporter_ = reporter;
++    return *this;
++  }
++
+   bool getToSourceEnabled() const { return toSource_; }
+   RealmCreationOptions& setToSourceEnabled(bool flag) {
+     toSource_ = flag;
+@@ -344,6 +359,7 @@ class JS_PUBLIC_API RealmCreationOptions {
+   bool nodeNativeFunctionSource_ = false;
+   SymbolToStringErrorReporter symbolToStringErrorReporter_ = nullptr;
+   GetterOnlyErrorReporter getterOnlyErrorReporter_ = nullptr;
++  ArrayBufferLengthErrorReporter arrayBufferLengthErrorReporter_ = nullptr;
+ 
+   bool secureContext_ = false;
+   bool freezeBuiltins_ = false;
+--- a/js/src/vm/ArrayBufferObject.cpp
++++ b/js/src/vm/ArrayBufferObject.cpp
+@@ -170,6 +170,54 @@ uint64_t js::WasmReservedBytes() { return wasmReservedBytes; }
+   return true;
+ }
+ 
++void js::ReportArrayBufferLengthError(
++    JSContext* cx, JS::RealmCreationOptions::ArrayBufferLengthKind kind,
++    unsigned defaultError) {
++  JS::Realm* realm = cx->realm();
++  if (auto reporter =
++          realm ? realm->creationOptions().getArrayBufferLengthErrorReporter()
++                : nullptr) {
++    reporter(cx, kind);
++    return;
++  }
++  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, defaultError);
++}
++
++static void ReportArrayBufferByteLengthIndexError(JSContext* cx,
++                                                  JS::HandleValue) {
++  ReportArrayBufferLengthError(
++      cx, JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength,
++      JSMSG_BAD_INDEX);
++}
++
++static void ReportArrayBufferMaxByteLengthIndexError(JSContext* cx,
++                                                     JS::HandleValue) {
++  ReportArrayBufferLengthError(
++      cx, JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++      JSMSG_BAD_INDEX);
++}
++
++bool js::ToArrayBufferLength(
++    JSContext* cx, JS::HandleValue v,
++    JS::RealmCreationOptions::ArrayBufferLengthKind kind, uint64_t* length) {
++  return ToIndex(
++      cx, v, JSMSG_BAD_INDEX, length,
++      kind == JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength
++          ? ReportArrayBufferByteLengthIndexError
++          : ReportArrayBufferMaxByteLengthIndexError);
++}
++
++bool js::CheckConstructedArrayBufferLength(
++    JSContext* cx, uint64_t nbytes,
++    JS::RealmCreationOptions::ArrayBufferLengthKind kind,
++    unsigned defaultError) {
++  if (MOZ_LIKELY(nbytes <= ArrayBufferObject::ByteLengthLimit)) {
++    return true;
++  }
++  ReportArrayBufferLengthError(cx, kind, defaultError);
++  return false;
++}
++
+ void* js::MapBufferMemory(wasm::AddressType t, wasm::PageSize pageSize,
+                           size_t mappedSize, size_t initialCommittedSize) {
+   MOZ_ASSERT(mappedSize % gc::SystemPageSize() == 0);
+@@ -1140,7 +1188,8 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+ 
+   // Step 2.
+   uint64_t byteLength;
+-  if (!ToIndex(cx, args.get(0), &byteLength)) {
++  if (!ToArrayBufferLength(cx, args.get(0), JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength,
++                           &byteLength)) {
+     return false;
+   }
+ 
+@@ -1156,14 +1205,16 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+     }
+     if (!val.isUndefined()) {
+       uint64_t maxByteLengthInt;
+-      if (!ToIndex(cx, val, &maxByteLengthInt)) {
++      if (!ToArrayBufferLength(cx, val, JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++                               &maxByteLengthInt)) {
+         return false;
+       }
+ 
+       // 25.1.3.1 AllocateArrayBuffer, step 3.a.
+       if (byteLength > maxByteLengthInt) {
+-        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                                  JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
++        ReportArrayBufferLengthError(
++            cx, JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++            JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
+         return false;
+       }
+       maxByteLength = mozilla::Some(maxByteLengthInt);
+@@ -1179,13 +1230,18 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+   }
+ 
+   // 25.1.3.1, step 5 (Inlined 6.2.9.1 CreateByteDataBlock, step 2).
+-  if (!CheckArrayBufferTooLarge(cx, byteLength)) {
++  if (!CheckConstructedArrayBufferLength(
++          cx, byteLength, JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength,
++          JSMSG_BAD_ARRAY_LENGTH)) {
+     return false;
+   }
+ 
+   if (maxByteLength) {
+     // 25.1.3.1, step 8.a.
+-    if (!CheckArrayBufferTooLarge(cx, *maxByteLength)) {
++    if (!CheckConstructedArrayBufferLength(
++            cx, *maxByteLength,
++            JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++            JSMSG_BAD_ARRAY_LENGTH)) {
+       return false;
+     }
+ 
+--- a/js/src/vm/ArrayBufferObject.h
++++ b/js/src/vm/ArrayBufferObject.h
+@@ -17,6 +17,7 @@
+ #include "gc/ZoneAllocator.h"
+ #include "js/ArrayBuffer.h"
+ #include "js/GCHashTable.h"
++#include "js/RealmOptions.h"  // JS::RealmCreationOptions::ArrayBufferLengthKind
+ #include "vm/JSFunction.h"
+ #include "vm/JSObject.h"
+ #include "vm/SharedMem.h"
+@@ -58,6 +59,21 @@ void UnmapBufferMemory(wasm::AddressType t, void* dataStart, size_t mappedSize,
+ // Return the number of bytes currently reserved for WebAssembly memory
+ uint64_t WasmReservedBytes();
+ 
++// ArrayBuffer and SharedArrayBuffer constructors report every rejected
++// byteLength or maxByteLength through the realm's embedder reporter when one
++// is set; otherwise they report |defaultError| (JSMSG_BAD_INDEX for ToIndex
++// failures).
++void ReportArrayBufferLengthError(
++    JSContext* cx, JS::RealmCreationOptions::ArrayBufferLengthKind kind,
++    unsigned defaultError);
++[[nodiscard]] bool ToArrayBufferLength(
++    JSContext* cx, JS::HandleValue v,
++    JS::RealmCreationOptions::ArrayBufferLengthKind kind, uint64_t* length);
++[[nodiscard]] bool CheckConstructedArrayBufferLength(
++    JSContext* cx, uint64_t nbytes,
++    JS::RealmCreationOptions::ArrayBufferLengthKind kind,
++    unsigned defaultError);
++
+ // The inheritance hierarchy for the various classes relating to typed arrays
+ // is as follows.
+ //
+--- a/js/src/vm/SharedArrayObject.cpp
++++ b/js/src/vm/SharedArrayObject.cpp
+@@ -620,7 +620,8 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+ 
+   // Step 2.
+   uint64_t byteLength;
+-  if (!ToIndex(cx, args.get(0), &byteLength)) {
++  if (!ToArrayBufferLength(cx, args.get(0), JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength,
++                           &byteLength)) {
+     return false;
+   }
+ 
+@@ -636,14 +637,16 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+     }
+     if (!val.isUndefined()) {
+       uint64_t maxByteLengthInt;
+-      if (!ToIndex(cx, val, &maxByteLengthInt)) {
++      if (!ToArrayBufferLength(cx, val, JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++                               &maxByteLengthInt)) {
+         return false;
+       }
+ 
+       // 25.2.2.1 AllocateSharedArrayBuffer, step 3.a.
+       if (byteLength > maxByteLengthInt) {
+-        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                                  JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
++        ReportArrayBufferLengthError(
++            cx, JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength,
++            JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
+         return false;
+       }
+       maxByteLength = mozilla::Some(maxByteLengthInt);
+@@ -663,9 +666,12 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+ 
+   // 25.2.2.1, step 7 (Inlined 6.2.9.2 CreateSharedByteDataBlock, step 1).
+   // Refuse to allocate too large buffers.
+-  if (allocLength > ArrayBufferObject::ByteLengthLimit) {
+-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                              JSMSG_SHARED_ARRAY_BAD_LENGTH);
++  if (!CheckConstructedArrayBufferLength(
++          cx, allocLength,
++          maxByteLength
++              ? JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength
++              : JS::RealmCreationOptions::ArrayBufferLengthKind::ByteLength,
++          JSMSG_SHARED_ARRAY_BAD_LENGTH)) {
+     return false;
+   }
+ 

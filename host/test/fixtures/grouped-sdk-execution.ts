@@ -3,9 +3,9 @@ import { DeferredWorkerHandle } from '../../src/deferred-worker-handle';
 import { GroupedWorkerObjects } from '../../src/grouped-worker-objects';
 import { CAPTURED_STDIO, CentralizedKernelWorker, type CentralizedKernelCallbacks } from "../../src/kernel-worker";
 import type { WorkerAdapter, WorkerHandle } from "../../src/worker-adapter";
-import type { PlatformIO } from "../../src/types";
-import { computeProcessMemoryLayout, createProcessMemory } from "../../src/process-memory";
-import { extractHeapBase } from "../../src/constants";
+import type { KernelConfig, PlatformIO } from "../../src/types";
+import type { ProcessMemoryLayout } from "../../src/process-memory";
+import type { ProcessLayout } from "../../src/process-layout";
 import { ERRNO, ABI_SYSCALLS, MEMORY_GROUP_PROTOCOL } from "../../src/generated/abi";
 import { ForkExternrefProcessOwner } from "../../src/fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "../../src/fork-host-import-runtime";
@@ -19,8 +19,9 @@ import { launchGroupedForkWorker } from '../../src/grouped-fork-launch';
 import { GroupMemoryStorageRefusal, GroupMemoryTransport, type PreparedGroupReplica, type GroupReplicaLaunch } from '../../src/group-memory-transport';
 import { GroupMemoryResources, GroupMemoryResourceError } from '../../src/group-memory-resources';
 import { launchGroupedThreadWorker } from '../../src/grouped-thread-launch';
-import { prepareGroupedExecWorker } from '../../src/grouped-exec-launch';
+import { startGroupedExecWorker } from '../../src/grouped-exec-launch';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 
 // Invoke only inside a disposable kernel Worker. Results contain copied
 // output/scalars, never a kernel/process Memory or a view of its backing.
@@ -32,6 +33,8 @@ export interface SdkExecutionOptions {
   grouped: boolean;
   io: PlatformIO;
   adapter: WorkerAdapter;
+  /** Starts the generator Worker an on-demand program's fork needs. */
+  forkResumeServiceWorker: KernelConfig["forkResumeServiceWorker"];
   joinOnExit: boolean;
   relistenBatchSize?: number;
   trace?: boolean;
@@ -101,7 +104,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
   let kernelExit: number | undefined, processExit: number | undefined;
   let quiescent = false, processReady = false;
   let rootPid: number | undefined, rootJoined = false;
-  let processLayout: ReturnType<typeof computeProcessMemoryLayout> | undefined;
+  let processLayout: ProcessMemoryLayout | undefined;
   let kernelForDiagnostics: CentralizedKernelWorker | undefined;
   let admittedGroup: number | undefined;
   let rootHandle: PreparedGroupReplica | undefined;
@@ -295,16 +298,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           probeTimer = undefined; void advanceExecThreads().catch(reject);
         }, 0);
       };
-      const callbacks: CentralizedKernelCallbacks = {
-        onChildLaunchRolledBack: pid => { rolledBackPids.push(pid); },
-        onGroupedExec: options.execSuccess ? async request => {
+      const launches = kernelLaunches(() => kernel, options.execSuccess ? async request => {
           if (!request.groupedExec || !rootHandle || !processWorker || !generation) throw Error('Missing exact exec predecessor');
-          const previousImport = importWorker, previousExec = currentExecWorker, previousRoot = rootHandle, probe = execThreadProbe;
+          const previousImport = importWorker, previousExec = currentExecWorker, previousRoot = rootHandle, previousGeneration = generation, probe = execThreadProbe;
           const previousThreads = [...threads.values()].filter(thread => thread.pid === request.pid && !retiredThreads.has(thread.tid));
           const signal = () => {
             const stopped = previousThreads.filter(thread => thread.quiescent).length;
             if (options.execSignal === 'commit' && stopped === previousThreads.length) throw Error('Commit signal missed live predecessor');
-            if (options.execSignal === 'delivered' || options.execSignal === 'constructed') kernel.notifyHostProcessCrashed(request.pid, 9);
+            if (options.execSignal === 'delivered' || options.execSignal === 'constructed') kernel.notifyHostProcessCrashed(request.pid, 'hostTeardown');
             else if (!kernel.signalProcess(request.pid, 9)) throw Error('Kernel refused exec signal');
             lifecycleEvidence.push({ kind: 'exec-signal-sent', stage: options.execSignal, stopped });
           };
@@ -325,16 +326,15 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
                     await kernel.waitForMemoryGroupReplicaQuiescence(rootHandle);
                     lifecycleEvidence.push({ kind: 'exec-exit-before-finish', ...await memoryEvidence() });
                   }
-                  await platform.finishHandoff();
                 },
               });
               execHandoffSettlements.push(handoff); return handoff;
             };
             const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
           } });
-          return prepareGroupedExecWorker({ kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
-            previousImage: rootHandle,
-            previousGeneration: generation, terminationProvesQuiescence: options.joinOnExit,
+          return { start: () => startGroupedExecWorker({ libraries: [], kernel: execKernel, request, adapter: processAdapter, externrefs: owner, imports,
+            previousImage: previousRoot,
+            previousGeneration, terminationProvesQuiescence: options.joinOnExit,
             onCommitted: () => {
               execHandoff = true;
               if (options.execSignal === 'commit') void retryKernelEntryResult(signal).catch(reject);
@@ -364,8 +364,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             } : undefined,
             onTerminated: signal => {
               if (options.execSignal || options.execFinishExit) {
-                if (kernel.recordMemoryGroupCrash(previousRoot, 11) !== -3) throw Error('Retired exec accepted a late crash');
-                kernel.finalizeExecHandoffTermination(request.pid);
+                if (kernel.recordMemoryGroupCrash(previousRoot, 'workerLost') !== -3) throw Error('Retired exec accepted a late crash');
                 lifecycleEvidence.push({ kind: 'exec-late-exit-finished', code: kernelExit });
               }
               for (const thread of previousThreads) { stoppedWithProcess.add(thread.tid); retiredThreads.add(thread.tid); }
@@ -381,14 +380,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               // public ingress runs after deactivation, while old pages are
               // still owned; it must not publish or replace the cached signal.
               if (options.execSignal === 'commit' || options.execSignal === 'stopped') {
-                const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
-                kernel.notifyHostProcessCrashed(request.pid, 11);
-                const repeated = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(request.pid));
+                const status = await retryKernelEntryResult(() => kernel.processExitStatus(request.pid));
+                kernel.notifyHostProcessCrashed(request.pid, 'workerLost');
+                const repeated = await retryKernelEntryResult(() => kernel.processExitStatus(request.pid));
                 const backing = (await memoryEvidence()).backing;
-                if (signal !== 9 || repeated !== 9 || kernelExit !== undefined || backing?.images !== 1) {
-                  throw Error(`Late retirement ingress lost exec ownership: ${signal}/${repeated}/${kernelExit}/${backing?.images}`);
+                if (status !== 137 || repeated !== 137 || kernelExit !== undefined || backing?.images !== 1) {
+                  throw Error(`Late retirement ingress lost exec ownership: ${status}/${repeated}/${kernelExit}/${backing?.images}`);
                 }
-                lifecycleEvidence.push({ kind: 'exec-late-exit-held', signal, repeated, backing });
+                lifecycleEvidence.push({ kind: 'exec-late-exit-held', signal: 9, repeated: 9, backing });
               }
               previousImport?.close();
 
@@ -421,7 +420,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               if (code !== 0) reject(Error(`Exec Worker exit ${code}`));
               else { rootJoined = nativeJoined(worker); maybeComplete(); }
             },
-          });
+          }) };
         } : options.execPrecommitFailure ? async request => {
           if (!request.groupedExec) throw Error('Grouped exec lost opaque preparation');
           execPreparations.push({ layout: request.groupedExec.layout, ...await memoryEvidence() });
@@ -474,7 +473,10 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }, 0);
           }
           return -13; // deliberate embedding refusal after real physical preparation
-        } : undefined,
+        } : async () => -ERRNO.EOPNOTSUPP);
+      const callbacks: CentralizedKernelCallbacks = {
+        onChildLaunchRolledBack: pid => { rolledBackPids.push(pid); },
+        onLaunch: launches.onLaunch,
         onThreadExit: (pid, tid, _channelOffset) => {
           const thread = threads.get(tid);
           if (!thread || thread.pid !== pid) return false;
@@ -487,7 +489,6 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           queueMicrotask(() => { void advanceLifecycle().catch(reject); });
         } : undefined,
         onExit: (pid, code) => {
-          trace.push(...kernel.drainSyscallTrace().map(event => event.decoded ?? `syscall ${event.nr}`));
           if (pid === rootPid) {
             kernelExit = code;
             publishRootExit();
@@ -575,8 +576,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           const processGeneration = attachment.pid === rootPid ? generation : children.get(attachment.pid)?.generation;
           if (!processGeneration || !processLayout) throw Error('Missing exact grouped pthread process image');
           const before = await memoryEvidence();
-          try { await launchGroupedThreadWorker({ kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
-            programBytes: options.programBytes, terminationProvesQuiescence: options.joinOnExit,
+          try { await launchGroupedThreadWorker({ libraries: [], kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
+            programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes), terminationProvesQuiescence: options.joinOnExit,
             isCurrent: thread => threads.get(thread.tid) === thread,
             retain: thread => {
               threads.set(thread.tid, thread); retainedThreadLaunches++;
@@ -643,10 +644,11 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           // A test-owned facade routes normal operations to the real kernel.
           // Its refusal happens after publication, before registration or replay commit;
           // no production method/prototype or source is replaced.
-          const forkKernel = options.rejectForkLaunchCount ? Object.fromEntries([
+          const forkKernel = options.rejectForkLaunchCount ? Object.assign(Object.fromEntries([
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
-            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest',
-            'shouldLaunchPendingChild',
+            'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest', 'syscallSubmitModules',
+            'forkResumeStatus', 'forkResumeModules', 'connectForkResume',
+            'directAttachmentForGroupedTask',
             'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
             const stage = options.rejectForkStage;
@@ -667,12 +669,12 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               injectedForkRefusals++; refused = Error('fixture grouped fork registration refusal'); throw refused;
             }
             return Reflect.apply((kernel as any)[name], kernel, args);
-          }])) as unknown as CentralizedKernelWorker : kernel;
+          }])), { wasmModules: kernel.wasmModules, sharedLibraries: kernel.sharedLibraries }) as unknown as CentralizedKernelWorker : kernel;
           try {
             const parentGeneration = request.parentPid === rootPid ? generation : children.get(request.parentPid)?.generation;
             if (!parentGeneration || !processLayout) throw Error('Missing exact grouped fork parent');
-            await launchGroupedForkWorker({ kernel: forkKernel, request, adapter: { createWorker: init => { forkWorkerConstructionAttempts++; return adapter.createWorker(init); } }, externrefs: owner, imports, parentGeneration,
-              programBytes: options.programBytes,
+            await launchGroupedForkWorker({ libraries: [], kernel: forkKernel, request, adapter: { createWorker: init => { forkWorkerConstructionAttempts++; return adapter.createWorker(init); } }, externrefs: owner, imports, parentGeneration,
+              programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes),
               maximumVirtualPages: processLayout.maximumPages, terminationProvesQuiescence: options.joinOnExit,
               isCurrent: child => children.get(child.pid) === child,
               retain: child => { children.set(child.pid, child); if (!childStates.has(child.pid)) childStates.set(child.pid, {}); },
@@ -685,7 +687,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
                 maybeComplete();
               },
               onError: (error, child) => { try { recordCrash(child.pid, error.message); } catch (failure) { reject(failure); } },
-              onExit: (code, child) => { nativeExits.add(child); if (code !== 0) reject(Error(`Child Worker exit ${code}`)); else maybeComplete(); },
+              onExit: (code, child) => {
+                nativeExits.add(child);
+                // As for a pthread above: once the child's fence came, the
+                // kernel may terminate its Worker before it has closed by
+                // itself, and Node then reports 1.
+                if (code !== 0 && !child.quiescent) reject(Error(`Child Worker exit ${code}`));
+                else maybeComplete();
+              },
             });
             return;
           } catch (error) {
@@ -699,7 +708,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         },
       };
       const kernel = machine?.kernel ?? new CentralizedKernelWorker({ maxWorkers: 4, dataBufferSize: 65536,
-        useSharedMemory: true, kernelMaxPages: 1024 }, options.io, callbacks);
+        useSharedMemory: true, kernelMaxPages: 1024,
+        forkResumeServiceWorker: options.forkResumeServiceWorker }, options.io, callbacks);
       if (machine) {
         if (machine.callbacks) Object.assign(machine.callbacks, callbacks);
         else { machine.kernel = kernel; machine.callbacks = callbacks; }
@@ -758,7 +768,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }
             try { return await image.saveImage(); } finally { image.reset(); }
           })();
-          kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), [], false, imageBytes.byteLength, (offset, output) => {
+          kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), false, imageBytes.byteLength, (offset, output) => {
             const count = Math.min(output.length, Math.max(0, imageBytes.byteLength - offset));
             output.set(imageBytes.subarray(offset, offset + count)); return count;
           });
@@ -828,14 +838,15 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           onStderr: bytes => { stderr += new TextDecoder().decode(bytes); },
         });
         const { programBytes, ordinaryBytes: ordinary } = options;
-        let layout!: ReturnType<typeof computeProcessMemoryLayout>;
+        let layout!: ProcessLayout | ProcessMemoryLayout;
         const pid = status(kernel.createProcess(CAPTURED_STDIO), "create process");
         rootPid = pid;
         const argv = ["grouped-sdk-mapping", grouped ? "grouped" : "ordinary",
           ...(options.execPrecommitFailure ? [options.execPrecommitFailure] : options.execSuccess ? ['success'] : [])], env = ["PATH=/bin"];
-        status(await retryKernelEntryResult(() => kernel.attachProgram(pid, { bytes: new Uint8Array(programBytes), name: argv[0] })), "attach executable");
+        status(await retryKernelEntryResult(() => kernel.attachProgram(pid, { bytes: new Uint8Array(grouped ? programBytes : ordinary), name: argv[0] })), "attach executable");
         const registration = () => ({ ...layout, ptrWidth: 4 as const, argv, env });
         let launch: GroupReplicaLaunch | undefined;
+        let ordinaryMemory: WebAssembly.Memory | undefined;
         if (grouped) {
           // The kernel creates the group; a machine of several cycles keeps
           // it, and each cycle's root joins it by name.
@@ -853,11 +864,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           imageHandles.set(pid, handle);
 
         } else {
-          layout = computeProcessMemoryLayout({ ptrWidth: 4, maxPages: options.maximumVirtualPages ?? 2048,
-            programBytes: ordinary, heapBase: extractHeapBase(ordinary) });
-          kernel.registerProcess(pid, createProcessMemory(4, layout), [layout.channelOffset], registration());
+          const decided = await retryKernelEntryResult(() => kernel.hostProgramLayout(pid,
+            { maximumPages: options.maximumVirtualPages ?? 2048, threads: 1024 }));
+          if (typeof decided === "number") throw new Error(`lay out ordinary program: ${decided}`);
+          layout = decided;
+          ordinaryMemory = new WebAssembly.Memory({ initial: decided.initialPages, maximum: decided.maximumPages, shared: true });
+          kernel.registerProcess(pid, ordinaryMemory, [layout.channelOffset], { ptrWidth: 4, argv, env });
         }
-        processLayout = layout;
+        if (grouped) processLayout = layout as ProcessMemoryLayout;
         const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
         let init!: Omit<CentralizedWorkerInitMessage, "memory">;
         const connectImports = () => {
@@ -870,19 +884,27 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             authorizeSender: () => {
               if (!processWorker || generation !== currentGeneration) throw new Error("stale fixture sender");
             }, onDiagnostic: error => diagnostics.push(String(error)) });
-          init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
+          init = { type: "centralized_init", pid, programBytes: kernel.wasmModules.sharedProgramImage(programBytes), channelOffset: layout.channelOffset,
+            syscallSubmit: kernel.syscallSubmitModules(),
+            forkResumeStatus: kernel.forkResumeStatus(),
+            // A direct-entry kernel gives the ordinary process its own kernel
+            // instance here; a grouped one gets its attachment with its launch,
+            // once its registration names the group memory (deliverLaunch).
+            direct: grouped || ordinaryMemory === undefined
+              ? undefined
+              : kernel.directAttachment(pid, pid, ordinaryMemory),
             secureExec, argv, env, ptrWidth: 4, externrefGenerationId: generation.id, forkHostImports: importWorker.init,
             kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined };
         };
         const attachListeners = () => {
         const initialWorker = processWorker!;
-        let retiredIdle = false;
         initialWorker.on("message", (message: any) => {
           if (processWorker !== initialWorker || execHandoff) return;
           if (message.type === "fork_host_import") {
             if (!importWorker!.dispatch(message.wake)) reject(new Error("stale host-import wake"));
           } else if (message.type === "ready") processReady = message.pid === pid;
           else if (message.type === "exit") processExit = message.status;
+          else if (message.type === "fork_resume_connect") kernel.connectForkResume(message);
           else if (message.type === "error") reject(new Error(message.message));
           else if (message.type === "memory_quiescent") {
             if (message.pid !== pid || message.tid !== undefined) return reject(new Error("wrong terminal Worker"));
@@ -892,18 +914,13 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               }
             }
             quiescent = true;
-            // WHY: an ordinary realm whose process ended idle waits for
-            // another init instead of exiting (host/src/worker-entry.ts).
-            // Retire it as the kernel retires a process's Worker; the handle
-            // then reports the exit terminate causes, with terminate's code.
-            if (message.reusable === true) { retiredIdle = true; void initialWorker.terminate(); }
           }
           maybeComplete();
         });
         initialWorker.on("error", reject);
         initialWorker.on("exit", code => {
           if (processWorker !== initialWorker || execHandoff) return;
-          if (code !== 0 && !(retiredIdle && code === 1)) reject(new Error(`process Worker exit ${code}`));
+          if (code !== 0) reject(new Error(`process Worker exit ${code}`));
           else { rootJoined = options.joinOnExit; maybeComplete(); }
         });
         };
@@ -930,7 +947,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             waitReady: () => readiness,
             deliverLaunch: () => {
               if (!launch) throw Error('Root fixture lost kernel publication');
-              native.postMessage(createGroupedWorkerLaunch(init, launch.envelope));
+              native.postMessage(createGroupedWorkerLaunch(
+                { ...init, direct: kernel.directAttachmentForGroupedTask(pid, pid) }, launch.envelope, kernel.wasmModules));
             },
             sealAbsence: () => kernel.sealMemoryGroupReplicaWorkerAbsence(rootHandle!, worker),
             retireImage: async () => { status(await retryKernelEntryResult(() => kernel.retireMemoryGroupImage(rootHandle!)), 'retire fixture root'); },
@@ -952,6 +970,10 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
     // An exit callback can precede a deferred exact-image deactivation. Join
     // every owner before releasing images or beginning another cohort.
     await Promise.all(processDeactivations);
+    // A trace drain is a kernel entry. Inside onExit, which the kernel calls
+    // from its own entry, it returns nothing and leaves the records queued,
+    // so read the run's trace once every process has settled.
+    trace.push(...kernelForDiagnostics!.drainSyscallTrace().map(event => event.decoded ?? `syscall ${event.nr}`));
     lifecycleActive = false;
     if (busyProbe && busyStopValue !== undefined) {
       const value = kernelForDiagnostics!.inspectMemoryGroupWord(imageHandles.get(busyProbe.pid)!, busyProbe.address);
@@ -984,7 +1006,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
       }
       retirement = { before, after: await memoryEvidence(), statuses };
     }
-    result = { grouped, stdout, stderr, kernelExit, processExit, quiescent, processReady, diagnostics, trace, execPreparations, execReturns, execHandoffs, execHandoffResults, execTermination, execReplacementPublications, processWorkerConstructionAttempts, execLedger, memory: await memoryEvidence(),
+    result = { grouped, stdout, stderr, kernelExit, processExit, quiescent, processReady, diagnostics, trace, directSyscallCounts: kernelForDiagnostics!.directSyscallCounts(), execPreparations, execReturns, execHandoffs, execHandoffResults, execTermination, execReplacementPublications, processWorkerConstructionAttempts, execLedger, memory: await memoryEvidence(),
       retirement, threadRetirementMemory, rolledBackForks, injectedForkRefusals, forkWorkerConstructionAttempts, lifecycleEvidence, parkedCalls, failedThreadLaunches, failedThreadWorkers, threadConstructionAttempts,
       threads: [...threads].map(([tid, thread]) => ({ pid: thread.pid, tid, exited: threadExits.has(tid), logicalExited: logicalThreadExits.has(tid), stoppedWithProcess: stoppedWithProcess.has(tid), quiescent: thread.quiescent, joined: nativeJoined(thread), retired: retiredThreads.has(tid) })),
       children: [...children].map(([pid, child]) => ({ pid, ...childStates.get(pid), quiescent: child.quiescent, joined: nativeJoined(child) })) };

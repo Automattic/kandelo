@@ -6,8 +6,11 @@
  *
  * Supported suites:
  *   - "syscall-io": pipe/file throughput and syscall latency
+ *   - "stdin-throughput": host-supplied stdin into one reader
+ *   - "input-delivery": pointer moves to a blocked reader
  *   - "process-lifecycle": hello start, fork, clone
  *   - "spawn-scratch": ordinary and large spawn requests
+ *   - "go-runtime": the Go runtime's own syscalls, scheduling and collection
  *   - "wordpress": nginx + PHP-FPM boot with WordPress page load
  *   - "mariadb-aria": MariaDB with Aria engine
  *   - "mariadb-innodb": MariaDB with InnoDB engine
@@ -26,6 +29,7 @@ import { collectSpawnScratchEvidence } from "../../../../benchmarks/spawn-scratc
 import { readImageFileBytes } from "../../../../benchmarks/read-image-file";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../../../web-libs/kandelo-session/src/vfs-capacity";
 
+import { INPUT_DELIVERY_ARGV, inputDeliveryRun } from "../../../../benchmarks/input-delivery";
 import { SYSCALL_IO_PROGRAMS } from "../../../../benchmarks/syscall-io-programs";
 
 // Micro-benchmark wasm URLs (always built by scripts/build-programs.sh)
@@ -33,7 +37,9 @@ import pipeWasmUrl from "../../../../benchmarks/wasm/pipe-throughput.wasm?url";
 import fileWasmUrl from "../../../../benchmarks/wasm/file-throughput.wasm?url";
 import syscallWasmUrl from "../../../../benchmarks/wasm/syscall-latency.wasm?url";
 import blockingWaitWasmUrl from "../../../../benchmarks/wasm/blocking-wait.wasm?url";
+import ipcLatencyWasmUrl from "../../../../benchmarks/wasm/ipc-latency.wasm?url";
 import stdinWasmUrl from "../../../../benchmarks/wasm/stdin-throughput.wasm?url";
+import inputDeliveryWasmUrl from "../../../../benchmarks/wasm/input-delivery.wasm?url";
 import forkWasmUrl from "../../../../benchmarks/wasm/fork-bench.wasm?url";
 import cloneWasmUrl from "../../../../benchmarks/wasm/clone-bench.wasm?url";
 import spawnBenchWasmUrl from "../../../../benchmarks/wasm/spawn-bench.wasm?url";
@@ -121,7 +127,6 @@ async function runProgram(
   let stdout = "";
   const vfsImage = await finalizeKernelOwnedImage(await createEmptyBuildFs());
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -164,7 +169,6 @@ async function runProgramWithExecMap(
   }
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 4,
     onStdout: (data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -190,6 +194,7 @@ const syscallIoWasmUrls = {
   "file-throughput": fileWasmUrl,
   "syscall-latency": syscallWasmUrl,
   "blocking-wait": blockingWaitWasmUrl,
+  "ipc-latency": ipcLatencyWasmUrl,
 } satisfies Record<typeof SYSCALL_IO_PROGRAMS[number], string>;
 
 async function runSyscallIo(): Promise<Record<string, number>> {
@@ -220,6 +225,22 @@ async function runStdinThroughput(): Promise<Record<string, number>> {
     throw new Error(`stdin-throughput read ${metrics.stdin_bytes} bytes`);
   }
   return { stdin_mbps: metrics.stdin_mbps };
+}
+
+// ─── input-delivery ─────────────────────────────────────────────────────────
+
+async function runInputDelivery(): Promise<Record<string, number>> {
+  log("  Running input-delivery...");
+  const bytes = await fetchWasm(inputDeliveryWasmUrl);
+  const run = inputDeliveryRun();
+  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: run.onStdout, onStderr: () => {} });
+  try {
+    await kernel.initFromImage({ vfsImage: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
+    return await run.measure((records) => kernel.reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV));
+  } finally {
+    try { await kernel.destroy(); } catch {}
+    await settleWebKitReclaim();
+  }
 }
 
 // ─── process-lifecycle ──────────────────────────────────────────────────────
@@ -270,151 +291,26 @@ async function runSpawnScratch(): Promise<Record<string, number>> {
   });
 }
 
-// ─── erlang-ring ────────────────────────────────────────────────────────────
+// ─── go-runtime ─────────────────────────────────────────────────────────────
 
-const OTP_ROOT = "/usr/lib/erlang";
-const BEAM_ENV = [
-  "HOME=/tmp", "TMPDIR=/tmp", "LANG=en_US.UTF-8",
-  "PATH=/usr/local/bin:/usr/bin:/bin",
-  `ROOTDIR=${OTP_ROOT}`,
-  `BINDIR=${OTP_ROOT}/erts-16.1.2/bin`,
-  "EMU=beam", "PROGNAME=erl",
-];
-
-const RING_CODE = `Ring = fun Ring(0, _N) -> ok;
-           Ring(Rounds, N) ->
-    Pids = lists:foldl(
-        fun(_, [Prev|_] = Acc) ->
-            Pid = spawn(fun Loop() ->
-                receive {token, From, Val} ->
-                    Prev ! {token, self(), Val + 1},
-                    Loop()
-                end
-            end),
-            [Pid | Acc]
-        end,
-        [self()],
-        lists:seq(1, N - 1)
-    ),
-    Last = hd(Pids),
-    Last ! {token, self(), 0},
-    receive {token, _, Val} -> ok end,
-    Ring(Rounds - 1, N)
-end,
-T1 = erlang:monotonic_time(microsecond),
-Ring(100, 1000),
-T2 = erlang:monotonic_time(microsecond),
-Elapsed = T2 - T1,
-TotalMessages = 100 * 1000,
-io:format("elapsed_us=~p~n", [Elapsed]),
-io:format("total_messages=~p~n", [TotalMessages]),
-halt(0, [{flush, false}]).`;
-
-async function runErlangRing(): Promise<Record<string, number>> {
-  let beamWasmUrl: string;
-  try {
-    beamWasmUrl = await loadOptionalUrl(
-      "../../../../packages/registry/erlang/beam.wasm",
-      "BEAM binary",
-      "bash packages/registry/erlang/build-erlang.sh",
-    );
-  } catch (err) {
-    log(`  Skipping erlang-ring: ${(err as Error).message}`);
-    return {};
-  }
-
-  log("  Loading BEAM + OTP runtime...");
-  let erlangVfsUrl: string;
-  try {
-    erlangVfsUrl = await loadOptionalUrlFrom([
-      "../../public/erlang.kandelo-disk",
-      "../../../../local-binaries/programs/wasm32/erlang-vfs.kandelo-disk",
-      "../../../../binaries/programs/wasm32/erlang-vfs.kandelo-disk",
-    ], "Erlang VFS image", "bash images/vfs/scripts/build-erlang-vfs-image.sh");
-  } catch (err) {
-    log(`  Skipping erlang-ring: ${(err as Error).message}`);
-    return {};
-  }
-
-  const vfsResp = await fetch(erlangVfsUrl);
-  if (!vfsResp.ok) {
-    log(`  Skipping erlang-ring: ${erlangVfsUrl} not found (HTTP ${vfsResp.status}). Build: bash images/vfs/scripts/build-erlang-vfs-image.sh`);
-    return {};
-  }
-  const [kernelBytes, beamBytes, vfsImageBuf] = await Promise.all([
-    fetchWasm(kernelWasmUrl),
-    fetchWasm(beamWasmUrl),
-    vfsResp.arrayBuffer(),
-  ]);
-
-  let stdout = "";
-  let lastOutputTime = 0;
-  let outputSeen = false;
-
-  const buildFs = await restoreVerifiedImageForBuild(new Uint8Array(vfsImageBuf), {
-    maxByteLength: 256 * 1024 * 1024,
+/** Matches benchmarks/suites/go-runtime.ts. */
+async function runGoRuntime(): Promise<Record<string, number>> {
+  // WHY a glob: go-bench needs the Go toolchain, so a missing build must stop
+  // this suite only.
+  const urls = import.meta.glob<string>("../../../../benchmarks/wasm/go-bench.wasm", {
+    query: "?url", import: "default",
   });
-  const vfsImage = await finalizeKernelOwnedImage(buildFs);
-
-  const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
-    onStdout: (data) => {
-      stdout += new TextDecoder().decode(data);
-      lastOutputTime = Date.now();
-      outputSeen = true;
-    },
-    onStderr: () => {},
-  });
-  await kernel.initFromImage({ kernelWasm: kernelBytes, vfsImage });
-
-  // Spawn BEAM with ring benchmark
-  log("  Running ring benchmark (100 rounds x 1000 processes)...");
-  const args = [
-    "beam.smp", "-S", "1:1", "-A", "0", "-SDio", "1", "-SDcpu", "1:1",
-    "-P", "262144", "--",
-    "-root", OTP_ROOT,
-    "-bindir", `${OTP_ROOT}/erts-16.1.2/bin`,
-    "-progname", "erl", "-home", "/tmp",
-    "-start_epmd", "false",
-    "-boot", `${OTP_ROOT}/releases/28/start_clean`,
-    "-noshell", "-pa", ".",
-    `${OTP_ROOT}/lib/kernel-10.4.2/ebin`,
-    `${OTP_ROOT}/lib/stdlib-7.1/ebin`,
-    "-eval", RING_CODE,
-  ];
-
-  const exitPromise = kernel.spawn(beamBytes, args, { env: BEAM_ENV });
-
-  // Halt detection: BEAM's halt() hangs on pthread_join, so detect
-  // completion via output timing heuristic (3s idle = done)
-  const exitCode = await new Promise<number>((resolve) => {
-    const interval = setInterval(() => {
-      if (outputSeen && Date.now() - lastOutputTime > 3000) {
-        clearInterval(interval);
-        resolve(0);
-      }
-    }, 500);
-    exitPromise.then((code) => {
-      clearInterval(interval);
-      resolve(code);
-    });
-  });
-
-  try { await kernel.destroy(); } catch { /* already destroyed */ }
-  await settleWebKitReclaim();
-
-  // Parse metrics from stdout
-  const metrics = parseMetrics(stdout);
-  const results: Record<string, number> = {};
-
-  if (metrics.elapsed_us != null && metrics.total_messages != null) {
-    results.total_ms = metrics.elapsed_us / 1000;
-    results.messages_per_sec = Math.round(
-      (metrics.total_messages / metrics.elapsed_us) * 1_000_000,
-    );
-  }
-
-  return results;
+  const [load] = Object.values(urls);
+  if (!load) throw new Error("go-bench is not built. Run: benchmarks/go-bench/build.sh");
+  const bytes = await fetchWasm(await load());
+  log("  Running go-bench...");
+  const started = performance.now();
+  const start = await runProgram(bytes, ["go-bench", "start"]);
+  const go_start_ms = performance.now() - started;
+  if (start.exitCode !== 0) throw new Error("go-bench start failed");
+  const run = await runProgram(bytes, ["go-bench"]);
+  if (run.exitCode !== 0) throw new Error(`go-bench failed: ${run.stdout}`);
+  return { go_start_ms, ...parseMetrics(run.stdout) };
 }
 
 // ─── wordpress ──────────────────────────────────────────────────────────────
@@ -490,7 +386,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   // Assemble the image in a transient build FS: base WP image + config +
   // dynamic wp-config/mu-plugin, minus any stale database. The kernel worker
-  // then owns the live VFS (kernelOwnedFs).
+  // then owns the live VFS.
   const buildFs = await restoreVerifiedImageForBuild(new Uint8Array(vfsImageBuf), {
     maxByteLength: 1024 * 1024 * 1024,
   });
@@ -503,7 +399,6 @@ async function runWordPress(): Promise<Record<string, number>> {
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
 
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 12,
     maxMemoryPages: 4096,
     onStdout: () => {},
@@ -675,7 +570,6 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     }
   };
   const bootstrapKernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 12,
     onStdout: appendMariaDbOutput,
     onStderr: appendMariaDbOutput,
@@ -906,8 +800,10 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
 const SUITES: Record<string, () => Promise<Record<string, number>>> = {
   "syscall-io": runSyscallIo,
   "stdin-throughput": runStdinThroughput,
+  "input-delivery": runInputDelivery,
   "process-lifecycle": runProcessLifecycle,
   "spawn-scratch": runSpawnScratch,
+  "go-runtime": runGoRuntime,
   "wordpress": runWordPress,
   "mariadb-aria": () => runMariaDbWithEngine("Aria", "wasm32"),
   "mariadb-aria-64": () => runMariaDbWithEngine("Aria", "wasm64"),
@@ -915,9 +811,7 @@ const SUITES: Record<string, () => Promise<Record<string, number>>> = {
   "mariadb-innodb-64": () => runMariaDbWithEngine("InnoDB", "wasm64"),
 };
 
-const DISABLED_SUITES: Record<string, string> = {
-  "erlang-ring": "disabled while the Erlang benchmark is unstable",
-};
+const DISABLED_SUITES: Record<string, string> = {};
 
 declare global {
   interface Window {

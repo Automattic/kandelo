@@ -33,6 +33,9 @@ pub struct Artifact {
     /// Source-map v3 for these exact bytes, when explicitly requested. No map
     /// is allocated or parsed in the default instrumentation path.
     pub source_map: Option<MappedArtifact>,
+    /// The resume map of an on-demand artifact, with offsets into `bytes`.
+    /// It is attached as a section once no later rewrite can move code.
+    pub resume_map: Option<crate::resume_map::ResumeMap>,
 }
 
 pub fn instrument(input: &[u8], options: &Options, limits: Limits) -> Result<Artifact> {
@@ -45,6 +48,7 @@ pub fn instrument(input: &[u8], options: &Options, limits: Limits) -> Result<Art
 /// Main-program compiler-facts analysis and optional source-map generation
 /// are deliberately outside this entry: those paths have additional storage
 /// owners. No tempfile, environment mutation or child process is used here.
+/// The result is complete: its resume map is attached.
 pub fn instrument_side_module_with_storage(
     input: &[u8],
     limits: Limits,
@@ -54,7 +58,12 @@ pub fn instrument_side_module_with_storage(
         entry_import: "env.fork".into(),
         ..Default::default()
     };
-    instrument_inner(input, &options, limits, None, Some(storage))
+    let mut artifact = instrument_inner(input, &options, limits, None, Some(storage))?;
+    if let Some(map) = artifact.resume_map.take() {
+        (artifact.bytes, _) =
+            crate::resume_map::attach(&artifact.bytes, &map, true, limits.output_bytes, storage)?;
+    }
+    Ok(artifact)
 }
 
 pub fn instrument_with_debug(
@@ -129,6 +138,7 @@ fn instrument_inner(
             decision: analysis.decision,
             emission: None,
             source_map,
+            resume_map: None,
         });
     }
     limits.pipeline.emission.max_spooled_section_bytes = limits
@@ -137,20 +147,28 @@ fn instrument_inner(
         .max_spooled_section_bytes
         .min(limits.output_bytes);
     progress.note(format_args!("freeze plan"));
+    let fork_surface = !analysis.continuations_alone;
     let (mut pipeline, decision) = analysis.freeze(limits.pipeline)?;
     if let Some(lines) = &lines {
         pipeline.enable_debug(debug.unwrap().0.rows, lines.clone())?;
     }
     progress.note(format_args!("emission"));
     let emission = pipeline.emit_with_storage(&mut raw, storage)?;
-    metadata::write(
-        pipeline.runtime(),
-        &decision,
-        options,
-        &mut raw,
-        limits.pipeline.metadata_bytes,
-    )?;
+    // The resume header and map are all that hosts need to know about
+    // continuations.
+    if fork_surface {
+        metadata::write(
+            pipeline.runtime(),
+            &decision,
+            options,
+            &mut raw,
+            limits.pipeline.metadata_bytes,
+        )?;
+    }
     let debug_records = pipeline.take_debug();
+    let resume_records = pipeline.take_resume();
+    let resume_accessors = pipeline.runtime().resume_accessors();
+    let continuations = pipeline.resume_continuations()?;
     drop(pipeline);
     let raw = raw.freeze()?;
     progress.note(format_args!("declare features"));
@@ -170,12 +188,16 @@ fn instrument_inner(
     let source_map = debug_records
         .map(|records| records.finish(bytes.bytes(), debug.unwrap().0.section_bytes as u64))
         .transpose()?;
+    let resume_map = resume_records
+        .map(|records| records.finish(bytes.bytes(), resume_accessors, continuations))
+        .transpose()?;
     progress.note(format_args!("complete"));
     Ok(Artifact {
         bytes,
         decision,
         emission: Some(emission),
         source_map,
+        resume_map,
     })
 }
 

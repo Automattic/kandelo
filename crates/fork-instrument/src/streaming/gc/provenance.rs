@@ -15,7 +15,7 @@ use imports::{ProvenanceHost, ProvenanceImports};
 #[derive(Clone, Copy, Debug)]
 pub struct GcConstructorLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub parameters: usize,
 }
 impl Default for GcConstructorLimits {

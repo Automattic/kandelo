@@ -14,7 +14,8 @@
 use crate::process::{HostIO, ProcessState};
 use crate::process_table::{ProcessTable, ProcessRemovalState};
 use crate::syscalls;
-use wasm_posix_shared::{Errno, abi::WasmIndirectCallTrap};
+use crate::host_process_failure::SignalDeathDetail;
+use wasm_posix_shared::Errno;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Request {
@@ -37,7 +38,7 @@ pub(crate) enum Request {
     SignalExit {
         pid: u32,
         signum: u32,
-        trap: Option<WasmIndirectCallTrap>,
+        detail: Option<SignalDeathDetail>,
     },
     ReapInit {
         pid: u32,
@@ -159,9 +160,9 @@ pub(crate) fn run(
             }
             Completion::Exit(proc.exit_status)
         }
-        Request::SignalExit { pid, signum, trap } => {
+        Request::SignalExit { pid, signum, detail } => {
             let (proc, locks) = table.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-            crate::signal::terminate_process_by_signal_with_locks(proc, locks, host, signum, trap);
+            crate::signal::terminate_process_by_signal_with_locks(proc, locks, host, signum, detail);
             Completion::Signaled
         }
         Request::ReapInit { pid } => {
@@ -380,9 +381,6 @@ mod tests {
         fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_seek(&mut self, _: i64, _: i64, _: u32) -> Result<i64, Errno> {
-            Err(Errno::ENOSYS)
-        }
         fn host_fstat(&mut self, h: i64) -> Result<WasmStat, Errno> {
             Ok(stat(h))
         }
@@ -413,10 +411,7 @@ mod tests {
         fn host_fsync(&mut self, _: i64) -> Result<(), Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
-        }
-        fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), Errno> {
+        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> {
             Err(Errno::ENOSYS)
         }
         fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> {

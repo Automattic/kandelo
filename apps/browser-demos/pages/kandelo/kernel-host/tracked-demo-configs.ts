@@ -1,4 +1,3 @@
-import redisDemoSource from "../../../../../packages/registry/redis-vfs/redis-demo.json?raw";
 import webStackSource from "../../../../../packages/registry/web-stack-vfs/demo.json?raw";
 import wordpressFamilySource from "../../../../../packages/registry/wordpress-family-vfs/demo.json?raw";
 // The gallery LISTING's view of every first-party machine, aggregated from
@@ -31,18 +30,10 @@ import shellDemoSource
   from "../../../../../packages/registry/shell/source-rootfs-shell-demo.json?raw";
 import shellDemoProfilesSource
   from "../../../../../packages/registry/shell/source-rootfs-shell-demo-profiles.json?raw";
-import nginxDemoSource
-  from "../../../../../packages/registry/nginx/nginx-demo.json?raw";
-import nginxPhpDemoSource
-  from "../../../../../packages/registry/nginx/nginx-php-demo.json?raw";
-import nginxPythonDemoSource
-  from "../../../../../packages/registry/nginx-python-vfs/nginx-python-demo.json?raw";
 import wordpressDemoSource
   from "../../../../../packages/registry/wordpress/wordpress-demo.json?raw";
 import lampDemoSource
   from "../../../../../packages/registry/wordpress/lamp-demo.json?raw";
-import rubyTodoDemoSource
-  from "../../../../../packages/registry/ruby/ruby-todo-demo.json?raw";
 
 function parseTracked(source: string, label: string): KandeloDemoConfig {
   const config = parseKandeloDemoConfig(source);
@@ -54,48 +45,26 @@ function parseTracked(source: string, label: string): KandeloDemoConfig {
 }
 
 /**
- * Mirror of `composeSourceRootfsDemoConfig`
- * (images/vfs/scripts/build-source-rootfs-shell-image.ts): the shell image is
- * the one COMPOSED image, so no single tracked file's bytes are its
- * `/etc/kandelo/demo.json`. The property that holds instead is deterministic
- * re-derivation — the overlay may only declare `version` and `profiles`, and
- * a profile it shares with the base must match the base structurally.
- *
- * The builder is the authority; this is the listing's copy of the same pure
- * function, and it applies the same two rules so a drifting overlay fails
- * here as well as there.
+ * The shell's listing identities: the base document with the profiles the
+ * overlay adds. The shell image is the one COMPOSED image, so no single
+ * tracked file is its `/etc/kandelo/demo.json`. The shell build
+ * (tools/xtask/src/vfs_image_build/shell_demo.rs) is the only authority on
+ * how the two compose and refuses an overlay that breaks its rules; the
+ * listing only needs each profile's identity, so it takes the union and
+ * leaves enforcement to the build.
  */
-function composeShellDemoConfig(
+function shellListingConfig(
   base: KandeloDemoConfig,
   overlay: KandeloDemoConfig,
 ): KandeloDemoConfig {
-  const strayOverlayKeys = Object.keys(overlay)
-    .filter((key) => key !== "version" && key !== "profiles")
-    .sort();
-  if (strayOverlayKeys.length > 0) {
-    throw new Error(
-      "source-rootfs demo profile overlay must contain only named profiles, "
-        + `but declares: ${strayOverlayKeys.join(", ")}`,
-    );
+  // The base's profiles in their order, then the ones the overlay adds.
+  const profiles = { ...(base.profiles ?? {}) };
+  for (const [id, profile] of Object.entries(overlay.profiles ?? {})) {
+    if (!Object.hasOwn(profiles, id)) profiles[id] = profile;
   }
-  const baseProfiles = base.profiles ?? {};
-  const overlayProfiles = overlay.profiles ?? {};
-  const profiles = { ...baseProfiles };
-  for (const [profileId, overlayProfile] of Object.entries(overlayProfiles)) {
-    const existing = baseProfiles[profileId];
-    if (existing !== undefined) {
-      if (JSON.stringify(existing) !== JSON.stringify(overlayProfile)) {
-        throw new Error(
-          `source-rootfs demo profile overlay drifts from base profile ${profileId}`,
-        );
-      }
-      continue;
-    }
-    profiles[profileId] = overlayProfile;
-  }
-  const composed: KandeloDemoConfig = { ...base, profiles };
-  validateKandeloDemoConfig(composed);
-  return composed;
+  const listing: KandeloDemoConfig = { ...base, profiles };
+  validateKandeloDemoConfig(listing);
+  return listing;
 }
 
 /**
@@ -109,21 +78,13 @@ export const TRACKED_DEMO_CONFIG_BY_PRODUCT: Readonly<
 > = Object.freeze({
   "browser-web-stack": parseTracked(webStackSource, "web-stack-vfs/demo.json"),
   "browser-wordpress-family": parseTracked(wordpressFamilySource, "wordpress-family-vfs/demo.json"),
-  "browser-redis": parseTracked(redisDemoSource, "redis-demo.json"),
-  "browser-main-shell": composeShellDemoConfig(
+  "browser-main-shell": shellListingConfig(
     parseTracked(shellDemoSource, "source-rootfs-shell-demo.json"),
     parseTracked(
       shellDemoProfilesSource,
       "source-rootfs-shell-demo-profiles.json",
     ),
   ),
-  "browser-nginx": parseTracked(nginxDemoSource, "nginx-demo.json"),
-  "browser-nginx-php": parseTracked(nginxPhpDemoSource, "nginx-php-demo.json"),
-  "browser-nginx-python": parseTracked(
-    nginxPythonDemoSource,
-    "nginx-python-demo.json",
-  ),
   "browser-wordpress": parseTracked(wordpressDemoSource, "wordpress-demo.json"),
   "browser-lamp": parseTracked(lampDemoSource, "lamp-demo.json"),
-  "browser-ruby-todo": parseTracked(rubyTodoDemoSource, "ruby-todo-demo.json"),
 });

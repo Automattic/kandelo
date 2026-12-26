@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  classifiedSignalOrFallback,
+  classifiedFailureCauseOrFallback,
   classifiedTrapExitStatus,
   classifyWasmCrashSignal,
+  hostProcessFailureExitStatus,
+  hostProcessFailureSignal,
   observeWasmIndirectCallTrap,
   signalExitStatus,
   SIGFPE,
   SIGILL,
+  SIGKILL,
   SIGSEGV,
 } from "../src/trap-signals";
 import { WASM_INDIRECT_CALL_TRAPS } from "../src/generated/abi";
@@ -43,6 +46,8 @@ describe("Wasm trap signal classification", () => {
       "RuntimeError: index out of bounds",
       "RuntimeError: table index is out of bounds",
       "RuntimeError: Out of bounds call_indirect",
+      // WebKit's text for table.get and table.set.
+      "RuntimeError: Out of bounds table access (evaluating 'f(a)')",
     ]) {
       expect(classifyWasmCrashSignal(message), message).toMatchObject({
         category: "bounds",
@@ -127,6 +132,23 @@ describe("Wasm trap signal classification", () => {
     expect(signalExitStatus(SIGFPE)).toBe(136);
     expect(signalExitStatus(SIGSEGV)).toBe(139);
     expect(classifiedTrapExitStatus("RuntimeError: divide by zero")).toBe(136);
-    expect(classifiedSignalOrFallback("not a wasm trap")).toBe(SIGSEGV);
+    expect(classifiedFailureCauseOrFallback("not a wasm trap")).toBe("workerLost");
+    expect(classifiedFailureCauseOrFallback("RuntimeError: unreachable")).toBe("illegalInstruction");
+  });
+
+  it("reads each cause's signal from the kernel's generated mapping", () => {
+    // runtime_core::host_process_failure::signal decides these; the host only
+    // reads them to report the status the kernel records.
+    expect(hostProcessFailureSignal("workerStartRefused")).toBe(SIGKILL);
+    expect(hostProcessFailureExitStatus("workerStartRefused")).toBe(137);
+    expect(hostProcessFailureSignal("hostTeardown")).toBe(SIGKILL);
+    expect(hostProcessFailureSignal("workerLost")).toBe(SIGSEGV);
+    expect(hostProcessFailureSignal("memoryFault")).toBe(SIGSEGV);
+    expect(hostProcessFailureSignal("arithmeticTrap")).toBe(SIGFPE);
+    expect(hostProcessFailureSignal("illegalInstruction")).toBe(SIGILL);
+    expect(classifyWasmCrashSignal("RuntimeError: divide by zero")).toMatchObject({
+      cause: "arithmeticTrap",
+      signum: SIGFPE,
+    });
   });
 });

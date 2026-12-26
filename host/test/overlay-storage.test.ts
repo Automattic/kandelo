@@ -2,10 +2,8 @@ import { constants, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { HostFileSystem } from "../src/vfs/host-fs";
-import { openNodeOverlayStorage } from "../src/vfs/node-overlay-storage";
-import { OpfsOverlayStorageFile, OverlayStorageFile, OverlayStorageUnexpectedEofError } from "../src/vfs/overlay-storage";
-import type { FileSystemBackend } from "../src/vfs/types";
+import { nodeStorage, openNodeOverlayStorage } from "../src/vfs/node-overlay-storage";
+import { OpfsOverlayStorageFile, OverlayStorageFile, OverlayStorageUnexpectedEofError, type OverlayStorageBackend } from "../src/vfs/overlay-storage";
 import { StorageCloseLedger } from "../src/storage-close-ledger";
 
 describe("private Node overlay storage", () => {
@@ -61,10 +59,10 @@ describe("OverlayStorageFile", () => {
       open: () => ++nextHandle,
       fstat: () => ({ nlink: 1 }),
       close,
-    } as unknown as FileSystemBackend;
-    const selected = OverlayStorageFile.open(backend, "/selected", false, true, ledger);
-    const selectedIndex = OverlayStorageFile.open(backend, "/index", false, true, ledger);
-    const replacement = OverlayStorageFile.open(backend, "/replacement", true, true, ledger);
+    } as unknown as OverlayStorageBackend;
+    const selected = OverlayStorageFile.open(backend, "selected", false, true, ledger);
+    const selectedIndex = OverlayStorageFile.open(backend, "index", false, true, ledger);
+    const replacement = OverlayStorageFile.open(backend, "replacement", true, true, ledger);
     const releaseLock = vi.fn();
     const cleanup = () => { ledger.closeAll(); releaseLock(); };
     if (closeFails) expect(cleanup).toThrow(AggregateError);
@@ -84,8 +82,8 @@ describe("OverlayStorageFile", () => {
     const ledger = new StorageCloseLedger();
     await ledger.beginRetirement();
     const close = vi.fn();
-    const backend = { open: () => 17, close } as unknown as FileSystemBackend;
-    expect(() => OverlayStorageFile.open(backend, "/late", true, false, ledger)).toThrow("retiring");
+    const backend = { open: () => 17, close } as unknown as OverlayStorageBackend;
+    expect(() => OverlayStorageFile.open(backend, "late", true, false, ledger)).toThrow("retiring");
     expect(close).toHaveBeenCalledExactlyOnceWith(17);
     expect(() => ledger.closeAll()).not.toThrow();
   });
@@ -93,14 +91,14 @@ describe("OverlayStorageFile", () => {
   it("reopens a flushed journal through the Node backend", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-overlay-storage-"));
     try {
-      const backend = new HostFileSystem(root);
-      const first = OverlayStorageFile.open(backend, "/overlay.log");
+      const backend = nodeStorage(root);
+      const first = OverlayStorageFile.open(backend, "overlay.log");
       expect(first.len()).toBe(0);
       first.writeAllAt(0, Uint8Array.of(1, 2, 3, 4));
       first.flush();
       first.close();
 
-      const second = OverlayStorageFile.open(backend, "/overlay.log");
+      const second = OverlayStorageFile.open(backend, "overlay.log");
       const bytes = new Uint8Array(4);
       second.readExactAt(0, bytes);
       expect([...bytes]).toEqual([1, 2, 3, 4]);
@@ -138,8 +136,8 @@ describe("OverlayStorageFile", () => {
         destination.set(bytes.subarray(offset, offset + count));
         return count;
       },
-    } as unknown as FileSystemBackend;
-    const storage = OverlayStorageFile.open(backend, "/overlay.log");
+    } as unknown as OverlayStorageBackend;
+    const storage = OverlayStorageFile.open(backend, "overlay.log");
     storage.writeAllAt(3n, Uint8Array.of(5, 6, 7, 8, 9));
     storage.flush();
     expect(flushes).toBe(1);
@@ -165,8 +163,8 @@ describe("OverlayStorageFile", () => {
         return written;
       },
       fsync: () => { throw quotaFailure; },
-    } as unknown as FileSystemBackend;
-    const storage = OverlayStorageFile.open(backend, "/overlay.log");
+    } as unknown as OverlayStorageBackend;
+    const storage = OverlayStorageFile.open(backend, "overlay.log");
     let writeFailure: unknown;
     try {
       storage.writeAllAt(0, new Uint8Array(256));
@@ -208,7 +206,7 @@ describe("OpfsOverlayStorageFile", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it.each(["journal", "index", "seal"] as const)("retains provisional %s handles before generation publication", async (suffix) => {
+  it.each(["volume", "volume-seal", "volume-redo"] as const)("retains provisional %s handles before generation publication", async (suffix) => {
     const ledger = new StorageCloseLedger();
     const close = vi.fn();
     const file = { createSyncAccessHandle: async () => ({ getSize: () => 0, close }) };
@@ -216,7 +214,7 @@ describe("OpfsOverlayStorageFile", () => {
       getDirectoryHandle: async () => ({ getFileHandle: async () => file }),
     }) } });
     try {
-      const storage = await OpfsOverlayStorageFile.openFile("provisional", "g0", suffix, true, ledger);
+      const storage = await OpfsOverlayStorageFile.openEntry("provisional", `g0.${suffix}`, true, ledger);
       expect(storage).not.toBeNull();
       ledger.closeAll();
       storage!.close();
@@ -236,9 +234,9 @@ describe("OpfsOverlayStorageFile", () => {
     }) } });
     try {
       if (retiring) {
-        await expect(OpfsOverlayStorageFile.openFile("provisional", "g0", "journal", true, ledger)).rejects.toThrow();
+        await expect(OpfsOverlayStorageFile.openEntry("provisional", "g0.volume", true, ledger)).rejects.toThrow();
       } else {
-        const storage = await OpfsOverlayStorageFile.openFile("provisional", "g0", "journal", true, ledger);
+        const storage = await OpfsOverlayStorageFile.openEntry("provisional", "g0.volume", true, ledger);
         expect(() => storage!.close()).toThrow("native journal close refused");
       }
       expect(() => ledger.closeAll()).toThrow(AggregateError);
@@ -279,7 +277,7 @@ describe("OpfsOverlayStorageFile", () => {
         },
       });
       try {
-        await expect(OpfsOverlayStorageFile.openFile("quota-test", "g0", "journal", true))
+        await expect(OpfsOverlayStorageFile.openEntry("quota-test", "g0.volume", true))
           .rejects.toMatchObject({ code: "ENOSPC" });
       } finally {
         vi.unstubAllGlobals();
@@ -300,10 +298,10 @@ describe("OpfsOverlayStorageFile", () => {
       storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) },
     });
     try {
-      await expect(OpfsOverlayStorageFile.openFile("missing", "g0", "journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.volume", false))
         .resolves.toBeNull();
       missing = false;
-      await expect(OpfsOverlayStorageFile.openFile("missing", "g0", "journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.volume", false))
         .rejects.toThrow(/access handle/);
     } finally {
       vi.unstubAllGlobals();
@@ -324,7 +322,7 @@ describe("OpfsOverlayStorageFile", () => {
     const root = { getDirectoryHandle: async () => directory };
     vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
     try {
-      const storage = await OpfsOverlayStorageFile.open("quota-test");
+      const storage = (await OpfsOverlayStorageFile.openEntry("quota-test", "g0.volume", true))!;
       for (const operation of [
         () => storage.writeAllAt(0, Uint8Array.of(1)),
         () => storage.flush(),

@@ -1,7 +1,7 @@
 import { installProductManifest, readProductManifest } from "./product-manifest";
 import { installManifestNodes } from "./install-manifest-nodes";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { ENOENT } from "../../../host/src/vfs/vfs-errors";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import { ENOENT } from "../lib/vfs-errors";
 import { FILE_MODES } from "../../../host/src/generated/abi";
 /**
  * Helpers for adding a dinit-based init system to a VFS image. Used by
@@ -18,12 +18,12 @@ import { FILE_MODES } from "../../../host/src/generated/abi";
  * target it can complete immediately and dinit will then stop the tree.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
   hasVfsErrorCode,
   writeVfsFile,
   ensureDirRecursive,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 import {
   tryResolveBinary,
   findRepoRoot,
@@ -209,7 +209,7 @@ export interface DinitService {
  * curl/wget-alikes expect. dinit's `env-file` directive ADDS to (and can
  * override) the process's inherited environment — it does not replace it —
  * so this coexists with whatever env the browser host still passes to
- * dinit's own pid1 spawn (e.g. WordPress's host-supplied WP_APP_PATH).
+ * dinit's own pid1 spawn (e.g. the php-fpm pool size, KANDELO_PREFORK_WORKERS).
  */
 export const DINIT_SERVICE_ENV_PATH = "/etc/dinit.d/env";
 
@@ -229,7 +229,7 @@ export const DINIT_SERVICE_ENV: Readonly<Record<string, string>> = Object.fromEn
  * is a `key = value` line; multiple `depends-on` lines for multi-dep
  * services.
  */
-export function renderService(svc: DinitService): string {
+function renderService(svc: DinitService): string {
   const lines: string[] = [];
   lines.push(`type = ${svc.type ?? "process"}`);
   if (svc.command) lines.push(`command = ${svc.command}`);
@@ -325,70 +325,6 @@ export interface AddDinitInitOptions {
   services?: Uint8Array;
 }
 
-export interface PathReadinessServiceOptions {
-  /** Service name; becomes /etc/dinit.d/<name>. */
-  name: string;
-  /** Filesystem path whose existence marks readiness. */
-  path: string;
-  /** Services that must be started before the readiness check runs. */
-  dependsOn?: string[];
-  /** Private service script written into the image, under /usr/libexec/kandelo. */
-  scriptPath?: string;
-  /** Human-readable label used in timeout output. */
-  label?: string;
-  /** Maximum wait before the service fails. Defaults to 60 seconds. */
-  timeoutSeconds?: number;
-  /** Optional service logfile. Omitted by default, matching other quiet helpers. */
-  logfile?: string;
-}
-
-export function addPathReadinessService(
-  fs: VfsImageFilesystem,
-  options: PathReadinessServiceOptions,
-): DinitService {
-  const scriptPath = options.scriptPath ?? `/usr/libexec/kandelo/${options.name}`;
-  const timeoutSeconds = options.timeoutSeconds ?? 60;
-  const label = options.label ?? options.name;
-
-  ensureDirRecursive(fs, dirname(scriptPath));
-  writeVfsFile(
-    fs,
-    scriptPath,
-    `#!/bin/sh
-set -u
-
-path=${shellSingleQuote(options.path)}
-label=${shellSingleQuote(label)}
-i=0
-
-while [ "$i" -lt ${timeoutSeconds} ]; do
-    if [ -S "$path" ] || [ -e "$path" ]; then
-        exit 0
-    fi
-    sleep 1
-    i=$((i + 1))
-done
-
-echo "$label readiness timed out waiting for $path" >&2
-exit 1
-`,
-    0o755,
-  );
-
-  return {
-    name: options.name,
-    type: "scripted",
-    command: `/bin/sh ${scriptPath}`,
-    dependsOn: options.dependsOn,
-    logfile: options.logfile,
-    restart: false,
-  };
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 /**
  * Add the dinit binary, basic rootfs files, and per-service config
  * files. Optionally adds an implicit `boot` service.
@@ -408,69 +344,6 @@ function shellSingleQuote(value: string): string {
  * ["/sbin/dinit", "--container", "nginx"].
  * With boot=false, demos must pass the target service name explicitly.
  */
-/** Options for {@link addSyslogService}. */
-export interface SyslogServiceOptions {
-  /**
-   * Exact staged `syslogd.wasm` bytes. Required rather than resolved here:
-   * an image must not pick up a daemon binary ambiently, for the same reason
-   * {@link AddDinitInitOptions.binaries} exists.
-   */
-  binary: Uint8Array;
-}
-
-/**
- * Stage sysklogd's `syslogd` and return the dinit service that supervises it.
- *
- * Logging is optional per image. A product that calls this gets a daemon
- * bound to `/dev/log`, so `syslog(3)` from any process reaches
- * `/var/log/messages`; a product that does not gets no `/dev/log` receiver,
- * and `syslog(3)` still succeeds silently because POSIX gives it no way to
- * report a failure. `dmesg` and the kernel ring behind it work either way --
- * they are kernel surfaces, not daemon ones.
- *
- * The caller adds the returned service to {@link addDinitInit}'s list. Order
- * matters for anything that logs early: a supervisor starts services in
- * parallel, so a service whose first messages matter needs
- * `waitsFor: ["syslogd"]`, which is what `installServiceActivities` does for
- * every activity.
- *
- * Configuration is NOT written here. `/etc/syslog.conf` comes from the image
- * (the rootfs declares it in `rootfs.kandelo-manifest`), and that is deliberately the only
- * copy: rotation is set there, a user can read and change it inside the
- * machine, and two generators for one file would drift. This refuses an image
- * that has no config rather than quietly supplying a second one, because a
- * daemon with no rules writes nothing and reports nothing.
- */
-export const SYSLOG_DINIT_SERVICE = {
-  name: "syslogd",
-  command: "/usr/sbin/syslogd -F -s",
-  restart: true,
-} satisfies DinitService;
-
-export function addSyslogService(
-  fs: VfsImageFilesystem,
-  opts: SyslogServiceOptions,
-): DinitService {
-  if (!(opts.binary instanceof Uint8Array) || opts.binary.byteLength === 0) {
-    throw new Error("syslogd requires exact staged package bytes");
-  }
-  // Loud, because the alternative is a daemon that starts and collects
-  // nothing.
-  if (residentRegularFile(fs, "/etc/syslog.conf") === "missing") {
-    throw new Error(
-      "an image that supervises syslogd must carry /etc/syslog.conf; the" +
-        " rootfs declares it in rootfs.kandelo-manifest",
-    );
-  }
-
-  // /usr/sbin: a service daemon, not boot or recovery administration. dinit
-  // itself is the /sbin case; see docs/filesystem-layout.md.
-  installProductManifest(fs, "dinit#syslog", { syslogd: opts.binary });
-  fs.chmod("/var/log", 0o755);
-
-  return { ...SYSLOG_DINIT_SERVICE };
-}
-
 export function addDinitInit(
   fs: VfsImageFilesystem,
   services: DinitService[],
@@ -506,14 +379,4 @@ export function addDinitInit(
   for (const svc of services) {
     writeVfsFile(fs, `/etc/dinit.d/${svc.name}`, renderService(svc));
   }
-}
-
-/** Install the common init files followed by a product's declared services. */
-export function addDinitManifest(
-  fs: VfsImageFilesystem,
-  fragment: string,
-  options: Pick<AddDinitInitOptions, "binaries" | "services">,
-): void {
-  addDinitInit(fs, [], { ...options, boot: false });
-  installProductManifest(fs, fragment);
 }

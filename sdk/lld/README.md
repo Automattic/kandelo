@@ -5,7 +5,12 @@ patch. The SDK links the libc loader on demand and asks wasm-ld to emit
 the side module index for shared builds. The linker uses the final
 export set to assign canonical slots and write the executable's index
 in one pass. Raw side-module links can request the format with
-`--kandelo-side-dynsym`.
+`--kandelo-side-dynsym`. The SDK links every executable with
+`--kandelo-table-bound-dynsym`, so symbols that only `-rdynamic` selects
+are reached through the index and are not also Wasm exports.
+`--kandelo-provide-import-module=<name>` declares that the module provides
+imports from Wasm import module `<name>` and makes the index `KDS2`; see
+[side module mapping version 2](../../docs/program-extensions.md#side-module-mapping-version-2).
 
 Build the kernel, image writer and core sysroot for the target. Then
 build the runtime fixtures with the normal SDK and run the focused suites.

@@ -6,7 +6,7 @@
  * Bundle format: { files: Array<{ path: string, data: string }> }
  * where data is base64-encoded file contents.
  */
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../../../images/vfs/lib/vfs-image-filesystem";
 
 interface BundleEntry {
   path: string;

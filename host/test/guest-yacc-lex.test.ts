@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // The build image's yacc (Berkeley yacc) and lex (flex) generate a working
 // parser and scanner: the calculator they produce, compiled and run inside
@@ -31,12 +32,12 @@ describe.skipIf(!available)("yacc and lex inside Kandelo (Node host, build image
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "-c", "make CC=cc && ./calc.wasm < input.txt > output.txt"],
         sourceDateEpoch: 1704067200,
         timeoutMs: 600_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     expect(exitCode, log).toBe(0);

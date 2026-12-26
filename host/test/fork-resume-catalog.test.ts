@@ -8,7 +8,7 @@ import {
   FORK_RESUME_CATALOG_HEADER_SIZE,
   FORK_RESUME_CATALOG_SECTION,
   FORK_RESUME_CATALOG_VERSION,
-  forkResumeTargetsFromInstance,
+  forkResumeSourceFromInstance,
   readForkResumeCatalog,
 } from "../src/fork-resume-catalog";
 
@@ -106,26 +106,23 @@ function moduleWithDescriptor(
 }
 
 describe("fork resume catalog", () => {
-  it("pairs deterministic ordinals with fresh-instance thunk objects", () => {
+  it("pairs deterministic ordinals with each fresh instance's catalog table", () => {
     const module = moduleWithDescriptor([
       { functionOrdinal: 3, localCatalogSlot: 0 },
       { functionOrdinal: 9, localCatalogSlot: 1 },
     ]);
     const first = new WebAssembly.Instance(module);
     const second = new WebAssembly.Instance(module);
-    const firstTargets = forkResumeTargetsFromInstance(module, first);
-    const secondTargets = forkResumeTargetsFromInstance(module, second);
+    const firstSource = forkResumeSourceFromInstance(module, first);
+    const secondSource = forkResumeSourceFromInstance(module, second);
 
-    expect(firstTargets.map(({ functionOrdinal, localCatalogSlot }) => ({
-      functionOrdinal,
-      localCatalogSlot,
-    }))).toEqual([
+    expect(firstSource.targets).toEqual([
       { functionOrdinal: 3, localCatalogSlot: 0 },
       { functionOrdinal: 9, localCatalogSlot: 1 },
     ]);
-    expect(firstTargets[0]!.thunk).not.toBe(secondTargets[0]!.thunk);
-    expect((firstTargets[0]!.thunk as () => number)()).toBe(17);
-    expect((secondTargets[1]!.thunk as () => number)()).toBe(29);
+    expect(firstSource.table).not.toBe(secondSource.table);
+    expect((firstSource.table.get(0) as () => number)()).toBe(17);
+    expect((secondSource.table.get(1) as () => number)()).toBe(29);
   });
 
   it("rejects malformed or ambiguous KFRC metadata", () => {
@@ -171,7 +168,7 @@ describe("fork resume catalog", () => {
     const wrongLength = moduleWithDescriptor([
       { functionOrdinal: 3, localCatalogSlot: 0 },
     ]);
-    expect(() => forkResumeTargetsFromInstance(
+    expect(() => forkResumeSourceFromInstance(
       wrongLength,
       new WebAssembly.Instance(wrongLength),
     )).toThrow("length 2, expected 1");
@@ -180,15 +177,15 @@ describe("fork resume catalog", () => {
       { functionOrdinal: 3, localCatalogSlot: 0 },
       { functionOrdinal: 9, localCatalogSlot: 2 },
     ]);
-    expect(() => forkResumeTargetsFromInstance(
+    expect(() => forkResumeSourceFromInstance(
       outOfBounds,
       new WebAssembly.Instance(outOfBounds),
     )).toThrow("out of bounds");
 
     const nullModule = moduleWithDescriptor([], 0);
-    expect(forkResumeTargetsFromInstance(
+    expect(forkResumeSourceFromInstance(
       nullModule,
       new WebAssembly.Instance(nullModule),
-    )).toEqual([]);
+    ).targets).toEqual([]);
   });
 });

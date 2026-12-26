@@ -12,6 +12,11 @@ struct kandelo_continuation *kandelo_continuation_create(
 
 // Return 1 after suspension, 0 after completion, or -1 with errno for
 // invalid state or a resume attempted from a different pthread.
+//
+// A vfork child may enter its parent's continuations. If one then suspends
+// while a frame holds an exception or another wasm reference, the child ends
+// with SIGABRT and the continuation is finished: references belong to one
+// process, and the parent could not resume it.
 int kandelo_continuation_enter(struct kandelo_continuation *);
 void kandelo_continuation_suspend(void);
 
@@ -21,6 +26,10 @@ int kandelo_continuation_destroy(struct kandelo_continuation *);
 
 // Visit valid conservative roots in the saved shadow stack and capture
 // records. The caller must keep the owner quiescent throughout the visit.
+//
+// Also call it for a continuation that is running: a resume brings back one
+// function at a time, and the callers still saved are visited here. The
+// running functions' shadow stack is not.
 void kandelo_continuation_visit_saved(
     const struct kandelo_continuation *,
     void (*visit)(void *address, size_t size, void *argument),

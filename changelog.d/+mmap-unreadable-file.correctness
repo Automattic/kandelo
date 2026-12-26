@@ -1,0 +1,1 @@
+**`mmap` now fails for a file it cannot read.** A private mapping of a write-only descriptor, a directory or a pipe used to succeed and contain only zeros. It now fails with `EACCES` or `ENODEV`, as POSIX requires, and `MAP_FIXED` leaves the old mapping in place.

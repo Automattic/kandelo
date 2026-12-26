@@ -21,10 +21,6 @@ host/wasm/
 # Local binary mirrors and build outputs. See docs/package-management.md.
 /binaries/
 /local-binaries/
-/.ci-test-binary-cache/
-
-# Legacy PR-build overlay files are local state, never source.
-binaries.lock.pr
 
 # Dependencies
 node_modules/
@@ -89,9 +85,8 @@ test-results/
 # hash of the build/toolchain trees, so a committed copy drifts against whatever
 # checkout last generated it. Like the catalog above it is derived, not tracked:
 # `xtask build-deps program-index` regenerates it (run automatically at the
-# start of every `xtask local-build`, and by build.sh / prepare-host-package.sh
-# / build-programs.sh); the TS resolver generates it on demand from the
-# authenticated source root when a source checkout lacks it.
+# start of every `xtask local-build`, and by build.sh
+# / build-programs.sh).
 /packages/registry/program-packages.json
 
 # OS noise
@@ -167,9 +162,6 @@ packages/registry/mariadb/test/test-data/
 # Benchmark results and built wasm
 benchmarks/results/
 benchmarks/wasm/
-
-# Phase C: per-package PR overlay (CI-generated; merged over package.toml at parse time).
-packages/registry/*/package.pr.toml
 
 # Durable advisory-lock inode used to serialize generated package-index
 # replacement across cooperating xtask processes. It is intentionally retained

@@ -9,11 +9,11 @@ use crate::exec::{
     start,
 };
 use crate::flags::{
-    MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents, THREAD_SLOT_USE_HOST_DEFAULT,
-    calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags,
-    default_visibility_flags, expand_response_files, filter_args, function_table_base,
-    host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
-    main_thread_stack_size, needs_linking, parse_args, read_text_file, requests_cfi,
+    DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents,
+    THREAD_SLOT_USE_HOST_DEFAULT, calltypes_plugin_flags, compile_flags, compiles_cxx,
+    cxx_compile_flags, default_visibility_flags, expand_response_files, filter_args,
+    function_table_base, host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
+    needs_linking, parse_args, read_text_file, requested_stack_size, requests_cfi,
     shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
 };
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
@@ -222,6 +222,9 @@ pub enum LinkerPreparation {
     NoLink,
     ExecutableLink {
         main_thread_stack_size_bytes: u64,
+        /// The caller chose the stack size, rather than getting the SDK's
+        /// default.
+        stack_size_requested: bool,
         function_table_base: u64,
     },
 }
@@ -539,12 +542,10 @@ pub fn build_glue_compile_args(
     sources: &[String],
     toolchain: &Toolchain,
     arch: WasmArch,
-    thread_slot_define: Option<&str>,
+    defines: &[String],
 ) -> Vec<String> {
     let mut args = glue_compile_base(toolchain, arch);
-    if let Some(define) = thread_slot_define {
-        args.push(define.to_string());
-    }
+    args.extend(defines.iter().cloned());
     args.extend(["-O2", "-x", "c", "-c"].map(String::from));
     args.extend(sources.iter().cloned());
     args
@@ -630,6 +631,89 @@ fn links_cxx_runtime(language: Language, filtered: &[String]) -> bool {
                 || (arg == "-l" && filtered.get(i + 1).is_some_and(|next| next == "c++abi"))
                 || basename(arg) == "libc++abi.a"
         })
+}
+
+/// The guest's local header directory (`toolchain::LocalDirs`), searched
+/// as clang searches its own default directories: after the
+/// caller's `-I` and `-isystem` directories, as a system directory, and
+/// before the sysroot's headers. Clang's own directories follow it, in
+/// their usual order. `-nostdinc` and `-nostdlibinc` leave it out, as they
+/// leave out clang's.
+///
+/// WHY `-nostdinc++` with C++: an `-isystem` directory is searched before
+/// every directory clang adds itself, so it would come ahead of libc++'s
+/// headers, which a Unix C++ compiler searches first, and libc++'s
+/// `#include_next` of a C header would skip it. The SDK then names libc++'s
+/// headers itself, at the path clang would search
+/// (`<sysroot>/include/c++/v1`), ahead of the local directory. A caller who
+/// chooses the C++ headers (`-nostdinc++`, another `-stdlib=`, or
+/// `-stdlib++-isystem`) keeps clang's handling of them.
+///
+/// Clang searches no directory that does not exist, so a missing
+/// directory changes nothing. The flags are marked as possibly unused: an
+/// assembly-only compile reads no headers, and clang would warn.
+fn local_include_flags(
+    toolchain: &Toolchain,
+    language: Language,
+    filtered: &[String],
+) -> Vec<String> {
+    let Some(include) = &toolchain.local_dirs.include else {
+        return Vec::new();
+    };
+    let given = |names: &[&str]| filtered.iter().any(|arg| names.contains(&arg.as_str()));
+    if given(&["-nostdinc", "--no-standard-includes", "-nostdlibinc"]) {
+        return Vec::new();
+    }
+    let mut flags = vec!["--start-no-unused-arguments".to_string()];
+    let chooses_cxx_headers = given(&["-nostdinc++"])
+        || filtered.iter().any(|arg| {
+            (arg.starts_with("-stdlib=") && arg != "-stdlib=libc++")
+                || arg.starts_with("-stdlib++-isystem")
+        });
+    if compiles_cxx(language, filtered) && !chooses_cxx_headers {
+        flags.push("-nostdinc++".into());
+        flags.push("-isystem".into());
+        flags.push(join(&toolchain.sysroot, "include/c++/v1"));
+    }
+    flags.push("-isystem".into());
+    flags.push(include.clone());
+    flags.push("--end-no-unused-arguments".into());
+    flags
+}
+
+/// musl's `<stdc-predef.h>`, read before each translation unit. musl ships
+/// it for the compiler to include on its own, as GCC does for glibc and musl
+/// targets and clang's Linux driver does, when the sysroot has it. Delegated
+/// compiles accept only driver options, so this is `-include` rather than
+/// clang's `-fsystem-include-if-exists`, checked against the sysroot first.
+/// The bare name finds the sysroot's copy as a system header, as those
+/// compilers do: an absolute path would make it a user header, warned about
+/// under `-Wreserved-macro-identifier` and listed in `-MMD` dependencies.
+/// It defines `__STDC_ISO_10646__` (`wchar_t` values are Unicode code
+/// points), `__STDC_IEC_559__`, `__STDC_UTF_16__` and `__STDC_UTF_32__`.
+/// Clang's wasm32 target includes nothing, so programs took Kandelo's
+/// `wchar_t` for an unknown encoding: gnulib, for one, then classifies wide
+/// characters with its own tables instead of musl's `isw*` functions.
+///
+/// `-nostdinc`, `-nostdlibinc` and `-ffreestanding` leave it out, as they do
+/// on Linux. The flags are marked as possibly unused, like the local include
+/// flags, because an assembly-only compile preprocesses nothing.
+fn stdc_predef_flags(toolchain: &Toolchain, filtered: &[String]) -> Vec<String> {
+    let given = |names: &[&str]| filtered.iter().any(|arg| names.contains(&arg.as_str()));
+    if given(&["-nostdinc", "--no-standard-includes", "-nostdlibinc", "-ffreestanding"]) {
+        return Vec::new();
+    }
+    if !std::path::Path::new(&join(&toolchain.sysroot, "include/stdc-predef.h")).is_file() {
+        return Vec::new();
+    }
+    [
+        "--start-no-unused-arguments",
+        "-include",
+        "stdc-predef.h",
+        "--end-no-unused-arguments",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -720,6 +804,13 @@ fn build_clang_args_internal(
         args.push(target);
     }
     args.push(format!("--sysroot={}", toolchain.sysroot));
+    // A delegated run's host-to-guest maps go before the caller's flags:
+    // clang applies the last map that matches, so a map the caller passes
+    // (its old prefix translated to the host by `delegate::mapping`) wins
+    // for its prefix, as it does in the guest.
+    if may_run_compile {
+        args.extend(delegated_prefix_map_flags());
+    }
 
     if parsed.compile_only {
         args.push("-c".into());
@@ -745,14 +836,17 @@ fn build_clang_args_internal(
         args.extend(parsed.forwarded_args.iter().cloned());
     }
 
-    // Keep the glue files and sysroot headers independent of the checkout
-    // used for the build. Append these after caller flags so a broader
-    // caller-owned mapping cannot retain a less-specific host path in DWARF.
+    // The guest's local headers, after the caller's include directories,
+    // and the maps that keep the glue files and sysroot headers independent
+    // of the checkout used for the build. Append these after caller flags so
+    // a broader caller-owned mapping cannot retain a less-specific host path
+    // in DWARF.
     let mut sdk_compile_args = if may_run_compile {
-        let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
+        let mut maps = local_include_flags(toolchain, language, &filtered);
+        maps.extend(stdc_predef_flags(toolchain, &filtered));
+        maps.extend(sdk_source_prefix_map_flags(toolchain, arch));
         maps.extend(clang_resource_prefix_map_flags(toolchain, &filtered));
         maps.extend(recipe_work_prefix_map_flags());
-        maps.extend(delegated_prefix_map_flags());
         maps
     } else {
         Vec::new()
@@ -768,6 +862,7 @@ fn build_clang_args_internal(
     }
 
     if linking {
+        args.extend(crate::flags::link_choice_flags(&parsed));
         // Keep clang and lld in the same resolved LLVM tree. Without an
         // explicit linker path, clang can pick an unrelated ambient wasm-ld.
         args.push(format!("-fuse-ld={}", join(&toolchain.llvm_dir, "wasm-ld")));
@@ -789,31 +884,43 @@ fn build_clang_args_internal(
                 .windows(2)
                 .any(|pair| pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic");
             args.extend(
-                shared_link_flags()
+                shared_link_flags(&parsed)
                     .into_iter()
-                    .filter(|flag| !caller_limits_exports || flag != "-Wl,--export-all"),
+                    .filter(|flag| {
+                        !caller_limits_exports
+                            || (flag != "-Wl,--export-all" && flag != "-Wl,--export-dynamic")
+                    }),
             );
+            // A C++ library takes the runtime from its program, except the
+            // unwinder's context, which landing pads address as a thread-local
+            // of their own module.
+            if parsed.shared_libraries && links_cxx_stdlib(language, &filtered) {
+                args.push("-lunwind-module".into());
+            }
         } else {
             let Some(lld_major) = toolchain.lld_major else {
                 return Err("wasm-ld version is unresolved; call prepare_executable_linker() before building \
                             executable link arguments"
                     .into());
             };
-            let (prepared_stack_size, prepared_table_base) = match executable_linker {
-                Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
-                    main_thread_stack_size_bytes,
-                    function_table_base,
-                })) => (
-                    Some(main_thread_stack_size_bytes),
-                    Some(function_table_base),
-                ),
-                Some(Preparation::MeasureOnly) => (None, None),
-                _ => {
-                    return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
+            let (prepared_stack_size, stack_size_requested, prepared_table_base) =
+                match executable_linker {
+                    Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
+                        main_thread_stack_size_bytes,
+                        stack_size_requested,
+                        function_table_base,
+                    })) => (
+                        Some(main_thread_stack_size_bytes),
+                        stack_size_requested,
+                        Some(function_table_base),
+                    ),
+                    Some(Preparation::MeasureOnly) => (None, false, None),
+                    _ => {
+                        return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
                                 and pass its result to build_clang_args()"
                         .into());
-                }
-            };
+                    }
+                };
             if prepared_stack_size.is_some_and(|size| size > MAX_EXECUTABLE_MEMORY_SIZE) {
                 return Err(format!(
                     "prepared main-thread stack size must be a non-negative integer no greater than \
@@ -892,8 +999,18 @@ fn build_clang_args_internal(
                 arch,
                 &host_imports_allowance(&toolchain.glue_dir),
                 prepared_stack_size,
+                stack_size_requested,
                 prepared_table_base,
             ));
+        }
+        // The guest's local libraries (`toolchain::LocalDirs`), after every
+        // `-L` the caller gave, so clang passes it to wasm-ld after them and
+        // before the sysroot's `lib`, as its headers come before the
+        // sysroot's (see `toolchain::LocalDirs` for why). Like clang's own
+        // directory, it stays with `-nostdlib`, which leaves out libraries,
+        // not directories.
+        if let Some(lib) = &toolchain.local_dirs.lib {
+            args.push(format!("-L{lib}"));
         }
     }
 
@@ -1060,7 +1177,9 @@ pub fn compile_executable_glue(
     if parsed.shared {
         return Ok(None);
     }
-    let define = executable_thread_slot_define(user_args, arch)?;
+    let defines: Vec<String> = executable_thread_slot_define(user_args, arch)?
+        .into_iter()
+        .collect();
     let dir = TempDir::new("kandelo-glue-")?;
     let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources
@@ -1074,7 +1193,7 @@ pub fn compile_executable_glue(
     // writes <basename>.o files into the working directory. The C glue must
     // not get the C++ exception flags, so C++ glue has its own process.
     let mut compiles = vec![(
-        build_glue_compile_args(&c_sources, toolchain, arch, define.as_deref()),
+        build_glue_compile_args(&c_sources, toolchain, arch, &defines),
         c_sources,
     )];
     if !cxx_sources.is_empty() {
@@ -1274,10 +1393,11 @@ pub fn prepare_executable_linker(
         Ok(read_llvm_response_file(path, &directory))
     };
     let lld_args = expand_response_files(&linker_args, &mut reader)?;
-    let size = main_thread_stack_size(&lld_args, None)?;
+    let requested = requested_stack_size(&lld_args, None)?;
     let table_base = function_table_base(&lld_args)?;
     Ok(Some(LinkerPreparation::ExecutableLink {
-        main_thread_stack_size_bytes: size,
+        main_thread_stack_size_bytes: requested.unwrap_or(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        stack_size_requested: requested.is_some(),
         function_table_base: table_base,
     }))
 }
@@ -1303,20 +1423,80 @@ const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 /// a separate, re-measured decision: see
 /// tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md and
 /// "Revisit Binaryen's constraint-analysis pass" in
-/// docs/future-improvements.md. fork-instrument's post-instrumentation
-/// wasm-opt carries the same flag (crates/fork-instrument/src/cli/optimize.rs).
+/// docs/future-improvements.md. fork-instrument's wasm-opt after replay
+/// instrumentation carries the same flag (crates/fork-instrument/src/pipeline/optimize.rs).
 ///
 /// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
 /// flag is harmless with a Binaryen that lacks the pass and at levels that
 /// do not schedule it.
 pub const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
 
+/// At the size levels, inline a function into its only caller just when it is
+/// small enough to inline anywhere (Binaryen's own limit for that is 20).
+///
+/// WHY: Binaryen inlines such a function at any size. That hardly makes a
+/// program smaller, but the merged code compresses worse and can grow to
+/// frames that overflow WebKit's stack. For the guest rustfmt, `-Os` with the
+/// limit is 0.8% larger unpacked and 7% smaller as a download, and its
+/// largest function is less than half the size.
+pub const SMALL_ONE_CALLER_INLINING: &str = "--one-caller-inline-max-function-size=20";
+
+/// The linker option that asks a link to keep function names, for a program
+/// that reads its own call stack. The driver makes its post-link wasm-opt
+/// keep both the names and the calls. The Rust SDK passes it.
+///
+/// WHY no inlining: Binaryen does not know `#[inline(never)]`. Its inlining
+/// takes frames out of Rust backtraces, among them the two that mark where
+/// std's short panic backtraces begin and end. LLVM has already inlined what
+/// is worth it: without Binaryen's, the guest rustfmt is 0.6% larger.
+pub const KEEP_NAMES: &str = "-Wl,--keep-section=name";
+
 /// The post-link wasm-opt job the driver runs for a module that does not
-/// fork: clang's scheduled job, plus `SKIP_CONSTRAINT_ANALYSIS`.
-pub fn post_link_wasm_opt_job(job: &[String]) -> Vec<String> {
+/// fork: clang's scheduled job, plus Kandelo's pass settings.
+pub fn post_link_wasm_opt_job(job: &[String], keep_names: bool) -> Vec<String> {
     let mut job = job.to_vec();
+    let for_size = job.iter().any(|arg| arg == "-Os" || arg == "-Oz");
+    if keep_names {
+        // `-g` keeps names and DWARF. Binaryen cannot keep DWARF right while
+        // it optimizes, so remove that before the first pass.
+        job.splice(1..1, ["--strip-dwarf", "-g", "--no-inline=*"].map(String::from));
+    }
     job.push(SKIP_CONSTRAINT_ANALYSIS.into());
+    if for_size && !keep_names {
+        job.push(SMALL_ONE_CALLER_INLINING.into());
+    }
     job
+}
+
+/// Is this a package recipe's build, whose output `install_local_binary`
+/// installs without its DWARF?
+fn is_package_build() -> bool {
+    absolute_env("WASM_POSIX_DEP_OUT_DIR").is_some()
+}
+
+/// The optimization level of a link that names none, for the program's
+/// post-link wasm-opt: `-Os` when the command only links, `None` otherwise.
+///
+/// WHY: clang schedules that wasm-opt only for a link with an `-O` option,
+/// which many build systems pass just to compiles. Their programs shipped
+/// as wasm-ld wrote them. A command that also compiles means `-O0` when it
+/// names no level, and `-g` asks for a program to debug, so both keep what
+/// they say. So does an explicit `-O0`. In a package build `-g` changes
+/// nothing: installing a package discards its DWARF, and Redis, for one,
+/// links with `-g` what it compiled with `-O2`.
+pub fn default_link_optimization(
+    parsed: &ParsedArgs,
+    user_args: &[String],
+    package_build: bool,
+) -> Option<&'static str> {
+    let has = |test: &dyn Fn(&str) -> bool| user_args.iter().any(|arg| test(arg));
+    let links_program = needs_linking(parsed)
+        && parsed.source_files.is_empty()
+        && !parsed.shared
+        && !has(&|arg| matches!(arg, "-r" | "-Wl,-r" | "-Wl,--relocatable" | "-x" | "-"));
+    let names_level = has(&|arg| arg.starts_with("-O"));
+    let debugs = !package_build && has(&|arg| arg.starts_with("-g") && arg != "-g0");
+    (links_program && !names_level && !debugs).then_some("-Os")
 }
 
 fn without_one(args: &[String], value: &str) -> Vec<String> {
@@ -1354,14 +1534,16 @@ fn comparable_linker(jobs: &[Vec<String>], linker: &[String]) -> Vec<String> {
 /// Does the linked module import the fork entry? Such a link skips clang's
 /// scheduled post-link wasm-opt and keeps its facts.
 ///
-/// WHY: a fork-capable module is instrumented next, and the instrumenter
-/// analyses it with the per-function facts in its `kandelo.calltypes`
-/// section. Binaryen's inlining would move call sites between functions and
-/// make those facts describe the wrong functions, so the module must reach
-/// the instrumenter as wasm-ld wrote it. The instrumenter runs wasm-opt
-/// itself after instrumenting. Any other module needs no facts: it loses the
-/// section and gets the optimization clang scheduled, with one Binaryen pass
-/// skipped (`SKIP_CONSTRAINT_ANALYSIS`).
+/// WHY: a fork-capable module is instrumented next, by this link for a
+/// Kandelo guest (`LinkTarget::Guest`) or by the package installer, and the
+/// instrumenter analyses it with the per-function facts in its
+/// `kandelo.calltypes` section. Binaryen's inlining would move call sites
+/// between functions and make those facts describe the wrong functions, so
+/// the module must reach the instrumenter as wasm-ld wrote it. No wasm-opt
+/// runs after instrumenting, because the output's fork resume map names
+/// exact code offsets. Any other module needs no facts: it loses the section
+/// and gets the optimization clang scheduled, with one Binaryen pass skipped
+/// (`SKIP_CONSTRAINT_ANALYSIS`).
 pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
     imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
 }
@@ -1386,18 +1568,82 @@ fn is_linker_job(job: &[String]) -> bool {
     executable_name(job.first().map_or("", String::as_str)) == "wasm-ld"
 }
 
+/// Environment variable that keeps a guest link's fork-capable executable
+/// as wasm-ld wrote it, for the package installer to instrument: `1` defers,
+/// unset or empty does not. See `LinkTarget`.
+pub const DEFER_FORK_INSTRUMENTATION_ENV: &str = "KANDELO_CC_DEFER_FORK_INSTRUMENTATION";
+
+const DEFER_FORK_INSTRUMENTATION_VALUES: &str =
+    "KANDELO_CC_DEFER_FORK_INSTRUMENTATION must be 1 or unset";
+
+/// Who prepares a linked program for fork: the link itself, or a later step.
+///
+/// The kernel refuses to run a program that imports `kernel.kernel_fork`
+/// until the fork instrumenter has rewritten it (docs/fork-instrumentation.md).
+/// A package recipe on the build machine runs passes before instrumenting
+/// (local-root spill, shared-memory derivation, fork profiles), so it gets
+/// the program as wasm-ld wrote it and `install_local_binary` instruments it.
+/// A link for a Kandelo guest has no such later step: a program `make`
+/// builds and runs there must be runnable as linked, so the link prepares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// The build machine's SDK in a cross build: fork preparation is left to
+    /// the package installer.
+    Cross,
+    /// A link for a Kandelo guest: the guest's own driver, or the build
+    /// machine's driver serving a delegated guest call (`crate::delegate`),
+    /// which must write the same bytes. Shared modules and plugin hosts are
+    /// prepared as before (`prepare_dynamic_link`). A fork-capable executable
+    /// is instrumented as `wasm-fork-instrument <in> -o <out>` would
+    /// instrument it, unless `defer_fork_executables`
+    /// (`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`) leaves it to the package
+    /// installer, as a package build inside Kandelo does.
+    Guest { defer_fork_executables: bool },
+}
+
+impl LinkTarget {
+    /// The target this process links for: the guest's driver always links
+    /// for the guest; the build machine's does when the delegation
+    /// supervisor started it (`toolchain::builds_for_guest`).
+    pub fn from_environment() -> Result<LinkTarget> {
+        if !crate::toolchain::builds_for_guest() {
+            return Ok(LinkTarget::Cross);
+        }
+        match std::env::var(DEFER_FORK_INSTRUMENTATION_ENV) {
+            Err(std::env::VarError::NotPresent) => guest_link_target(None),
+            Ok(value) => guest_link_target(Some(&value)),
+            Err(std::env::VarError::NotUnicode(_)) => Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+        }
+    }
+}
+
+/// The guest link target for a `KANDELO_CC_DEFER_FORK_INSTRUMENTATION`
+/// value: `1` defers, unset or empty does not, and anything else is an
+/// error rather than a guess.
+pub fn guest_link_target(defer: Option<&str>) -> Result<LinkTarget> {
+    let defer_fork_executables = match defer {
+        None | Some("") => false,
+        Some("1") => true,
+        Some(_) => return Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+    };
+    Ok(LinkTarget::Guest {
+        defer_fork_executables,
+    })
+}
+
 /// Run the compiler driver. Compile-only invocations pass straight through.
 /// A link is run with clang's post-link wasm-opt (if clang schedules one)
-/// held back, then finished per `is_fork_capable`. An executable link passes
-/// its SDK's program ABI-contract digest as `abi_contract`, which the
-/// finished program carries (`stamp_abi_contract`).
+/// held back, then finished per `is_fork_capable` and `target`. An
+/// executable link passes its SDK's program ABI-contract digest as
+/// `abi_contract`, which the finished program carries (`stamp_abi_contract`).
 pub fn run_compiler_driver(
     compiler: &str,
     args: &[String],
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
+    target: LinkTarget,
 ) -> Result<i32> {
-    run_compiler_link(compiler, args, linking, abi_contract, false)
+    run_compiler_link(compiler, args, linking, abi_contract, false, false, target)
 }
 
 fn run_compiler_link(
@@ -1406,6 +1652,8 @@ fn run_compiler_link(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
     spill_roots: bool,
+    optimized_by_default: bool,
+    target: LinkTarget,
 ) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
         return run_compiler_passthrough(compiler, args);
@@ -1489,7 +1737,43 @@ fn run_compiler_link(
     }
 
     // No readable output (e.g. -o /dev/null on some hosts): nothing to inspect.
-    let module = std::fs::read(&output).ok();
+    let mut module = std::fs::read(&output).ok();
+    // Nobody asked for this level, so it must not cost a program compiled
+    // with -g its source lines.
+    let keeps_lines = optimized_by_default
+        && !is_package_build()
+        && match module.as_deref().filter(|m| is_wasm_module(m)) {
+            Some(module) => without_custom_section(module, ".debug_info")?.is_some(),
+            None => false,
+        };
+    let keep_names = args.iter().any(|arg| arg == KEEP_NAMES);
+    // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
+    let wasm_opt = wasm_opt
+        .first()
+        .filter(|_| !keeps_lines)
+        .map(|job| post_link_wasm_opt_job(job, keep_names))
+        .map(|mut job| {
+            if optimized_by_default && !keep_names {
+                // Binaryen inlines and merges less in a module with DWARF.
+                job.insert(1, "--strip-dwarf".into());
+            }
+            job
+        });
+    // A program that maps modules is prepared for its plugins below, and
+    // that must stay the last change to its code: the map it carries names
+    // code offsets. Optimize one that cannot fork first.
+    if let (Some(job), Some(linked), LinkTarget::Guest { .. }) = (&wasm_opt, &module, target) {
+        if is_wasm_module(linked) && is_plain_module_host(linked)? {
+            if let Some(stripped) = without_custom_section(linked, CALLTYPES_SECTION)? {
+                write_output(&output, &stripped)?;
+            }
+            let exit_code = run_passthrough(&job[0], &job[1..]);
+            if exit_code != 0 {
+                return Ok(exit_code);
+            }
+            module = std::fs::read(&output).ok();
+        }
+    }
     if let Some(module) = module.as_deref().filter(|m| is_wasm_module(m)) {
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
         if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {
@@ -1503,7 +1787,7 @@ fn run_compiler_link(
             return Err(failures.join("; "));
         }
         if let Some(prepared) =
-            prepare_dynamic_link(module, &facts, spill_roots).map_err(|error| {
+            prepare_dynamic_link(module, &facts, spill_roots, target).map_err(|error| {
                 let _ = std::fs::remove_file(&output);
                 error
             })?
@@ -1512,39 +1796,81 @@ fn run_compiler_link(
             stamp_abi_contract(&output, abi_contract)?;
             return Ok(0);
         }
-        if is_fork_capable(module)? || has_local_continuations(module)? {
+        let continuations = has_local_continuations(module)?;
+        if is_fork_capable(module)? || continuations {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
             }
             stamp_abi_contract(&output, abi_contract)?;
+            // The executables the package installer would instrument
+            // (scripts/install-local-binary.sh, "applying
+            // wasm-fork-instrument"): fork-capable or using guest-local
+            // continuations, linked, not a side module. Executables that map
+            // modules were prepared above. A link's output is wasm-ld's, so
+            // it is never instrumented already; the instrumenter refuses one
+            // that is.
+            let fork_executable = (facts.imports_kernel_fork || continuations)
+                && !facts.is_relocatable
+                && !facts.is_relocatable_object;
+            if fork_executable
+                && target
+                    == (LinkTarget::Guest {
+                        defer_fork_executables: false,
+                    })
+            {
+                prepare_fork_executable(&output).map_err(|error| {
+                    let _ = std::fs::remove_file(&output);
+                    error
+                })?;
+            }
             return Ok(0);
         }
         if let Some(stripped) = without_custom_section(module, CALLTYPES_SECTION)? {
             write_output(&output, &stripped)?;
         }
     }
-    if let Some(job) = wasm_opt.first() {
-        // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
-        let job = post_link_wasm_opt_job(job);
+    // A library that binds its own symbols (`shared_link_flags`) computes their
+    // addresses in a small function that every thread runs. wasm-opt inlines it
+    // into the start function, which wasm-fork-instrument then cannot take
+    // apart, and the library's addresses are wrong in every other thread.
+    let binds_itself = args.iter().any(|arg| arg == "-Wl,--Bsymbolic");
+    if let Some(job) = wasm_opt.filter(|_| !binds_itself) {
         let exit_code = run_passthrough(&job[0], &job[1..]);
         if exit_code != 0 {
             return Ok(exit_code);
         }
     }
-    // Fork-capable and continuation modules return above, still unoptimized:
-    // fork-instrument inserts this same check after its own wasm-opt. Doing
-    // it here would shift indices the instrumenter records.
+    // Fork-capable and continuation modules return above, instrumented or
+    // still unoptimized: fork-instrument inserts this same check last. Doing it here would shift indices the instrumenter
+    // records.
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
 }
 
-/// Prepare guest-built plugins and their hosts at link time. The cross SDK
-/// leaves fork preparation to the package installer as usual.
+/// Does this program map modules, without being able to fork or using
+/// guest-local continuations? Then nothing needs its code as wasm-ld wrote it.
+fn is_plain_module_host(module: &[u8]) -> Result<bool> {
+    use wasm_posix_program_abi::program_extensions::is_process_loader_import;
+    let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
+    Ok(!facts.is_relocatable
+        && !facts.is_relocatable_object
+        && facts
+            .function_import_entries
+            .iter()
+            .any(|entry| is_process_loader_import(&entry.module, &entry.name))
+        && !is_fork_capable(module)?
+        && !has_local_continuations(module)?)
+}
+
+/// Prepare plugins and their hosts at link time when linking for a Kandelo
+/// guest (`LinkTarget::Guest`). The cross SDK leaves fork preparation to the
+/// package installer as usual.
 fn prepare_dynamic_link(
     module: &[u8],
     facts: &wasm_artifact::ArtifactFacts,
     spill_roots: bool,
+    target: LinkTarget,
 ) -> Result<Option<Vec<u8>>> {
     if spill_roots && !facts.is_relocatable {
         return Err("-fkandelo-conservative-roots requires a shared module link".into());
@@ -1554,10 +1880,16 @@ fn prepare_dynamic_link(
         .transpose()
         .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
 
-    #[cfg(target_os = "kandelo")]
-    {
-        use fork_instrument::{Options, SideModules, artifact_io::MemfdSpoolStorage, native};
-        use wasm_posix_program_abi::program_extensions::loader_v1;
+    if matches!(target, LinkTarget::Guest { .. }) {
+        use fork_instrument::{Options, SideModules, native, pipeline};
+        use wasm_posix_program_abi::program_extensions::is_process_loader_import;
+        // Private spool files for the instrumenter: memfd in the guest, an
+        // unlinked temporary file on the build machine. The bytes are the
+        // same either way.
+        #[cfg(target_os = "kandelo")]
+        let storage = fork_instrument::artifact_io::MemfdSpoolStorage;
+        #[cfg(not(target_os = "kandelo"))]
+        let storage = fork_instrument::artifact_io::TemporarySpoolStorage;
 
         if facts.is_relocatable {
             // Add any missing guard imports before the fork pass records
@@ -1567,14 +1899,16 @@ fn prepare_dynamic_link(
             let prepared = native::instrument_side_module_with_storage(
                 guarded.as_deref().unwrap_or(input),
                 Default::default(),
-                &MemfdSpoolStorage,
+                &storage,
             )
             .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
             return Ok(Some(prepared.bytes.bytes().to_vec()));
         }
-        if facts.function_import_entries.iter().any(|entry| {
-            entry.module == loader_v1::MODULE && entry.name == loader_v1::IMPORT
-        }) {
+        if facts
+            .function_import_entries
+            .iter()
+            .any(|entry| is_process_loader_import(&entry.module, &entry.name))
+        {
             // Instrument even a non-forking plugin host so it can own a
             // prepared plugin's activation. A forking host has to account
             // for plugin entries it cannot know about while linking.
@@ -1587,12 +1921,22 @@ fn prepare_dynamic_link(
                 facts: false,
                 ..Default::default()
             };
-            let prepared = native::instrument(module, &options, Default::default())
-                .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
-            let bytes = prepared.bytes.bytes();
-            return Ok(Some(
-                stack_check::guard_stack_pointer(bytes, false)?.unwrap_or_else(|| bytes.to_vec()),
-            ));
+            let prepared = pipeline::run(
+                module,
+                &options,
+                pipeline::Settings {
+                    optimize: "none",
+                    wasm_opt: std::ffi::OsStr::new("wasm-opt"),
+                    keep_names: true,
+                    debug_map: false,
+                    debug_map_if_present: false,
+                    output_bytes: pipeline::DEFAULT_ARTIFACT_BYTES,
+                    original: None,
+                    require_facts: false,
+                },
+            )
+            .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
+            return Ok(Some(prepared.bytes().to_vec()));
         }
     }
 
@@ -1622,6 +1966,18 @@ fn apply_stack_guard(output: &str) -> Result<()> {
         write_output(output, &guarded.module)?;
     }
     Ok(())
+}
+
+/// Instrument the executable at `output`, which can fork or uses guest-local
+/// continuations, in place, as `wasm-fork-instrument <output> -o <output>`
+/// does with its default options
+/// (`fork_instrument::pipeline::prepare_executable`).
+fn prepare_fork_executable(output: &str) -> Result<()> {
+    let module =
+        std::fs::read(output).map_err(|error| format!("cannot read {output}: {error}"))?;
+    let prepared = fork_instrument::pipeline::prepare_executable(&module)
+        .map_err(|error| format!("cannot prepare {output} for fork: {error:#}"))?;
+    write_output(output, &prepared)
 }
 
 /// Guidance for a link that failed on a symbol Kandelo deliberately leaves
@@ -1785,7 +2141,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         .as_ref()
         .map(|_| read_abi_contract_digest(&toolchain.glue_dir))
         .transpose()?;
-    let args = build_clang_args(
+    let mut args = build_clang_args(
         user_args,
         &toolchain,
         arch,
@@ -1794,6 +2150,11 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         glue.as_ref().map(|(objects, _)| objects),
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
+    // Only an executable link has glue.
+    let default_optimization = glue
+        .as_ref()
+        .and_then(|_| default_link_optimization(&parsed, user_args, is_package_build()));
+    args.extend(default_optimization.map(String::from));
     let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
     let result = run_compiler_link(
         &compiler,
@@ -1801,6 +2162,8 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         linking,
         abi_contract.as_ref(),
         spill_roots,
+        default_optimization.is_some(),
+        LinkTarget::from_environment()?,
     );
     drop(glue);
     result

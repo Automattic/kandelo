@@ -212,7 +212,13 @@ function makeTransferHarness(
     // case replaces this export.
     kernel_is_fd_nonblock: () => 0,
     kernel_get_socket_timeout_ms: () => -1n,
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_transfer_scratch_begin: begin,
     kernel_transfer_scratch_pointer: pointer,
     kernel_transfer_scratch_capacity: capacity,
@@ -230,9 +236,6 @@ function makeTransferHarness(
   Object.assign(worker, {
     currentHandlePid: 0,
     activeChannels: [channel],
-    syscallTraceEnabled: false,
-    syscallTraceRing: [],
-    syscallTraceCap: 64,
     channelTids: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,
@@ -240,9 +243,7 @@ function makeTransferHarness(
       source: channel.source,
       channels: [channel],
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
-    hostReaped: new Set(),
     sharedMmapBackings: new Map(),
     relistenBatchSize: 64,
     relistenCount: 0,
@@ -486,8 +487,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       harness.worker.activePtyIndices.add(7);
       harness.kernelExports.kernel_drain_wakeup_events = vi.fn(() => 0);
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
@@ -506,7 +508,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           CH_STATUS,
           true,
         )).toBe(CHANNEL_STATUS_PENDING);
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
       });
       writeSyscall(harness.channel, ABI_SYSCALLS.Getpid, []);
 
@@ -560,12 +562,13 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const writtenBytes: number[][] = [];
       let readCount = 0;
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       harness.worker.ptyOutputCallbacks.set(7, () => {
         order.push("callback");
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -625,14 +628,83 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
+    "%s delivers PTY, UDP, and mouse events in order, each under the kernel lock, without queueing them",
+    async (_name, pointerWidth) => {
+      // The kernel Worker waits for a kernel lock a process Worker holds
+      // instead of queueing the event, so each runs at once under the lock.
+      const harness = makeTransferHarness(pointerWidth);
+      let held = 0;
+      const heldDuring: number[] = [];
+      harness.gate.setKernelLock({
+        enter: () => { held++; },
+        exit: () => { held--; },
+      });
+      const order: string[] = [];
+      const ptyBytes: number[][] = [];
+      const udpBytes: number[][] = [];
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
+        order.push("mouse");
+        heldDuring.push(held);
+        return 0;
+      });
+      harness.kernelExports.kernel_pty_master_write = vi.fn((
+        _pty: number,
+        pointer: number | bigint,
+        length: number,
+      ) => {
+        order.push("pty");
+        heldDuring.push(held);
+        ptyBytes.push(Array.from(
+          harness.kernelBytes.slice(Number(pointer), Number(pointer) + length),
+        ));
+        return length;
+      });
+      harness.kernelExports.kernel_inject_datagram = vi.fn((
+        ...args: Array<number | bigint>
+      ) => {
+        const pointer = Number(args[11]);
+        const length = Number(args[12]);
+        order.push("udp");
+        heldDuring.push(held);
+        udpBytes.push(Array.from(harness.kernelBytes.slice(pointer, pointer + length)));
+        return 0;
+      });
+      const ptyInput = new Uint8Array([1, 2, 3]);
+      const udpInput = new Uint8Array([4, 5, 6]);
+
+      harness.worker.ptyMasterWrite(7, ptyInput);
+      expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
+        srcAddr: new Uint8Array([10, 0, 0, 1]),
+        srcPort: 1000,
+        dstAddr: new Uint8Array([10, 0, 0, 2]),
+        dstPort: 2000,
+        data: udpInput,
+      })).toBe(0);
+      harness.worker.reportInput(new Uint8Array(24));
+      ptyInput.fill(9);
+      udpInput.fill(9);
+      expect(order).toEqual(["pty", "udp", "mouse"]);
+      // Held (recursively: the ingress and its export each take it).
+      expect(heldDuring.map((depth) => depth > 0)).toEqual([true, true, true]);
+      expect(held).toBe(0);
+      expect(ptyBytes).toEqual([[1, 2, 3]]);
+      expect(udpBytes).toEqual([[4, 5, 6]]);
+    },
+  );
+
+  it.each([
+    ["wasm32", 4],
+    ["wasm64", 8],
+  ] as const)(
     "%s preserves FIFO order and owned bytes for PTY, UDP, and mouse events",
     async (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
       const ptyBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -671,7 +743,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           dstPort: 2000,
           data: udpInput,
         })).toBe(0);
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
         ptyInput.fill(9);
         udpInput.fill(9);
         expect(order).toEqual([]);

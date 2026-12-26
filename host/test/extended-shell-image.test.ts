@@ -1,11 +1,12 @@
-import { readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { composeSourceRootfsDemoConfig } from "../../images/vfs/scripts/shell-demo-contract";
 import { KANDELO_DEMO_CONFIG_PATH } from "../../web-libs/kandelo-session/src/demo-config";
 import {
   DUB_SMOKE_OUTPUT,
@@ -64,10 +65,19 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     // The standard demo config, byte for byte: optional packages add no
     // activity and remove none.
     const shellDir = join(repoRoot, "packages/registry/shell");
-    expect(Buffer.from(fs.readFile(KANDELO_DEMO_CONFIG_PATH))).toEqual(Buffer.from(composeSourceRootfsDemoConfig(
-      join(shellDir, "source-rootfs-shell-demo.json"),
-      join(shellDir, "source-rootfs-shell-demo-profiles.json"),
-    )));
+    const composed = mkdtempSync(join(tmpdir(), "kandelo-shell-demo-"));
+    try {
+      execFileSync(process.env.WASM_POSIX_XTASK_BIN!, [
+        "vfs-image", "prepare-shell-demo",
+        join(shellDir, "source-rootfs-shell-demo.json"),
+        join(shellDir, "source-rootfs-shell-demo-profiles.json"),
+        join(composed, "demo.json"),
+      ], { stdio: "pipe" });
+      expect(Buffer.from(fs.readFile(KANDELO_DEMO_CONFIG_PATH)))
+        .toEqual(readFileSync(join(composed, "demo.json")));
+    } finally {
+      rmSync(composed, { recursive: true, force: true });
+    }
     for (const path of ["/usr/bin/ffmpeg", "/usr/bin/scummvm", "/usr/bin/kandelo-cc"]) {
       expect(() => fs.lstat(path), path).not.toThrow();
     }

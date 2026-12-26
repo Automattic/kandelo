@@ -20,6 +20,7 @@ pub(super) fn discover(
     let mut imports = BTreeMap::new();
     let mut mutated = BTreeSet::new();
     let mut indirect = BTreeSet::new();
+    let mut private = BTreeSet::new();
     let mut dynamic_linker = false;
     let mut ordinal = 0u32;
     for payload in Parser::new(0).parse_all(scan.input()) {
@@ -53,10 +54,13 @@ pub(super) fn discover(
             Payload::ExportSection(section) => {
                 for export in section {
                     let export = export?;
-                    if export.kind == wasmparser::ExternalKind::Table
-                        && export.name == "__indirect_function_table"
-                    {
+                    if export.kind != wasmparser::ExternalKind::Table {
+                        continue;
+                    }
+                    if export.name == "__indirect_function_table" {
                         indirect.insert(export.index);
+                    } else if export.name.starts_with(combined::REFERENCE_TABLE_EXPORT) {
+                        private.insert(export.index);
                     }
                 }
             }
@@ -176,6 +180,7 @@ pub(super) fn discover(
             baseline_len: original.initial,
             fingerprint: hash.finalize().into(),
             last_page,
+            private: private.contains(&source_index),
         });
     }
     descriptor[8..12].copy_from_slice(&imported_count.to_le_bytes());

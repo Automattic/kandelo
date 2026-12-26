@@ -8,9 +8,9 @@
 # Dockerfile installs it FROM this image. See
 # docs/plans/2026-12-10-kandelo-ci-container-design.md.
 #
-# Build it with images/ci-base/build-ci-base-image.sh, which prepares the
-# guest image (the `guest` build context) and runs `docker buildx build`
-# from the repository root.
+# Build it with images/ci-base/build-ci-base-image.sh, which composes the
+# guest image (the `guest` build context) with the Rust image builder and
+# runs `docker buildx build` from the repository root.
 
 ARG NIX_IMAGE=nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -74,8 +74,8 @@ RUN nix develop path:/flake#ci-base-build --command bash -euo pipefail -c '\
       printf "%s\n" "#!/opt/kandelo/bin/node --experimental-wasm-exnref" "import(\"/opt/kandelo/host/dist/guest-exec-daemon-main.js\");" \
         > /opt/kandelo/bin/kandelo-guest-daemon; \
       chmod 0755 /opt/kandelo/bin/kandelo-guest-daemon; \
-      mkdir -p /opt/kandelo/etc; \
-      sed "s|@NATIVE@|$native|g" /build/guest-daemon.json.in > /opt/kandelo/etc/guest-daemon.json; \
+      mkdir -p /etc/opt/kandelo; \
+      sed "s|@NATIVE@|$native|g" /build/guest-daemon.json.in > /etc/opt/kandelo/guest-daemon.json; \
       roots="$native"; \
       for program in /opt/kandelo/bin/kandelo-cc /opt/kandelo/lib/KandeloCallTypes.so; do \
         for path in $(patchelf --print-interpreter "$program" 2>/dev/null || true) \
@@ -107,6 +107,7 @@ RUN set -eu; \
 FROM ${DEBIAN_IMAGE}
 COPY --from=build /closure/nix /nix
 COPY --from=build /opt/kandelo /opt/kandelo
+COPY --from=build /etc/opt/kandelo /etc/opt/kandelo
 COPY --from=guest rootfs.kandelo-disk kernel.wasm /opt/kandelo/guest/
 # Debian's programs give way to the shims. This is the last RUN with a
 # native shell: after it, a shell-form RUN starts /bin/sh, a shim, and runs

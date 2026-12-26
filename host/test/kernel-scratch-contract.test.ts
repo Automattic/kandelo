@@ -112,10 +112,8 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = readFileSync(
-  new URL("../../crates/kernel/src/wasm_api.rs", import.meta.url),
-  "utf8",
-);
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/program_launch.rs"].map((path) =>
+  readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
   "utf8",
@@ -379,6 +377,13 @@ function assertKernelScratchPointerRoleContract(
 
 const ownershipSeeds: OwnershipSeed[] = [
   {
+    declaration: "host/src/kernel-worker.ts::DirectKernelPreparation.memory",
+    target: "value",
+    owner: "kernel",
+    form: "memory",
+    why: "A direct preparation, and the attachment that extends it, carries the shared kernel linear memory to a process or spare Worker's own kernel instance. Every host access to it there must be reviewed like any other kernel-memory access.",
+  },
+  {
     declaration: 'host/src/group-memory-transport.ts::GroupMemoryTransport.#scratch',
     target: 'value', owner: 'kernel', form: 'scratch-region',
     why: 'This private bridge slot accepts only the exact region returned by the allocator ownership validator for its gated kernel generation. Every synchronous call consumes a fresh explicit entry scope.',
@@ -450,27 +455,12 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "This true-private slot may contain only the allocator-authenticated TCP kernel scratch region; the audit rejects every assignment that does not preserve that exact region provenance.",
   },
   {
-    declaration: "host/src/process-memory.ts::createProcessMemory",
-    target: "return",
-    owner: "process-memory",
-    form: "memory",
-    why: "This factory creates caller-owned process memory, not kernel scratch.",
-  },
-  {
     declaration:
-      "host/src/process-memory.ts::ProcessMemoryAllocator.createMemory",
+      "host/src/process-memory.ts::constructProcessMemory",
     target: "return",
     owner: "process-memory",
     form: "memory",
-    why: "The exact-ownership allocator creates and records only caller process memory, never kernel scratch.",
-  },
-  {
-    declaration:
-      "apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory",
-    target: "return",
-    owner: "process-memory",
-    form: "memory",
-    why: "This diagnostic factory creates its guest process memory.",
+    why: "It makes only the memories of programs, never kernel scratch.",
   },
   {
     declaration: "host/src/kernel-worker.ts::ChannelInfo.memory",
@@ -559,26 +549,11 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "Dynamic linking writes into the requesting process memory.",
   },
   {
-    declaration:
-      "host/src/thread-allocator.ts::ThreadPageAllocator.allocate.$param:memory",
-    target: "value",
-    owner: "process-memory",
-    form: "memory",
-    why: "Thread control pages are allocations inside process memory.",
-  },
-  {
     declaration: "host/src/framebuffer/registry.ts::FbBinding.hostBuffer",
     target: "value",
     owner: "framebuffer",
     form: "view",
     why: "This view is host-owned framebuffer storage, not kernel memory.",
-  },
-  {
-    declaration: "host/src/kernel-worker.ts::AnonymousSharedMmapBacking.bytes",
-    target: "value",
-    owner: "shared-memory",
-    form: "view",
-    why: "This host view owns an anonymous shared mapping backing.",
   },
   {
     declaration: "host/src/kernel-worker.ts::SharedMmapMapping.snapshot",
@@ -605,15 +580,166 @@ const reviewedScalarKernelExportCall = (
 });
 
 const reviewedScalarKernelExportCalls: AuditAllowance[] = [
+  // tests/kernel-sync/direct-kernel-check.mjs drives several instances of
+  // the compiled kernel on one shared memory to check the kernel lock: it
+  // takes and releases the lock, reads its holder, poisons it, and reads
+  // the lock word's address for a test observer to wait on. Every call is
+  // scalar in and out; the harness lends no kernel range or scratch.
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::k.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_lock_holder()", 4),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel3.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_bkl_enter()", 2),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc.kernel_direct_poison_if_held(0)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc2.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc3.kernel_direct_bkl_enter()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::proc3.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::unattached.kernel_direct_poison_if_held(0)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_attach(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_stack_top(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_thread_tls_block(desc)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_exit()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_bkl_prepare_wait()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(1)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(owner2 - 1)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_direct_poison_if_holder(owner2)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-export-direct-use::k.kernel_direct_self_attach(4096, k.__tls_size.value, k.__tls_align.value, pid, pid, owner)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_create_process()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_direct_bkl_addr()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel5.kernel_direct_lock_holder()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::supervisor.kernel_direct_lock_holder()"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::supervisor.kernel_direct_poison_if_holder(owner5)"),
+  // In-thread kernel (direct-entry kernels, the shipped default): calls of
+  // the kernel_direct_* exports, from the kernel Worker and from a process
+  // Worker's own kernel instance.
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::restart(request)",
-    disposition: "kernel-control", count: 1,
-    why: "Host49 kernel_resolve_restart takes one Rust-issued resolution request id and restarts its received count; it returns an i32 status. No kernel pointer, byte range or scratch reservation crosses the call.",
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::kernel-export-direct-use::(kernel.kernel_direct_poison_if_held as (booting: number) => number)(0)",
+    disposition: "kernel-control",
+    why: "After a trap in this Worker: kernel_direct_poison_if_held (i32)->i32 takes a boot flag (0 here) and poisons the kernel lock if this thread holds it, touching only the lock's atomics; it returns 0 or 1. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status)",
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::kernel-export-direct-use::(kernel.kernel_direct_stat as (w: number) => number)(which)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel.first::kernel-export-direct-use::syscall(chan)",
+    disposition: "kernel-control",
+    why: "The attaching call itself. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel.first::kernel-export-direct-use::table.set(0, syscall as unknown as WebAssembly.ExportValue)",
+    disposition: "kernel-control",
+    why: "Stores this Worker's own kernel instance's kernel_direct_syscall export in the trampoline's one-slot table, so later calls go program to kernel with no JavaScript. The program reaches it only through the trampoline's call export, which passes the program's channel address. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::debugSyscall::kernel-export-direct-use::direct(chan)",
+    disposition: "kernel-control",
+    why: "KANDELO_DIRECT_DEBUG only: the same call through a JavaScript wrapper that counts results. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_attach as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and makes it this instance's current thread; it returns an i32 status. No other pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_poison_if_held as (booting: number) => number)(1)",
+    disposition: "kernel-control",
+    why: "After a failed attach: kernel_direct_poison_if_held (i32)->i32 with the boot flag 1 poisons the kernel lock if the boot owner holds it, touching only the lock's atomics; it returns 0 or 1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_self_attach as (s: number, ts: number, ta: number, pid: number, tid: number, owner: number) => number)( directStackBytes(), tlsSize, tlsAlign, pid, tid, owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_self_attach runs on the boot stack under the boot-area word and takes only scalars: stack bytes, the kernel's TLS size and alignment, pid, tid and the owner generation id. Rust allocates the thread's descriptor and returns its kernel address, or 0 when it refuses the thread. The host treats that address as an opaque handle: it passes it only to kernel_direct_thread_stack_top, kernel_direct_thread_tls_block and kernel_direct_attach on this same instance, and never reads or writes kernel memory through it.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_thread_stack_top as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and returns the top of that descriptor's stack in kernel memory, which Rust allocated. The host stores it only in this instance's own __stack_pointer global; it never reads or writes kernel memory there.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_thread_tls_block as (d: number) => number)(desc)",
+    disposition: "kernel-control",
+    why: "Takes the descriptor handle kernel_direct_self_attach returned and returns that descriptor's TLS block in kernel memory, which Rust allocated, or 0. The host passes it only to this instance's own __wasm_init_tls; it never reads or writes kernel memory there.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbellAtInit::kernel-export-direct-use::address()",
+    disposition: "kernel-control",
+    why: "kernel_direct_doorbell_addr is ()->i32: the address of the kernel's static doorbell word. The host only range- and alignment-checks it and waits on that one word (the reviewed #armDirectDoorbell view); it never writes it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#releaseDirectDescriptorsWithinKernelEntry::kernel-export-direct-use::release?.(owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_release_owner is (i32)->i32: a Worker generation id in, the count of descriptors Rust freed out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(4)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(5)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(6)",
+    disposition: "kernel-control",
+    why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directSyscallCounts::kernel-export-direct-use::counts(nr)",
+    disposition: "kernel-control",
+    why: "kernel_direct_syscall_counts is (i32)->i64: a syscall number in, its direct and fallback counts packed in one integer out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#endInThreadSleep::kernel-export-direct-use::teardownTask?.(channel.pid, this.guestTidForChannel(channel))",
+    disposition: "kernel-control",
+    why: "kernel_direct_teardown_task is (i32,i32)->i32: a pid and tid in, within the existing kernel entry; Rust marks that task's descriptor, wakes it if it sleeps in a direct syscall, and returns 0 or 1 for whether it did. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.handleThreadCancel::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid)",
+    disposition: "kernel-control",
+    why: "kernel_direct_cancel_task is (i32,i32)->(): a pid and tid in, within the existing kernel entry; Rust marks and wakes that task's descriptor if it sleeps in a direct syscall. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-export-direct-use::this.#directPoisonIfHolder?.(owner)",
+    disposition: "kernel-control",
+    why: "kernel_direct_poison_if_holder is (i32)->i32: a Worker generation id in; after that Worker is gone it poisons the kernel lock if the generation held it, touching only the lock's atomics, and returns 0 or 1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::enter()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_enter is ()->(): the kernel Worker takes the kernel lock (recursively) around its own kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::exit()",
+    disposition: "kernel-control",
+    why: "kernel_direct_bkl_exit is ()->(): the kernel Worker releases one level of the kernel lock at the end of its kernel entry. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::setInterest(this.#directHostInterest() ? 1 : 0)",
+    disposition: "kernel-control",
+    why: "kernel_direct_set_host_interest is (i32)->(): a boolean, under the kernel lock at the end of the kernel Worker's outermost entry, telling direct entries whether it holds parked requests. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::this.#directLockHolder = lockHolder as () => number",
+    disposition: "kernel-control",
+    why: "Keeps kernel_direct_lock_holder, a ()->i32 scalar export, for the reviewed call in the constructor's runtime access.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::this.#directPoisonIfHolder = poisonIfHolder as (owner: number) => number",
+    disposition: "kernel-control",
+    why: "Keeps kernel_direct_poison_if_holder, an (i32)->i32 scalar export, for the reviewed call in the constructor's runtime access.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status, retryAfter)",
     disposition: "kernel-control", count: 1,
-    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
+    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno) and how long the source asked to wait; Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
@@ -625,15 +751,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     disposition: "kernel-control", count: 1,
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
   },
-
-
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#isKernelProcessExitPublished::kernel-export-direct-use::readPublished(pid)",
-    disposition: "kernel-control",
-    count: 1,
-    why: "Host20 reads Rust's existing exit-publication bit for one kernel PID under the same lexical entry as finalization. It returns only 0, 1 or ESRCH; no address, kernel-memory borrow or scratch authority crosses the call. This avoids retaining host PID tombstones after grouped exec image retirement.",
-  },
-
 
 
   {
@@ -663,34 +780,28 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "This exact optional export takes PID, TID, opaque resource token, u64 transaction and errno, then returns i32 status. These five scalars finish the already-reserved mapping; none is a kernel-memory pointer, borrowed byte range or scratch allocator authority. Actual normal kernel export signature is (i32,i32,i32,i64,i32)->i32.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKgpuRenderer::kernel-export-direct-use::set(available ? 1 : 0)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#applySyscallTraceSwitch::kernel-export-direct-use::set(wanted ? 1 : 0)",
     disposition: "kernel-control",
     count: 1,
-    why: "kernel_kgpu_set_renderer is (i32)->() and takes one boolean scalar inside an immediate entry. No kernel pointer, borrowed range or scratch authority crosses it.",
+    why: "kernel_syscall_trace_set is (i32)->() and takes one boolean scalar inside a run-or-deferred entry; turning the trace off clears Rust's ring. No kernel pointer, borrowed range or scratch authority crosses it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#traceChannelSyscallWithinKernelEntry::kernel-export-direct-use::trace( channel.pid, this.guestTidForChannel(channel), syscallNr, lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]), lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]), )",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_trace_syscall is (i32 x15)->() inside the syscall's own entry: PID, TID, syscall number and the six program-visible argument words as unsigned halves. Pointer arguments are guest addresses the kernel reads through proc_read_bytes, never kernel memory; no borrowed range or scratch authority crosses it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::forget(pid)",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_syscall_history_forget is (i32)->() inside the deactivating entry: it drops Rust's syscall history for one PID after the registration goes. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKmsDisplaySize::kernel-export-direct-use::report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags)",
     disposition: "kernel-control",
     count: 1,
     why: "kernel_kms_report_display is (i32 x8)->(i32) inside a deferred entry: the host reports display facts as scalars and Rust answers the derived mode packed in one scalar. No kernel pointer, borrowed range or scratch authority crosses it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.watchdogKgpu::kernel-export-direct-use::watchdog()",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_kgpu_watchdog is ()->(i32) inside an immediate entry: it reads the kernel's clock and answers a scalar. No kernel pointer, borrowed range or scratch authority crosses it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKgpuDisplay::kernel-export-direct-use::set(1)",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_kgpu_set_display is (i32)->() and takes one boolean scalar inside an immediate entry. No kernel pointer, borrowed range or scratch authority crosses it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.kgpuExecutorReady::kernel-export-direct-use::ready()",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_kgpu_executor_ready is ()->() inside an immediate entry: it tells the kernel a display-only GPU worker serves, and the kernel queues its replay. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.devicePinnedFrames::kernel-export-direct-use::count()",
@@ -704,12 +815,22 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     count: 1,
     why: "kernel_device_pinned_frames is ()->i32; usage inspection reads its one count in the same immediate entry as the storage snapshot. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.resetKgpu::kernel-export-direct-use::reset()",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_kgpu_reset is ()->() and runs inside an immediate entry the GPU host issues only after its worker is proven gone (R15). It takes and returns nothing, so no kernel pointer, borrowed range or scratch authority crosses it.",
-  },
+  // What the host tells and asks the GPU device about its worker.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.attachKgpu::kernel-export-direct-use::attach(flags)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#kgpuWorkerEvent::kernel-export-direct-use::tell(generation, KGPU_HOST_CONTRACT.workerEvent[event])",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#restartKgpuDevice::kernel-export-direct-use::restart()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.kgpuStatus::kernel-export-direct-use::read()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainDeviceNoticesWithinKernelEntry::kernel-export-direct-use::readBacking()",
+  ),
   // Kandelo exchange control calls: scalars in, a scalar status out; every
   // pointer-bearing exchange export goes through KernelScratchLease.
   reviewedScalarKernelExportCall(
@@ -725,7 +846,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
   // kernel_settle_wakeup_events is ()->i32: it settles parked waits and returns
-  // the count of queued wake records within the existing kernel entry. It
+  // the count of queued wake records, and whether a process is stopped, within the existing kernel entry. It
   // accepts no pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn()",
@@ -740,6 +861,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // kernel memory; the dequeue it guards still goes through KernelScratchLease.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
+  ),
+  // kernel_signal_suppress_restart is (i32,i32)->i32: a pid and tid in, a
+  // status out, within the dequeue's kernel entry. It marks the newest handler
+  // frame and accepts no pointer or borrowed kernel memory.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#suppressSignalRestart::kernel-export-direct-use::suppress(channel.pid, this.guestTidForChannel(channel))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpConnectionIdWithinKernelEntry::kernel-export-direct-use::identify(recvPipeIdx, recvPipeIdx + 1)",
@@ -768,9 +895,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_set_current_tid(pid, pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#attachThreadChannelWithinKernelEntry::kernel-export-direct-use::setMaxAddr(pid, this.toKernelPtr(tlsPageAddr))",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#bindKernelTid::kernel-export-direct-use::setTid(pid, tid)",
   ),
   reviewedScalarKernelExportCall(
@@ -780,16 +904,18 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#captureBlockingRetryDisposition::kernel-export-direct-use::isFdNonblock(channel.pid, fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#completeSuccessfulSpawnWithinKernelEntry::kernel-export-direct-use::publishSpawnChild(parentPid, childPid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#createTestAuthority::kernel-export-direct-use::forkProcess( parentPid, callerTid, PROCESS_FORK_MODE_FORK, )",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.firePosixTimer::kernel-export-direct-use::fire(pid, timerId)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#getProcessExitSignal::kernel-export-direct-use::getExitSignal(pid)",
+  ),
+  // kernel_image_request is (i32,i64)->i32: a PID and an image generation
+  // in, Rust's classification of a request from that image out, within the
+  // existing kernel entry. No pointer or scratch authority crosses it; the
+  // host then publishes only the retirement marker on the channel.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
+    1,
   ),
   // kernel_publish_process_exit takes a u32 process ID and returns an i32
   // status/signal count. Reaping stays inside Rust; no host-staged kernel
@@ -808,6 +934,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // `bigint`, or a `KernelPointer` produced by `toKernelPtr` from an address
   // the kernel itself returned. None of them lends a host-owned buffer, so
   // none needs a scratch lease.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmAnonymousTrack::kernel-export-direct-use::anonymousTrack(pid, addr, len, writable, memoryLen)",
+  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmFileTrack::kernel-export-direct-use::fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen)",
   ),
@@ -836,15 +965,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSyncProcess::kernel-export-direct-use::syncProcess(pid, force)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvDropMapping::kernel-export-direct-use::sysvDropMapping(pid, addr, segId, size)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvSyncSegment::kernel-export-direct-use::sysvSyncSegment(segId)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvTrack::kernel-export-direct-use::sysvTrack(pid, addr, segId, size, readOnly)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmUnmap::kernel-export-direct-use::unmap(pid, addr, len)",
   ),
   reviewedScalarKernelExportCall(
@@ -859,37 +979,16 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.installHostStdinPipe::kernel-export-direct-use::install(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-pointer-export-bypass::enable(lengthLo, lengthHi)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-pointer-export-bypass::enable(lengthLo, lengthHi, checkpointEnd! >>> 0, Math.floor(checkpointEnd! / 0x1_0000_0000))",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setKernelIoBudget::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#enableRootfsPersistence::kernel-export-direct-use::pristine()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.convertUnindexedRootfsPersistence::kernel-pointer-export-bypass::convert()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setJournalBudget(journalBudgetBytes)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::supportsStatLease()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::rootfsFormatVersion()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsJournalStateMemory::kernel-export-direct-use::used()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsJournalStateMemory::kernel-export-direct-use::pressure()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::rootfsFormatVersion()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::used()",
@@ -898,22 +997,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::limit()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#rootfsExportContainerVisit::kernel-export-direct-use::cancel()",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSyscallInner::kernel-export-direct-use::sync()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareRootfsPersistenceCompaction::kernel-export-direct-use::prepare(targetSlot)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointPreparedRootfsPersistence::kernel-export-direct-use::checkpoint(indexSlot)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.activateRootfsPersistenceCompaction::kernel-export-direct-use::activate()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.cancelRootfsPersistenceCompaction::kernel-export-direct-use::cancel()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.syncRootfsPersistence::kernel-export-direct-use::sync()",
@@ -939,9 +1023,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // host_proc_read_bytes, never a kernel-memory pointer.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::setMainChannel(pid, BigInt(stableChannelOffsets[0]!))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::admitPsync(pid)",
   ),
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
@@ -977,13 +1058,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#replaceProcessMetadataWithinKernelEntry::kernel-export-direct-use::commit(pid, token)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reserveHostRegionAtWithinKernelEntry::kernel-export-direct-use::reserveHostRegionAtFn( pid, this.toKernelPtr(request.pointer), this.toKernelPtr(request.length), )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#threadLaunchFailedWithinKernelEntry::kernel-export-direct-use::launchFailed(pid, tid, slotInUse ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reserveHostRegionWithinKernelEntry::kernel-export-direct-use::reserveHostRegionFn(pid, this.toKernelPtr(checkedLength))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setPointerWidthWithinKernelEntry::kernel-export-direct-use::setPointerWidthFn(pid, pointerWidth)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#giveBackThreadSlotWithinKernelEntry::kernel-export-direct-use::giveBack(pid, slot)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireKernelWaitsForProcess::kernel-export-direct-use::retire(pid)",
@@ -1016,22 +1094,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireBlockingRetryCaptureAfterExitedProcess::kernel-export-direct-use::getState(channel.pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#rollbackIpcShmatWithinKernelEntry::kernel-export-direct-use::kernelShmdt(channel.pid, shmid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setBrkBaseWithinKernelEntry::kernel-export-direct-use::setBrkBaseFn(pid, this.toKernelPtr(addr))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setBrkLimitWithinKernelEntry::kernel-export-direct-use::setBrkLimitFn(pid, this.toKernelPtr(brkLimit))",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setCredentialsWithinKernelEntry::kernel-export-direct-use::direct(pid, uid, gid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setMaxAddrWithinKernelEntry::kernel-export-direct-use::setMaxAddrFn(pid, this.toKernelPtr(maxAddr))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setMmapBaseWithinKernelEntry::kernel-export-direct-use::setMmapBaseFn(pid, this.toKernelPtr(mmapBase))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setupPtyWithinKernelEntry::kernel-export-direct-use::kernelPtyCreate(pid)",
@@ -1043,11 +1109,13 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#snapshotExecTcpListenerWakeIdsWithinKernelEntry::kernel-export-direct-use::getAcceptWake(pid, target.fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#startProcessWorkerWhenRunnableWithinKernelEntry::kernel-export-direct-use::getState(pid)",
-    2,
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#holdIfStopped::kernel-export-direct-use::hold(channel.pid, this.guestTidForChannel(channel))",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(PcmTransportMode.SharedClock)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::lenFn()",
@@ -1085,9 +1153,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.memoryGroupLaunchTarget::kernel-export-direct-use::(read as CallableFunction)(pid)",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetBackend::kernel-export-direct-use::(decide as CallableFunction)(ownerPid, target)",
-  ),
   // Enumeration of Rust's ledger by scalar group id.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.listMemoryGroups::kernel-export-direct-use::(next as CallableFunction)(after)",
@@ -1100,9 +1165,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(read as CallableFunction)(group)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(servesGpu as CallableFunction)(group)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareMemoryGroupProcess::kernel-export-direct-use::prepare(group, pid, Number(generation & 0xffffffffn), Number(generation >> 32n))",
@@ -1122,18 +1184,22 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.reportHostWritebackError::kernel-export-direct-use::reportError(report.pid ?? 0, BigInt(report.mapAddr ?? 0), backing.dev ?? 0n, backing.ino ?? 0n, report.toldFd ?? -1)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.finalizeExitedProcessBeforeLifecycleNotification::kernel-export-direct-use::getState(pid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getForkCount::kernel-export-direct-use::fn(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processSecureExecWithinKernelEntry::kernel-export-direct-use::query(pid)",
   ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareGroupedExecBackend::kernel-export-direct-use::callerOf(pid, request)",
+  ),
   // The spawn request's path and blob are caller-address-space values the
   // kernel reads from the caller's memory itself; nothing is staged.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::spawn( parentPid, callerTid, BigInt(pathPtr), Math.min(pathLen, 0xffff_ffff), BigInt(blobPtr), blobLen, )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut, )",
+  ),
+  // An exec request's path and lists are such addresses too.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",
@@ -1157,16 +1223,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.handleExit::kernel-export-direct-use::getProcessState(channel.pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleFork::kernel-export-direct-use::clearForkChild(childPid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleFork::kernel-export-direct-use::kernelForkProcess(parentPid, callerTid, mode)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmat::kernel-export-direct-use::kernelShmat( channel.pid, callerTid, shmid, // The kernel owns attachment accounting but not the process mapping // address; this legacy ABI slot is intentionally ignored by Rust. 0, flags, )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmat::kernel-export-direct-use::recordMapping( channel.pid, callerTid, kernelAllocatedAddr, shmid, size, )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleFork::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), mode, BigInt(origArgs[0]), BigInt(origArgs[1]), )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritHostFdMirrors::kernel-export-direct-use::getAcceptWake?.(parentPid, parentTarget.fd)",
@@ -1176,34 +1233,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::cancel(pid, target)",
-    // Reviewed scalar-only uses: cancel a stale/interrupted caller, and
-    // cancel a target whose retained byte length changed. Neither carries
-    // a kernel pointer, scratch lease, or reservation authority.
-    2,
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::commit(pid, callerTid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::size(pid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::cancel(childPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::commit(parentPid, childPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::size(childPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.notifyParentOfChildStateTransition::kernel-export-direct-use::hasNoCldStop(parentPid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmClockUpdate::kernel-export-direct-use::clockUpdate(requestedFrames)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::getProcessState?.(pid)",
@@ -1224,26 +1253,16 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.resolvePollReadinessIndices::kernel-export-direct-use::getRecvPipe(pid, fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.resumeStoppedProcess::kernel-export-direct-use::getState(pid)",
-    6,
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioChannels::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioPending::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioSampleRate::kernel-export-direct-use::fn()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.dup3::kernel-export-direct-use::fn(oldfd, newfd, flags)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.fchmod::kernel-export-direct-use::fn(fd, mode)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.fchown::kernel-export-direct-use::fn(fd, uid, gid)",
@@ -1304,54 +1323,29 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::loadImage(imageLenLo, imageLenHi)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
   ),
-  // KIFS v3 accepts eight scalar identity words and obtains volume bytes
-  // through the worker's positioned storage provider.
+  // A saved computer's exports take flags, a digest's words, a request number
+  // and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(...volume.identity)",
-  ),
-  // Journal control passes only the initialization flag and copied identity
-  // words. Mount and handoff move file bytes through the positioned storage
-  // imports, which retain custody of the checkpoint and redo handles.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountJournal(initialize, ...words)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::open(flags, ...base)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.initializeSavedKifsJournal::kernel-export-direct-use::initialize(...words)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::reply(request, answer)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareCheckpoint(...identityWords)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.compactSavedDisk::kernel-export-direct-use::compact()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareLog()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::activate()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.startRootfsWriteback::kernel-export-direct-use::maintain()",
   ),
+  // The image export takes a storage slot and a flag. Its bytes cross only the
+  // positioned-storage imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::cancel()",
-  ),
-  // The compact export takes no arguments. Its bytes cross only the active
-  // and target positioned-storage imports.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.writeRootfsImageTo::kernel-export-direct-use::compact()",
-  ),
-  // Generation handoff uses scalar status, identity words and positioned I/O.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kifsCompactionNeeded::kernel-export-direct-use::needed()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareKifsHandoff::kernel-export-direct-use::prepare(...words)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.activateKifsHandoff::kernel-export-direct-use::activate()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.cancelKifsHandoff::kernel-export-direct-use::cancel()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.stageSavedKifsV3::kernel-export-direct-use::stage(targetSlot, profile, ...words)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
   ),
   // Reviewed: `kernel_set_image_build_determinism` takes the image-build
   // seed and epoch as four 32-bit scalar words, once at boot before any
@@ -1374,6 +1368,272 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
 
 const auditAllowances: AuditAllowance[] = [
   ...nodeNativeSourceMemoryAllowances,
+  // In-thread kernel: direct syscalls in process Workers (direct-entry kernels).
+  {
+    key: "host/src/program-launcher.ts::ProgramLauncher.#prepare::kernel-memory-escape::host.createWorker(this.#withStartFault(kind, init))",
+    disposition: "kernel-control",
+    why: "Launches a process Worker. Its init carries the DirectKernelAttachment, with the shared kernel Memory for the Worker's own kernel instance, when direct syscalls are enabled. The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "host/src/program-launcher.ts::ProgramLauncher.#withStartFault::kernel-memory-return::init",
+    disposition: "kernel-control",
+    count: 2,
+    why: "Returns the init of a process Worker to #prepare unchanged when no test asked for its start to fail.",
+  },
+  {
+    key: "host/src/program-launcher.ts::ProgramLauncher.#withStartFault::kernel-memory-escape::Object.defineProperty({ ...init }, \"__kandeloTestStartFault\", { enumerable: true, get() { throw new Error(message); }, })",
+    disposition: "kernel-control",
+    why: "A test-only copy of the start data that throws on structured clone, to inject a Worker start failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::wasm-instance-authority::new WebAssembly.Instance(trampoline(), { h: { first } })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The syscall trampoline (trampoline.wat) defines no memory and imports only the first-call JavaScript entry. Its one-slot table later holds the attached kernel's kernel_direct_syscall export; only the syscall submit module imports its call export, as its direct entry, and the guest program calls that module.",
+  },
+  {
+    key: "host/src/syscall-submit.ts::syscallSubmitFunction::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory }, [SYSCALL_SUBMIT_HOST_MODULE]: hostImports, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The syscall submit module (crates/syscall-submit) imports only the program's own memory and two host functions: the heap safepoint and this Worker's in-thread kernel entry (or a fallback that sends every call to the channel). It is never given kernel memory, and its build check forbids data, tables, globals and a start function, so it owns no state in program memory.",
+  },
+  {
+    key: "host/src/fork-resume-generator.ts::GeneratorInstance.constructor::wasm-memory-authority::new WebAssembly.Memory({ initial: WPK_FORK_RESUME_MODULE_INITIAL_PAGES, maximum, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The fork resume generator's own memory: unshared, private to the kernel's one generator Worker and bounded by WPK_FORK_RESUME_MODULE_MAX_PAGES and the resume maps of the programs it holds. Only the generator instance below imports it; the generator Worker copies the resume maps and requested ranges of program bytes in and the generated module bytes out. No kernel or program memory is involved.",
+  },
+  {
+    key: "host/src/fork-resume-generator.ts::GeneratorInstance.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { [WPK_FORK_RESUME_MODULE_MEMORY_MODULE]: { [WPK_FORK_RESUME_MODULE_MEMORY_NAME]: this.memory, [WPK_FORK_RESUME_MODULE_IMPORT_READ]: read, }, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The fork resume generator (crates/fork-resume, embedded in the kernel) imports only its private memory above and the program reader; the kernel build check forbids any other import. The reader copies ranges of an indexed program's immutable bytes (a main program's or a loaded side module's, sent to the generator Worker as a copy and never program memory) into the generator's memory. The generator writes generated code there and never sees kernel or program memory.",
+  },
+  {
+    key: "host/src/fork-on-demand-resume.ts::resolveContinuationSites::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "Generated resume code for the main program's own saved call sites. It imports only entities that program exports (its memory, globals, tables, tags and function catalog) and the first new slot of the program's site table. On JavaScriptCore it also imports this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory.",
+  },
+  {
+    key: "host/src/retirement-checks.ts::RetirementChecksRewriter.#start::wasm-memory-authority::new WebAssembly.Memory({ initial: RETIREMENT_CHECKS_INITIAL_PAGES, maximum: maximumPages, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The retirement checks rewriter's own memory: unshared, private to the one rewriter object that creates it and bounded by RETIREMENT_CHECKS_MAX_PAGES and the size of the program being rewritten. Only the rewriter instance below imports it; requested ranges of program bytes are copied in and the rewritten module's bytes out. No kernel or program memory is involved.",
+  },
+  {
+    key: "host/src/retirement-checks.ts::RetirementChecksRewriter.#start::wasm-instance-authority::new WebAssembly.Instance(this.#module, { env: { memory, rc_read: (offset: number, length: number, destination: number): number => { offset >>>= 0; length >>>= 0; if (offset + length > this.#input.byteLength) return 1; new Uint8Array(memory.buffer, destination >>> 0, length) .set(this.#input.subarray(offset, offset + length)); return 0; }, rc_write: (source: number, length: number): number => { length >>>= 0; if (this.#written + length > this.#output.byteLength) return 1; this.#output.set(new Uint8Array(memory.buffer, source >>> 0, length), this.#written); this.#written += length; return 0; }, }, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The retirement checks rewriter (crates/retirement-checks, embedded in the kernel) imports only its private memory above and two functions over the program's immutable module bytes and the rewritten copy; the kernel build check forbids any other import. It never sees kernel or program memory.",
+  },
+  {
+    key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume, and on JavaScriptCore this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",
+    disposition: "kernel-control",
+    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::kernel-memory-escape::new WebAssembly.Instance(groupBridge32(), { k: { memory }, g: { memory: guest.memory }, a: { live: guest.access.live, check: guest.access.check, span: guest.access.span }, b: { pid: immutable(\"i32\", pid), root: immutable(\"i32\", guest.root), maximum: immutable(\"i32\", guest.maximumPages), replica: immutable(\"i32\", guest.replica), serial: immutable(\"i64\", guest.serial), generation: immutable(\"i64\", guest.generation), }, })",
+    disposition: "kernel-control",
+    why: "The grouped bridge (groupbridge32.wat) imports the kernel Memory, this Worker's group Memory and the SDK access module's live, check and span exports, and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports. Each proves the pid, the running image, the kernel range and every guest page's rights in Wasm before it copies, and answers EFAULT otherwise. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::wasm-instance-authority::new WebAssembly.Instance(bridge32(), { k: { memory }, p: { memory: guest }, b: { pid: immutable(\"i32\", pid) }, })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The bridge module (bridge32.wat) imports the kernel Memory and this Worker's one wasm32 process Memory and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports, each bounds-checked in Wasm against that pid. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateGuestBridge::wasm-instance-authority::new WebAssembly.Instance(groupBridge32(), { k: { memory }, g: { memory: guest.memory }, a: { live: guest.access.live, check: guest.access.check, span: guest.access.span }, b: { pid: immutable(\"i32\", pid), root: immutable(\"i32\", guest.root), maximum: immutable(\"i32\", guest.maximumPages), replica: immutable(\"i32\", guest.replica), serial: immutable(\"i64\", guest.serial), generation: immutable(\"i64\", guest.generation), }, })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The grouped bridge (groupbridge32.wat) imports the kernel Memory, this Worker's group Memory and the SDK access module's live, check and span exports, and exports only the kernel's host_proc_read_bytes/write_bytes/validate_range imports. Each proves the pid, the running image, the kernel range and every guest page's rights in Wasm before it copies, and answers EFAULT otherwise. Its exports go only into the procslots table of this Worker's kernel instance.",
+  },
+  {
+    key: "host/src/syscall-submit.ts::groupedSubmit::wasm-instance-authority::new WebAssembly.Instance(groupSubmitModule(), { a: { load: access.load }, h: binding.guardHostFunctions({ channel: overChannel, exited }), b: { root: i32(root), maximum: i32(maximumPages), replica: i32(replica) }, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The grouped submit module (groupsubmit.wat) defines no memory and imports none, only the SDK access module's translated load, two host functions over the group address space and three constants of this image. Its tables hold the program's own checkpoint and this Worker's in-thread kernel entry, and only its submit export reaches the program.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getPrototypeOf(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertyDescriptors(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertySymbols(value)",
+    disposition: "kernel-control",
+    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachmentForGroupedTask::kernel-memory-return::this.directAttachment(pid, tid, registration.memory)",
+    disposition: "kernel-control",
+    why: "Only when direct syscalls are enabled and pid is a registered grouped process: the attachment for that grouped Worker's launch, from directAttachment, which carries the shared kernel Memory for the Worker's own kernel instance.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-memory-escape::new WebAssembly.Instance(module, { env: envImports })",
+    disposition: "kernel-control",
+    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-memory-store::envImports[imp.name] = memory",
+    disposition: "kernel-control",
+    why: "The kernel module's own memory import is satisfied with the shared kernel Memory; envImports goes only to that kernel instantiation.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view-escape::Atomics.compareExchange(words, lock, 0, 1)",
+    disposition: "kernel-control",
+    why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view-escape::Atomics.store(words, lock, 0)",
+    disposition: "kernel-control",
+    why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-view::new DataView(memory.buffer)",
+    disposition: "rust-lent",
+    why: "host_clock_gettime writes the two 8-byte destinations Rust lent through the import, after proving both lie in the current kernel buffer (EFAULT otherwise, never a throw under the kernel lock). The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view::new Int32Array(memory.buffer)",
+    disposition: "kernel-control",
+    why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-view::new Uint8Array(memory.buffer, start, count)",
+    disposition: "rust-lent",
+    why: "host_getrandom publishes at most 64 KiB of already generated bytes into the destination Rust lent, after a range proof against the current kernel buffer, as the kernel Worker's import does. The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-write::Atomics.compareExchange(words, lock, 0, 1)",
+    disposition: "kernel-control",
+    why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-write::Atomics.store(words, lock, 0)",
+    disposition: "kernel-control",
+    why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-write::new Uint8Array(memory.buffer, start, count).set(bytes)",
+    disposition: "rust-lent",
+    why: "host_getrandom publishes at most 64 KiB of already generated bytes into the destination Rust lent, after a range proof against the current kernel buffer, as the kernel Worker's import does. The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-write::view.setBigInt64(nsec, ns % 1_000_000_000n, true)",
+    disposition: "rust-lent",
+    why: "host_clock_gettime writes the two 8-byte destinations Rust lent through the import, after proving both lie in the current kernel buffer (EFAULT otherwise, never a throw under the kernel lock). The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-write::view.setBigInt64(sec, ns / 1_000_000_000n, true)",
+    disposition: "rust-lent",
+    why: "host_clock_gettime writes the two 8-byte destinations Rust lent through the import, after proving both lie in the current kernel buffer (EFAULT otherwise, never a throw under the kernel lock). The view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::wasm-instance-authority::new WebAssembly.Instance(module, { env: envImports })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell.listen::kernel-view-escape::Atomics.waitAsync(words, index, seen)",
+    disposition: "kernel-read",
+    why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell::kernel-view::new Int32Array(this.#kernelMemory.buffer)",
+    disposition: "kernel-read",
+    why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-return::memory",
+    disposition: "kernel-control",
+    why: "Only when direct syscalls are enabled, the preparation carries the shared kernel Memory for a Worker's own kernel instance, to a spare Worker or inside a process Worker's attachment (DirectKernelPreparation.memory is seeded as kernel memory, so its uses there are audited).",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-escape::directKernelIds.get(memory)",
+    disposition: "kernel-control",
+    why: "The kernel Memory is only a WeakMap key: its identity names the kernel generation (kernelId) so a Worker never attaches an instance it prepared on another kernel memory. Nothing reads or writes the memory there.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-escape::directKernelIds.set(memory, kernelId = ++lastDirectKernelId)",
+    disposition: "kernel-control",
+    why: "The kernel Memory is only a WeakMap key: its identity names the kernel generation (kernelId) so a Worker never attaches an instance it prepared on another kernel memory. Nothing reads or writes the memory there.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachment::kernel-memory-return::preparation",
+    disposition: "kernel-control",
+    why: "Only when direct syscalls are enabled, the attachment returned for a process Worker's start data extends the preparation, which carries the shared kernel Memory for that Worker's own kernel instance (DirectKernelPreparation.memory is seeded as kernel memory, so its uses there are audited).",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::preparedKernelMemory::kernel-memory-return::return preparation?.memory;",
+    disposition: "kernel-control",
+    why: "Returns the kernel Memory this Worker's own direct-kernel preparation already holds, for the Worker entry's drain only. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::init.direct?.memory",
+    disposition: "kernel-control",
+    count: 2,
+    why: "The process and thread init paths name the attachment's kernel Memory for the drain they pass to the terminal fence. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::preparedKernelMemory()",
+    disposition: "kernel-control",
+    why: "A stopped spare names its prepared kernel Memory for the drain its terminal fence runs. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/worker-entry-browser.ts::drainFor::kernel-memory-escape::memories().filter((m): m is WebAssembly.Memory => m !== undefined)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/wasm-instance-retention.ts::noteKernelMemoryInstance::kernel-memory-escape::retainedKernelMemories.add(memory)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker records the exact kernel Memory object each of its kernel instances imports, in a module-level set that the drain empties when every instance is collected. The set only keeps the object alive, so an instance never outlives the Memory object a grow reads through it; nothing reads, writes or posts the memory there.",
+  },
+  {
+    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-buffer-escape::structuredClone(memory.buffer)",
+    disposition: "kernel-control",
+    why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
+  },
+  {
+    key: "host/src/node-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
+    disposition: "kernel-control",
+    why: "The Node adapter's spare-preparation provider: with direct syscalls enabled, it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
+  },
+  {
+    key: "host/src/browser-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
+    disposition: "kernel-control",
+    why: "The browser adapter's spare-preparation provider: with direct syscalls enabled, it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
+  },
+  {
+    key: "host/src/spare-worker-pool.ts::postSparePreparation::kernel-memory-escape::worker.postMessage(message)",
+    disposition: "kernel-control",
+    why: "Posts a new spare Worker its DirectPrepareMessage: the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::prepareDirectKernel::kernel-memory-store::preparation = next",
+    disposition: "kernel-control",
+    why: "The Worker keeps the kernel Worker's preparation (kernel Memory, Module and import list) only to instantiate its own kernel instance, now and again after a process when the realm is reused. Nothing else reads it.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::wasm-instance-authority::new WebAssembly.Instance(procSlots())",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "procslots.wat defines no memory and imports nothing. Its exports are the kernel instance's host_proc_read_bytes/write_bytes/validate_range imports, forwarding through a three-slot table that attach fills with this process's bridge32 exports; they go only to the kernel instance.",
+  },
   {
     key: "crates/shared-memory-instrument/tests/fixtures/offsets-node.mjs::<module>::wasm-memory-authority::new WebAssembly.Memory({initial:64,maximum:128,shared:true})",
     disposition: "non-kernel",
@@ -1429,10 +1689,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The disposable GPU worker allocates the kgpu executor's private nonshared memory, device-side state like the GBM baseline. It runs in its own worker, apart from any kernel Memory, and its 16 MiB ceiling is budgeted in runtime-memory-profile.ts.",
   },
   {
-    key: "host/src/kgpu/gpu-worker.ts::startGpuWorker::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() })",
+    key: "host/src/kgpu/gpu-worker.ts::startGpuWorker::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, ...shell.imports() })",
     disposition: "non-kernel",
     authorityOwner: "framebuffer",
-    why: "The kgpu executor instance imports only its own private memory and the backend callbacks. Group memory reaches it only as bytes the shell copies into that memory, and no kernel Memory exists in the GPU worker.",
+    why: "The kgpu executor instance imports only its own private memory, the WebGL 2 calls and the shell's callbacks. Group memory reaches it only as bytes the shell copies into that memory, and no kernel Memory exists in the GPU worker.",
   },
   {
     key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-memory-authority::new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES })",
@@ -1441,10 +1701,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "A regression replay (test-only, slice 7 J8) runs a fresh kgpu executor in its own disposable GPU worker with no kernel. Its private nonshared memory has the live executor's 16 MiB ceiling (runtime-memory-profile.ts); no kernel or group Memory exists in that worker.",
   },
   {
-    key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() })",
+    key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, ...shell.imports() })",
     disposition: "non-kernel",
     authorityOwner: "framebuffer",
-    why: "The replay executor instance imports only its own private memory and the backend callbacks, as the live worker's does. Captured group bytes reach it only as copies the shell makes from the replay backing; the instance is dropped with the disposable worker.",
+    why: "The replay executor instance imports only its own private memory, the WebGL 2 calls and the shell's callbacks, as the live worker's does. Captured group bytes reach it only as copies the shell makes from the replay backing; the instance is dropped with the disposable worker.",
   },
   {
     key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-memory-authority::new WebAssembly.Memory({ initial: 0, maximum: 0 })",
@@ -1533,6 +1793,344 @@ const auditAllowances: AuditAllowance[] = [
     why: "The active-data translated oracle reuses its Worker-owned group backing to test data-drop/start ordering. The instance and exports stay local and only copied result metadata is returned; no Rust kernel participates.",
   },
   {
+    key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-view::new Int32Array(memory.buffer, (kernel.kernel_direct_bkl_addr as () => number)(), 1)",
+    disposition: "kernel-read",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-pointer-export-bypass::exitWhileHoldingLock(testInstance.exports as Record<string, unknown>, memory)",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-escape::new WebAssembly.Instance(module, { env })",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::env[imp.name] = memory",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::this.#memory = memory",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { env })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view-escape::Atomics.waitAsync(word, this.#lockIndex, expected)",
+    disposition: "kernel-read",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view::new Int32Array(this.#memory.buffer)",
+    disposition: "kernel-read",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.#directLockEntryFailure::kernel-export-direct-use::this.#directLockHolder?.()",
+    disposition: "kernel-control",
+    why: "kernel_direct_lock_holder is ()->i32, called after taking the kernel lock trapped: it reads the poisoned lock word and returns the dead holder's owner id, which only names the process in the failure message. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory.livePages::kernel-memory-escape::memory.grow(0)",
+    disposition: "kernel-control",
+    why: "Reads the kernel memory's true size under the engine's lock, before and after an instantiation on it. Growing by zero pages changes nothing; the size only decides whether the instance is created again (the JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE workaround on Bun).",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory.livePages::kernel-memory-return::(): number => memory.grow(0)",
+    disposition: "kernel-control",
+    why: "Reads the kernel memory's true size under the engine's lock, before and after an instantiation on it. Growing by zero pages changes nothing; the size only decides whether the instance is created again (the JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE workaround on Bun).",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-view::new Int32Array(memory.buffer, growGate, 1)",
+    disposition: "kernel-control",
+    why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-view-escape::Atomics.compareExchange(word, 0, state, state + 1)",
+    disposition: "kernel-control",
+    why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-view-escape::Atomics.sub(word, 0, 1)",
+    disposition: "kernel-control",
+    why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-write::Atomics.compareExchange(word, 0, state, state + 1)",
+    disposition: "kernel-control",
+    why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory::kernel-write::Atomics.sub(word, 0, 1)",
+    disposition: "kernel-control",
+    why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::(growGate as () => number | bigint)()",
+    disposition: "kernel-control",
+    why: "kernel_memory_grow_gate_addr is ()->i32/i64: it returns the address of the kernel-memory grow gate word, kept as a number for process Workers' kernel instantiations. No pointer or scratch authority crosses into the kernel.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directGrowGate: () => this.#directGrowGate, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, }, ], )",
+    disposition: "kernel-control",
+    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface. For direct syscalls it also grants the kernel Module, TLS layout, kernel-memory grow-gate address and import list a process Worker's own kernel instance needs, plus raw lock-poison and lock-holder reads and a lock-change wait that touch only the kernel lock's atomics.",
+  },
+  {
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.#sendPreparation::kernel-memory-escape::this.#port.postMessage({ type: \"prepare\", preparation })",
+    disposition: "kernel-control",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
+    disposition: "kernel-control",
+    why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (CentralizedKernelWorker.directAttachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.setSparePreparation::kernel-memory-store::this.#preparation = preparation",
+    disposition: "kernel-control",
+    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem5))",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-store::kmem5 = kernelMemory(sigs)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(k, kmem, workerData.pid, workerData.owner)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc2, kmem2, pid2, owner2)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc2b, kmem2, pid2, 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view-store::word2 = new Int32Array(kmem2.buffer, Number(kernel2.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view-store::word5 = new Int32Array(kmem5.buffer, Number(kernel5.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view::new Int32Array(kmem2.buffer, Number(kernel2.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-read",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-view::new Int32Array(kmem5.buffer, Number(kernel5.kernel_direct_bkl_addr()), 1)",
+    disposition: "kernel-read",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem5))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::lockObserver::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    why: "Test lock observer under tests/kernel-sync/ (wasm-types.mjs lockObserver), standing in for the Worker supervisor's: a kernel instance on the check's own kernel memory that never attaches, runs on the kernel's observer stack and calls only the lock-observer exports. In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::lockObserver::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "Test lock observer under tests/kernel-sync/ (wasm-types.mjs lockObserver), standing in for the Worker supervisor's: a kernel instance on the check's own kernel memory that never attaches, runs on the kernel's observer stack and calls only the lock-observer exports. In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#holder = kernel.kernel_direct_lock_holder as () => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#poisonIfHolder = kernel.kernel_direct_poison_if_holder as (owner: number) => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#prepareWait = kernel.kernel_direct_bkl_prepare_wait as () => number",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.holder::kernel-export-direct-use::this.#holder()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.poisonIfHolder::kernel-export-direct-use::this.#poisonIfHolder(owner)",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-export-direct-use::this.#prepareWait()",
+    disposition: "kernel-control",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    count: 5,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem2))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    count: 3,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem3))",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    count: 2,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::kernelMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: m.initial, maximum: m.maximum ?? 16384, shared: true })",
+    disposition: "kernel-control",
+    authorityOwner: "kernel",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_create_process()",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_create_process()",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-export-direct-use::kernel3.kernel_create_process()",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
+    disposition: "kernel-control",
+    count: 5,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem2))",
+    disposition: "kernel-control",
+    count: 3,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-escape::new WebAssembly.Instance(kmod, stubImports(sigs, kmem3))",
+    disposition: "kernel-control",
+    count: 2,
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-store::kmem = kernelMemory(sigs)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-store::kmem2 = kernelMemory(sigs)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-memory-store::kmem3 = kernelMemory(sigs)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc, kmem, pid)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::kernel-pointer-export-bypass::selfAttach(proc3, kmem3, pid3)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/direct-kernel-check.mjs::start::kernel-memory-escape::new Worker(new URL(import.meta.url), { workerData: data })",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::kernelMemory::kernel-memory-return::return new WebAssembly.Memory({ initial: m.initial, maximum: m.maximum ?? 16384, shared: true });",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-view-escape::Atomics.compareExchange(words, boot >>> 2, 0, 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-view-escape::Atomics.store(words, boot >>> 2, 0)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-view::new Int32Array(kmem.buffer)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-write::Atomics.compareExchange(words, boot >>> 2, 0, 1)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-write::Atomics.store(words, boot >>> 2, 0)",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::stubImports::kernel-memory-return::env",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
+    key: "tests/kernel-sync/wasm-types.mjs::stubImports::kernel-memory-store::env[imp.name] = memory",
+    disposition: "kernel-control",
+    why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
+  },
+  {
     key: "host/src/kernel.ts::WasmPosixKernel.#compareProcessSnapshot::kernel-memory-escape::new IntrinsicWasmInstance(module, { env: { kernel: memory, process: processMemory }, })",
     disposition: "rust-lent",
     why: "Only the fixed structurally audited read-only comparator borrows the two existing Memories after whole-range and exact-generation proof. No start, store, defined memory, external callback, cached Instance or escaping export is admitted.",
@@ -1595,10 +2193,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "Only known constructor sites record exact frozen scalar descriptors under a weak Memory key. Values contain no Memory, buffer, Instance or function, so the record does not strongly own a process generation.",
   },
   {
-    key: 'host/src/browser-process-memory-factory.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory(request.ptrWidth === 8 ? { initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor : { initial: request.initialPages, maximum: request.maximumPages, shared: true, })',
+    key: 'host/src/process-memory.ts::constructProcessMemory::wasm-memory-authority::new WebAssembly.Memory(request.ptrWidth === 8 ? { initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor : { initial: request.initialPages, maximum: request.maximumPages, shared: true, })',
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "This self-contained constructor creates only the admitted guest address space, normally in a disposable realm and once in its owner after native constructor exhaustion. It has no kernel imports or kernel memory; the allocator validates and records fresh process ownership before exposing it.",
+    why: "This self-contained constructor makes only the memories of programs, in the kernel Worker or in a Worker made only for that. It has no kernel imports or kernel memory.",
   },
   ...reviewedScalarKernelExportCalls,
   {
@@ -1640,6 +2238,16 @@ const auditAllowances: AuditAllowance[] = [
     key: "packages/registry/spidermonkey/node-compat/adapter.js::evalScriptAsFunction::dynamic-code-contract::(0, eval)(source + '\\n//# sourceURL=' + filename)",
     disposition: "non-kernel",
     why: "The SpiderMonkey Node-compat adapter intentionally evaluates package JavaScript as its documented script-loader boundary; it is outside the kernel worker and receives no kernel WebAssembly authority.",
+  },
+  {
+    key: "tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
+    disposition: "non-kernel",
+    why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
+  },
+  {
+    key: "tests/runtime-workarounds/JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
+    disposition: "non-kernel",
+    why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
   },
   {
     key: "scripts/node-core-survey/supplemental/test-kandelo-dynamic-parser-formats.js::<module>::dynamic-code-contract::eval(source)",
@@ -1692,16 +2300,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The survey evaluates a fixed function-source probe in the test Node process to compare it with the same probe in the VM and Worker.",
   },
   {
-    key: 'apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: BigInt(initialPages) as unknown as number, maximum: BigInt(MAX_PAGES) as unknown as number, shared: true, address: "i64", } as WebAssembly.MemoryDescriptor)',
+    key: "apps/browser-demos/test/fixtures/browser-process-memory-churn-worker.ts::newBallast::wasm-memory-authority::new WebAssembly.Memory({ initial: 1, maximum: BALLAST_PAGES, shared: true })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "This memory64 branch creates only the diagnostic demo process's shared guest memory.",
-  },
-  {
-    key: "apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: initialPages, maximum: MAX_PAGES, shared: true, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This memory32 branch creates only the diagnostic demo process's shared guest memory.",
+    why: "The churn test's ballast fills WebKit's reservation pool with one-page shared memories in its own dedicated test Worker, then drops some so churn runs near the limit. No kernel, guest program or persistent realm receives them; only scalar counts leave the Worker.",
   },
   {
     key: "apps/browser-demos/public/terminate-atomics-worker.js::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true })",
@@ -1752,13 +2354,13 @@ const auditAllowances: AuditAllowance[] = [
     why: "This browser epoll reproduction creates its test process memory, not the kernel's linear memory.",
   },
   {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(mainModule, { ...forkTables, env: { memory, ...mainEnv }, kernel: { kernel_fork: finishBorrowedFork }, })",
+    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(mainModule, { ...extensionImports, env: { memory, ...mainEnv }, kernel: { kernel_fork: finishBorrowedFork }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This isolated browser worker instantiates the user process's main fork-replay module against the request-owned process memory and wrapped continuation imports.",
   },
   {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(sideModule, { ...forkTables, env: { memory, ...sideEnv }, })",
+    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(sideModule, { ...extensionImports, env: { memory, ...sideEnv }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This isolated browser worker instantiates the user process's side module against the same request-owned process memory and activation-specific replay imports.",
@@ -1776,18 +2378,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "This exact dedicated test-worker site is injected through the module-secret kernel harness and retains the raw instance only long enough to verify returning kernel exports restore the Wasm shadow stack; production still publishes only the gated facade.",
   },
   {
-    key: "apps/browser-demos/test/fixtures/opfs-overlay-prototype-client-worker.ts::openPrototype::wasm-memory-authority::new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The isolated overlay prototype worker creates its own disposable shared memory; it does not receive the running kernel's memory.",
-  },
-  {
-    key: "apps/browser-demos/test/fixtures/opfs-overlay-prototype-client-worker.ts::openPrototype::wasm-instance-authority::WebAssembly.instantiate(module, imports)",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The isolated overlay prototype instance receives only its test-owned memory and storage imports, never a running kernel instance.",
-  },
-  {
     key: "benchmarks/measure-fork-memory-components.mjs::measureSharedMemoryWorker::wasm-memory-authority::new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES, shared: true, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
@@ -1799,18 +2389,6 @@ const auditAllowances: AuditAllowance[] = [
     authorityOwner: "process-memory",
     count: 2,
     why: "These two standalone measurement allocations are the disposable parent and child process memories used to compare full and sparse cloning RSS.",
-  },
-  {
-    key: 'host/src/process-memory.ts::ProcessMemoryAllocator.createMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The memory64 branch creates one allocator-owned process generation and immediately records its exact ownership and byte charge.",
-  },
-  {
-    key: "host/src/process-memory.ts::ProcessMemoryAllocator.createMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: request.initialPages, maximum: request.maximumPages, shared: true, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The memory32 branch creates one allocator-owned process generation and immediately records its exact ownership and byte charge.",
   },
   {
     key: "images/vfs/lib/kandelo-image-fs.ts::KandeloImageFs.create::wasm-instance-authority::new WebAssembly.Instance( new WebAssembly.Module( moduleBytes.buffer.slice( moduleBytes.byteOffset, moduleBytes.byteOffset + moduleBytes.byteLength, ) as ArrayBuffer, ), )",
@@ -1837,11 +2415,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The positioned image composer checks exactly six byte-transport imports, owns its private nonshared module memory, and lends bounded windows to a token-bound target. It cannot access a running kernel instance; Rust owns format construction and verification.",
   },
   {
-    key: "host/src/dylink.ts::instantiateSharedLibrarySteps::wasm-instance-authority::new WebAssembly.Instance(module, instanceImports)",
+    key: "host/src/dylink.ts::instantiateSharedLibrarySteps.create::wasm-instance-authority::new WebAssembly.Instance(created, instanceImports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    count: 2,
-    why: "Both branches instantiate a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; neither branch receives kernel memory.",
+    why: "Instantiates a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; the instantiation never receives kernel memory.",
   },
   {
     key: "host/src/fork-anyref-transit.ts::ForkAnyrefTransitTable.constructor::wasm-instance-authority::new WebAssembly.Instance(compileProviderModule())",
@@ -1850,7 +2427,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The fork transit provider has no imports or linear memory and owns only the process worker's temporary externref table.",
   },
   {
-    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(fill32Module, { m: { m: memory } })",
+    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(module, { m: { m: memory } })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This stateless helper imports one shared wasm32 process or group memory that its caller already holds and exports a single memory.fill function. Its module is a fixed byte array checked against its source text by memory-fill.test.ts: no start function, data, table, globals, growth or callbacks. The kernel's memory64 Memory cannot satisfy the wasm32 import, so linking fails and the caller keeps its typed-array fill. It creates no Memory and owns no lifecycle: the function is cached in a WeakMap keyed by the Memory, so it is released with that Memory. Callers do their own bounds checks first.",
@@ -1922,18 +2499,18 @@ const auditAllowances: AuditAllowance[] = [
     why: "This standalone Node source-control runner instantiates the before/after GTK accessibility handler fixture with an empty import object, so it receives no kernel or process Memory. check-a11y-signal-contracts.sh links the extracted handler-definition recorders with a separate marshaller-type caller freestanding, with --no-entry and only run_case/recorded_arg exported; it admits no unresolved imports. Each instance owns only private fixture storage and remains local to this runner.",
   },
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ initial: 24n, maximum: intrinsicBigInt(maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
+    key: 'host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ initial: intrinsicBigInt(initialPages), maximum: intrinsicBigInt(maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why:
-      "This true-private memory64 branch creates the dedicated kernel linear memory at the host memory profile's ceiling.",
+      "This true-private memory64 branch creates the dedicated kernel linear memory at the kernel Wasm's declared minimum, with the host memory profile's ceiling.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ // The linker minimum is 24 pages; the ceiling remains the host budget. initial: 24, maximum: maximumPages, shared: true, })",
+    key: "host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::wasm-memory-authority::new IntrinsicWasmMemory({ // The linker's minimum; the ceiling remains the host budget. initial: initialPages, maximum: maximumPages, shared: true, })",
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why:
-      "This true-private memory32 branch creates the dedicated kernel linear memory at the host memory profile's ceiling.",
+      "This true-private memory32 branch creates the dedicated kernel linear memory at the kernel Wasm's declared minimum, with the host memory profile's ceiling.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::wasm-instance-authority::intrinsicApply( intrinsicWasmInstantiate, WebAssembly, [module, importObject], )",
@@ -1942,25 +2519,13 @@ const auditAllowances: AuditAllowance[] = [
     why: "The captured intrinsic instantiates the kernel module with its private kernel-memory import object.",
   },
   {
-    key: 'host/src/process-memory.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: BigInt(layout.initialPages), maximum: BigInt(layout.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This ordinary memory64 factory creates caller-owned process memory.",
-  },
-  {
-    key: "host/src/process-memory.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: layout.initialPages, maximum: layout.maximumPages, shared: true, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This ordinary memory32 factory creates caller-owned process memory.",
-  },
-  {
-    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, threadInstanceImports)",
+    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? guardedThreadImports) as WebAssembly.Imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This thread worker executes a user module against the activation-owned wrapped view of that process's imports.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate( module, mainInstantiationImports as unknown as WebAssembly.Imports, )",
+    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate( module, mainImportedStatePreparation.imports as unknown as WebAssembly.Imports, )",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This replay-capable main activation receives reconstructed process imports and caller-owned process memory, never kernel memory.",
@@ -2031,6 +2596,11 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/host-adapter-manifest.ts::readKernelHostAdapterManifest::kernel-view::new IntrinsicDataView( buffer, pointer, HOST_ADAPTER_MANIFEST_SIZE, )",
     disposition: "kernel-read",
     why: "The fixed-size manifest view is created only after a lossless pointer conversion and complete current-buffer range proof, read synchronously, and never returned.",
+  },
+  {
+    key: "host/src/host-adapter-manifest.ts::readKernelEmbeddedModuleBytes::kernel-view::new IntrinsicUint8Array(buffer, pointer, length)",
+    disposition: "kernel-read",
+    why: "The view over a module the kernel embeds (the syscall submit module or the fork resume generator) is created only after the kernel/Memory pair is authenticated, both scalars convert losslessly and the range is proven against the current buffer. It is copied immediately with the captured slice and never returned; the caller compiles only the private copy.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::scratch-address-contract::runtimeAccess.instance()",
@@ -2139,11 +2709,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The lazily created kgpu region allocates through the current entry's scope, binds the persistent gated generation, private Memory and the explicit outbox capacity, and is used only through synchronous checked leases for kernel_kgpu_drain and kernel_kgpu_complete.",
   },
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#ensureAudioScratch::scratch-region-factory-call::allocateKernelScratchRegion( this.#memory, alloc, WasmPosixKernel.AUDIO_SCRATCH_SIZE, this.#kernelPtrWidth, "kernel audio scratch", this.#instance!, )',
-    disposition: "scratch-core",
-    why: "The lazily created audio region binds the same private generation and explicit capacity and is used only through synchronous checked leases.",
-  },
-  {
     key: "host/src/kernel.ts::WasmPosixKernel.#getMemoryBuffer::kernel-view-return::return new IntrinsicUint8Array(wasmMemoryBuffer(this.#memory));",
     disposition: "kernel-read",
     why: "This true-private current-buffer view is returned only to the separately audited checked read and Rust-lent write helpers and never crosses a callback or promise.",
@@ -2195,19 +2760,9 @@ const auditAllowances: AuditAllowance[] = [
   },
 
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_read destination")',
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_disk_read destination")',
     disposition: "rust-lent",
-    why: "The active journal read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_target_read destination")',
-    disposition: "rust-lent",
-    why: "The checkpoint or target read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_compaction_read destination")',
-    disposition: "rust-lent",
-    why: "The compaction source read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
+    why: "The disk file read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
   },
   {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statPtr, WASM_STAT_SIZE, "host_fstat destination", )',
@@ -2330,11 +2885,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The raw sink runs only after lossless pointer conversion, explicit Rust-lent capacity/current-memory proof, and an intrinsic producer-length check; it publishes once synchronously.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; }, }, ], )",
-    disposition: "kernel-control",
-    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface.",
-  },
-  {
     key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-return::() => this.#memory",
     disposition: "kernel-control",
     why: "This closure is reachable only through the package-private worker WeakMap and returns the current private Memory to that dedicated worker, not to a public caller.",
@@ -2364,38 +2914,11 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
   },
-  // Rootfs/tmpfs boot path. `#maybeLoadKernelRootfs` stages host-authored
-  // trusted boot config (the NUL-separated foreign mount prefixes) into a
-  // kernel-owned scratch region that the kernel's own `kernel_alloc_scratch`
-  // allocated, then hands the kernel-authored pointer plus its exact byte
-  // length to `kernel_rootfs_set_foreign_prefixes`. Every destination pointer
-  // originates from the kernel allocator, every source is trusted boot
-  // config, and no guest-controlled pointer or length reaches kernel memory.
-  // The remaining calls, and `enableKernelTmpfs`, pass control scalars only.
+  // The rootfs and tmpfs boot path passes control scalars only.
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::scratch-allocator-call::alloc(encoded.byteLength)",
-    disposition: "scratch-core",
-    why: "The rootfs boot path allocates a kernel-owned scratch region sized to the NUL-separated foreign-prefix bytes through the kernel's own scratch allocator; the returned pointer is kernel-authored and stays private to this synchronous foreign-prefix publish.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-view::new Uint8Array(memory.buffer, fptrValue, encoded.byteLength)",
-    disposition: "kernel-control",
-    why: "This fixed-size view over the kernel-allocated scratch pointer stages the host-authored NUL-separated foreign mount prefixes into kernel memory; the pointer is kernel-authored, no guest-controlled pointer or length is involved, and the view is written once and discarded.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-write::new Uint8Array(memory.buffer, fptrValue, encoded.byteLength).set(encoded)",
-    disposition: "kernel-control",
-    why: "Copies the trusted host-authored foreign-prefix bytes into the kernel-allocated scratch region sized to that exact byte length; the destination is a kernel-authored pointer and the source is trusted boot config, so no guest pointer reaches kernel memory.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
     disposition: "kernel-control",
     why: "kernel_set_rootfs_now receives only host clock control scalars (seconds high/low and nanoseconds); it borrows no kernel-memory pointer.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setForeign(fptr, encoded.byteLength)",
-    disposition: "kernel-control",
-    why: "kernel_rootfs_set_foreign_prefixes reads the trusted NUL-separated mount prefixes from the kernel-authored scratch pointer staged above and its exact byte length; the pointer originates from the kernel's own allocator, not from any guest input.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNosuid(this.#rootfsNosuid ? 1 : 0)",
@@ -2448,6 +2971,20 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_publish_process_exit",
     )).toEqual([{ name: "pid", type: "u32" }]);
+  });
+
+  it("keeps the reviewed image request classification scalar-only", () => {
+    expect(kernelExportSignatureFromSnapshot(
+      abiSnapshotSource,
+      "kernel_image_request",
+    )).toBe("(i32,i64) -> (i32)");
+    expect(rustKernelExportParameters(
+      kernelWasmApiSource,
+      "kernel_image_request",
+    )).toEqual([
+      { name: "pid", type: "u32" },
+      { name: "generation", type: "u64" },
+    ]);
   });
 
   it("keeps the reviewed wake settlement scalar-only", () => {
@@ -2665,8 +3202,8 @@ describe("kernel scratch static contract", () => {
       // have to come back in wasm_api.rs, one of the two legacy glue files,
       // or the ABI snapshot, and all four are asserted below.
       //
-      // kernel_ipc_shmdt is the one entry with live prefix relatives
-      // (kernel_ipc_shmdt_addr, _for_process, _for_task, ...). The \b
+      // kernel_ipc_shmdt has a live prefix relative
+      // (kernel_ipc_shmdt_addr). The \b
       // anchors below stop those from masking the exact obsolete name,
       // because "_" is a word character.
       "kernel_clear_argv",
@@ -2944,10 +3481,10 @@ describe("kernel scratch static contract", () => {
       );
     }
 
-    // The kernel reads and parses the request itself, so the host keeps only
-    // the whole-request bound and must not re-derive the parser's limits.
-    expect(hostKernelWorkerSource).toMatch(/\bSPAWN_WIRE_MAX_BYTES\b/);
+    // The kernel reads and parses the request itself, so the host must not
+    // derive any of its limits again.
     for (const name of [
+      "SPAWN_WIRE_MAX_BYTES",
       "SPAWN_MAX_ARGV_COUNT",
       "SPAWN_MAX_ENVP_COUNT",
       "SPAWN_MAX_ACTION_COUNT",

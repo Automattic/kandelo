@@ -15,11 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../../../host/src/node-kernel-host";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 import { saveShellDerivedBuildGuestSnapshot } from "./package-shell-vfs-build";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 import { WORDPRESS_SECRET_NAMES } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
@@ -357,10 +357,11 @@ async function withKernelSession(
  *
  * Everything seeded here is public -- anyone can rebuild it -- so nothing it
  * produces may remain a secret on a running machine. The image's first-boot
- * service replaces the WordPress keys and salts from the machine's real
- * entropy (`wordpressFirstBootSecretsService`), and the build installs with
- * public placeholder keys (`buildOnlyWordPressSecrets`). Why the image is
- * built this way rather than installed on first boot is recorded in
+ * service (`/etc/dinit.d/wordpress-secrets`, declared in the WordPress
+ * product manifests) replaces the WordPress keys and salts from the machine's
+ * real entropy, and the build installs with public placeholder keys
+ * (`buildOnlyWordPressSecrets`). Why the image is built this way rather than
+ * installed on first boot is recorded in
  * `docs/package-management.md` ("Reproducible VFS image packages").
  */
 function preinstallDeterminism(seed: number): NonNullable<NodeKernelHostOptions["imageBuildDeterminism"]> {

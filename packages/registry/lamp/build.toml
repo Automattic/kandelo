@@ -13,11 +13,7 @@ inputs = [
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",
-  "tools/mkrootfs/src/manifest.ts",
-  "tools/mkrootfs/src/manifest-files.ts",
-  "tools/mkrootfs/src/validate.ts",
-  "tools/mkrootfs/src/lazy-archive.ts",
-  "tools/mkrootfs/src/lazy-file.ts",
+  "images/vfs/lib/manifest-entries.ts",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
@@ -27,9 +23,9 @@ inputs = [
   "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
 
-  "host/src/native-artifact-identity.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "packages/registry/lamp/sessions.json",
   "packages/registry/lamp/build-lamp.sh",
@@ -47,9 +43,6 @@ inputs = [
   "images/vfs/scripts/opcache-fpm.ts",
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
-  "images/vfs/scripts/program-originals.ts",
-  "images/vfs/scripts/dependency-original-inputs.ts",
-  "images/vfs/scripts/read-build-inputs.ts",
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/smtp-capture-helpers.ts",
@@ -66,9 +59,12 @@ inputs = [
   "web-libs/kandelo-session/src/demo-config-vfs.ts",
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",
-  "images/vfs/scripts/shell-runtime-layout.ts",
   "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
+  "images/vfs/lib/image-helpers.ts",
+  "images/vfs/lib/lazy-archive-paths.ts",
+  "images/vfs/lib/vfs-errors.ts",
+  "images/vfs/lib/zip.ts",
   # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
   # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and
   # recipe, so a writer change invalidates the images it wrote.
@@ -76,11 +72,10 @@ inputs = [
   "cargo:runtime-core",
   "crates/kandelo-image-module/build-wasm.sh",
   "images/vfs/lib/positioned-image-targets.ts",
-  "images/vfs/scripts/shell-rust-sdk-manifest.ts",
   "package.json",
   "package-lock.json",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision = 34
+revision = 35
 publication_state = "pending"

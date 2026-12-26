@@ -15,17 +15,12 @@ import {
   CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { HostDirectories, NodePlatformIO } from "../src/vfs/host-directories";
 import type { PlatformIO } from "../src/types";
 import { NodeTimeProvider } from "../src/vfs/time";
-import { VirtualPlatformIO } from "../src/vfs/vfs";
-import { FixedTreeBackend } from "./support/fixed-tree-backend";
 
-import {
-  computeProcessMemoryLayout,
-  createProcessMemory,
-  type ProcessMemoryLayout,
-} from "../src/process-memory";
+import type { ProcessLayout } from "../src/process-layout";
+import { registerTestProcess, type TestProcess } from "./support/test-process";
 import { CH_TOTAL_SIZE } from "../src/constants";
 import {
   ABI_SYSCALLS,
@@ -59,12 +54,6 @@ const EAGAIN = 11;
 const ENOLCK = 37;
 const MAX_LOCK_RECORDS = 4096;
 
-interface ProcessMemory {
-  memory: WebAssembly.Memory;
-  channelOffset: number;
-  layout: ProcessMemoryLayout;
-}
-
 interface SyscallResult {
   value: number;
   errno: number;
@@ -93,7 +82,7 @@ interface ChannelTransferBuffer {
 
 const processMemoryByWorker = new WeakMap<
   AdvisoryLockTestWorker,
-  Map<number, ProcessMemory>
+  Map<number, TestProcess>
 >();
 
 function loadKernelWasm(): ArrayBuffer {
@@ -102,19 +91,6 @@ function loadKernelWasm(): ArrayBuffer {
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength,
   );
-}
-
-function makeProcessMemory(): ProcessMemory {
-  const layout = computeProcessMemoryLayout({
-    ptrWidth: 4,
-    heapBase: 0x0012_0000,
-    minPages: 18,
-    maxPages: 1024,
-  });
-  const memory = createProcessMemory(4, layout);
-  const channelOffset = layout.channelOffset;
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-  return { memory, channelOffset, layout };
 }
 
 function register(
@@ -128,13 +104,9 @@ function register(
 function registerExistingProcess(
   worker: AdvisoryLockTestWorker,
   pid: number,
-): ProcessMemory {
-  const entry = makeProcessMemory();
-  worker.registerProcess(pid, entry.memory, [entry.channelOffset], {
-    brkBase: entry.layout.brkBase,
-    mmapBase: entry.layout.mmapBase,
-    maxAddr: entry.layout.maxAddr,
-  });
+  parentLayout?: ProcessLayout,
+): TestProcess {
+  const entry = registerTestProcess(worker, pid, parentLayout);
   let processes = processMemoryByWorker.get(worker);
   if (processes === undefined) {
     processes = new Map();
@@ -325,27 +297,17 @@ async function makeWorker(
 }
 
 describe("Rust advisory locks through the real kernel Wasm", () => {
-  it("qualifies file identity by backend object, not mount path", async () => {
-    // THE COLLISION IS THE POINT, and a fake is what lets the test state it.
-    // Two fresh in-memory filesystems happened to allocate the same first
-    // inode; asserting that was asserting an allocator's behaviour in order to
-    // reach a claim about mount identity. Handing both backends the same
-    // number says what the test needs in one line and cannot drift.
-    const tree = (ino: number) => ({
-      "/": { mode: 0o040755, ino: 1 },
-      "/file": { mode: 0o100644, ino, size: 0 },
-    });
-    const root = new FixedTreeBackend(tree(1));
-    const first = new FixedTreeBackend(tree(42));
-    const second = new FixedTreeBackend(tree(42));
-    expect(first.stat("/file").ino).toBe(second.stat("/file").ino);
+  it("names a file by what its host reports, not by its mount", async () => {
+    const [root, first, second] = ["root", "first", "second"].map((name) =>
+      makeHostScratchTempRoot(`kandelo-advisory-${name}-`)) as [string, string, string];
+    for (const directory of [first, second]) writeFileSync(join(directory, "file"), "");
 
-    const platform = new VirtualPlatformIO(
+    const platform = new HostDirectories(
       [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/first", backend: first },
-        { mountPoint: "/second", backend: second },
-        { mountPoint: "/first-alias", backend: first },
+        { mountPoint: "/", hostPath: root },
+        { mountPoint: "/first", hostPath: first },
+        { mountPoint: "/second", hostPath: second },
+        { mountPoint: "/first-alias", hostPath: first },
       ],
       new NodeTimeProvider(),
     );
@@ -363,13 +325,12 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
         value: 0,
         errno: 0,
       });
-      // Equal backend-local inode values from distinct backend objects do not
-      // alias after VirtualPlatformIO qualifies their device namespaces.
+      // The same name in another directory is another file.
       expect(lock(worker, secondPid, secondFd, 0n, 1n)).toEqual({
         value: 0,
         errno: 0,
       });
-      // Two mount points of the same backend still name the same file object.
+      // Two mount points of one directory name the same file.
       expect(lock(worker, aliasPid, aliasFd, 0n, 1n)).toEqual({
         value: -1,
         errno: EAGAIN,
@@ -452,99 +413,6 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
       worker.unregisterProcess(ownerPid);
       worker.unregisterProcess(peerPid);
       worker.unregisterProcess(recreatedPid);
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("does not inherit POSIX process locks across fork", async () => {
-    const root = makeHostScratchTempRoot("kandelo-advisory-process-fork-");
-    const path = join(root, "file");
-    writeFileSync(path, "data");
-    const worker = await makeWorker();
-    const parentPid = register(worker);
-    const peerPid = register(worker);
-    let childPid: number | undefined;
-
-    try {
-      const parentFd = openFile(worker, parentPid, path);
-      const peerFd = openFile(worker, peerPid, path);
-      expect(lock(worker, parentPid, parentFd, 0n, 1n)).toEqual({
-        value: 0,
-        errno: 0,
-      });
-
-      childPid = worker.testAuthority.forkKernelProcessForAdvisoryLockTest(
-        parentPid,
-        parentPid,
-      );
-      expect(childPid).toBeGreaterThan(0);
-      registerExistingProcess(worker, childPid);
-      expect(lock(worker, peerPid, peerFd, 0n, 1n)).toEqual({
-        value: -1,
-        errno: EAGAIN,
-      });
-
-      // Only the parent owns the POSIX record. Closing its descriptor removes
-      // the record; the child inherited the fd, but not the process lock.
-      closeFile(worker, parentPid, parentFd);
-      expect(lock(worker, peerPid, peerFd, 0n, 1n)).toEqual({
-        value: 0,
-        errno: 0,
-      });
-
-      closeFile(worker, childPid, parentFd);
-      closeFile(worker, peerPid, peerFd);
-    } finally {
-      if (childPid !== undefined) worker.unregisterProcess(childPid);
-      worker.unregisterProcess(parentPid);
-      worker.unregisterProcess(peerPid);
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("keeps OFD locks through dup and fork until the last machine reference", async () => {
-    const root = makeHostScratchTempRoot("kandelo-advisory-ofd-");
-    const path = join(root, "file");
-    writeFileSync(path, "data");
-    const worker = await makeWorker();
-    const ownerPid = register(worker);
-    const peerPid = register(worker);
-    let childPid: number | undefined;
-
-    try {
-      const ownerFd = openFile(worker, ownerPid, path);
-      const duplicate = issue(worker, ownerPid, ABI_SYSCALLS.Dup, [ownerFd]);
-      expect(duplicate.errno).toBe(0);
-      const peerFd = openFile(worker, peerPid, path);
-
-      expect(lock(worker, ownerPid, ownerFd, 0n, 1n, F_WRLCK, F_OFD_SETLK))
-        .toEqual({ value: 0, errno: 0 });
-      expect(lock(worker, peerPid, peerFd, 0n, 1n, F_WRLCK, F_OFD_SETLK))
-        .toEqual({ value: -1, errno: EAGAIN });
-
-      childPid = worker.testAuthority.forkKernelProcessForAdvisoryLockTest(
-        ownerPid,
-        ownerPid,
-      );
-      expect(childPid).toBeGreaterThan(0);
-      registerExistingProcess(worker, childPid);
-
-      closeFile(worker, ownerPid, ownerFd);
-      closeFile(worker, ownerPid, duplicate.value);
-      // The child inherited the same OfdId, so the lock is still live.
-      expect(lock(worker, peerPid, peerFd, 0n, 1n, F_WRLCK, F_OFD_SETLK))
-        .toEqual({ value: -1, errno: EAGAIN });
-
-      closeFile(worker, childPid, ownerFd);
-      closeFile(worker, childPid, duplicate.value);
-      expect(lock(worker, peerPid, peerFd, 0n, 1n, F_WRLCK, F_OFD_SETLK))
-        .toEqual({ value: 0, errno: 0 });
-
-      closeFile(worker, peerPid, peerFd);
-    } finally {
-      if (childPid !== undefined) worker.unregisterProcess(childPid);
-      worker.unregisterProcess(ownerPid);
-      worker.unregisterProcess(peerPid);
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -18,7 +18,10 @@ tempfile = "3"
 wasmparser = "0.247"
 wasm-encoder = { version = "0.247", features = ["wasmparser"] }
 wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
+# The fork resume map codec: translation moves the code the map points into.
+fork-resume = { path = "../fork-resume" }
 wasm-posix-program-abi = { path = "../program-abi" }
 
 [dev-dependencies]
 wat = "1"
+fork-instrument = { path = "../fork-instrument" }

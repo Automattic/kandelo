@@ -45,7 +45,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
     writeFileSync(join(work, "input.wasm"), input, { mode: 0o755 });
     execFileSync(resolve(import.meta.dirname, "../../../scripts/run-wasm-fork-instrument.sh"), [
       join(work, "input.wasm"), "-o", join(work, "output.wasm"), "--original-store", work,
-      "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
+      "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
     ], { timeout: 120_000, stdio: "pipe", env: { ...process.env, BINARYEN_CORES: "1" } });
     const expected = readFileSync(join(work, "output.wasm"));
     await page.goto(new URL("/pages/program-compatibility-test/", baseURL).href);
@@ -92,7 +92,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
       expect(result, result.output).toMatchObject({ status: "completed", exitCode: 0 });
       expect(result.output).toContain(marker[record.name]);
     }
-    const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
+    const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
     const prepared = await run("/bin/wasm-fork-instrument", ["wasm-fork-instrument", "/work/input.wasm", ...options]);
     expect(prepared, prepared.output).toMatchObject({ status: "completed", exitCode: 0 });
     expect(Buffer.from((await read("/work/output.wasm"))!)).toEqual(expected);

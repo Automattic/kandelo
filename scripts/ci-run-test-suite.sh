@@ -6,11 +6,6 @@ set -euo pipefail
 #   libc:   functional-regression | math
 #   sortix: include | basic | runtime
 # Omitting the group preserves the complete local suite behavior.
-# Set PREPARE_BROWSER_ASSETS=1 when the caller deferred browser asset
-# generation: the browser suite then runs `./run.sh prepare-browser`, the
-# supported local SourceOnly build of what the browser app demands.
-# Prepare-merge also sets VERIFY_BROWSER_PRODUCTION_BUILD=1 to compile the
-# ordinary Pages-shaped product before closed test transport is exposed.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -18,13 +13,6 @@ cd "$REPO_ROOT"
 host_target() {
     rustc -vV | awk '/^host/ {print $2}'
 }
-
-# Prepared CI workspaces transport fetched programs as relative links into a
-# repo-local copy of the exact content-addressed cache generations. Activate
-# their shared cache/checker identity before any suite can read `binaries/`.
-# Direct post-suite consumers use the same helper so the binding cannot be
-# lost merely because GitHub starts a new workflow step.
-source "$REPO_ROOT/scripts/activate-ci-test-workspace.sh"
 
 suite="${1:-}"
 if [ -z "$suite" ]; then
@@ -37,8 +25,6 @@ group="${2:-${TEST_GROUP:-all}}"
 source "$REPO_ROOT/scripts/check-vitest-evidence-classes.sh"
 # shellcheck source=scripts/conformance-prerequisites.sh
 source "$REPO_ROOT/scripts/conformance-prerequisites.sh"
-activate_ci_test_workspace ||
-    conformance_setup_error 'cannot activate the prepared CI test workspace. Run ./run.sh setup or restore the complete CI test workspace archive.'
 disabled_software_cargo_test_args=(
     "--skip" "formula"
     "--skip" "bottle"
@@ -83,23 +69,19 @@ case "$suite" in
         fi
         ;;
     browser)
-        if [ "${PREPARE_BROWSER_ASSETS:-0}" != 1 ] && [ "${PREPARE_BROWSER_ASSETS:-false}" != true ]; then
-            conformance_require_rootfs browser
-            conformance_require_artifact kernel.wasm './run.sh setup' >/dev/null
-        fi
+        conformance_require_rootfs browser
+        conformance_require_artifact kernel.wasm './run.sh setup' >/dev/null
         ;;
 esac
 
 # WHY: every conformance case starts a fresh Node resolver under a short
 # timeout. Prepare one exact worktree-local checker before parallel cases
-# begin; each process still executes the source-freshness check, but none
+# begin, so that none
 # starts a competing Cargo build or waits on Cargo's target-directory lock.
 case "$suite" in
     vitest|browser|libc|posix|sortix)
         prepared_xtask="${WASM_POSIX_XTASK_BIN:-}"
-        if [ -d "$REPO_ROOT/.ci-test-binary-cache/programs" ]; then
-            prepared_xtask="$REPO_ROOT/target/$(host_target)/release/xtask"
-        elif [ -z "$prepared_xtask" ]; then
+        if [ -z "$prepared_xtask" ]; then
             host="$(host_target)"
             cargo build --release -p xtask --target "$host" --quiet
             prepared_xtask="$REPO_ROOT/target/$host/release/xtask"
@@ -488,44 +470,6 @@ run_timed() {
     return "$status"
 }
 
-run_pages_shaped_browser_build() {
-    local app="$REPO_ROOT/apps/browser-demos"
-    local dist="$app/dist"
-    local output
-
-    if [ -e "$dist" ] || [ -L "$dist" ]; then
-        echo "ci-run-test-suite: ordinary browser build found stale output: $dist" >&2
-        return 1
-    fi
-    # WHY: the narrow shell proof selects two Vite entries and later exposes
-    # private mirror bytes. Prepare-merge must first compile the ordinary
-    # Pages-shaped product so neither test-only setting can hide a broken
-    # gallery entry, production base path, or service-worker build.
-    (
-        cd "$app"
-        env \
-            -u KANDELO_BROWSER_DEMO_INPUTS \
-            -u KANDELO_PLAYWRIGHT_SERVE_DIST \
-            WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-            WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
-            VITE_BASE=/kandelo/ \
-            VITE_CORS_PROXY_URL='https://wordpress-playground-cors-proxy.net/?' \
-            npm run build
-        for output in \
-            index.html \
-            pages/kandelo/index.html \
-            pages/network/index.html \
-            service-worker.js
-        do
-            [ -f "$dist/$output" ] || {
-                echo "ci-run-test-suite: ordinary browser build omitted $output" >&2
-                return 1
-            }
-        done
-    )
-    rm -rf -- "$dist"
-}
-
 case "$suite" in
     cargo-workspace)
         python3 "$REPO_ROOT/scripts/build-program-baseline.py"
@@ -552,6 +496,28 @@ case "$suite" in
             deqp-glsl-corpus "$deqp_glsl_corpus"
         KANDELO_DEQP_GLSL_CORPUS="$deqp_glsl_corpus" \
             cargo test --workspace --exclude xtask --target "$HOST_TARGET"
+        # The in-thread kernel (docs/in-thread-kernel.md): direct-entry is a
+        # default feature of the kandelo crate, so the workspace run above
+        # tests it, but not with the lock-order checker. Test that, build the
+        # shipped (direct-entry) and debug (lock-order) Wasm kernels in their
+        # own target directory (the ordinary kernel artifact stays untouched),
+        # check each one's lock with several instances on one memory, and
+        # model-check the kernel lock with loom in its standalone workspace.
+        cargo test -p runtime-core --lib --target "$HOST_TARGET" \
+            --features direct-entry,lock-order
+        for features in direct-entry direct-entry,lock-order; do
+            CARGO_TARGET_DIR="$REPO_ROOT/target/direct-entry" \
+                cargo build --release -p kandelo -Z build-std=core,alloc \
+                --features "$features"
+            node tests/kernel-sync/direct-kernel-check.mjs \
+                "$REPO_ROOT/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
+        done
+        (
+            cd tests/kernel-sync
+            cargo test --locked --target "$HOST_TARGET"
+            RUSTFLAGS="--cfg loom" CARGO_TARGET_DIR=target-loom \
+                cargo test --locked --target "$HOST_TARGET" --test loom --release
+        )
         ;;
     cargo-xtask)
         # Package-system automation unit tests (tools/xtask/**): package
@@ -819,24 +785,7 @@ case "$suite" in
             cd apps/browser-demos
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --no-audit --no-fund
         )
-        if [ "${PREPARE_BROWSER_ASSETS:-false}" = "true" ] || \
-            [ "${PREPARE_BROWSER_ASSETS:-0}" = "1" ]; then
-            # Publication-pending packages are deliberately absent from the
-            # prepared release ledger. Materialize their exact PR recipes as
-            # local test generations in the prepared binaries/ tree.
-            bash scripts/materialize-ci-publication-blockers.sh
-            # WHY plain `prepare-browser`: browser commands build the local
-            # SourceOnly graph and reject the retired binary-selection modes.
-            # `--already-materialized` exits 2 there, and run.sh no longer
-            # parses `--fetch-only` at all (it becomes an unknown command),
-            # so the old spelling failed before preparing anything.
-            ./run.sh prepare-browser
-            if [ "${VERIFY_BROWSER_PRODUCTION_BUILD:-false}" = "true" ] || \
-                [ "${VERIFY_BROWSER_PRODUCTION_BUILD:-0}" = "1" ]; then
-                run_pages_shaped_browser_build
-            fi
-        fi
-        # The product asset check follows the projection prepared by run.sh.
+        # The product asset check reads the projection that run.sh prepares.
         WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
             WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
             bash scripts/ci-check-browser-assets.sh
@@ -861,8 +810,10 @@ case "$suite" in
                 bash "$REPO_ROOT/scripts/record-test-report.sh" playwright \
                     npx playwright test \
                     test/boot-current-boundary.spec.ts \
+                    test/bundled-process-churn.spec.ts \
                     test/coi.spec.ts \
                     test/machine-audio-activation.spec.ts \
+                    test/playwright-worker-evaluate.spec.ts \
                     test/vfs-import-seal-boundary.spec.ts \
                     test/wasm-gc-reference-transport.spec.ts \
                     test/wasm-trap-signal.spec.ts \

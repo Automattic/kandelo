@@ -1,0 +1,1 @@
+`fcntl` now fails with `EBADF` for a descriptor that is not open, whatever the command, as on macOS, Linux and the BSDs, so `fcntl(-1, F_GETOWN)` returns -1 instead of a negative owner.

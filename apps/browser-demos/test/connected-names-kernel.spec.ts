@@ -21,8 +21,8 @@ test("native connected-name files follow peer membership and boot lifetime", asy
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
     const { BrowserKernel } = await import(moduleUrl);
     // This small filesystem fixture deliberately uses bounded kernel ceilings.
-    const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 1, kernelMaxPages: 4096 });
-    const peer = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 1, kernelMaxPages: 4096 });
+    const host = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
+    const peer = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
     const path = "/run/kandelo/hosts-connected";
     const initialize = async (machine: InstanceType<typeof BrowserKernel>) => machine.initFromImage({
       kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),

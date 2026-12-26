@@ -530,8 +530,8 @@ describe("fork_instrument_coverage / F-* boundaries and Wasm-GC", () => {
     expect(r.stderr).toMatch(symbol);
   });
 
-  // A package that references ucontext without depending on it (PHP's
-  // always-compiled Fibers) can opt in to libkandelo-ucontext-unsupported.
+  // A package that references ucontext without depending on it can opt in to
+  // libkandelo-ucontext-unsupported.
   // The program then links, and reaching ucontext stops at the first call
   // with a diagnostic and SIGABRT rather than running on.
   it("F-02 ucontext opt-in: links, then aborts at the first ucontext call", async () => {

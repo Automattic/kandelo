@@ -1,0 +1,5 @@
+Building many packages at once no longer runs a separate `cargo run` in each
+one to check the SDK's graphics driver. On macOS those runs replaced the
+build tool while other packages were starting it, which is the likely cause
+of builds that stopped with `xtask printed no kandelo-gl closure key`. If the
+check does fail, it now reports the exit status or signal.

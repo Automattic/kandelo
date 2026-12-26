@@ -95,6 +95,26 @@ impl State {
     }
 }
 
+/// The SHA-256 digest of the first `length` bytes `read` gives. `read` may
+/// return fewer bytes than asked for.
+pub fn digest(
+    length: u64,
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<[u8; 32], Errno> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    let mut buffer = crate::IoBuffer::try_filled(crate::page_cache::PAGE_BYTES, 0u8)?;
+    let mut offset = 0;
+    while offset < length {
+        let limit = buffer.len().min(usize::try_from(length - offset).unwrap_or(usize::MAX));
+        let count = read(offset, &mut buffer[..limit])?;
+        if count == 0 || count > limit { return Err(Errno::EIO); }
+        hash.update(&buffer[..count]);
+        offset += count as u64;
+    }
+    Ok(hash.finalize().into())
+}
+
 pub fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
     let mut result = [0u8; STATE_BYTES];
     let count = match operation {
@@ -134,6 +154,20 @@ mod tests {
                 assert_eq!(state.finish()[..], Sha256::digest(&bytes[..length])[..]);
             }
         }
+    }
+
+    #[test]
+    fn a_digest_takes_short_reads_and_refuses_a_short_file() {
+        let bytes: alloc::vec::Vec<u8> = (0..200_000).map(|index| (index % 251) as u8).collect();
+        let read = |offset: u64, output: &mut [u8]| {
+            let rest = &bytes[(offset as usize).min(bytes.len())..];
+            let count = rest.len().min(output.len()).min(50_000);
+            output[..count].copy_from_slice(&rest[..count]);
+            Ok(count)
+        };
+        assert_eq!(digest(bytes.len() as u64, read).unwrap()[..], Sha256::digest(&bytes)[..]);
+        assert_eq!(digest(0, read).unwrap()[..], Sha256::digest([])[..]);
+        assert_eq!(digest(bytes.len() as u64 + 1, read), Err(Errno::EIO));
     }
 
     #[test]

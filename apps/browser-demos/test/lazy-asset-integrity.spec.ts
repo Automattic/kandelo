@@ -101,7 +101,7 @@ async function readFont(page: Page) {
     ]);
     const host = new LiveKernelHost();
     const diagnostics: unknown[] = [];
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onLazyDownload: (event: LazyDownloadEvent) => host.emitLazyDownloadEvent(event),
       onHostDiagnostic: (diagnostic: HostDiagnostic) => diagnostics.push(diagnostic),
     });

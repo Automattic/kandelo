@@ -136,6 +136,7 @@ fn emit(input: &[u8]) -> Vec<u8> {
                 grow: hook(2),
             },
         )]),
+        private: Default::default(),
         data: BTreeMap::from([(
             0,
             DropBit {

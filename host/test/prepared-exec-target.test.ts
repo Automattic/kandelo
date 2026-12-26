@@ -5,17 +5,15 @@ import { HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS } from "../src/generated/abi";
 import type { PreparedExecLaunchRequest } from "../src/exec-target";
 
 const PREPARED_EXEC_EXPORTS = [
-  "kernel_exec_target_prepare",
-  "kernel_spawn_exec_target_prepare",
-  "kernel_spawn_exec_target_prepare_handle",
+  "kernel_exec_request_caller",
+  "kernel_exec_request_resolve_image",
+  "kernel_exec_request_read",
   "kernel_exec_target_size",
   "kernel_exec_target_read",
-  "kernel_exec_target_admit",
   "kernel_exec_target_cancel",
-  "kernel_exec_commit",
-  "kernel_initial_exec_commit",
-  "kernel_publish_spawn_child",
-  "kernel_spawn_exec_commit",
+  "kernel_launch_exec",
+  "kernel_launch_first",
+  "kernel_launch_spawn",
 ] as const;
 
 const LEGACY_PATHNAME_EXEC_EXPORTS = [
@@ -73,32 +71,15 @@ describe("prepared exec target ABI", () => {
       )
       .map(({ name, signature }) => ({ name, signature }));
     expect(execExports).toEqual([
-      { name: "kernel_exec_commit", signature: "(i32,i32,i32) -> (i32)" },
-      {
-        name: "kernel_exec_target_admit",
-        signature: "(i32,i32,i32,i32,i32) -> (i32)",
-      },
+      { name: "kernel_exec_request_caller", signature: "(i32,i32) -> (i32)" },
+      { name: "kernel_exec_request_read", signature: "(i32,i32,i32,i32,i32,i32) -> (i32)" },
+      { name: "kernel_exec_request_resolve_image", signature: "(i32,i32,i32,i32) -> (i32)" },
       { name: "kernel_exec_target_cancel", signature: "(i32,i32) -> (i32)" },
-      {
-        name: "kernel_exec_target_prepare",
-        signature: "(i32,i32,i32,i32,i32,i32) -> (i32)",
-      },
-      {
-        name: "kernel_exec_target_read",
-        signature: "(i32,i32,i32,i32,i32,i32) -> (i32)",
-      },
+      { name: "kernel_exec_target_read", signature: "(i32,i32,i64,i32,i32) -> (i32)" },
       { name: "kernel_exec_target_size", signature: "(i32,i32) -> (i64)" },
-      { name: "kernel_initial_exec_commit", signature: "(i32,i32) -> (i32)" },
-      { name: "kernel_publish_spawn_child", signature: "(i32,i32) -> (i32)" },
-      { name: "kernel_spawn_exec_commit", signature: "(i32,i32,i32) -> (i32)" },
-      {
-        name: "kernel_spawn_exec_target_prepare",
-        signature: "(i32,i32,i32,i32) -> (i32)",
-      },
-      {
-        name: "kernel_spawn_exec_target_prepare_handle",
-        signature: "(i32,i32,i64,i32,i32) -> (i32)",
-      },
+      { name: "kernel_launch_exec", signature: "(i32,i32,i32,i64,i64,i64,i32) -> (i64)" },
+      { name: "kernel_launch_first", signature: "(i32,i32,i32) -> (i32)" },
+      { name: "kernel_launch_spawn", signature: "(i32,i32,i64,i64,i64,i64,i64) -> (i64)" },
     ]);
     for (const legacy of LEGACY_PATHNAME_EXEC_EXPORTS) {
       expect(snapshot.kernel_exports.find(({ name }) => name === legacy))
@@ -123,23 +104,17 @@ describe("prepared exec target ABI", () => {
     const execveatRow = posixStatus.split("\n")
       .find((line) => line.startsWith("| `execveat()`"));
 
-    expect(execFlow).toContain("materialization hint");
-    expect(execFlow).toContain("diagnostic-only");
     expect(execFlow).toMatch(/replacement\s+`WebAssembly\.Memory`/);
     for (const operation of [
-      "kernel_exec_target_prepare",
+      "kernel_launch_exec",
       "kernel_exec_target_size",
       "kernel_exec_target_read",
-      "kernel_exec_target_admit",
-      "kernel_exec_target_cancel",
-      "kernel_exec_commit",
     ]) {
       expect(execFlow, `exec flow must name ${operation}`).toContain(operation);
       expect(execveatRow, `execveat row must name ${operation}`).toContain(operation);
     }
     expect(execFlow).toMatch(/exact bytes.*ABI.*compil/is);
     expect(execFlow).toMatch(/retained target.*revalidat.*commit/is);
-    expect(execveatRow).toContain("diagnostic-only");
     expect(execveatRow).toContain("replacement-memory preflight");
     expect(execveatRow).toMatch(/compil.*exact bytes.*ABI/is);
     expect(execveatRow).toMatch(/revalidat.*commit/is);

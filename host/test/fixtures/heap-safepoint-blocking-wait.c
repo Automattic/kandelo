@@ -1,7 +1,8 @@
 /*
- * Block in kernel-timed syscalls for longer than the glue's first wait bound
- * (100 ms). The bounded wait times out, calls kernel.kernel_heap_safepoint,
- * and must keep waiting until the kernel completes the same request.
+ * Block in kernel-timed syscalls for longer than one bounded wait step
+ * (100 ms). The syscall submit module's bounded wait times out, calls the
+ * host's heap safepoint, and must keep waiting until the kernel completes
+ * the same request.
  */
 #include <poll.h>
 #include <stdio.h>

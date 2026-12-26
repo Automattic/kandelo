@@ -15,7 +15,9 @@ it("browser specs and support fixtures cannot bypass the saved silent-audio poli
         continue;
       }
       if (!entry.name.endsWith(".ts")) continue;
-      const ast = parse(readFileSync(path, "utf8"), { sourceType: "module", plugins: ["typescript", "jsx"] });
+      // Only .ts files are scanned, and TypeScript forbids JSX in them. With the
+      // jsx plugin, Babel 8 reads angle-bracket type assertions as JSX and fails.
+      const ast = parse(readFileSync(path, "utf8"), { sourceType: "module", plugins: ["typescript"] });
       for (const node of ast.program.body) {
         if (node.type !== "ImportDeclaration" || node.importKind === "type") continue;
         if (!/^(?:@playwright\/test|playwright\/test)(?:\/|$)/.test(node.source.value)) continue;

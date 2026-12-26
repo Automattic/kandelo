@@ -49,6 +49,8 @@ const intrinsicSharedArrayBufferByteLength =
     )!.get!;
 const intrinsicDataViewGetUint16 = DataView.prototype.getUint16;
 const intrinsicDataViewGetUint32 = DataView.prototype.getUint32;
+const IntrinsicUint8Array = Uint8Array;
+const intrinsicTypedArraySlice = Uint8Array.prototype.slice;
 
 export interface HostAdapterManifest {
   magic: number;
@@ -165,6 +167,73 @@ export function readKernelHostAdapterManifest(
     channelDataSize: u32(view, "channelDataSize"),
     channelMinSize: u32(view, "channelMinSize"),
   };
+}
+
+/** The Wasm modules the kernel carries for its hosts. */
+const KERNEL_EMBEDDED_MODULES = {
+  /** crates/syscall-submit for memory32 programs. */
+  syscallSubmit32: {
+    pointer: "kernel_syscall_submit_module32_ptr",
+    length: "kernel_syscall_submit_module32_len",
+    label: "syscall submit module",
+  },
+  /** crates/syscall-submit for memory64 programs. */
+  syscallSubmit64: {
+    pointer: "kernel_syscall_submit_module64_ptr",
+    length: "kernel_syscall_submit_module64_len",
+    label: "memory64 syscall submit module",
+  },
+  /** crates/fork-resume: the resume generator for on-demand fork programs. */
+  forkResume: {
+    pointer: "kernel_fork_resume_module32_ptr",
+    length: "kernel_fork_resume_module32_len",
+    label: "fork resume module",
+  },
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * crates/retirement-checks: adds checks to programs on JavaScriptCore. */
+  retirementChecks: {
+    pointer: "kernel_retirement_checks_module32_ptr",
+    length: "kernel_retirement_checks_module32_len",
+    label: "retirement checks module",
+  },
+} as const;
+
+/**
+ * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
+ * submit module, for memory32 or memory64 programs, the fork resume
+ * generator or the retirement checks rewriter.
+ *
+ * WHY here: this is the same read as the manifest above (two scalar exports
+ * naming a range of kernel data), so it shares the ownership check, the
+ * scalar-only export access and the range proof. The caller compiles the
+ * returned private copy; no view over kernel memory leaves this function.
+ */
+export function readKernelEmbeddedModuleBytes(
+  instance: WebAssembly.Instance,
+  memory: WebAssembly.Memory,
+  which: keyof typeof KERNEL_EMBEDDED_MODULES,
+): Uint8Array<ArrayBuffer> {
+  const exports = KERNEL_EMBEDDED_MODULES[which];
+  validateKernelEntryMemoryOwnership(instance, memory);
+  const pointer = wasmPointerToNumber(
+    requiredManifestExportValue(instance, exports.pointer),
+    exports.pointer,
+  );
+  const length = wasmPointerToNumber(
+    requiredManifestExportValue(instance, exports.length),
+    exports.length,
+  );
+  const buffer = wasmMemoryBuffer(memory);
+  const memoryByteLength = bufferByteLength(buffer);
+  if (length === 0 || length > memoryByteLength || pointer > memoryByteLength - length) {
+    throw new Error(
+      `kernel ${exports.label} is out of bounds: ptr=${pointer} ` +
+        `len=${length} memory=${memoryByteLength}`,
+    );
+  }
+  const view = new IntrinsicUint8Array(buffer, pointer, length);
+  // slice() copies into a fresh, unshared ArrayBuffer.
+  return intrinsicApply(intrinsicTypedArraySlice, view, []) as Uint8Array<ArrayBuffer>;
 }
 
 export function validateKernelHostAdapterManifest(

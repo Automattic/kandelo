@@ -1,10 +1,10 @@
 //! Process glue the driver needs from the C runtime it is linked into.
 //!
-//! Ownership: the driver is a static library inside an ordinary SDK-built C
-//! program, so the program's musl owns the heap and the process. The Rust
-//! heap is musl's `malloc` (one allocator per process, so memory the driver
-//! and the program allocate behaves alike under fork, exec and RLIMIT_AS),
-//! and a driver panic ends the process with `abort()`, raising SIGABRT the
+//! Ownership: the driver is part of an ordinary SDK-built C program, or a
+//! shared library in its process, so the program's musl owns the heap and the
+//! process. The Rust heap is musl's `malloc` (one allocator per process, so
+//! memory the driver and the program allocate behaves alike under fork, exec
+//! and RLIMIT_AS), and a driver panic ends the process with `abort()`, raising SIGABRT the
 //! way a failed C assertion would. Nothing here unwinds: the library is
 //! built with `panic = abort`.
 

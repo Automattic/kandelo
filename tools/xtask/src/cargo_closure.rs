@@ -393,8 +393,8 @@ mod tests {
     }
 
     /// The GL driver's test-only GPU executor stays out of the closure.
-    /// The SDK driver uses the fork instrumenter both in tests and in the
-    /// guest build, so its closure keeps the target-specific dependency.
+    /// The SDK driver links the fork instrumenter into both of its builds,
+    /// so its closure keeps it.
     #[test]
     fn closures_follow_normal_dependencies_but_not_dev_dependencies() {
         let repo = crate::repo_root();
@@ -489,85 +489,6 @@ mod tests {
                 !text.contains(r#"shasum -a 256 "${BASH_SOURCE[0]}""#),
                 "{script} must not compute any part of its build key itself: \
                  that gives the key two disagreeing implementations",
-            );
-        }
-    }
-
-    /// The TypeScript projection reader's root-level allowlist must name
-    /// exactly the modules `CORESIDENT_SIDE_MODULES` projects, with exactly
-    /// their artifacts.
-    ///
-    /// `standaloneModuleArtifacts` in `host/src/binary-resolver.ts` is a
-    /// hand-written mirror of the Rust table, and the two must agree in both
-    /// directions: the engine projects a node, and the reader decides whether a
-    /// node is admissible. A row the engine projects but the reader omits does
-    /// not break only that module -- the reader throws on the first node it
-    /// cannot classify, so the WHOLE manifest becomes unreadable and every
-    /// SourceOnly resolve fails.
-    ///
-    /// Textual because what disagrees lives in two languages, so no
-    /// value-level assertion can see both sides.
-    #[test]
-    fn the_typescript_allowlist_mirrors_the_coresident_table() {
-        let repo = crate::repo_root();
-        let reader = "host/src/binary-resolver.ts";
-        let text = std::fs::read_to_string(repo.join(reader))
-            .unwrap_or_else(|error| panic!("read {reader}: {error}"));
-        let marker = "const standaloneModuleArtifacts: Record<string, readonly string[]> = {";
-        let start = text
-            .find(marker)
-            .unwrap_or_else(|| panic!("{reader} does not declare standaloneModuleArtifacts"))
-            + marker.len();
-        let end = start
-            + text[start..]
-                .find("};")
-                .unwrap_or_else(|| panic!("{reader} standaloneModuleArtifacts is unterminated"));
-        let block = &text[start..end];
-
-        // Every module the engine projects must be admissible, with every
-        // artifact it stages named on that module's row.
-        for module in crate::local_build::CORESIDENT_SIDE_MODULES {
-            let row_key = format!("\"{}\":", module.node_name);
-            let row_start = block.find(&row_key).unwrap_or_else(|| {
-                panic!(
-                    "{reader} standaloneModuleArtifacts omits {:?}, which \
-                     CORESIDENT_SIDE_MODULES projects: the reader throws on the \
-                     first node it cannot classify, so this breaks every \
-                     SourceOnly resolve, not just that module's",
-                    module.node_name,
-                )
-            }) + row_key.len();
-            let row_end = row_start
-                + block[row_start..]
-                    .find(']')
-                    .unwrap_or_else(|| panic!("{reader} row {:?} is unterminated", module.node_name));
-            let row = &block[row_start..row_end];
-            for (artifact, _arch, _required) in module.artifacts {
-                assert!(
-                    row.contains(artifact),
-                    "{reader} standaloneModuleArtifacts row {:?} does not name \
-                     {artifact}, which its build script stages",
-                    module.node_name,
-                );
-            }
-        }
-
-        // And nothing else may claim a root path. The allowlist exists to stop
-        // an arbitrary node in an untrusted projection from doing so, which it
-        // cannot do if it admits a name the engine never projects.
-        let declared: Vec<&str> = crate::local_build::CORESIDENT_SIDE_MODULES
-            .iter()
-            .map(|module| module.node_name)
-            .collect();
-        for line in block.lines() {
-            let trimmed = line.trim();
-            if !trimmed.contains(':') { continue; }
-            let Some(rest) = trimmed.strip_prefix('"') else { continue };
-            let Some(name) = rest.split('"').next() else { continue };
-            assert!(
-                declared.contains(&name),
-                "{reader} standaloneModuleArtifacts admits {name:?} at a root \
-                 path, but CORESIDENT_SIDE_MODULES projects no such module",
             );
         }
     }

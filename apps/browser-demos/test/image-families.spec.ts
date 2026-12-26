@@ -8,7 +8,10 @@ import { clickDockTool } from "./support/dock";
 import { currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
-const supervisorPid = `ps -A | awk '$2 == "/sbin/dinit" && $3 == "--container" && $4 == "-p" && $5 == "/run/kandelo-services/dinitctl" && $1 ~ /^[0-9]+$/ { print $1; count++ } END { if (count != 1) exit 1 }'`;
+// POSIX `ps -o pid=,args=` lists each process's ID and command line with no
+// header. Implementations differ on argv[0] (procps prints it whole, toybox
+// strips its directory), so match its last path component.
+const supervisorPid = `ps -A -o pid=,args= | awk '{ n = split($2, path, "/") } path[n] == "dinit" && $3 == "--container" && $4 == "-p" && $5 == "/run/kandelo-services/dinitctl" && $1 ~ /^[0-9]+$/ { print $1; count++ } END { if (count != 1) exit 1 }'`;
 
 async function terminal(page: Page) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();

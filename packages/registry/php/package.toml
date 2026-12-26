@@ -92,3 +92,15 @@ guest_path = "/usr/lib/php/icu.dat"
 [[runtime_files]]
 artifact = "sessions.json"
 guest_path = "/usr/share/kandelo/sessions/php.json"
+
+# PHP's fibers link the continuation provider, a Rust static library
+# (sdk/kandelo/continuation/build-archive.sh).
+[[host_tools]]
+name = "cargo"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "rustc"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }

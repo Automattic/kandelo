@@ -41,8 +41,7 @@ for (const pointerWidth of [4, 8] as const) {
       const channel = { source: memory, pid, memory, channelOffset: 0, i32View: words, consecutiveSyscalls: 0 };
       const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
-        activeChannels: [channel], retiredChannelListeners: new Set(), stoppedPids: new Set(),
-        pendingResumePids: new Set(), parkedChannelCompletions: new Map(), deferredStoppedChannels: new Map(),
+        activeChannels: [channel], retiredChannelListeners: new Set(),
         usePolling: false, relistenBatchSize: batchSize, relistenCount: 0,
       });
       const dispatch = deferred<void>();
@@ -128,8 +127,7 @@ function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const channel = { source: memory, pid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer), consecutiveSyscalls: 0 };
   const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
-    activeChannels: [channel], retiredChannelListeners: new Set(), stoppedPids: new Set(),
-    pendingResumePids: new Set(), parkedChannelCompletions: new Map(), deferredStoppedChannels: new Map(),
+    activeChannels: [channel], retiredChannelListeners: new Set(),
     usePolling: false, relistenBatchSize: 1, relistenCount: 0,
   });
   return { host, channel, memory };

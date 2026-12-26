@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
@@ -45,8 +45,8 @@ function integrity(bytes: Uint8Array): { sha256: string; bytes: number } {
 describe.skipIf(!available)("Node lazy archive runtime paths", () => {
   // With the in-kernel rootfs owning `/`, a closed-source lazy ZIP archive
   // must (a) be fetched from its bound source exactly once even across
-  // repeated guest reads of the same archive (the kernel's archive provider
-  // caches the raw archive after the first fetch), and (b) fail CLOSED — a real
+  // repeated guest reads of the same archive (the resolver's store keeps the
+  // archive after the first fetch), and (b) fail CLOSED — a real
   // guest read fails with EIO — when the archive's transport URL is not bound
   // to any allowed source. ZIP (`registerLazyArchive` ->
   // `buildRootfsResolution` -> `host_resolve_resource`) is the only lazy-archive
@@ -84,12 +84,9 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const unboundUrl =
       "https://github.com/example/project/releases/download/v1/unbound.zip";
 
-    // Built by `KandeloImageFs`, which writes the `SDEF` section. The format is
-    // load-bearing: under URI addressing the kernel fetches a deferred resource
-    // by the address its own image recorded, and `KLZY` has no field for one.
-    // A `KLZY`-only fixture would make BOTH
-    // archives EIO, which would pass the unbound half for the wrong reason and
-    // fail the bound half outright.
+    // The kernel fetches a deferred resource by the address its own image
+    // recorded. Without addresses BOTH archives would be EIO, which would pass
+    // the unbound half for the wrong reason.
     const fs = KandeloImageFs.create();
     // The bound archive's transport is `boundUrl`, which the closed-source
     // fetcher maps to the local `sourceUrl`; the unbound archive's transport is
@@ -183,9 +180,6 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const dataArchivePath = join(temp, "data.zip");
     writeFileSync(dataArchivePath, dataArchive);
 
-    // `KandeloImageFs`, for the same reason as the fixture above: the kernel
-    // fetches by the address the image recorded, and only `SDEF` has a field
-    // for one.
     const fs = KandeloImageFs.create();
     fs.registerLazyArchive({
       url: pathToFileURL(dataArchivePath).href,
@@ -216,6 +210,46 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
       ])).toBe(0);
       expect(stdout).toContain(`ROOTFS size=${payload.byteLength}`);
       expect(stderr).toBe("");
+    } finally {
+      await host.destroy().catch(() => {});
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  // A producer that reads only the archive's central directory knows its
+  // length but not its digest. The length alone bounds the fetch.
+  it("reads a member of an archive registered with its length and no digest", async () => {
+    const probeBytes = new Uint8Array(readFileSync(mountProbe));
+    const payload = new TextEncoder().encode("lazy-node-data");
+    const dataArchive = zipSync({ "etc/lazy-runtime-data": payload });
+    const temp = mkdtempSync(join(tmpdir(), "kandelo-lazy-rootfs-"));
+    const dataArchivePath = join(temp, "data.zip");
+    writeFileSync(dataArchivePath, dataArchive);
+
+    const fs = KandeloImageFs.create();
+    fs.registerLazyArchive({
+      url: pathToFileURL(dataArchivePath).href,
+      entries: parseZipCentralDirectory(dataArchive),
+      mountPrefix: "/",
+      integrity: { bytes: dataArchive.byteLength },
+    });
+
+    let stdout = "";
+    const host = new NodeKernelHost({
+      rootfsImage: await fs.saveImage(),
+      onStdout: (_pid, bytes) => {
+        stdout += new TextDecoder().decode(bytes);
+      },
+    });
+
+    try {
+      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      expect(await host.spawn(arrayBuffer(probeBytes), [
+        "mount_probe_test",
+        "rootfs",
+        "/etc/lazy-runtime-data",
+      ])).toBe(0);
+      expect(stdout).toContain(`ROOTFS size=${payload.byteLength} read=${payload.byteLength}`);
     } finally {
       await host.destroy().catch(() => {});
       rmSync(temp, { recursive: true, force: true });

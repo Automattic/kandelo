@@ -4,22 +4,29 @@
       "program_legacy_requests"
     ],
     "kernel_host": [
+      "device_notice_wire",
       "direct_readiness_address_slots",
       "dri_cleanup_status",
       "entropy_read_wire",
       "export_deny",
       "extension_requests",
       "host_adapter",
+      "host_channel_scalar_contract",
+      "host_input_wire",
+      "image_request_wire",
       "kernel_exports",
       "kernel_final_retry_results",
       "kernel_imports",
+      "kgpu_host_contract",
       "kifs_stat_certificate_wire",
       "memory_group_contract",
       "pcm_transport_abi",
+      "process_layout_contract",
       "process_metadata_contract",
       "process_snapshot_wire",
       "record_completion_wire",
       "select_bitmap_channel",
+      "thread_slot_contract",
       "wait_completion_wire",
       "wakeup_event_wire",
       "wasm_stat_wire"
@@ -1387,6 +1394,31 @@
     "kandelo.wpk_fork.unwind_transport",
     "wasm-posix-abi"
   ],
+  "device_notice_wire": {
+    "gpuState": {
+      "downAtLimit": 2,
+      "downTimedOut": 3,
+      "restarting": 1,
+      "up": 0
+    },
+    "gpuWorker": {
+      "start": 1,
+      "stop": 0
+    },
+    "kinds": {
+      "audioState": 3,
+      "clipboardGuestText": 2,
+      "clipboardOffer": 1,
+      "gpuState": 5,
+      "gpuWorker": 4
+    },
+    "offsets": {
+      "id": 4,
+      "kind": 0,
+      "status": 8
+    },
+    "record_size": 12
+  },
   "direct_readiness_address_slots": [
     [
       241,
@@ -2537,6 +2569,48 @@
     "storage": "private-fixed-Float32-and-Int32-inline-payload-banks; WebGL2-source-offset-length"
   },
   "host_adapter": {
+    "host_process_failures": {
+      "addressSpaceContained": {
+        "cause": 7,
+        "signal": 11
+      },
+      "arithmeticTrap": {
+        "cause": 5,
+        "signal": 8
+      },
+      "execTransitionFailed": {
+        "cause": 8,
+        "signal": 11
+      },
+      "hostTeardown": {
+        "cause": 10,
+        "signal": 9
+      },
+      "illegalInstruction": {
+        "cause": 6,
+        "signal": 4
+      },
+      "memoryFault": {
+        "cause": 4,
+        "signal": 11
+      },
+      "protocolFailure": {
+        "cause": 9,
+        "signal": 11
+      },
+      "workerLost": {
+        "cause": 3,
+        "signal": 11
+      },
+      "workerStartRefused": {
+        "cause": 1,
+        "signal": 9
+      },
+      "workerStartupFailed": {
+        "cause": 2,
+        "signal": 11
+      }
+    },
     "kernel_export_lifecycles": [
       {
         "name": "kernel_publish_process_exit",
@@ -2554,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 58,
+      "required_host_adapter_version": 113,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2615,11 +2689,6 @@
       }
     ],
     "optional_kernel_exports": [
-      "kernel_clipboard_ack",
-      "kernel_clipboard_guest_generation",
-      "kernel_clipboard_guest_read",
-      "kernel_clipboard_offer",
-      "kernel_clipboard_stage",
       "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_exec_control",
@@ -2640,6 +2709,7 @@
       "kernel_group_retirement_control",
       "kernel_group_root_control",
       "kernel_handle_channel_record_complete",
+      "kernel_library_variant_admit",
       "kernel_memory_group_capabilities",
       "kernel_memory_group_prepare_process",
       "kernel_memory_group_protocol_version",
@@ -2654,30 +2724,14 @@
       "kernel_memory_group_task_action",
       "kernel_memory_group_task_receipt",
       "kernel_owned_mapping_finish",
-      "kernel_reserve_host_region",
-      "kernel_reserve_host_region_at",
-      "kernel_rootfs_activate_kifs_handoff",
-      "kernel_rootfs_activate_kifs_journal_handoff",
-      "kernel_rootfs_cancel_kifs_handoff",
-      "kernel_rootfs_cancel_kifs_journal_handoff",
-      "kernel_rootfs_compact_kifs_v3",
-      "kernel_rootfs_export_portable_read",
       "kernel_rootfs_format_version",
-      "kernel_rootfs_initialize_saved_kifs_journal",
-      "kernel_rootfs_kifs_compaction_needed",
-      "kernel_rootfs_mount_kifs_v3",
-      "kernel_rootfs_mount_kifs_v3_journaled",
-      "kernel_rootfs_prepare_kifs_handoff",
-      "kernel_rootfs_prepare_kifs_journal_checkpoint",
-      "kernel_rootfs_prepare_kifs_journal_log",
+      "kernel_rootfs_inspect_file_version",
       "kernel_rootfs_rename_file",
-      "kernel_rootfs_stage_saved_kifs_v3",
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
       "kernel_set_cpu_count",
       "kernel_set_machine_usage",
       "kernel_set_max_addr",
-      "kernel_set_mmap_base",
       "kernel_settle_wakeup_events",
       "kernel_signal_dequeue_has_work",
       "kernel_wait_park_followup"
@@ -2687,23 +2741,128 @@
       "read": 1,
       "write": 2
     },
+    "program_control": {
+      "detach": {
+        "keepProcess": 0,
+        "removeProcess": 1
+      },
+      "detached": {
+        "done": 0,
+        "failed": 2,
+        "superseded": 1
+      },
+      "drops": {
+        "ended": 0,
+        "removed": 1,
+        "stays": 2
+      },
+      "effects": {
+        "awaitContent": 18,
+        "cancelStartup": 3,
+        "child": 19,
+        "clearTimer": 6,
+        "contain": 25,
+        "detach": 8,
+        "drop": 23,
+        "endWorker": 7,
+        "finished": 12,
+        "fork": 24,
+        "makeMemory": 16,
+        "prepare": 21,
+        "publishExit": 2,
+        "reap": 11,
+        "recordFailure": 1,
+        "refuseMemory": 17,
+        "releaseMemory": 10,
+        "releaseViews": 9,
+        "setTimer": 5,
+        "shutdownDone": 14,
+        "shutdownProgress": 13,
+        "start": 22,
+        "stopped": 15,
+        "tryImage": 20,
+        "wake": 4
+      },
+      "facts": {
+        "content": 20,
+        "detached": 7,
+        "ended": 1,
+        "fence": 5,
+        "imageTried": 21,
+        "live": 11,
+        "memoryCollected": 19,
+        "memoryEnded": 18,
+        "memoryLimits": 13,
+        "memoryMade": 15,
+        "memoryRefused": 16,
+        "memoryReleased": 25,
+        "memoryUnwanted": 17,
+        "memoryWanted": 14,
+        "prepared": 22,
+        "returned": 24,
+        "shutdown": 10,
+        "started": 23,
+        "startupCanceled": 3,
+        "succeeded": 12,
+        "timer": 9,
+        "viewsReleased": 8,
+        "woken": 4,
+        "worker": 2,
+        "workerGone": 6
+      },
+      "fences": {
+        "never": 2,
+        "noneYet": 0,
+        "proven": 1
+      },
+      "fields": {
+        "a": 16,
+        "b": 20,
+        "c": 24,
+        "kind": 0,
+        "program": 8,
+        "task": 4
+      },
+      "kernel_programs": 1099511627776,
+      "outcomes": {
+        "exact": 0,
+        "forced": 1,
+        "retained": 2
+      },
+      "reasons": {
+        "abandoned": 3,
+        "exited": 1,
+        "failed": 2,
+        "replaced": 4
+      },
+      "record_bytes": 32
+    },
     "required_kernel_exports": [
       "__abi_version",
       "kernel_alloc_scratch",
       "kernel_background_step",
       "kernel_blocking_retry_release",
       "kernel_blocking_retry_token",
+      "kernel_clipboard_await_guest_text",
+      "kernel_clipboard_guest_read",
+      "kernel_clipboard_offer",
+      "kernel_clipboard_stage",
       "kernel_commit_process_exit",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
+      "kernel_disk_compact",
+      "kernel_disk_maintain",
+      "kernel_disk_name",
+      "kernel_disk_open",
+      "kernel_disk_reply",
+      "kernel_disk_stop",
       "kernel_drain_wait_completions",
       "kernel_entropy_read_cancel",
       "kernel_entropy_read_step",
       "kernel_exchange_activate",
       "kernel_exchange_add_entry",
-      "kernel_exchange_agent_failed",
       "kernel_exchange_begin",
       "kernel_exchange_cancel",
       "kernel_exchange_commit",
@@ -2721,51 +2880,48 @@
       "kernel_exchange_stream_read",
       "kernel_exchange_stream_start",
       "kernel_exchange_take_pending",
-      "kernel_exec_commit",
-      "kernel_exec_target_admit",
+      "kernel_exec_request_caller",
+      "kernel_exec_request_read",
+      "kernel_exec_request_resolve_image",
       "kernel_exec_target_cancel",
-      "kernel_exec_target_prepare",
+      "kernel_exec_target_layout",
       "kernel_exec_target_read",
       "kernel_exec_target_size",
-      "kernel_fork_launch_errno",
-      "kernel_fork_process",
-      "kernel_get_cwd",
-      "kernel_get_dirfd_path",
-      "kernel_get_fd_path",
+      "kernel_fork_launch",
+      "kernel_fork_resume_module32_len",
+      "kernel_fork_resume_module32_ptr",
       "kernel_get_parent_pid",
       "kernel_get_process_exec_generation",
-      "kernel_get_process_exit_published",
       "kernel_get_process_exit_signal",
       "kernel_get_process_state",
       "kernel_get_socket_timeout_ms",
+      "kernel_give_back_thread_slot",
       "kernel_handle_channel",
       "kernel_handle_channel_record",
       "kernel_handle_guest_io",
-      "kernel_has_sa_nocldstop",
+      "kernel_hold_if_stopped",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
-      "kernel_initial_exec_commit",
+      "kernel_host_program_layout",
+      "kernel_image_request",
+      "kernel_input_report",
       "kernel_install_host_stdin_pipe",
-      "kernel_ipc_shm_lookup_mapping_for_task",
-      "kernel_ipc_shm_record_mapping_for_process",
-      "kernel_ipc_shm_record_mapping_for_task",
-      "kernel_ipc_shmat_for_process",
-      "kernel_ipc_shmat_for_task",
-      "kernel_ipc_shmdt_addr_for_process",
-      "kernel_ipc_shmdt_addr_for_task",
-      "kernel_ipc_shmdt_for_process",
-      "kernel_ipc_shmdt_for_task",
       "kernel_is_fd_nonblock",
+      "kernel_kgpu_attach",
+      "kernel_kgpu_backing",
       "kernel_kgpu_complete",
       "kernel_kgpu_drain",
-      "kernel_kgpu_reset",
-      "kernel_kgpu_set_display",
-      "kernel_kgpu_set_renderer",
-      "kernel_kgpu_watchdog",
+      "kernel_kgpu_readback",
+      "kernel_kgpu_restart",
+      "kernel_kgpu_state",
+      "kernel_kgpu_worker_event",
       "kernel_kms_report_display",
-      "kernel_mark_process_signaled",
+      "kernel_launch_exec",
+      "kernel_launch_first",
+      "kernel_launch_fork",
+      "kernel_launch_spawn",
+      "kernel_mark_process_failed",
       "kernel_pcm_claim_transport",
-      "kernel_pcm_clock_update",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
@@ -2778,31 +2934,42 @@
       "kernel_process_metadata_begin",
       "kernel_process_metadata_cancel",
       "kernel_process_metadata_commit",
-      "kernel_process_metadata_read",
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
-      "kernel_psync_admit_image",
+      "kernel_program_report",
       "kernel_publish_process_exit",
-      "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
       "kernel_remove_process",
       "kernel_report_tcp_peer_reset",
       "kernel_reset_tcp_connection",
       "kernel_resolve_data",
       "kernel_resolve_end",
-      "kernel_resolve_restart",
+      "kernel_retirement_checks_module32_len",
+      "kernel_retirement_checks_module32_ptr",
+      "kernel_rootfs_check_image",
+      "kernel_rootfs_export_image",
+      "kernel_rootfs_storage_digest",
       "kernel_rootfs_take_compaction_request",
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
-      "kernel_spawn_exec_commit",
-      "kernel_spawn_exec_target_prepare",
-      "kernel_spawn_exec_target_prepare_handle",
-      "kernel_spawn_process",
+      "kernel_signal_suppress_restart",
+      "kernel_syscall_history",
+      "kernel_syscall_history_forget",
+      "kernel_syscall_submit_module32_len",
+      "kernel_syscall_submit_module32_ptr",
+      "kernel_syscall_submit_module64_len",
+      "kernel_syscall_submit_module64_ptr",
+      "kernel_syscall_trace_drain",
+      "kernel_syscall_trace_set",
+      "kernel_take_device_notices",
       "kernel_take_process_timer_cleanup",
       "kernel_tcp_connection_id",
+      "kernel_thread_create",
       "kernel_thread_exit",
       "kernel_thread_has_deliverable",
+      "kernel_thread_launch_failed",
+      "kernel_trace_syscall",
       "kernel_transfer_channel_execute",
       "kernel_transfer_io_execute",
       "kernel_transfer_scratch_begin",
@@ -2813,7 +2980,14 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 58,
+    "retirement_word": {
+      "image_replaced": 2,
+      "offset": 65608,
+      "process_ended": 1,
+      "reason_offset": 65616,
+      "rewriter_version": 1
+    },
+    "version": 113,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -2830,6 +3004,34 @@
       {
         "bit": 1,
         "name": "shared_array_buffer"
+      }
+    ]
+  },
+  "host_channel_scalar_contract": {
+    "default_argument_kind": "i32",
+    "default_result_kind": "i32",
+    "syscalls": [
+      {
+        "arguments": [
+          {
+            "index": 1,
+            "kind": "process-address"
+          }
+        ],
+        "musl_name": "shmat",
+        "number": 345,
+        "result": "process-address"
+      },
+      {
+        "arguments": [
+          {
+            "index": 0,
+            "kind": "process-address"
+          }
+        ],
+        "musl_name": "shmdt",
+        "number": 346,
+        "result": "i32"
       }
     ]
   },
@@ -2900,6 +3102,44 @@
       "name": "memory"
     }
   ],
+  "host_input_wire": {
+    "headerBytes": 24,
+    "keyFlags": {
+      "alt": 16,
+      "capsLockOff": 128,
+      "ctrl": 4,
+      "down": 1,
+      "meta": 32,
+      "modifiersKnown": 64,
+      "outside": 256,
+      "pasteChord": 512,
+      "repeat": 2,
+      "shift": 8
+    },
+    "kinds": {
+      "evdev": 8,
+      "evdevRange": 9,
+      "key": 1,
+      "keyboardLost": 4,
+      "modifiers": 2,
+      "pasteEnd": 3,
+      "pointer": 5,
+      "pointerLost": 6,
+      "wheel": 7
+    },
+    "maxTextBytes": 32,
+    "pasteDone": 1,
+    "pointerFlags": {
+      "anyButton": 8,
+      "down": 16,
+      "left": 1,
+      "middle": 4,
+      "outside": 64,
+      "relative": 32,
+      "right": 2
+    },
+    "wheelLines": 1
+  },
   "host_intercepted_syscalls": [
     {
       "name": "SYS_EXECVE",
@@ -2922,6 +3162,11 @@
       "number": 386
     }
   ],
+  "image_request_wire": {
+    "current": 0,
+    "exec_retired": 1,
+    "missing_image": "negative errno (ESRCH)"
+  },
   "io_multiplexing": {
     "epoll_events": [
       {
@@ -4083,9 +4328,27 @@
   ],
   "kernel_exports": [
     {
+      "kind": "global",
+      "mutable": false,
+      "name": "KANDELO_DIRECT_BOOT",
+      "type": "i32"
+    },
+    {
+      "kind": "global",
+      "mutable": false,
+      "name": "KANDELO_DIRECT_OBSERVER_STACK",
+      "type": "i32"
+    },
+    {
       "kind": "func",
       "name": "__abi_version",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "global",
+      "mutable": true,
+      "name": "__stack_pointer",
+      "type": "i32"
     },
     {
       "kind": "func",
@@ -4104,21 +4367,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_audio_channels",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_audio_pending",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_audio_sample_rate",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_background_step",
       "signature": "() -> (i32)"
     },
@@ -4134,23 +4382,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_clear_fork_child",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_clear_fork_exec",
       "signature": "() -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_clipboard_ack",
+      "name": "kernel_clipboard_await_guest_text",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clipboard_guest_generation",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4160,17 +4398,12 @@
     {
       "kind": "func",
       "name": "kernel_clipboard_offer",
-      "signature": "() -> (i32)"
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_clipboard_stage",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clone",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4199,8 +4432,138 @@
     },
     {
       "kind": "func",
-      "name": "kernel_drain_audio",
+      "name": "kernel_direct_attach",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_enter",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_exit",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_bkl_prepare_wait",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_boot_stack_top",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_boot_tls",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_cancel_task",
+      "signature": "(i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_doorbell_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_lock_holder",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_poison_if_held",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_poison_if_holder",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_release_owner",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_self_attach",
+      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_set_host_interest",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_stat",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_syscall",
+      "signature": "(i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_syscall_counts",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_teardown_task",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_thread_stack_top",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_thread_tls_block",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_compact",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_maintain",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_name",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_open",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_reply",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_stop",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4271,11 +4634,6 @@
       "kind": "func",
       "name": "kernel_exchange_add_entry",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_agent_failed",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4364,18 +4722,18 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exec_commit",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exec_target_admit",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exec_target_backend",
+      "name": "kernel_exec_request_caller",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_read",
+      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_request_resolve_image",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4389,13 +4747,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exec_target_prepare",
+      "name": "kernel_exec_target_layout",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_exec_target_read",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4439,13 +4797,18 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_launch_errno",
-      "signature": "(i32,i32) -> (i32)"
+      "name": "kernel_fork_launch",
+      "signature": "(i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_fork_process",
-      "signature": "(i32,i32,i32) -> (i32)"
+      "name": "kernel_fork_resume_module32_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_resume_module32_ptr",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4474,23 +4837,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_cwd",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_dirfd_path",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_fd_accept_wake_idx",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_fd_path",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4536,11 +4884,6 @@
       "kind": "func",
       "name": "kernel_get_process_exec_generation",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_process_exit_published",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4596,6 +4939,11 @@
       "kind": "func",
       "name": "kernel_getsockopt",
       "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_give_back_thread_slot",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4709,8 +5057,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_has_sa_nocldstop",
-      "signature": "(i32) -> (i32)"
+      "name": "kernel_hold_if_stopped",
+      "signature": "(i32,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4724,8 +5072,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_initial_exec_commit",
-      "signature": "(i32,i32) -> (i32)"
+      "name": "kernel_host_program_layout",
+      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_image_request",
+      "signature": "(i32,i64) -> (i32)"
     },
     {
       "kind": "func",
@@ -4739,13 +5092,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_inject_mouse_event",
-      "signature": "(i32,i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_input_event",
-      "signature": "(i32,i32,i32,i32) -> ()"
+      "name": "kernel_input_report",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4759,71 +5107,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_ipc_shm_lookup_mapping_for_task",
-      "signature": "(i32,i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_read_chunk",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_record_mapping_for_process",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_record_mapping_for_task",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shm_write_chunk",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat_for_process",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmat_for_task",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr_for_process",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_addr_for_task",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_for_process",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_ipc_shmdt_for_task",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_is_fd_nonblock",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4834,38 +5117,43 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kgpu_attach",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_backing",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_kgpu_complete",
-      "signature": "(i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_kgpu_drain",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_readback",
+      "signature": "(i32,i32,i32,i64,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_restart",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_state",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_worker_event",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_executor_ready",
-      "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_reset",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_set_display",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_set_renderer",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kgpu_watchdog",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4894,8 +5182,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_kms_take_vblank_wake",
-      "signature": "() -> (i32)"
+      "name": "kernel_launch_exec",
+      "signature": "(i32,i32,i32,i64,i64,i64,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4904,7 +5192,27 @@
     },
     {
       "kind": "func",
-      "name": "kernel_mark_process_signaled",
+      "name": "kernel_launch_first",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_launch_fork",
+      "signature": "(i32,i32,i32,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_launch_spawn",
+      "signature": "(i32,i32,i64,i64,i64,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_library_variant_admit",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_mark_process_failed",
       "signature": "(i32,i32,i32) -> (i32)"
     },
     {
@@ -4951,11 +5259,6 @@
       "kind": "func",
       "name": "kernel_memory_group_retire_image",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_memory_group_serves_gpu",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5014,6 +5317,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_memory_grow_gate_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_mq_drain_notification",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5024,22 +5332,12 @@
     },
     {
       "kind": "func",
-      "name": "kernel_overlay_activation_codec",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_owned_mapping_finish",
       "signature": "(i32,i32,i32,i64,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_pcm_claim_transport",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pcm_clock_update",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -5149,11 +5447,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_process_metadata_read",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_process_metadata_stage",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -5164,8 +5457,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_psync_admit_image",
-      "signature": "(i32) -> (i32)"
+      "name": "kernel_program_report",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5191,11 +5484,6 @@
       "kind": "func",
       "name": "kernel_publish_process_exit",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_publish_spawn_child",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5239,16 +5527,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_reserve_host_region",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_reserve_host_region_at",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_reset_tcp_connection",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5260,97 +5538,27 @@
     {
       "kind": "func",
       "name": "kernel_resolve_end",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_retirement_checks_module32_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_retirement_checks_module32_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_check_image",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_export_image",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_resolve_restart",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_activate_kifs_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_activate_kifs_journal_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_activate_persistence_compaction",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_cancel_kifs_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_cancel_kifs_journal_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_cancel_persistence_compaction",
-      "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_checkpoint_prepared_persistence",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_compact_kifs_v3",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_convert_unindexed_fixed_persistence",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_convert_unindexed_resizable_persistence",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_enable_fixed_persistence",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_enable_fixed_persistence_indexed",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_enable_resizable_persistence",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_enable_resizable_persistence_indexed",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_export_container_cancel",
-      "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_export_container_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_export_portable_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5364,13 +5572,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_initialize_saved_kifs_journal",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_rootfs_inspect_directory",
+      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_inspect_directory",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_rootfs_inspect_file_version",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5394,21 +5602,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_journal_state_memory_pressure",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_journal_state_used_bytes",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_kifs_compaction_needed",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_lazy_resource_limits",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5419,53 +5612,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_load_persistent_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_metadata_used_bytes",
       "signature": "() -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_mkdir_parents",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_mount_kifs_v3",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_mount_kifs_v3_journaled",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_persistence_recovery_is_pristine",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_handoff",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_journal_checkpoint",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_journal_log",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_persistence_compaction",
-      "signature": "(i32) -> (i32)"
+      "name": "kernel_rootfs_prepare_directory",
+      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5484,28 +5637,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_set_foreign_prefixes",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_set_io_budget_bytes",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_set_journal_state_budget_bytes",
       "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_rootfs_set_metadata_budget_bytes",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_stage_saved_kifs_v3",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5516,6 +5654,11 @@
       "kind": "func",
       "name": "kernel_rootfs_stat_mode",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_storage_digest",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5554,16 +5697,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_brk_base",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_set_brk_limit",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_cpu_count",
       "signature": "(i32) -> (i32)"
     },
@@ -5584,11 +5717,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_input_canvas_dims",
-      "signature": "(i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_machine_usage",
       "signature": "(i64,i64,i32,i32,i32) -> (i32)"
     },
@@ -5604,18 +5732,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_mmap_base",
-      "signature": "(i32,i32) -> (i32)"
+      "name": "kernel_set_mount_root_attributes",
+      "signature": "(i64,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_set_process_credentials",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_set_process_pointer_width",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5684,6 +5807,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_shared_mapping_anonymous_track",
+      "signature": "(i32,i64,i64,i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_shared_mapping_file_track",
       "signature": "(i32,i64,i32,i64,i64,i32,i64) -> (i32)"
     },
@@ -5729,26 +5857,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_shared_mapping_sysv_drop_mapping",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_publish_mapping",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_sync_segment",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sysv_track",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_shared_mapping_unmap",
       "signature": "(i32,i64,i64) -> (i32)"
     },
@@ -5769,6 +5877,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_signal_suppress_restart",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_socket",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5779,28 +5892,53 @@
     },
     {
       "kind": "func",
-      "name": "kernel_spawn_exec_commit",
+      "name": "kernel_syscall_history",
       "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_spawn_exec_target_prepare",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_syscall_history_forget",
+      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
-      "name": "kernel_spawn_exec_target_prepare_handle",
-      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
+      "name": "kernel_syscall_submit_module32_len",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_spawn_process",
-      "signature": "(i32,i32,i64,i32,i64,i32) -> (i32)"
+      "name": "kernel_syscall_submit_module32_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_submit_module64_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_submit_module64_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_trace_drain",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_syscall_trace_set",
+      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
       "name": "kernel_sysconf",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_take_device_notices",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5829,6 +5967,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_thread_create",
+      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_thread_exit",
       "signature": "(i32,i32,i32) -> (i64)"
     },
@@ -5836,6 +5979,16 @@
       "kind": "func",
       "name": "kernel_thread_has_deliverable",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_thread_launch_failed",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_trace_syscall",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> ()"
     },
     {
       "kind": "func",
@@ -5886,16 +6039,6 @@
       "kind": "func",
       "name": "kernel_validate_task",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_vblank",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_vblank_elapsed",
-      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5959,13 +6102,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_append",
-      "signature": "(i64,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_append_position",
-      "signature": "(i64,i32) -> (i64)"
+      "signature": "(i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5984,6 +6121,84 @@
       "module": "env",
       "name": "host_close",
       "signature": "(i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_close",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_done",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_flush",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_flush_names",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_len",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_list",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_load_image",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_note",
+      "signature": "(i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_open",
+      "signature": "(i32,i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_read",
+      "signature": "(i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_remove",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_truncate",
+      "signature": "(i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_write",
+      "signature": "(i32,i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6008,18 +6223,6 @@
       "module": "env",
       "name": "host_fchmodat",
       "signature": "(i64,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_fchown",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_fchownat",
-      "signature": "(i64,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6150,6 +6353,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_heap_safepoint",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_image_read",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -6158,6 +6367,12 @@
       "module": "env",
       "name": "host_is_thread_worker",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_kernel_alarm",
+      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
@@ -6282,104 +6497,32 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_overlay_compaction_flush",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_compaction_len",
-      "signature": "() -> (i64)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_compaction_read",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_compaction_truncate",
-      "signature": "(i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_compaction_write",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_flush",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_len",
-      "signature": "() -> (i64)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_read",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_target_flush",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_target_len",
-      "signature": "() -> (i64)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_target_read",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_target_truncate",
-      "signature": "(i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_target_write",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_truncate",
-      "signature": "(i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_overlay_write",
-      "signature": "(i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
       "name": "host_pread",
       "signature": "(i64,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
+      "name": "host_proc_clear_memory",
+      "signature": "(i32,i64,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_proc_compare_bytes",
       "signature": "(i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_proc_copy_memory",
+      "signature": "(i32,i64,i64,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_proc_grow_memory",
+      "signature": "(i32,i64) -> (i64)"
     },
     {
       "kind": "func",
@@ -6444,8 +6587,8 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_resolution_rejected",
-      "signature": "(i32,i32) -> ()"
+      "name": "host_resolution_failed",
+      "signature": "(i32,i32,i32) -> ()"
     },
     {
       "kind": "func",
@@ -6476,12 +6619,6 @@
       "module": "env",
       "name": "host_resolved_store_write",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_seek",
-      "signature": "(i64,i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -6559,12 +6696,30 @@
       "kind": "memory",
       "maximum_pages": 16384,
       "memory64": false,
-      "minimum_pages": 22,
+      "minimum_pages": 36,
       "module": "env",
       "name": "memory",
       "shared": true
     }
   ],
+  "kgpu_host_contract": {
+    "attach": {
+      "renders": 2,
+      "runs": 1
+    },
+    "restartDelayMs": 100,
+    "workerEvent": {
+      "gone": 2,
+      "ready": 1
+    },
+    "workerStates": {
+      "down": 3,
+      "idle": 0,
+      "parked": 4,
+      "resetting": 2,
+      "running": 1
+    }
+  },
   "kifs_stat_certificate_wire": {
     "BUCKET_OFFSET": 48,
     "BYTES": 2320,
@@ -9355,8 +9510,8 @@
     "state_running": 2,
     "state_stopped": 1,
     "total_bytes": 65664,
-    "transport_legacy_pull": 1,
     "transport_shared_clock": 2,
+    "transport_silent": 1,
     "transport_unclaimed": 0,
     "version": 1
   },
@@ -9377,6 +9532,9 @@
     "__channel_base",
     "__tls_base"
   ],
+  "process_layout_contract": {
+    "record_bytes": 32
+  },
   "process_memory_layout": {
     "channel_pages": 2,
     "defaults": {
@@ -9443,7 +9601,9 @@
   },
   "process_metadata_contract": {
     "kind_argv": 0,
-    "kind_environment": 1
+    "kind_environment": 1,
+    "kind_exec_name": 2,
+    "kind_exec_refusal": 3
   },
   "process_native_layouts": {
     "cmsghdr": {
@@ -14563,6 +14723,11 @@
       "number": 415
     }
   ],
+  "thread_slot_contract": {
+    "fork_launch_record_bytes": 64,
+    "launch_record_bytes": 96,
+    "record_bytes": 40
+  },
   "vfs_metadata": {
     "access_modes": [
       {
@@ -14931,6 +15096,8 @@
     "final_eagain_errno": 131072,
     "flags": {
       "cancelled": 2,
+      "continued": 8,
+      "ended": 16,
       "published": 4,
       "suppressRestart": 1
     },
@@ -14974,8 +15141,10 @@
     ],
     "record_size": 5,
     "reserved_indices": {
+      "deviceNotice": 4294967294,
       "fenceReady": 4294967295
     },
+    "settled_stopped": 1073741824,
     "types": [
       {
         "bit": 1,

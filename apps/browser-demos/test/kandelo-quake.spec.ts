@@ -4,8 +4,9 @@ import { test } from "./support/persistent-page";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 
-// The quake demo fetches id's original shareware archive (quake106.zip, ~9 MB)
-// at load, then the machine extracts id1/pak0.pak from it in-place with real
+// The quake demo's launcher opens id's original shareware archive
+// (quake106.zip, ~9 MB), a file of the image that the kernel fetches when it is
+// first read. The machine then extracts id1/pak0.pak from it in-place with real
 // tools before the software renderer paints anything. If the archive mirror is
 // unreachable (offline CI), the demo genuinely cannot run, so skip rather than
 // fail — the same policy the doom demo uses for its WAD.
@@ -133,5 +134,17 @@ for (const [budgetLabel, memoryProfile] of BUDGETS) {
     const sys = await syslogText(page);
     expect(sys).not.toMatch(/quake.*failed/i);
     expect(sys).not.toMatch(/quake exited/i);
+
+    // Quit from the game's own menu, which only a keyboard can. During the
+    // demo any key opens it, so Enter opened it and Escape closed it. Escape
+    // opens it again on its first entry, and Up wraps to its last.
+    const running = page.locator(".kdemo-surface-title", { hasText: /pid \d+/ });
+    await expect(running).toHaveCount(1);
+    await canvas.focus();
+    for (const key of ["Escape", "ArrowUp", "Enter", "y"]) {
+      await page.keyboard.press(key, { delay: 100 });
+      await page.waitForTimeout(500);
+    }
+    await expect(running).toHaveCount(0, { timeout: 30_000 });
   });
 }

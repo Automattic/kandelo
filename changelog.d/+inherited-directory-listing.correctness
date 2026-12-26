@@ -1,0 +1,1 @@
+**A child process can read a directory its parent opened.** After `fork` or `posix_spawn`, or when a descriptor was passed over a socket, listing a directory of `/tmp` or of a boot image that another process had opened failed, with `ELOOP` for `/tmp`.

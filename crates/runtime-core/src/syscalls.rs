@@ -38,7 +38,7 @@ use crate::lock::{
 };
 use crate::ofd::FileType;
 use crate::pipe::{AncillaryFds, IntoAncillaryFds, PipeBuffer, DEFAULT_PIPE_CAPACITY};
-use crate::process::{HostAppendOutcome, HostIO, Process};
+use crate::process::{HostIO, Process};
 use crate::signal::SignalHandler;
 use wasm_posix_shared::mmap::MAP_ANONYMOUS;
 use wasm_posix_shared::signal::{
@@ -248,6 +248,30 @@ impl VirtualDevice {
         }
     }
 
+    /// Whether the host provides what is behind this device: a display, sound,
+    /// input, the clipboard or the console. The kernel Worker is the only one
+    /// that talks to the host about these, so it runs every open of one
+    /// (`HostIO::begin_host_open`). The rest are kernel state alone,
+    /// and opening one is the same in any kernel instance.
+    fn belongs_to_host(self) -> bool {
+        match self {
+            VirtualDevice::Fb0
+            | VirtualDevice::Mice
+            | VirtualDevice::Dsp
+            | VirtualDevice::DriRenderD128
+            | VirtualDevice::DriCard0
+            | VirtualDevice::InputEvent { .. }
+            | VirtualDevice::Clipboard
+            | VirtualDevice::Console => true,
+            VirtualDevice::Null
+            | VirtualDevice::Zero
+            | VirtualDevice::Urandom
+            | VirtualDevice::Full
+            | VirtualDevice::Kmsg
+            | VirtualDevice::FsEvents => false,
+        }
+    }
+
     /// Synthetic inode number for stat.
     pub fn ino(self) -> u64 {
         match self {
@@ -317,6 +341,21 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
         b"/dev/kandelo/fs-events" if cfg!(feature = "vfs-events") => Some(VirtualDevice::FsEvents),
         _ => None,
     }
+}
+
+/// `open` and `openat` serve the character devices below in the kernel,
+/// before the paths that check `O_DIRECTORY`. None is a directory, so
+/// `O_DIRECTORY` fails with `ENOTDIR` on them, as it does for any
+/// non-directory on macOS, Linux and the BSDs.
+fn refuse_directory_open_of_device_node(resolved: &[u8], oflags: u32) -> Result<(), Errno> {
+    let device_node = match_virtual_device(resolved).is_some()
+        || resolved == b"/dev/ptmx"
+        || resolved.starts_with(b"/dev/pts/")
+        || resolved == b"/dev/tty";
+    if oflags & O_DIRECTORY != 0 && device_node {
+        return Err(Errno::ENOTDIR);
+    }
+    Ok(())
 }
 
 /// Return content for dynamic files that cannot be owned by rootfs.kandelo-disk.
@@ -1045,6 +1084,7 @@ fn commit_exec_state_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
+    proc.main_thread_signals.handler_frames.clear();
     proc.main_thread_signals.alt_stack = Default::default();
     proc.main_thread_signals.stack_fault = None;
     for timer_id in 0..proc.posix_timers.len() as u32 {
@@ -1610,7 +1650,7 @@ fn handle_input_ioctl(
             if device != 1 {
                 return Err(Errno::ENOTTY);
             }
-            let (w, h) = crate::input::canvas_dims();
+            let (w, h) = crate::input::pointer_range();
             let abs = match axis {
                 ABS_X => WpkInputAbsinfo {
                     value: crate::input::absolute_axis(ABS_X),
@@ -2672,6 +2712,32 @@ pub fn inspect_namespace_read_file(
     }
 }
 
+/// The version of a file's content ([`shareable_file_version`]), or zero when
+/// it has none to give.
+pub fn inspect_namespace_file_version(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+) -> Result<i32, Errno> {
+    let resolved = resolve_namespace_path_from(proc, host, path, b"/", PathResolveOptions::FOLLOW)?;
+    let path = &resolved.path;
+    if resolved.stat.ok_or(Errno::ENOENT)?.st_mode & S_IFMT != S_IFREG
+        || crate::procfs::match_procfs(path, proc.pid).is_some()
+    {
+        return Ok(0);
+    }
+    let (handle, release): (i64, fn(i64)) = if crate::tmpfs::claims_path(path) {
+        (crate::tmpfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::tmpfs::release_handle(handle); })
+    } else if crate::rootfs::claims_path(path) {
+        (crate::rootfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::rootfs::release_handle(handle); })
+    } else {
+        return Ok(0);
+    };
+    let version = shareable_file_version(handle);
+    release(handle);
+    Ok(version.unwrap_or(0))
+}
+
 /// One directory snapshot, including current ownership and final symlink data.
 /// Native and foreign handles stay inside this call and close on every path.
 pub fn inspect_namespace_directory(
@@ -3263,7 +3329,7 @@ pub fn open_prepared_exec_target(
     prepare_exec_description(proc, &resolved, |proc| {
         let handle = crate::hostdir::open(host, &resolved, open_flags, 0)?;
         let result = (|| {
-            let stat = host.host_fstat(handle)?;
+            let stat = crate::hostdir::fstat(host, handle)?;
             check_prepared_exec_stat(proc, &stat)?;
             let statfs = host_fstatfs_or_default(host, handle)?;
             Ok((handle, stat, statfs))
@@ -3305,7 +3371,7 @@ fn open_prepared_exec_target_kernel_fs(proc: &mut Process, resolved: &[u8], flag
         let result = (|| {
             let stat = match fs { KernelExecFs::Rootfs => crate::rootfs::fstat(handle)?, KernelExecFs::Tmpfs => crate::tmpfs::fstat(handle)? };
             check_prepared_exec_stat(proc, &stat)?;
-            let statfs = match fs { KernelExecFs::Rootfs => crate::rootfs::statfs_for_exec(resolved)?, KernelExecFs::Tmpfs => crate::tmpfs::statfs(resolved)? };
+            let statfs = match fs { KernelExecFs::Rootfs => crate::rootfs::statfs(resolved)?, KernelExecFs::Tmpfs => crate::tmpfs::statfs(resolved)? };
             Ok((handle, stat, statfs))
         })();
         if result.is_err() { crate::descriptor_backing::release_for_ofd(FileType::Regular, handle); }
@@ -3443,8 +3509,16 @@ fn install_fifo_open(proc: &mut Process, pipe_idx: usize, prepared: crate::proce
 fn resume_fifo_open(proc: &mut Process) -> Result<Option<i32>, Errno> {
     let owner = fifo_open_owner(proc);
     if unsafe { crate::pipe::global_pipe_table() }.find_fifo_open(owner).is_none() { return Ok(None); }
-    if has_caught_signal_for_current_thread(proc) { cancel_fifo_open_for_owner(proc, owner); return Err(Errno::EINTR); }
-    let Some((pipe_idx, mut waiter)) = unsafe { crate::pipe::global_pipe_table() }.take_ready_fifo_open(owner) else { return Err(Errno::EAGAIN); };
+    // Once the other side has arrived the open completes, and a caught signal
+    // waits for its return, as on Linux and the BSDs. The counterpart may
+    // already have closed and exited (bash's process substitution: its
+    // SIGCHLD can arrive first); failing with EINTR here would leave the
+    // restarted open waiting for a partner that has come and gone.
+    let ready = unsafe { crate::pipe::global_pipe_table() }.take_ready_fifo_open(owner);
+    let Some((pipe_idx, mut waiter)) = ready else {
+        if has_caught_signal_for_current_thread(proc) { cancel_fifo_open_for_owner(proc, owner); return Err(Errno::EINTR); }
+        return Err(Errno::EAGAIN);
+    };
     let prepared = waiter.prepared_descriptor.take().expect("FIFO waiter lost its prepared OFD");
     install_fifo_open(proc, pipe_idx, prepared, waiter.fd_flags, waiter.side).map(Some)
 }
@@ -3524,25 +3598,66 @@ fn bind_vfs_events(proc: &Process, device: &crate::ofd::OpenFileDesc, buf: &[u8]
     Ok(buf.len())
 }
 
-fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
-    let Some(pipe_idx) = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved) else { return Ok(None); };
+/// The pipe of a FIFO that is on the root disk and that no program has opened
+/// by this name since the disk was mounted. A mount does not look for FIFOs.
+fn register_stored_fifo(path: &[u8], stat: Option<WasmStat>) -> Result<Option<usize>, Errno> {
+    let Some(stat) = stat.filter(|stat| stat.st_mode & S_IFMT == S_IFIFO) else { return Ok(None) };
+    if !crate::rootfs::claims_path(path) || crate::tmpfs::claims_path(path) { return Ok(None); }
+    let names = unsafe { crate::fifo::global_fifo_table() };
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    let mut name = names.prepare_registration(path, 0)?;
+    // Another name of the same FIFO can be open.
+    let pipe_idx = match pipes.find_fifo(stat.st_dev, stat.st_ino) {
+        Some(pipe_idx) => {
+            let pipe = pipes.get_mut(pipe_idx).ok_or(Errno::EIO)?;
+            pipe.add_fifo_name();
+            pipe.update_fifo_metadata(stat);
+            pipe_idx
+        }
+        None => pipes.try_alloc(crate::pipe::PipeBuffer::new_fifo(crate::pipe::DEFAULT_PIPE_CAPACITY, stat))?,
+    };
+    name.set_pipe(pipe_idx);
+    assert!(names.publish_registration(name));
+    Ok(Some(pipe_idx))
+}
+
+fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], stat: Option<WasmStat>, oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
+    let registered = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved);
+    let Some(pipe_idx) = registered.map_or_else(|| register_stored_fifo(resolved, stat), |index| Ok(Some(index)))? else {
+        return Ok(None);
+    };
     if exclusive_create { return Err(Errno::EEXIST); }
     if oflags & O_DIRECTORY != 0 { return Err(Errno::ENOTDIR); }
+    refuse_exchange_input_write(resolved, oflags)?;
+    if oflags & O_PATH != 0 {
+        check_search_path(proc, host, resolved)?;
+    } else {
+        check_open_permissions(proc, host, resolved, oflags)?;
+    }
+    open_fifo(proc, pipe_idx, resolved, oflags).map(Some)
+}
+
+/// Only the host writes a FIFO that brings an exchange's input to a program.
+fn refuse_exchange_input_write(path: &[u8], oflags: u32) -> Result<(), Errno> {
     if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY
-        && crate::exchange::xattr::area(resolved) == crate::exchange::xattr::Area::Input {
+        && crate::exchange::xattr::area(path) == crate::exchange::xattr::Area::Input {
         return Err(Errno::EPERM);
     }
+    Ok(())
+}
+
+/// Open the FIFO `pipe_idx`, whose permissions the caller has checked. `path`
+/// is what the new description reports; the FIFO may have no name left.
+fn open_fifo(proc: &mut Process, pipe_idx: usize, path: &[u8], oflags: u32) -> Result<i32, Errno> {
     let status_flags = oflags & !CREATION_FLAGS;
     let fd_flags = oflags_to_fd_flags(oflags);
     if oflags & O_PATH != 0 {
-        check_search_path(proc, host, resolved)?;
-        return proc.open_descriptor(FileType::Pipe, status_flags, resolved, fd_flags, |_, _| {
+        return proc.open_descriptor(FileType::Pipe, status_flags, path, fd_flags, |_, _| {
             unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?
                 .add_reference(crate::pipe::InFlightPipeRefKind::Path);
             Ok(-((pipe_idx as i64) + 1))
-        }).map(Some);
+        });
     }
-    check_open_permissions(proc, host, resolved, oflags)?;
     let access_mode = oflags & O_ACCMODE;
     if !matches!(access_mode, O_RDONLY | O_WRONLY | O_RDWR) { return Err(Errno::EINVAL); }
     let nonblocking = oflags & O_NONBLOCK != 0;
@@ -3558,12 +3673,12 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], ofl
         }
     };
     if !ready && has_caught_signal_for_current_thread(proc) { return Err(Errno::EINTR); }
-    let prepared = proc.prepare_descriptor(FileType::Pipe, status_flags, resolved)?;
+    let prepared = proc.prepare_descriptor(FileType::Pipe, status_flags, path)?;
     let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).expect("validated FIFO disappeared");
     if let Err(error) = pipe.prepare_fifo_io() { proc.cancel_descriptor(prepared); return Err(error); }
     if !ready {
         let side = if access_mode == O_RDONLY { crate::pipe::FifoOpenSide::Reader } else { crate::pipe::FifoOpenSide::Writer };
-        let waiting = pipe.prepare_fifo_open(owner, side, resolved, status_flags, fd_flags, prepared.fd());
+        let waiting = pipe.prepare_fifo_open(owner, side, path, status_flags, fd_flags, prepared.fd());
         let mut waiting = match waiting {
             Ok(waiting) => waiting,
             Err(error) => { proc.cancel_descriptor(prepared); pipe.release_fifo_buffer_if_idle(); return Err(error); }
@@ -3581,10 +3696,10 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], ofl
     if access_mode == O_RDWR {
         let fd = proc.publish_descriptor(prepared, -((pipe_idx as i64) + 1), fd_flags);
         pipe.publish_fifo_read_write_open();
-        return Ok(Some(fd));
+        return Ok(fd);
     }
     let side = if access_mode == O_RDONLY { crate::pipe::FifoOpenSide::Reader } else { crate::pipe::FifoOpenSide::Writer };
-    install_fifo_open(proc, pipe_idx, prepared, fd_flags, side).map(Some)
+    install_fifo_open(proc, pipe_idx, prepared, fd_flags, side)
 }
 
 /// Publish one new PTY endpoint OFD as an fd, undoing both ownership layers
@@ -3660,8 +3775,13 @@ pub fn sys_open(
         };
     }
 
+    refuse_directory_open_of_device_node(&resolved, oflags)?;
+
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
+        if dev.belongs_to_host() {
+            host.begin_host_open()?;
+        }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
             // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
@@ -3742,20 +3862,17 @@ pub fn sys_open(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
-    // `/proc/<pid>/exe` opens the executable the image runs, not a path.
-    if let Some(crate::procfs::ProcfsEntry::Exe(pid)) =
-        crate::procfs::match_procfs(&resolved, proc.pid)
-    {
-        return open_process_exe(proc, host, pid, oflags);
-    }
-
     // Procfs (/proc/...) — in-kernel virtual filesystem
-    if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
+    match crate::procfs::match_procfs(&resolved, proc.pid) {
+        // These two links open an object, not the path they read as.
+        Some(crate::procfs::ProcfsEntry::Exe(pid)) => return open_process_exe(proc, host, pid, oflags),
+        Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) => return open_descriptor_link(proc, host, pid, fd, oflags),
+        Some(entry) => return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host)),
+        None => {}
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -3826,9 +3943,9 @@ pub fn sys_open(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
-    open_host_file(proc, host, resolved, oflags, effective_mode, created)
+    open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 
 /// Open (optionally creating) a regular file on an in-kernel tmpfs scratch
@@ -3838,16 +3955,15 @@ pub fn sys_open(
 /// EISDIR for a directory path until a later increment adds directory OFDs.
 /// Permission enforcement against the inode mode is likewise deferred; scratch
 /// mounts are broadly writable today.
-fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, oflags: u32, mode: u32, created: bool) -> Result<i32, Errno> {
+fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, oflags: u32, mode: u32, missing: bool) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |proc, description| {
-        let handle = crate::hostdir::open(host, &resolved, oflags, mode)?;
-        if created {
-            if let Err(error) = crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid()) {
-                let _ = host.host_close(handle);
-                return Err(error);
-            }
-        }
-        let stat = match host.host_fstat(handle) {
+        let (handle, created) = crate::hostdir::open_or_create(host, &resolved, oflags, mode, missing)?;
+        let stat = if created {
+            crate::hostdir::fstat_created(host, handle, mode, proc.effective_uid(), proc.effective_gid())
+        } else {
+            crate::hostdir::fstat(host, handle)
+        };
+        let stat = match stat {
             Ok(stat) => stat,
             Err(error) => { let _ = host.host_close(handle); return Err(error); }
         };
@@ -3960,7 +4076,7 @@ fn fs_lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
 /// accurate atime/mtime/ctime. One host clock read per mutating syscall; both
 /// in-kernel filesystem cores stay host-free.
 /// Unix time in milliseconds, for exchange IDs.
-fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
+pub(crate) fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
     let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
     let sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
     let nsec = u64::try_from(nsec).map_err(|_| Errno::EINVAL)?;
@@ -4453,6 +4569,8 @@ fn sys_close_impl(
         }
     }
     let ofd_ref = proc.fd_table.free(fd)?;
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Descriptors(proc.pid));
     let idx = ofd_ref.0;
 
     // Snapshot the fields needed for POSIX process-lock cleanup. Final backing
@@ -4471,7 +4589,7 @@ fn sys_close_impl(
         && matches!(file_type, FileType::Regular | FileType::Directory)
         && host_handle >= 0
     {
-        file_id = host.host_fstat(host_handle).ok().and_then(|stat| {
+        file_id = crate::hostdir::fstat(host, host_handle).ok().and_then(|stat| {
             (stat.st_ino != 0).then_some(FileId::Host {
                 dev: stat.st_dev,
                 ino: stat.st_ino,
@@ -4632,6 +4750,8 @@ fn release_ofd_reference_with_preclosed(
             FileType::MemFd => {
                 if crate::descriptor_backing::release_for_ofd(file_type, host_handle) {
                     release_final_ofd_locks(locks.as_deref_mut(), ofd_id);
+                } else {
+                    crate::ofd::note_possibly_orphaned_ofd_locks();
                 }
             }
             FileType::PcmPlayback => {
@@ -4731,6 +4851,10 @@ fn release_ofd_reference_with_preclosed(
                     if preclosed.is_none() {
                         host.host_close(host_handle)?;
                     }
+                } else {
+                    // Another description, or another process's reference to
+                    // this one, still uses the handle.
+                    crate::ofd::note_possibly_orphaned_ofd_locks();
                 }
             }
         }
@@ -5462,7 +5586,6 @@ pub fn sys_read(
 
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
-    let status_flags = ofd.status_flags();
     match file_type {
         // /dev/dsp is playback-only. It accepts the standard OSS O_RDWR open,
         // but has no capture source, so a read can never yield audio. Return
@@ -5651,7 +5774,7 @@ pub fn sys_read(
             // GLib-style consumer makes after each wakeup would otherwise
             // double the broad retries the write already caused.
             if writer_waiting {
-                crate::wakeup::push_eventfd_changed();
+                crate::wakeup::push_eventfd_changed(efd_idx);
             }
             buf[..8].copy_from_slice(&value.to_le_bytes());
             Ok(8)
@@ -5726,21 +5849,11 @@ pub fn sys_read(
                             }
                             let input = input_state(proc, ofd_idx)?;
                             let mut ring = input.ring.borrow_mut();
-                            // Empty ring: O_NONBLOCK gets EAGAIN; a blocking
-                            // read returns Ok(0) (not a kernel park) so the
-                            // host retries on its poll timer — the
-                            // read-until-empty drain loop and the host's retry
-                            // path depend on it. This is a known divergence
-                            // from Linux, whose evdev read blocks; DriCard0
-                            // blocks as Linux does. (Returning
-                            // EAGAIN for the blocking case instead parks the
-                            // read until the next injected event, which hangs a
-                            // drain that has already consumed the whole ring.)
+                            // Nothing queued. As for DriCard0, the host
+                            // returns EAGAIN to an O_NONBLOCK caller and
+                            // parks a blocking one until an event arrives.
                             if ring.event_ring.is_empty() && !ring.dropped {
-                                if status_flags & O_NONBLOCK != 0 {
-                                    return Err(Errno::EAGAIN);
-                                }
-                                return Ok(0);
+                                return Err(Errno::EAGAIN);
                             }
                             let mut written = 0;
                             // Producer overflowed: prepend SYN_DROPPED to
@@ -5802,7 +5915,7 @@ pub fn sys_read(
                                 // and EAGAIN is exactly that here: the host
                                 // returns it to an O_NONBLOCK caller and parks a
                                 // blocking one, which the vblank tick wakes after
-                                // kernel_vblank queues the flip completions. A 0
+                                // a vblank queues the flip completions. A 0
                                 // return is end-of-file: libdrm's drmHandleEvent
                                 // took it as "no event", the caller flipped
                                 // again with its first flip still pending, and
@@ -5909,13 +6022,14 @@ pub fn sys_read(
             // memfd: read from in-memory buffer
             if file_type == FileType::MemFd {
                 let memfd_idx = (-(host_handle + 1)) as usize;
+                let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
-                    let offset = usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)?;
+                    let offset = usize::try_from(ofd.offset()).map_err(|_| Errno::EOVERFLOW)?;
                     let n = buf.len().min(backing.len().saturating_sub(offset));
-                    let new_offset = checked_offset_advance(backing.offset, n)?;
+                    let new_offset = checked_offset_advance(ofd.offset(), n)?;
                     let n = backing.read_at(offset, &mut buf[..n], host)?;
-                    backing.offset = new_offset;
+                    ofd.set_offset(new_offset);
                     Ok(n)
                 });
             }
@@ -6035,6 +6149,7 @@ pub fn sys_write(
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
     let status_flags = ofd.status_flags();
+    let file_id = ofd.file_id;
 
     // Zero-length write: POSIX returns 0 without writing
     if buf.is_empty() {
@@ -6105,29 +6220,23 @@ pub fn sys_write(
                 SocketDomain::Inet | SocketDomain::Inet6 => {
                     // Loopback path: use pipe buffers if available
                     if let Some(send_buf_idx) = sock.send_buf_idx {
-                        loop {
-                            let pipe =
-                                unsafe { crate::pipe::global_pipe_table().get_mut(send_buf_idx) }
-                                    .ok_or(Errno::EBADF)?;
-                            if pipe.stream_was_reset() {
-                                // End the send-pipe borrow before taking the
-                                // one pending error on the receive pipe.
-                                if let Some(error) = take_socket_stream_error(&sock) {
-                                    return Err(error);
-                                }
+                        let pipes = unsafe { crate::pipe::global_pipe_table() };
+                        if let Some(error) = pipes.reset_send_error(send_buf_idx, sock.recv_buf_idx) {
+                            if error == Errno::EPIPE {
                                 proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-                                return Err(Errno::EPIPE);
                             }
-                            if !pipe.is_read_end_open() {
-                                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-                                return Err(Errno::EPIPE);
-                            }
-                            let n = pipe.try_write(buf)?;
-                            if n > 0 {
-                                return Ok(n);
-                            }
-                            return Err(Errno::EAGAIN);
+                            return Err(error);
                         }
+                        if pipes.reset_if_peer_closed(send_buf_idx, sock.recv_buf_idx) {
+                            return Ok(buf.len());
+                        }
+                        let pipe = pipes.get_mut(send_buf_idx).ok_or(Errno::EBADF)?;
+                        if !pipe.is_read_end_open() {
+                            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                            return Err(Errno::EPIPE);
+                        }
+                        let n = pipe.try_write(buf)?;
+                        return if n > 0 { Ok(n) } else { Err(Errno::EAGAIN) };
                     }
                     // External path: delegate to host.  A stream write that
                     // fails with EPIPE must also generate SIGPIPE; the host
@@ -6192,7 +6301,7 @@ pub fn sys_write(
             // this record it slept until that retry's fallback timer (10 ms
             // for epoll and read, up to 50 ms for poll and select). GLib's
             // cross-thread main-loop wakeup is exactly this write.
-            crate::wakeup::push_eventfd_changed();
+            crate::wakeup::push_eventfd_changed(efd_idx);
             Ok(8)
         }
         FileType::PtyMaster => {
@@ -6360,22 +6469,31 @@ pub fn sys_write(
                 }
             }
 
+            // The host finds the end and writes there in one step, as it does
+            // for its own programs. The size read afterwards is this file
+            // description's position; it is past the end of these bytes only
+            // if another program on the host appended in between.
             if file_type == FileType::Regular && status_flags & O_APPEND != 0 {
-                let caller_tid = current_tid_for_process(proc);
-                let fsize_limit = match proc.rlimits[RLIMIT_FSIZE as usize][0] {
-                    RLIM_INFINITY => None,
-                    limit => Some(limit),
+                let length = if proc.rlimits[RLIMIT_FSIZE as usize][0] == RLIM_INFINITY {
+                    buf.len()
+                } else {
+                    let caller_tid = current_tid_for_process(proc);
+                    let size = crate::hostdir::fstat(host, host_handle)?.st_size;
+                    fsize_limited_write_len(proc, caller_tid, size, buf.len())?
                 };
-                // WHY: EOF, RLIMIT_FSIZE clipping, mutation, and the final
-                // position belong to one backing-owned operation. A separate
-                // fstat would only prove an obsolete EOF.
-                let outcome = host.host_append(host_handle, buf, fsize_limit)?;
-                let (written, end) =
-                    validate_append_outcome(proc, caller_tid, buf.len(), fsize_limit, outcome)?;
-                proc.ofd_table
-                    .get_mut(ofd_idx)
-                    .ok_or(Errno::EBADF)?
-                    .set_offset(end);
+                let written = host.host_append(host_handle, &buf[..length])?;
+                if written > length {
+                    return Err(Errno::EIO);
+                }
+                crate::hostdir::wrote(file_id, written);
+                // The bytes are written, so a failure here must not report
+                // that they were not.
+                if let Some(end) = crate::hostdir::fstat(host, host_handle).ok().and_then(|stat| i64::try_from(stat.st_size).ok()) {
+                    proc.ofd_table
+                        .get_mut(ofd_idx)
+                        .ok_or(Errno::EBADF)?
+                        .set_offset(end);
+                }
                 return Ok(written);
             }
 
@@ -6390,17 +6508,18 @@ pub fn sys_write(
             // only at the actual non-empty mutation boundary.
             if file_type == FileType::MemFd {
                 let memfd_idx = (-(host_handle + 1)) as usize;
+                let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
                     if writable_len == 0 { return Ok(0); }
                     let offset = if status_flags & O_APPEND != 0 { backing.len() }
-                        else { usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)? };
+                        else { usize::try_from(ofd.offset()).map_err(|_| Errno::EOVERFLOW)? };
                     let end = offset.checked_add(writable_len).ok_or(Errno::EFBIG)?;
                     let next_offset = i64::try_from(end).map_err(|_| Errno::EFBIG)?;
                     let count = backing.write_at_with_host(offset, &buf[..writable_len], host)?;
-                    backing.offset = if count == writable_len { next_offset } else {
+                    ofd.set_offset(if count == writable_len { next_offset } else {
                         i64::try_from(offset.checked_add(count).ok_or(Errno::EFBIG)?).map_err(|_| Errno::EFBIG)?
-                    };
+                    });
                     Ok(count)
                 });
             }
@@ -6417,6 +6536,7 @@ pub fn sys_write(
                 // is one positioned host operation and never synchronizes a
                 // persistent backend flag or relies on its mutable cursor.
                 let n = host.host_pwrite(host_handle, &buf[..writable_len], start)?;
+                crate::hostdir::wrote(file_id, n);
                 let new_offset = checked_host_cursor_advance(start, writable_len, n)?;
                 proc.ofd_table
                     .get_mut(ofd_idx)
@@ -6721,12 +6841,7 @@ pub fn sys_lseek(
                 .map(|backing| backing.len() as i64)
                 .ok_or(Errno::EBADF)
         })?;
-        let current =
-            crate::descriptor_backing::current_offset(
-                ofd.file_type,
-                ofd.host_handle,
-                ofd.offset(),
-            )?;
+        let current = ofd.offset();
         let new_pos = match whence {
             SEEK_SET => offset,
             SEEK_CUR => current.checked_add(offset).ok_or(Errno::EOVERFLOW)?,
@@ -6736,7 +6851,7 @@ pub fn sys_lseek(
         if new_pos < 0 {
             return Err(Errno::EINVAL);
         }
-        crate::descriptor_backing::set_current_offset(ofd.file_type, ofd.host_handle, new_pos)?;
+        ofd.set_offset(new_pos);
         return Ok(new_pos);
     }
 
@@ -6793,7 +6908,6 @@ pub fn sys_lseek(
             if offset < 0 {
                 return Err(Errno::EINVAL);
             }
-            host.host_seek(ofd.host_handle, offset, whence)?;
             offset
         }
         SEEK_CUR => {
@@ -6804,10 +6918,12 @@ pub fn sys_lseek(
             if pos < 0 {
                 return Err(Errno::EINVAL);
             }
-            host.host_seek(ofd.host_handle, pos, SEEK_SET)?;
             pos
         }
-        SEEK_END => host.host_seek(ofd.host_handle, offset, whence)?,
+        SEEK_END => i64::try_from(crate::hostdir::fstat(host, ofd.host_handle)?.st_size)
+            .map_err(|_| Errno::EOVERFLOW)?
+            .checked_add(offset)
+            .ok_or(Errno::EOVERFLOW)?,
         _ => return Err(Errno::EINVAL),
     };
 
@@ -6942,41 +7058,6 @@ fn raise_fsize_signal_for_caller(proc: &mut Process, tid: u32) -> Result<(), Err
         .ok_or(Errno::ESRCH)
 }
 
-/// Validate and publish the scalar result of one backing-owned append.
-///
-/// The start is derived from the paired end/count result, never from an
-/// earlier stat. A backend at or beyond a finite limit must report a zero-byte
-/// operation so Rust can generate the caller-thread SIGXFSZ side effect.
-fn validate_append_outcome(
-    proc: &mut Process,
-    caller_tid: u32,
-    requested_len: usize,
-    fsize_limit: Option<u64>,
-    outcome: HostAppendOutcome,
-) -> Result<(usize, i64), Errno> {
-    if outcome.written > requested_len {
-        return Err(Errno::EIO);
-    }
-    let written = u64::try_from(outcome.written).map_err(|_| Errno::EIO)?;
-    let start = outcome.end.checked_sub(written).ok_or(Errno::EIO)?;
-
-    if let Some(limit) = fsize_limit {
-        if start >= limit {
-            if outcome.written != 0 {
-                return Err(Errno::EIO);
-            }
-            raise_fsize_signal_for_caller(proc, caller_tid)?;
-            return Err(Errno::EFBIG);
-        }
-        if outcome.end > limit {
-            return Err(Errno::EIO);
-        }
-    }
-
-    let end = i64::try_from(outcome.end).map_err(|_| Errno::EOVERFLOW)?;
-    Ok((outcome.written, end))
-}
-
 /// Apply POSIX RLIMIT_FSIZE semantics to one regular-file write operation.
 ///
 /// A write that starts before the soft file-size limit may complete partially
@@ -7067,12 +7148,12 @@ fn write_operation_plan(
             if status_flags & O_APPEND != 0 {
                 u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
             } else {
-                u64::try_from(backing.offset).map_err(|_| Errno::EINVAL)
+                u64::try_from(current_offset).map_err(|_| Errno::EINVAL)
             }
         })?
     } else {
         if status_flags & O_APPEND != 0 {
-            host.host_fstat(host_handle)?.st_size
+            crate::hostdir::fstat(host, host_handle)?.st_size
         } else {
             u64::try_from(current_offset).map_err(|_| Errno::EINVAL)?
         }
@@ -7396,6 +7477,7 @@ pub fn sys_pwrite(
 
     let host_handle = ofd.host_handle;
     let file_type = ofd.file_type;
+    let file_id = ofd.file_id;
     let caller_tid = current_tid_for_process(proc);
     let writable_len = write_operation_budget(proc, host, caller_tid, fd, Some(offset), buf.len())?;
 
@@ -7436,6 +7518,7 @@ pub fn sys_pwrite(
     // WHY: the host owns the backing cursor. Only a true positioned call can
     // guarantee that this operation neither observes nor mutates it.
     let written = host.host_pwrite(host_handle, &buf[..writable_len], offset)?;
+    crate::hostdir::wrote(file_id, written);
     if written > writable_len {
         return Err(Errno::EIO);
     }
@@ -7876,9 +7959,20 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         } else {
             S_IFIFO | 0o600
         };
+        // Each pipe has its own inode, shared by both of its ends, as on
+        // macOS, Linux and the BSDs. Programs compare st_dev and st_ino to
+        // tell whether two descriptors are the same file: coreutils cat
+        // refuses to copy its input to an output in append mode when they
+        // match, so every pipe sharing one inode stopped cat copying a
+        // here-document to a pipe that gawk had set O_APPEND on.
+        let st_ino = if ofd.file_type == FileType::Pipe && ofd.host_handle < 0 {
+            0x5049_5000_0000 + (-ofd.host_handle) as u64 // "PIP" + pipe index + 1
+        } else {
+            0
+        };
         Ok(WasmStat {
             st_dev: 0,
-            st_ino: 0,
+            st_ino,
             st_mode: mode,
             st_nlink: 0,
             st_uid: 0,
@@ -8018,7 +8112,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         }
         // Other char devices — delegate to host. VFS is the source of truth
         // for ownership; host_fstat already returns the real uid/gid.
-        host.host_fstat(ofd.host_handle)
+        crate::hostdir::fstat(host, ofd.host_handle)
     } else if ofd.file_type == FileType::PtySlave && ofd.path == b"/dev/tty" {
         match_pty_stat(b"/dev/tty").ok_or(Errno::EIO)
     } else if ofd.file_type == FileType::PtySlave {
@@ -8131,7 +8225,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
     } else {
         // VFS is the source of truth for ownership: host_fstat already returns
         // the file's real uid/gid, so just propagate.
-        host.host_fstat(ofd.host_handle)
+        crate::hostdir::fstat(host, ofd.host_handle)
     }
 }
 
@@ -8148,7 +8242,7 @@ fn exe_backing_fstat(host: &mut dyn HostIO, host_handle: i64) -> Result<WasmStat
     } else if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         crate::tmpfs::fstat(host_handle)
     } else if host_handle >= 0 {
-        host.host_fstat(host_handle)
+        crate::hostdir::fstat(host, host_handle)
     } else {
         Err(Errno::EBADF)
     }
@@ -8200,22 +8294,24 @@ fn reopen_process_exe(
     let stat = exe_backing_fstat(host, host_handle)?;
     let mut prepared = proc.ofd_table.prepare(file_type, status_flags, &path)?;
     prepared.value_mut().file_id = file_id;
-    // One more owner of the backing, exactly as an inherited description is.
-    let retained = (|| {
-        if !crate::descriptor_backing::add_ref_for_ofd(file_type, host_handle)? {
-            if host_handle < 0 {
-                return Err(Errno::EBADF);
-            }
-            crate::ofd::host_handle_fork_ref(host_handle)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = retained {
+    if let Err(error) = retain_description_backing(file_type, host_handle) {
         proc.ofd_table.cancel(prepared);
         return Err(error);
     }
     let index = proc.ofd_table.publish(prepared, host_handle);
     Ok((index, stat))
+}
+
+/// Add one more owner of an open description's backing, as a description
+/// inherited across `fork` has.
+fn retain_description_backing(file_type: FileType, host_handle: i64) -> Result<(), Errno> {
+    if crate::descriptor_backing::add_ref_for_ofd(file_type, host_handle)? {
+        return Ok(());
+    }
+    if host_handle < 0 {
+        return Err(Errno::EBADF);
+    }
+    crate::ofd::host_handle_fork_ref(host_handle)
 }
 
 /// `open("/proc/<pid>/exe")`: a descriptor for the running image's file.
@@ -8247,6 +8343,279 @@ fn open_process_exe(
     }
 }
 
+/// `open("/proc/<pid>/fd/<fd>")`: a NEW open file description, at offset 0
+/// and with the access `oflags` asks for, of the object `fd` refers to.
+///
+/// The object, not the path `readlink` reports: an unlinked file, a pipe or a
+/// program the host supplied has no path, and another file may have taken the
+/// name since. procfs is Linux's interface, so this is what Linux does. A
+/// `dup` is what `/dev/fd/<fd>` gives here, as on macOS, the BSDs and illumos.
+///
+/// Only the caller's own descriptors: another process's is `EACCES`, as its
+/// `exe` is (`reopen_process_exe`).
+fn open_descriptor_link(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    pid: u32,
+    fd: i32,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    if pid != proc.pid {
+        return Err(Errno::EACCES);
+    }
+    let ofd_idx = proc.fd_table.get(fd).map_err(|_| Errno::ENOENT)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::ENOENT)?;
+    let (file_type, host_handle, path) = (ofd.file_type, ofd.host_handle, ofd.path.clone());
+    // The object exists, so these two have nothing left to say.
+    let oflags = oflags & !(O_CREAT | O_EXCL);
+    match file_type {
+        FileType::Regular if is_reopenable_file(host_handle) => {
+            open_linked_file(proc, host, ofd_idx, oflags)
+        }
+        FileType::Directory if is_reopenable_directory(host_handle) => {
+            open_linked_directory(proc, host, ofd_idx, oflags)
+        }
+        FileType::MemFd => {
+            let stat = fstat_ofd(proc, host, ofd_idx)?;
+            refuse_directory_open(oflags)?;
+            check_open_existing(proc, &stat, oflags)?;
+            proc.open_descriptor(file_type, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, _| {
+                if truncates(oflags) {
+                    truncate_memfd(host_handle, 0)?;
+                }
+                retain_description_backing(file_type, host_handle)?;
+                Ok(host_handle)
+            })
+        }
+        FileType::Pipe if host_handle < 0 => {
+            let stat = fstat_ofd(proc, host, ofd_idx)?;
+            refuse_directory_open(oflags)?;
+            refuse_exchange_input_write(&path, oflags)?;
+            check_open_existing(proc, &stat, oflags)?;
+            let pipe_idx = (-(host_handle + 1)) as usize;
+            let pipe = unsafe { crate::pipe::global_pipe_table() }.get(pipe_idx).ok_or(Errno::EIO)?;
+            if pipe.is_fifo() {
+                return open_fifo(proc, pipe_idx, &path, oflags);
+            }
+            // An anonymous pipe has both ends already: nothing to wait for.
+            let status_flags = oflags & !CREATION_FLAGS;
+            let kind = pipe.reference_kind(status_flags).ok_or(Errno::EOPNOTSUPP)?;
+            proc.open_descriptor(file_type, status_flags, &path, oflags_to_fd_flags(oflags), |_, _| {
+                unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?.add_reference(kind);
+                Ok(host_handle)
+            })
+        }
+        // A stream the host gave the program, such as its standard output.
+        // The host opened it one way, and there is no opening its other end.
+        FileType::Pipe | FileType::CharDevice if host_handle >= 0 => {
+            refuse_directory_open(oflags)?;
+            if !description_gives_access(proc, ofd_idx, oflags)? {
+                return Err(Errno::EACCES);
+            }
+            proc.open_descriptor(file_type, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, _| {
+                retain_description_backing(file_type, host_handle)?;
+                Ok(host_handle)
+            })
+        }
+        // Not files at all, or files of the kernel's own that nothing opens.
+        FileType::Socket | FileType::EventFd | FileType::Epoll | FileType::TimerFd | FileType::SignalFd => {
+            refuse_directory_open(oflags)?;
+            Err(Errno::ENXIO)
+        }
+        FileType::CharDevice
+            if VirtualDevice::from_host_handle(host_handle).is_none()
+                && !crate::exchange::is_exchange_handle(host_handle) =>
+        {
+            refuse_directory_open(oflags)?;
+            Err(Errno::ENXIO)
+        }
+        // Devices, terminals and generated files always have their name, and
+        // an open of one makes what it opens.
+        _ => sys_open(proc, host, &path, oflags, 0),
+    }
+}
+
+fn refuse_directory_open(oflags: u32) -> Result<(), Errno> {
+    if oflags & O_DIRECTORY != 0 { Err(Errno::ENOTDIR) } else { Ok(()) }
+}
+
+/// Whether an open with `oflags` empties the file.
+fn truncates(oflags: u32) -> bool {
+    oflags & O_TRUNC != 0 && oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY
+}
+
+/// A regular file with bytes of its own, as opposed to one the kernel
+/// generates when it is opened.
+fn is_reopenable_file(host_handle: i64) -> bool {
+    host_handle >= 0
+        || crate::rootfs::is_rootfs_file_handle(host_handle)
+        || crate::tmpfs::is_tmpfs_file_handle(host_handle)
+        || crate::executable_backing::is_executable_handle(host_handle)
+}
+
+fn is_reopenable_directory(host_handle: i64) -> bool {
+    host_handle >= 0
+        || crate::rootfs::is_rootfs_file_handle(host_handle)
+        || matches!(host_handle, crate::rootfs::ROOTFS_DIR_SENTINEL | crate::tmpfs::TMPFS_DIR_SENTINEL)
+}
+
+/// Whether what `oflags` asks for is something the description can do already.
+fn description_gives_access(proc: &Process, ofd_idx: usize, oflags: u32) -> Result<bool, Errno> {
+    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+    let access = ofd.status_flags() & O_ACCMODE;
+    Ok(oflags & O_PATH != 0
+        || (!ofd.is_path_only() && (access == O_RDWR || access == oflags & O_ACCMODE)))
+}
+
+/// `open_descriptor_link` for a regular file.
+fn open_linked_file(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    ofd_idx: usize,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    let (recorded_handle, path, recorded_id) = {
+        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+        (ofd.host_handle, ofd.path.clone(), ofd.file_id)
+    };
+    let handle = crate::executable_backing::visible_executable_handle(recorded_handle)?;
+    let executable = crate::executable_backing::is_executable_handle(handle);
+    let host_holds = handle >= 0;
+    if host_holds || executable {
+        host.begin_host_open()?;
+    }
+    let stat = exe_backing_fstat(host, handle)?;
+    refuse_directory_open(oflags)?;
+    check_open_existing(proc, &stat, oflags)?;
+    let writes = oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY;
+    if writes && (executable || (host_holds && names_running_executable(proc, handle)?)) {
+        return Err(Errno::ETXTBSY);
+    }
+    if writes && crate::tmpfs::is_tmpfs_file_handle(handle) {
+        crate::tmpfs::check_writable(handle)?;
+    }
+    let by_name = host_holds && !description_gives_access(proc, ofd_idx, oflags)?;
+    let file_id = if handle != recorded_handle {
+        Some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino })
+    } else {
+        recorded_id
+    };
+    proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, description| {
+        description.file_id = file_id;
+        if by_name {
+            return reopen_host_file(host, &path, &stat, oflags);
+        }
+        if truncates(oflags) {
+            truncate_file(host, handle, 0)?;
+        }
+        retain_description_backing(FileType::Regular, handle)?;
+        Ok(handle)
+    })
+}
+
+/// Whether `host_handle` is the file this process is executing.
+fn names_running_executable(proc: &Process, host_handle: i64) -> Result<bool, Errno> {
+    let Some(exe) = proc.exe else { return Ok(false) };
+    let running = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
+    Ok(crate::executable_backing::visible_executable_handle(running)? == host_handle)
+}
+
+/// Open the file the host holds at `path` with other access than the handle
+/// the kernel has gives.
+///
+/// The host opens names, not handles, so this works only while `path` still
+/// names the file `held` describes; `EOPNOTSUPP` after that.
+fn reopen_host_file(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    held: &WasmStat,
+    oflags: u32,
+) -> Result<i64, Errno> {
+    // Truncate only once the file is known to be the right one.
+    let handle = match crate::hostdir::open(host, path, (oflags & !O_TRUNC) | O_NOFOLLOW, 0) {
+        Ok(handle) => handle,
+        Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP | Errno::ENOSYS) => return Err(Errno::EOPNOTSUPP),
+        Err(error) => return Err(error),
+    };
+    let opened = crate::hostdir::fstat(host, handle).and_then(|stat| {
+        if held.st_ino == 0 || (stat.st_dev, stat.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        if truncates(oflags) { crate::hostdir::ftruncate(host, handle, 0) } else { Ok(()) }
+    });
+    if let Err(error) = opened {
+        let _ = host.host_close(handle);
+        return Err(error);
+    }
+    Ok(handle)
+}
+
+/// `open_descriptor_link` for a directory: a listing of its own.
+fn open_linked_directory(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    ofd_idx: usize,
+    oflags: u32,
+) -> Result<i32, Errno> {
+    let (handle, inode, path, file_id) = {
+        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
+        (ofd.host_handle, ofd.metadata_handle(), directory_description_path(ofd)?, ofd.file_id)
+    };
+    if handle >= 0 {
+        host.begin_host_open()?;
+    }
+    if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY {
+        return Err(Errno::EISDIR);
+    }
+    let stat = fstat_ofd(proc, host, ofd_idx)?;
+    check_open_existing(proc, &stat, oflags)?;
+    proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &path, oflags_to_fd_flags(oflags), |_, description| {
+        description.file_id = file_id;
+        if handle >= 0 || crate::rootfs::is_rootfs_file_handle(handle) {
+            retain_description_backing(FileType::Directory, handle)?;
+        } else if crate::tmpfs::add_ref_handle(inode) || crate::rootfs::add_ref_handle(inode) {
+            // The description's shared state gives this reference back.
+            description.set_directory_inode(inode);
+        }
+        if handle < 0 {
+            description.dir_host_handle = if crate::rootfs::is_rootfs_file_handle(handle) {
+                crate::rootfs::ROOTFS_DIR_SENTINEL
+            } else {
+                handle
+            };
+        }
+        Ok(handle)
+    })
+}
+
+/// Set the length of the regular file behind `handle`. The caller has checked
+/// that it may.
+fn truncate_file(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), Errno> {
+    if crate::tmpfs::is_tmpfs_file_handle(handle) {
+        tmpfs_stamp_now(host)?;
+        return crate::tmpfs::truncate_handle(handle, length);
+    }
+    if crate::rootfs::is_rootfs_file_handle(handle) {
+        tmpfs_stamp_now(host)?;
+        return crate::rootfs::truncate_handle(handle, length, |req, b| match req {
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
+            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
+                host.discard_deferred(&uri);
+                Ok(0)
+            }
+            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+        });
+    }
+    crate::hostdir::ftruncate(host, handle, length)
+}
+
+fn truncate_memfd(host_handle: i64, length: usize) -> Result<(), Errno> {
+    let index = (-(host_handle + 1)) as usize;
+    crate::descriptor_backing::with_memfds(|table| table.get_mut(index).ok_or(Errno::EBADF)?.resize(length))?;
+    crate::kernel_file_mapping::notify_truncated(FileType::MemFd, host_handle, length as u64);
+    Ok(())
+}
+
 pub fn procfs_fd_target_stat(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -8261,8 +8630,37 @@ pub fn procfs_fd_target_stat(
     })
 }
 
+/// The version that names a file's content among all this kernel has seen,
+/// for `F_KANDELO_FILE_VERSION` and the host. The host keeps one compiled
+/// module per version of a library
+/// (docs/program-extensions.md, side module mapping version 3).
+///
+/// Versions are small numbers a program can guess, and the host maps the
+/// library of any version it is asked for. So only a file everyone may read
+/// has one here.
+fn shareable_file_version(handle: i64) -> Option<i32> {
+    let stat = if crate::rootfs::is_rootfs_file_handle(handle) {
+        crate::rootfs::fstat(handle)
+    } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
+        crate::tmpfs::fstat(handle)
+    } else {
+        return None;
+    };
+    let mode = stat.ok()?.st_mode;
+    if mode & S_IFMT != S_IFREG || mode & wasm_posix_shared::mode::S_IROTH == 0 {
+        return None;
+    }
+    i32::try_from(crate::exec_target::current_content_id(handle)?.get()).ok()
+}
+
 /// fcntl operations on a file descriptor.
 pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32, Errno> {
+    // POSIX: EBADF when fd is not an open descriptor, whatever the command.
+    // Check it before the command, as macOS, Linux and the BSDs do: musl's
+    // F_GETOWN tries F_GETOWN_EX first and, on EINVAL, returns the raw
+    // F_GETOWN result, so an EINVAL here for a bad fd reached the caller
+    // as a negative owner instead of -1 with EBADF.
+    proc.fd_table.get(fd)?;
     match cmd {
         F_DUPFD_QUERY => {
             let first = proc.fd_table.get(fd)?.ofd_ref.0;
@@ -8272,6 +8670,13 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
             // Transferred SCM_RIGHTS descriptions can occupy distinct local
             // slots while retaining the same machine-wide open-file identity.
             Ok(i32::from(first.ofd_id == second.ofd_id))
+        }
+        F_KANDELO_FILE_VERSION => {
+            let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
+            let version = (ofd.file_type == FileType::Regular)
+                .then(|| shareable_file_version(ofd.host_handle))
+                .flatten();
+            Ok(version.unwrap_or(0))
         }
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
@@ -8371,8 +8776,10 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
     }
 }
 
+/// The lock identity of open description `ofd_idx`: the one open recorded,
+/// else derived here (the caller records it).
 fn advisory_file_id(
-    proc: &mut Process,
+    proc: &Process,
     host: &mut dyn HostIO,
     ofd_idx: usize,
 ) -> Result<FileId, Errno> {
@@ -8401,7 +8808,7 @@ fn advisory_file_id(
             // Host EAGAIN is not a lock conflict. In particular, it must not
             // enter the host's F_SETLKW parking path. Treat a transiently
             // unavailable identity as an unavailable locking resource.
-            let stat = host.host_fstat(ofd.host_handle).map_err(|err| {
+            let stat = crate::hostdir::fstat(host, ofd.host_handle).map_err(|err| {
                 if err == Errno::EAGAIN {
                     Errno::ENOLCK
                 } else {
@@ -8419,13 +8826,14 @@ fn advisory_file_id(
                 ino: stat.st_ino,
             }
         }
+        // The memfd, which more than one description can have open. Its slot
+        // may be used again only after the last of them, and its locks, go.
         FileType::MemFd => FileId::Kernel {
             kind: KernelFileKind::MemFd,
-            object_id: ofd.ofd_id.0,
+            object_id: crate::descriptor_backing::memfd_inode((-(ofd.host_handle + 1)) as usize),
         },
         _ => return Err(Errno::EINVAL),
     };
-    proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?.file_id = Some(file_id);
     Ok(file_id)
 }
 
@@ -8450,15 +8858,27 @@ pub fn sys_fcntl_lock(
     sys_fcntl_lock_with_owner(proc, locks, fd, cmd, flock, host, false)
 }
 
-fn sys_fcntl_lock_with_owner(
-    proc: &mut Process,
-    locks: &mut AdvisoryLockManager,
+/// A record, OFD or flock(2) lock request resolved against its descriptor:
+/// what `AdvisoryLockManager` is asked, before any table change.
+struct AdvisoryLockRequest {
+    ofd_idx: usize,
+    base_cmd: u32,
+    owner: LockOwner,
+    file: FileId,
+    range: LockRange,
+    requested_type: Option<AdvisoryLockType>,
+    status_flags: u32,
+    ofd_id: OfdId,
+}
+
+fn advisory_lock_request(
+    proc: &Process,
     fd: i32,
     cmd: u32,
-    flock: &mut WasmFlock,
+    flock: &WasmFlock,
     host: &mut dyn HostIO,
     force_ofd_owner: bool,
-) -> Result<(), Errno> {
+) -> Result<AdvisoryLockRequest, Errno> {
     use wasm_posix_shared::fcntl_cmd::{F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW};
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
@@ -8486,15 +8906,7 @@ fn sys_fcntl_lock_with_owner(
         // mistaken for ownership metadata on a machine-wide OfdId lock.
         return Err(Errno::EINVAL);
     }
-    let base_cmd = match cmd {
-        5 => F_GETLK,
-        6 => F_SETLK,
-        7 => F_SETLKW,
-        F_OFD_GETLK => F_GETLK,
-        F_OFD_SETLK => F_SETLK,
-        F_OFD_SETLKW => F_SETLKW,
-        other => other,
-    };
+    let base_cmd = fcntl_lock_base_cmd(cmd);
     if !matches!(base_cmd, F_GETLK | F_SETLK | F_SETLKW) {
         return Err(Errno::EINVAL);
     }
@@ -8515,7 +8927,7 @@ fn sys_fcntl_lock_with_owner(
         value if value == SEEK_END as i32 => {
             let size = match file_type {
                 FileType::Regular if host_handle >= 0 => {
-                    host.host_fstat(host_handle)
+                    crate::hostdir::fstat(host, host_handle)
                         .map_err(|err| {
                             // Reserve EAGAIN from a blocking lock request for an
                             // actual manager conflict; setup failures complete.
@@ -8542,6 +8954,89 @@ fn sys_fcntl_lock_with_owner(
     let range = LockRange::normalize(start, flock.l_len)?;
     let requested_type = advisory_lock_type(flock.l_type as u32)?;
     let file = advisory_file_id(proc, host, ofd_idx)?;
+    Ok(AdvisoryLockRequest { ofd_idx, base_cmd, owner, file, range, requested_type, status_flags, ofd_id })
+}
+
+/// The record-lock operation an fcntl lock command names: `F_GETLK`,
+/// `F_SETLK` or `F_SETLKW` for either numbering or the `F_OFD_` form, and
+/// any other command unchanged.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the match compiles with `advisory_lock_request` and
+// `fcntl_lock_reports`.
+#[inline(always)]
+fn fcntl_lock_base_cmd(cmd: u32) -> u32 {
+    match cmd {
+        5 => F_GETLK,
+        6 => F_SETLK,
+        7 => F_SETLKW,
+        F_OFD_GETLK => F_GETLK,
+        F_OFD_SETLK => F_SETLK,
+        F_OFD_SETLKW => F_SETLKW,
+        other => other,
+    }
+}
+
+/// Whether a successful fcntl lock command reports through its `struct
+/// flock`. Only a get-lock does; a set or unlock leaves the struct as the
+/// program passed it, so its caller need not copy it back.
+// Engines compile each Wasm function on its first call, so a separate
+// function here adds a compile to the first lock call that reaches it.
+// Inlined, the test compiles with `channel_fcntl_lock`.
+#[inline(always)]
+pub fn fcntl_lock_reports(cmd: u32) -> bool {
+    fcntl_lock_base_cmd(cmd) == F_GETLK
+}
+
+/// Whether a blocking lock request would wait: it is `F_SETLKW`,
+/// `F_OFD_SETLKW` or a flock(2) lock without `LOCK_NB`, and another owner's
+/// lock conflicts with it now. The answer is the one `AdvisoryLockManager::
+/// set_lock` would give under the same kernel lock (both run its
+/// one conflict test). The in-thread kernel asks before running a request
+/// whose wait it could not finish itself. A request that fails to resolve
+/// does not wait: it completes with its error.
+pub fn advisory_lock_would_wait(
+    proc: &Process,
+    locks: &AdvisoryLockManager,
+    fd: i32,
+    lock: AdvisoryLockCall,
+    host: &mut dyn HostIO,
+) -> bool {
+    let (cmd, flock, force_ofd_owner) = match lock {
+        AdvisoryLockCall::Fcntl { cmd, flock } => (cmd, flock, false),
+        AdvisoryLockCall::Flock { operation } => match flock_request(proc, operation) {
+            Ok((cmd, flock)) => (cmd, flock, true),
+            Err(_) => return false,
+        },
+    };
+    let Ok(request) = advisory_lock_request(proc, fd, cmd, &flock, host, force_ofd_owner) else {
+        return false;
+    };
+    request.base_cmd == F_SETLKW
+        && request.requested_type.is_some_and(|lock_type| {
+            locks.get_blocking_lock(request.file, request.owner, lock_type, request.range).is_some()
+        })
+}
+
+/// A lock request as the program made it, for [`advisory_lock_would_wait`].
+#[derive(Clone, Copy)]
+pub enum AdvisoryLockCall {
+    Fcntl { cmd: u32, flock: WasmFlock },
+    Flock { operation: u32 },
+}
+
+fn sys_fcntl_lock_with_owner(
+    proc: &mut Process,
+    locks: &mut AdvisoryLockManager,
+    fd: i32,
+    cmd: u32,
+    flock: &mut WasmFlock,
+    host: &mut dyn HostIO,
+    force_ofd_owner: bool,
+) -> Result<(), Errno> {
+    let AdvisoryLockRequest { ofd_idx, base_cmd, owner, file, range, requested_type, status_flags, ofd_id } =
+        advisory_lock_request(proc, fd, cmd, flock, host, force_ofd_owner)?;
+    proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?.file_id = Some(file);
 
     if base_cmd == F_GETLK {
         // F_UNLCK is itself a valid record-lock type.  Testing whether an
@@ -8601,6 +9096,28 @@ fn sys_fcntl_lock_with_owner(
     Ok(())
 }
 
+/// The whole-file lock command and range a flock(2) `operation` asks for.
+fn flock_request(proc: &Process, operation: u32) -> Result<(u32, WasmFlock), Errno> {
+    let nonblock = operation & LOCK_NB != 0;
+    let lock_type = match operation & !LOCK_NB {
+        LOCK_SH => F_RDLCK,
+        LOCK_EX => F_WRLCK,
+        LOCK_UN => F_UNLCK,
+        _ => return Err(Errno::EINVAL),
+    };
+    let cmd = if lock_type == F_UNLCK || nonblock { F_SETLK } else { F_SETLKW };
+    let flock = WasmFlock {
+        l_type: lock_type as i16,
+        l_whence: 0, // SEEK_SET
+        _pad1: 0,
+        l_start: 0,
+        l_len: 0, // 0 means entire file
+        l_pid: proc.pid,
+        _pad2: 0,
+    };
+    Ok((cmd, flock))
+}
+
 /// BSD flock() — whole-file locking mapped to fcntl advisory locks.
 ///
 /// Maps LOCK_SH/LOCK_EX/LOCK_UN to F_RDLCK/F_WRLCK/F_UNLCK on the entire file.
@@ -8612,31 +9129,7 @@ pub fn sys_flock(
     operation: u32,
     host: &mut dyn HostIO,
 ) -> Result<(), Errno> {
-    let nonblock = operation & LOCK_NB != 0;
-    let op = operation & !LOCK_NB;
-
-    let lock_type = match op {
-        LOCK_SH => F_RDLCK,
-        LOCK_EX => F_WRLCK,
-        LOCK_UN => F_UNLCK,
-        _ => return Err(Errno::EINVAL),
-    };
-
-    let cmd = if lock_type == F_UNLCK || nonblock {
-        F_SETLK
-    } else {
-        F_SETLKW
-    };
-
-    let mut flock = WasmFlock {
-        l_type: lock_type as i16,
-        l_whence: 0, // SEEK_SET
-        _pad1: 0,
-        l_start: 0,
-        l_len: 0, // 0 means entire file
-        l_pid: proc.pid,
-        _pad2: 0,
-    };
+    let (cmd, mut flock) = flock_request(proc, operation)?;
 
     // flock ownership follows the open file description: dup/fork share it,
     // independent opens do not, and the final machine-wide close releases it.
@@ -9032,8 +9525,7 @@ pub fn sys_mkdir(
     ensure_host_mutable_namespace_path(&resolved)?;
     let effective_mode = mode & !proc.umask;
     check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode)?;
-    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())
+    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// unlink on a tmpfs path. Unlinking a published exchange output withdraws
@@ -9190,10 +9682,8 @@ fn make_fifo(
     let effective_mode = mode & !proc.umask;
     let flags = O_CREAT | O_EXCL | O_WRONLY;
     let handle = crate::hostdir::open(host, &resolved.path, flags, effective_mode)?;
-    if let Err(error) = crate::hostdir::chown(host, 
-        &resolved.path,
-        proc.effective_uid(),
-        proc.effective_gid(),
+    if let Err(error) = crate::hostdir::fstat_created(
+        host, handle, effective_mode, proc.effective_uid(), proc.effective_gid(),
     ) {
         let _ = host.host_close(handle);
         let _ = crate::hostdir::unlink(host, &resolved.path);
@@ -10317,7 +10807,9 @@ pub fn sys_getdents64(
         }
         mount_points.extend(foreign.iter().map(|(name, stat)| (name.as_slice(), 4, stat.st_ino)));
         let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
-            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points)?
+            ofd.shared_state().with_directory_resume(|resume| {
+                crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points, resume)
+            })?
         } else {
             crate::rootfs::getdents64(&path, buf, entry_offset, &mount_points)?
         };
@@ -11190,14 +11682,14 @@ pub(crate) fn sys_exit_by_signal_impl(
     locks: Option<&mut AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
-    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+    detail: Option<crate::host_process_failure::SignalDeathDetail>,
 ) {
     if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) {
         return;
     }
     cleanup_process_for_exit(proc, locks, host);
     if proc.record_signal_exit(signum) {
-        record_death_by_signal(proc.pid, signum, host, trap);
+        record_death_by_signal(proc.pid, signum, host, detail);
     }
 }
 
@@ -11208,11 +11700,12 @@ fn record_death_by_signal(
     pid: u32,
     signum: u32,
     host: &mut dyn HostIO,
-    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+    detail: Option<crate::host_process_failure::SignalDeathDetail>,
 ) {
+    use crate::host_process_failure::{log_reason, SignalDeathDetail};
     use crate::kmsg::{klog, KlogSite};
     use wasm_posix_shared::abi::WasmIndirectCallTrap;
-    if let Some(trap) = trap {
+    if let Some(SignalDeathDetail::IndirectCallTrap(trap)) = detail {
         let cause = match trap {
             WasmIndirectCallTrap::SignatureMismatch => "signature mismatch",
             WasmIndirectCallTrap::NullOrSignatureMismatch => "null table entry or signature mismatch",
@@ -11237,9 +11730,21 @@ fn record_death_by_signal(
     } else {
         KlogSite::ProcessKilledBySignal
     };
-    match crate::signal::signal_name(signum) {
-        Some(name) => klog(host, site, format_args!("process {pid} killed by signal {signum} ({name})")),
-        None => klog(host, site, format_args!("process {pid} killed by signal {signum}")),
+    // A host-reported death says why the host ended the process, since
+    // nothing in the guest raised the signal.
+    let reason = match detail {
+        Some(SignalDeathDetail::HostFailure(cause)) => log_reason(cause),
+        _ => None,
+    };
+    match (crate::signal::signal_name(signum), reason) {
+        (Some(name), Some(reason)) => klog(host, site, format_args!(
+            "process {pid} killed by signal {signum} ({name}): {reason}"
+        )),
+        (Some(name), None) => klog(host, site, format_args!("process {pid} killed by signal {signum} ({name})")),
+        (None, Some(reason)) => klog(host, site, format_args!(
+            "process {pid} killed by signal {signum}: {reason}"
+        )),
+        (None, None) => klog(host, site, format_args!("process {pid} killed by signal {signum}")),
     };
 }
 
@@ -11310,7 +11815,7 @@ pub fn sys_clock_gettime(
         let time = match clock {
             CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host)?,
             CpuClock::Thread(thread) if thread == proc.pid || proc.get_thread(thread).is_some() => {
-                crate::cpu_time::thread_cpu(host, proc.pid, thread)?
+                crate::cpu_time::thread_cpu(proc, host, thread)?
             }
             _ => return Err(Errno::EINVAL),
         };
@@ -11521,9 +12026,10 @@ pub fn sys_utimensat(
                         &live_path, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
                     );
                 }
-                crate::hostdir::utimensat(
-                    host, &live_path, atime_sec, atime_nsec, mtime_sec, mtime_nsec, 0,
-                )?;
+                let now = realtime_timestamp(host)?;
+                let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+                let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+                crate::hostdir::set_times(host, &live_path, accessed, modified, 0)?;
                 let refreshed = fs_stat(host, &live_path)?;
                 return update_fifo_metadata(pipe_idx, |metadata| {
                     metadata.st_atime_sec = refreshed.st_atime_sec;
@@ -11568,11 +12074,13 @@ pub fn sys_utimensat(
     if !check_utimens_permissions(proc, &st, times)? {
         return Ok(());
     }
+    let now = realtime_timestamp(host)?;
+    let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+    let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
     if crate::tmpfs::claims_path(&resolved) || crate::rootfs::claims_path(&resolved) {
-        let now = realtime_timestamp(host)?;
         let (now_sec, now_nsec) = now;
-        let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
-        let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+        let (a_sec, a_nsec) = accessed;
+        let (m_sec, m_nsec) = modified;
         if crate::rootfs::claims_path(&resolved) {
             return crate::rootfs::utimensat(
                 &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -11582,7 +12090,7 @@ pub fn sys_utimensat(
             &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
         );
     }
-    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags & AT_SYMLINK_NOFOLLOW)
+    crate::hostdir::set_times(host, &resolved, accessed, modified, flags & AT_SYMLINK_NOFOLLOW)
 }
 
 /// `madvise()` advice values Kandelo's `<sys/mman.h>` defines: the five
@@ -11813,7 +12321,10 @@ pub fn sys_mremap(
         let extra = aligned_new - aligned_old;
         if old_end == original_end && proc.memory.can_grow_at(old_end, extra) {
             let grown = original.len.checked_add(extra).ok_or(Errno::ENOMEM)?;
+            let new_from =
+                grow_for_mapping(proc, host, old_end, extra, MAP_FIXED).map_err(|_| Errno::ENOMEM)?;
             if proc.memory.extend_mapping(original.addr, original.len, grown) {
+                clear_mapping(proc, host, old_end, extra, new_from);
                 return Ok(old_addr);
             }
             return Err(Errno::EFAULT);
@@ -11823,9 +12334,8 @@ pub fn sys_mremap(
         }
     }
 
-    // Move: map the destination, then drop the old range. The kernel cannot
-    // copy the bytes itself; the host's SYS_MREMAP post-syscall step does,
-    // after this returns and before the process resumes.
+    // Move: map the destination, drop the old range, then copy its bytes,
+    // which stay in the process's memory until something else is mapped there.
     //
     // A moved subrange can add the destination plus a source fragment.
     proc.memory.reserve_mapping_slots(2)?;
@@ -11853,6 +12363,7 @@ pub fn sys_mremap(
         unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
         (moved, sysv_edit)
     } else {
+        let new_from = grow_for_mapping(proc, host, 0, aligned_new, 0).map_err(|_| Errno::ENOMEM)?;
         let moved = proc.memory.mmap_anonymous(
             0, aligned_new, original.prot, original.flags & !MAP_FIXED,
         );
@@ -11860,8 +12371,15 @@ pub fn sys_mremap(
             return Err(Errno::ENOMEM);
         }
         proc.memory.munmap(old_addr, aligned_old)?;
+        clear_mapping(proc, host, moved, aligned_new, new_from);
         (moved, None)
     };
+    if proc.memory.group_virtual_extent().is_none() {
+        let copied = host.proc_copy_memory(
+            proc.pid as i32, old_addr as u64, moved as u64, aligned_old.min(aligned_new) as u64,
+        );
+        debug_assert_eq!(copied, 0, "both ranges are in the process's memory");
+    }
     let delta = old_addr - original.addr;
     proc.memory.preserve_remapped_backing(moved, original, delta);
     commit_sysv_unmap(proc, sysv_edit);
@@ -11983,8 +12501,10 @@ pub fn fd_supports_mmap_writeback(proc: &Process, fd: i32) -> bool {
 }
 
 /// mmap -- supports anonymous, file-backed MAP_PRIVATE and MAP_SHARED mappings.
-/// File-backed mappings are allocated as anonymous regions; the host populates
-/// them from the file and (for MAP_SHARED) writes back on msync/munmap.
+/// Every mapping is allocated as an anonymous region. A private one of a file
+/// is filled here ([`MappingFill`]). One that is shared is filled, and kept
+/// equal to its file, by the shared-mapping table or by the host, whichever
+/// has the file's bytes.
 ///
 /// Special case: when `fd` resolves to `/dev/fb0`, the mapping is recorded
 /// as a framebuffer binding and the host is notified so it can mirror the
@@ -12148,6 +12668,10 @@ fn mmap_region_for_ofd(
             if proc.fb_binding.is_some() {
                 return Err(Errno::EINVAL);
             }
+            // The display would go on reading the memory of its parent.
+            if proc.vfork_child {
+                return Err(Errno::EAGAIN);
+            }
             let fb = crate::framebuffer::geometry();
             if len != fb.smem_len() as usize {
                 return Err(Errno::EINVAL);
@@ -12292,13 +12816,85 @@ fn mmap_region_for_ofd(
         }
     }
 
-    // Allocate the region. Both anonymous and file-backed use the same
-    // address space allocator. The host populates file-backed regions after
-    // allocation and tracks MAP_SHARED regions for msync writeback.
+    let fill = if flags & MAP_ANONYMOUS == 0 {
+        MappingFill::prepare(proc, host, fd, len, flags, offset)?
+    } else {
+        None
+    };
     let allocation = DeviceMapAllocation::prepare_reporting(proc, host, addr, len, prot, flags)?;
     let result = allocation.addr;
     allocation.commit(proc, host);
+    if let Some(fill) = fill {
+        fill.write(proc, host, result);
+    }
     Ok(result)
+}
+
+/// The bytes a new mapping gets from its file, read a piece at a time. The
+/// first piece is read before the mapping is made, so that a file which cannot
+/// be read makes `mmap` fail and leaves what a fixed mapping would replace.
+struct MappingFill {
+    fd: i32,
+    offset: i64,
+    len: usize,
+    piece: crate::IoBuffer<u8>,
+    read: usize,
+}
+
+impl MappingFill {
+    const PIECE: usize = 0x10000;
+
+    /// `None` when the mapping starts as zeros, or when what keeps a shared
+    /// mapping equal to its file also fills it.
+    fn prepare(
+        proc: &mut Process, host: &mut dyn HostIO, fd: i32, len: usize, flags: u32, offset: i64,
+    ) -> Result<Option<Self>, Errno> {
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
+        match ofd.file_type {
+            FileType::Regular | FileType::MemFd => {}
+            // Such a mapping is memory of the process's own: `/dev/zero`.
+            FileType::CharDevice => return Ok(None),
+            _ => return Err(Errno::ENODEV),
+        }
+        if ofd.status_flags() & O_ACCMODE == O_WRONLY {
+            return Err(Errno::EACCES);
+        }
+        let kept_equal = flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+            && (ofd.host_handle >= 0
+                || crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle).is_some());
+        if kept_equal || len == 0 {
+            return Ok(None);
+        }
+        let mut piece = crate::IoBuffer::try_filled(len.min(Self::PIECE), 0)?;
+        let read = sys_pread(proc, host, fd, &mut piece, offset)?;
+        Ok(Some(Self { fd, offset, len, piece, read }))
+    }
+
+    /// Fill the mapping at `addr`. What the file does not reach stays zero.
+    fn write(mut self, proc: &mut Process, host: &mut dyn HostIO, addr: usize) {
+        let mut done = 0;
+        while self.read != 0 {
+            let written = host.proc_write_bytes(proc.pid as i32, (addr + done) as u64, &self.piece[..self.read]);
+            debug_assert_eq!(written, 0, "the memory was grown over the mapping");
+            done += self.read;
+            let piece = (self.len - done).min(Self::PIECE);
+            if piece == 0 {
+                return;
+            }
+            self.read = match sys_pread(proc, host, self.fd, &mut self.piece[..piece], self.offset + done as i64) {
+                Ok(read) => read,
+                // The mapping is there already, and Wasm has no fault to raise
+                // where a program reads a page that has no bytes.
+                Err(error) => {
+                    crate::kmsg::klog(host, crate::kmsg::KlogSite::MmapFileUnreadable, format_args!(
+                        "process {}: a mapping stays zero from byte {done} on: its file could not be read (errno {})",
+                        proc.pid, error as u32,
+                    ));
+                    return;
+                }
+            };
+        }
+    }
 }
 
 /// Write the kernel log's record of an `mmap` the kernel refused for want of
@@ -12332,6 +12928,48 @@ fn record_mmap_refusal(host: &mut dyn HostIO, proc: &Process, len: usize, refusa
                 ),
             );
         }
+        MmapRefusal::HostMemoryExhausted => {
+            klog(
+                host,
+                KlogSite::MmapHostMemoryExhausted,
+                format_args!("process {pid}: mmap of {len} bytes refused: the host could not grow the process's memory"),
+            );
+        }
+    }
+}
+
+/// Make the process's memory reach over a mapping of `len` bytes before the
+/// kernel hands it out. Returns where the pages begin that are new. The pages
+/// of a memory group are the group's.
+fn grow_for_mapping(
+    proc: &Process, host: &mut dyn HostIO, addr: usize, len: usize, flags: u32,
+) -> Result<u64, crate::memory::MmapRefusal> {
+    const NONE_NEW: u64 = u64::MAX;
+    if proc.memory.group_virtual_extent().is_some() {
+        return Ok(NONE_NEW);
+    }
+    let Some(len) = len.checked_add(0xFFFF).map(|len| len & !0xFFFF).filter(|&len| len != 0) else {
+        return Ok(NONE_NEW);
+    };
+    let fixed = flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0;
+    let at = if fixed { Some(addr) } else { proc.memory.placement(addr, len) };
+    // A mapping that goes nowhere is refused by the allocator.
+    let Some(end) = at.and_then(|at| at.checked_add(len)) else { return Ok(NONE_NEW) };
+    if end > proc.memory.layout_metadata().max_addr {
+        return Ok(NONE_NEW);
+    }
+    host.proc_grow_memory(proc.pid as i32, end as u64)
+        .map_err(|_| crate::memory::MmapRefusal::HostMemoryExhausted)
+}
+
+/// Clear the pages of a new mapping up to `new_from`: something else may have
+/// used their addresses before.
+fn clear_mapping(proc: &Process, host: &mut dyn HostIO, addr: usize, len: usize, new_from: u64) {
+    let end = ((addr + len + 0xFFFF) & !0xFFFF) as u64;
+    let end = end.min(new_from);
+    if proc.memory.group_virtual_extent().is_none() && end > addr as u64 {
+        let cleared = host.proc_clear_memory(proc.pid as i32, addr as u64, end - addr as u64);
+        debug_assert_eq!(cleared, 0, "the memory was grown over the mapping");
     }
 }
 
@@ -12342,6 +12980,8 @@ pub(crate) struct DeviceMapAllocation {
     previous: Option<crate::IoBuffer<crate::memory::MappedRegion>>,
     retirement: Option<DeviceUnmapPlan>,
     grouped: Option<crate::IoBox<Option<crate::memory::change::PreparedMemoryChange>>>,
+    /// Where the pages begin that are new and need no clearing.
+    new_from: u64,
 }
 
 impl DeviceMapAllocation {
@@ -12357,7 +12997,7 @@ impl DeviceMapAllocation {
         prot: u32,
         flags: u32,
     ) -> Result<Self, Errno> {
-        Self::reserve(proc, addr, len, prot, flags, 0)?.map_err(|refusal| {
+        Self::reserve(proc, host, addr, len, prot, flags, 0)?.map_err(|refusal| {
             record_mmap_refusal(host, proc, len, refusal);
             Errno::ENOMEM
         })
@@ -12365,13 +13005,14 @@ impl DeviceMapAllocation {
 
     fn prepare_with_binding_slots(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
         flags: u32,
         additional_bindings: usize,
     ) -> Result<Self, Errno> {
-        Self::reserve(proc, addr, len, prot, flags, additional_bindings)?.map_err(|_| Errno::ENOMEM)
+        Self::reserve(proc, host, addr, len, prot, flags, additional_bindings)?.map_err(|_| Errno::ENOMEM)
     }
 
     /// Reserve the range. The outer error is a request the kernel refused
@@ -12379,6 +13020,7 @@ impl DeviceMapAllocation {
     /// refusal, kept apart so a caller can report why.
     fn reserve(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
@@ -12417,8 +13059,12 @@ impl DeviceMapAllocation {
             })?;
             let crate::memory::change::MemoryChangeEffect::Map { addr: mapped, .. } = plan.effect() else { unreachable!() };
             *storage = Some(plan);
-            return Ok(Ok(Self { addr: mapped, len, previous, retirement, grouped: Some(storage) }));
+            return Ok(Ok(Self { addr: mapped, len, previous, retirement, grouped: Some(storage), new_from: u64::MAX }));
         }
+        let new_from = match grow_for_mapping(proc, host, addr, len, flags) {
+            Ok(new_from) => new_from,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let mapped = match proc.memory.try_mmap_anonymous(addr, len, prot, flags | MAP_ANONYMOUS) {
             Ok(mapped) => mapped,
             Err(refusal) => return Ok(Err(refusal)),
@@ -12429,6 +13075,7 @@ impl DeviceMapAllocation {
             previous,
             retirement,
             grouped: None,
+            new_from,
         }))
     }
 
@@ -12450,6 +13097,7 @@ impl DeviceMapAllocation {
         if let Some(retirement) = self.retirement {
             retirement.commit(proc, host);
         }
+        clear_mapping(proc, host, self.addr, self.len, self.new_from);
     }
 }
 
@@ -12661,6 +13309,57 @@ pub fn sys_munmap(
 }
 
 /// Detach the remaining fragments of an exact SysV attachment.
+/// Attach the SysV segment `shmid`: map it at `addr`, or where there is room
+/// when `addr` is 0, fill it, and keep it equal to the segment from then on.
+/// Whoever is attached already has to have published what it wrote
+/// (`SharedMappingTable::sync_sysv_segment_from_attached`).
+pub fn sys_shmat(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    shmid: i32,
+    addr: usize,
+    flags: u32,
+) -> Result<usize, Errno> {
+    validate_ordinary_memory_mutation(proc)?;
+    let ipc = unsafe { crate::ipc::global_ipc_table() };
+    let size = ipc.shmat(shmid, proc.pid, flags, proc.effective_uid(), proc.effective_gid())? as usize;
+    let attached = attach_sysv_segment(proc, host, shmid, size, addr, flags & crate::ipc::SHM_RDONLY != 0);
+    if attached.is_err() {
+        ipc.shmdt(shmid, proc.pid).expect("the segment was attached just now");
+    }
+    attached
+}
+
+fn attach_sysv_segment(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    shmid: i32,
+    size: usize,
+    addr: usize,
+    read_only: bool,
+) -> Result<usize, Errno> {
+    use wasm_posix_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
+    let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE };
+    let mapped = sys_mmap(proc, host, addr, size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)?;
+    // An address that `shmat` is given is no hint: the segment goes there.
+    let kept = if addr != 0 && mapped != addr {
+        Err(Errno::EINVAL)
+    } else {
+        proc.record_shm_mapping(mapped, shmid, size).and_then(|()| {
+            unsafe { crate::memory::global_shared_mapping_table() }
+                .track_sysv_mapping(proc.pid, mapped as u64, shmid, size, read_only, &mut SysvVmIo(host))
+                .inspect_err(|_| {
+                    proc.remove_shm_mapping(mapped);
+                })
+        })
+    };
+    if let Err(error) = kept {
+        proc.memory.munmap(mapped, size.next_multiple_of(0x10000)).expect("the mapping was made just now");
+        return Err(error);
+    }
+    Ok(mapped)
+}
+
 pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
     let table = unsafe { crate::memory::global_shared_mapping_table() };
     let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
@@ -12708,16 +13407,20 @@ impl crate::memory::SysvMappingIo for SysvVmIo<'_> {
 /// brk -- set/get the program break.
 /// If addr is 0, returns the current break.
 /// Otherwise, sets the break to addr and returns the new break.
-pub fn sys_brk(proc: &mut Process, addr: usize) -> usize {
+pub fn sys_brk(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> usize {
     // brk reports the unchanged break when growth is refused. Grouped changes
     // must enter the physical/PTE transaction owner, never this legacy path.
     if validate_ordinary_memory_mutation(proc).is_err() { return proc.memory.get_brk(); }
     if crate::owned_resource::has_pending_mapping(proc) {return proc.memory.get_brk();}
+    let before = proc.memory.get_brk();
     if addr == 0 {
-        proc.memory.get_brk()
-    } else {
-        proc.memory.set_brk(addr)
+        return before;
     }
+    let after = proc.memory.set_brk(addr);
+    if after > before && host.proc_grow_memory(proc.pid as i32, after as u64).is_err() {
+        return proc.memory.set_brk(before);
+    }
+    after
 }
 
 /// mprotect -- validate a protection change; Wasm cannot enforce it.
@@ -13702,6 +14405,54 @@ fn udp_multicast_interface(sock: &crate::socket::SocketInfo, host: &mut dyn Host
     }
 }
 
+/// Where an IPv4 datagram's `IP_PKTINFO` sends it from: a source address and,
+/// for multicast, the outgoing interface's address.
+#[derive(Clone, Copy, Default)]
+struct Ipv4SendRoute {
+    source: Option<[u8; 4]>,
+    interface: Option<[u8; 4]>,
+}
+
+/// Check a message's `IP_PKTINFO` against the machine's interfaces, as Linux
+/// does when it routes the datagram.
+///
+/// An unknown `ipi_ifindex` is `ENODEV`. A known one chooses a multicast
+/// datagram's outgoing interface; a unicast datagram follows its route as
+/// usual, as on Linux. `ipi_spec_dst` must be one of the machine's addresses
+/// (`ENETUNREACH` otherwise, as Linux finds no route from it), and a loopback
+/// source can't leave through eth0 (`EINVAL`).
+fn ipv4_send_route(
+    host: &mut dyn HostIO,
+    dst_addr: [u8; 4],
+    control: crate::socket::Ipv4DatagramSendControl,
+) -> Result<Ipv4SendRoute, Errno> {
+    let multicast = is_ipv4_multicast_addr(dst_addr);
+    let iface = match control.interface {
+        0 => None,
+        index => Some(crate::netif::find_by_index(index).ok_or(Errno::ENODEV)?),
+    };
+    let interface = iface
+        .filter(|_| multicast)
+        .map(|iface| crate::netif::interface_address(iface, host).unwrap_or([0; 4]));
+    let source = match control.source {
+        None => None,
+        Some(source) => {
+            let network = crate::netif::find_by_name(b"eth0")
+                .and_then(|iface| crate::netif::interface_address(iface, host));
+            if !is_loopback_addr(source) && network != Some(source) {
+                return Err(Errno::ENETUNREACH);
+            }
+            let leaves_through_network = iface.is_some_and(|iface| !iface.loopback)
+                || (!is_loopback_addr(dst_addr) && !multicast);
+            if is_loopback_addr(source) && leaves_through_network {
+                return Err(Errno::EINVAL);
+            }
+            Some(source)
+        }
+    };
+    Ok(Ipv4SendRoute { source, interface })
+}
+
 fn udp_send_datagram(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -13709,10 +14460,12 @@ fn udp_send_datagram(
     buf: &[u8],
     dst_addr: [u8; 4],
     dst_port: u16,
+    control: crate::socket::Ipv4DatagramSendControl,
 ) -> Result<usize, Errno> {
     use crate::socket::{Datagram, SocketState};
 
     let dst_addr = udp_canonical_dst_addr(dst_addr);
+    let route = ipv4_send_route(host, dst_addr, control)?;
     let (state, shut_wr) = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (sock.state, sock.shut_wr)
@@ -13755,7 +14508,9 @@ fn udp_send_datagram(
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (sock.bind_addr, sock.bind_port)
     };
-    let mut src_addr = if src_addr == [0, 0, 0, 0] && is_loopback_addr(dst_addr) {
+    let mut src_addr = if let Some(source) = route.source {
+        source
+    } else if src_addr == [0, 0, 0, 0] && is_loopback_addr(dst_addr) {
         udp_route_local_addr(dst_addr)
     } else {
         src_addr
@@ -13766,7 +14521,7 @@ fn udp_send_datagram(
 
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let loop_enabled = sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) != 0;
-        let outgoing_interface = udp_multicast_interface(&sock, host);
+        let outgoing_interface = route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host));
         drop(sock);
         if src_addr == [0; 4] {
             src_addr = outgoing_interface;
@@ -14293,6 +15048,7 @@ pub fn cross_process_loopback_udp_route(
     host: &mut dyn HostIO,
     fd: i32,
     addr: Option<&[u8]>,
+    control: crate::socket::Ipv4DatagramSendControl,
 ) -> Option<CrossProcessLoopbackUdpRoute> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
 
@@ -14317,16 +15073,20 @@ pub fn cross_process_loopback_udp_route(
     if !is_loopback_addr(dst_addr) && !multicast {
         return None;
     }
+    // The send already succeeded, so its IP_PKTINFO routed.
+    let route = ipv4_send_route(host, dst_addr, control).ok()?;
     let multicast_interface = if multicast {
         use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP};
         if sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) == 0 {
             return None;
         }
-        Some(udp_multicast_interface(&sock, host))
+        Some(route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host)))
     } else {
         None
     };
-    let src_addr = if sock.bind_addr == [0; 4] {
+    let src_addr = if let Some(source) = route.source {
+        source
+    } else if sock.bind_addr == [0; 4] {
         multicast_interface.unwrap_or_else(|| udp_route_local_addr(dst_addr))
     } else {
         sock.bind_addr
@@ -14436,6 +15196,9 @@ pub fn deliver_cross_process_loopback_udp(
     }
     delivered
 }
+
+#[cfg(test)]
+mod mapping_memory_tests;
 
 #[cfg(test)]
 fn cross_process_unix_dgram_connect(
@@ -14671,8 +15434,11 @@ pub fn sys_shutdown(
     }
     if let Some(recv_idx) = recv_idx {
         if let Some(pipe) = pipe_table.get_mut(recv_idx) {
-            pipe.shutdown_read();
-            if !retain_pipes {
+            if retain_pipes {
+                // Loopback TCP: the peer's writes keep succeeding.
+                pipe.shutdown_tcp_read();
+            } else {
+                pipe.shutdown_read();
                 pipe.close_read_end();
             }
             // Wake a local reader that was blocked before shut_rd became true.
@@ -14842,7 +15608,7 @@ pub fn sys_send(
                 let dst_addr = sock.peer_addr;
                 let dst_port = sock.peer_port;
                 drop(sock);
-                let result = udp_send_datagram(proc, host, sock_idx, buf, dst_addr, dst_port);
+                let result = udp_send_datagram(proc, host, sock_idx, buf, dst_addr, dst_port, Default::default());
                 return finish_datagram_send(proc, flags, result);
             }
             SocketDomain::Inet6 => {
@@ -14882,20 +15648,18 @@ pub fn sys_send(
             return Err(Errno::EOPNOTSUPP);
         }
         let (&byte, prefix) = buf.split_last().ok_or(Errno::EINVAL)?;
-        let send_idx = sock.send_buf_idx;
-        if send_idx
-            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
-            .is_some_and(|pipe| pipe.stream_was_reset())
-        {
-            if let Some(error) = take_socket_stream_error(&sock) {
+        let (send_idx, recv_idx) = (sock.send_buf_idx, sock.recv_buf_idx);
+        drop(sock);
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let result = send_idx.ok_or(Errno::EPIPE).and_then(|send| {
+            if let Some(error) = pipes.reset_send_error(send, recv_idx) {
                 return Err(error);
             }
-        }
-        drop(sock);
-        let result = send_idx
-            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
-            .ok_or(Errno::EPIPE)
-            .and_then(|pipe| pipe.send_urgent(prefix, byte));
+            if pipes.reset_if_peer_closed(send, recv_idx) {
+                return Ok(buf.len());
+            }
+            pipes.get_mut(send).ok_or(Errno::EPIPE)?.send_urgent(prefix, byte)
+        });
         if result == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
         }
@@ -14957,7 +15721,6 @@ pub fn sys_recv(
 ) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::{MSG_OOB, MSG_PEEK};
-    const MSG_WAITALL: u32 = 0x100;
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EAGAIN);
@@ -15815,8 +16578,11 @@ pub fn sys_bind(
                         Err(Errno::EEXIST) => return Err(Errno::EADDRINUSE),
                         Err(e) => return Err(e),
                     };
-                    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())?;
+                    let made = crate::hostdir::fstat_created(
+                        host, h, socket_mode, proc.effective_uid(), proc.effective_gid(),
+                    );
                     let _ = host.host_close(h);
+                    made?;
                 }
             }
 
@@ -16659,7 +17425,7 @@ pub fn sys_sendto(
     let result = match domain {
         SocketDomain::Inet => {
             let (dst_ip, dst_port) = parse_sockaddr_in(addr)?;
-            udp_send_datagram(proc, host, sock_idx, buf, dst_ip, dst_port)
+            udp_send_datagram(proc, host, sock_idx, buf, dst_ip, dst_port, Default::default())
         }
         SocketDomain::Inet6 => {
             let (dst_ip, dst_port) = parse_sockaddr_in6(addr)?;
@@ -16675,21 +17441,31 @@ pub fn sys_sendto(
     finish_datagram_send(proc, flags, result)
 }
 
+/// Receive control messages a datagram socket asked for: IPv4 `IP_PKTINFO`
+/// and IPv6 `IPV6_PKTINFO` and `IPV6_TCLASS`, in caller-native byte order.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Ipv6ReceiveControl {
+pub(crate) struct IpReceiveControl {
+    /// `struct in_pktinfo`: `ipi_ifindex`, `ipi_spec_dst`, `ipi_addr`.
+    pub ipv4_packet_info: Option<[u8; 12]>,
+    /// `struct in6_pktinfo`: `ipi6_addr`, `ipi6_ifindex`.
     pub packet_info: Option<[u8; 20]>,
     pub traffic_class: Option<[u8; 4]>,
 }
 
-fn ipv6_receive_control(
+fn ip_receive_control(
     sock: &crate::socket::SocketInfo,
     datagram: &crate::socket::Datagram,
-) -> Ipv6ReceiveControl {
+) -> IpReceiveControl {
     use crate::socket::SocketDomain;
-    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS};
+    use wasm_posix_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IP_PKTINFO};
 
+    if sock.domain == SocketDomain::Inet {
+        let ipv4_packet_info = (sock.get_option(IPPROTO_IP, IP_PKTINFO).unwrap_or(0) != 0)
+            .then(|| ipv4_packet_info(datagram));
+        return IpReceiveControl { ipv4_packet_info, ..Default::default() };
+    }
     if sock.domain != SocketDomain::Inet6 || !is_loopback_addr6(datagram.dst_addr6) {
-        return Ipv6ReceiveControl::default();
+        return IpReceiveControl::default();
     }
 
     let packet_info = (sock.get_option(IPPROTO_IPV6, IPV6_RECVPKTINFO).unwrap_or(0) != 0).then(|| {
@@ -16701,7 +17477,42 @@ fn ipv6_receive_control(
     });
     let traffic_class = (sock.get_option(IPPROTO_IPV6, IPV6_RECVTCLASS).unwrap_or(0) != 0)
         .then(|| datagram.ipv6_tclass.to_le_bytes());
-    Ipv6ReceiveControl { packet_info, traffic_class }
+    IpReceiveControl { packet_info, traffic_class, ..Default::default() }
+}
+
+/// `struct in_pktinfo` for a received IPv4 datagram, as Linux reports it.
+///
+/// `ipi_addr` is the destination in the datagram's header. `ipi_spec_dst` is
+/// the local address a reply would come from: the destination itself for
+/// unicast, and the receiving interface's address for broadcast and
+/// multicast. A datagram arrives on loopback (index 1) when either end is a
+/// loopback address -- that includes multicast looped back from a sender on
+/// `lo` -- and on eth0 (index 2) otherwise.
+fn ipv4_packet_info(datagram: &crate::socket::Datagram) -> [u8; 12] {
+    let destination = datagram.dst_addr;
+    let loopback = is_loopback_addr(destination) || is_loopback_addr(datagram.src_addr);
+    let interface = if loopback {
+        crate::netif::LOOPBACK_INTERFACE.index
+    } else {
+        2
+    };
+    let unicast = !is_ipv4_multicast_addr(destination) && destination != [255, 255, 255, 255];
+    // WHY: a broadcast or multicast datagram from the network does not carry
+    // the receiving interface's address, and the receive path has no host to
+    // ask for it. Linux reports 0.0.0.0 when it lacks a route for the datagram;
+    // report the same rather than inventing an address.
+    let local = if unicast {
+        destination
+    } else if loopback {
+        [127, 0, 0, 1]
+    } else {
+        [0; 4]
+    };
+    let mut bytes = [0; 12];
+    bytes[..4].copy_from_slice(&interface.to_le_bytes());
+    bytes[4..8].copy_from_slice(&local);
+    bytes[8..].copy_from_slice(&destination);
+    bytes
 }
 
 /// Data and control metadata produced by one message-aware receive.
@@ -16711,7 +17522,7 @@ pub struct MessageReceive {
     pub output_flags: u32,
     pub ancillary_fds: AncillaryFds,
     pub credentials: Option<[u32; 3]>,
-    pub(crate) ipv6: Ipv6ReceiveControl,
+    pub(crate) ip: IpReceiveControl,
 }
 
 /// Receive one atomic datagram, optionally transferring its control message.
@@ -16754,7 +17565,7 @@ fn recv_datagram_message(
             output_flags: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
 
@@ -16776,10 +17587,10 @@ fn recv_datagram_message(
     let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
     let domain = sock.domain;
 
-    let ipv6 = if receive_ancillary {
-        ipv6_receive_control(&sock, &sock.dgram_queue[datagram_idx])
+    let ip = if receive_ancillary {
+        ip_receive_control(&sock, &sock.dgram_queue[datagram_idx])
     } else {
-        Ipv6ReceiveControl::default()
+        IpReceiveControl::default()
     };
     let passcred = receive_ancillary && unix_datagram_passcred(&sock);
     let (full_len, addr_len, ancillary_fds, credentials) = if peek {
@@ -16833,7 +17644,7 @@ fn recv_datagram_message(
         output_flags,
         ancillary_fds,
         credentials,
-        ipv6,
+        ip,
     })
 }
 
@@ -17576,8 +18387,13 @@ pub fn sys_openat(
         };
     }
 
+    refuse_directory_open_of_device_node(&resolved, oflags)?;
+
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
+        if dev.belongs_to_host() {
+            host.begin_host_open()?;
+        }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
             // /dev/dsp is playback-only, but the standard OSS open (pcaudiolib,
@@ -17656,20 +18472,17 @@ pub fn sys_openat(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
-    // `/proc/<pid>/exe` opens the executable the image runs, not a path.
-    if let Some(crate::procfs::ProcfsEntry::Exe(pid)) =
-        crate::procfs::match_procfs(&resolved, proc.pid)
-    {
-        return open_process_exe(proc, host, pid, oflags);
-    }
-
     // Procfs (/proc/...) — in-kernel virtual filesystem
-    if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
+    match crate::procfs::match_procfs(&resolved, proc.pid) {
+        // These two links open an object, not the path they read as.
+        Some(crate::procfs::ProcfsEntry::Exe(pid)) => return open_process_exe(proc, host, pid, oflags),
+        Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) => return open_descriptor_link(proc, host, pid, fd, oflags),
+        Some(entry) => return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host)),
+        None => {}
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -17746,9 +18559,9 @@ pub fn sys_openat(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
-    open_host_file(proc, host, resolved, oflags, effective_mode, created)
+    open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 
 /// fstatat -- stat relative to directory fd.
@@ -17985,8 +18798,7 @@ pub fn sys_mkdirat(
     ensure_host_mutable_namespace_path(&resolved)?;
     let effective_mode = mode & !proc.umask;
     check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode)?;
-    crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid())
+    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// renameat -- rename relative to directory fds.
@@ -18592,49 +19404,6 @@ pub(crate) fn sys_ioctl_local(
         }
     }
 
-    // --- Linux VT keyboard ioctls (KDGKBTYPE / KDGKBMODE / KDSKBMODE) ---
-    //
-    // fbDOOM (and other Linux-VT-targeted software) calls these on a
-    // tty fd to detect the keyboard and switch into raw-scancode mode.
-    // We don't have a real VT — input arrives as a stream of bytes
-    // through stdin from whatever the host is feeding (canvas
-    // keyboard, in the browser demo). The ioctls succeed with sensible
-    // defaults so software detecting "is this a Linux VT" sees yes.
-    // Mode is otherwise a no-op — we don't actually translate stdin
-    // based on the requested mode.
-    match request {
-        // KDGKBTYPE — return KB_101 (0x02) as a single byte.
-        0x4B33 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            if buf.is_empty() {
-                return Err(Errno::EINVAL);
-            }
-            buf[0] = 0x02;
-            return Ok(());
-        }
-        // KDGKBMODE — return K_XLATE (1) as i32.
-        0x4B44 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            if buf.len() < 4 {
-                return Err(Errno::EINVAL);
-            }
-            buf[..4].copy_from_slice(&1i32.to_le_bytes());
-            return Ok(());
-        }
-        // KDSKBMODE — accept any mode, no-op success.
-        0x4B45 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            return Ok(());
-        }
-        _ => {}
-    }
-
     // --- Terminal ioctls (work on host terminals and PTYs) ---
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
     let file_type = ofd.file_type;
@@ -18649,8 +19418,42 @@ pub(crate) fn sys_ioctl_local(
     // We handle this by dispatching per-request below.
 
     use crate::terminal::*;
+    use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDGKBTYPE, KDSKBMODE};
 
     match request {
+        // The keyboard of a virtual terminal, an interface that came from
+        // Linux. Which terminal it types on: `crate::input::console`.
+        KDGKBTYPE => {
+            const KB_101: u8 = 0x02;
+            *buf.first_mut().ok_or(Errno::EINVAL)? = KB_101;
+            Ok(())
+        }
+        KDGKBMODE | KDSKBMODE => {
+            let buf: &mut [u8; 4] = buf.first_chunk_mut().ok_or(Errno::EINVAL)?;
+            let mut pty = match file_type {
+                FileType::PtyMaster | FileType::PtySlave => {
+                    Some(crate::pty::get_pty(host_handle as usize).ok_or(Errno::EIO)?)
+                }
+                _ => None,
+            };
+            let terminal = match &mut pty {
+                Some(pty) => &mut pty.terminal,
+                None => &mut proc.terminal,
+            };
+            if request == KDGKBMODE {
+                *buf = (terminal.keyboard_mode as i32).to_le_bytes();
+                return Ok(());
+            }
+            terminal.keyboard_mode =
+                crate::input::console::KeyboardMode::from_ioctl(i32::from_le_bytes(*buf))?;
+            // Input typed in one mode means nothing in another, so it is
+            // dropped. A key code cannot reach the shell after a game ends.
+            match pty {
+                Some(pty) => pty.flush_input(),
+                None => proc.terminal.flush_input(),
+            }
+            Ok(())
+        }
         TCGETS => {
             if buf.len() < TERMIOS_SIZE {
                 return Err(Errno::EINVAL);
@@ -18867,7 +19670,9 @@ pub(crate) fn sys_ioctl_local(
 }
 
 /// prctl — process control operations.
-/// PR_SET_NAME stores thread name, PR_GET_NAME returns it.
+/// PR_SET_NAME names the calling task and PR_GET_NAME returns its name, as
+/// on Linux, where the interface comes from: one thread naming itself does
+/// not rename the process (`/proc/<pid>/comm` is the leader's name).
 /// All other operations are no-ops returning success.
 /// Linux child-subreaper `prctl` options. Not implemented: both fail with
 /// `EINVAL`, as on Linux before 3.4.
@@ -18886,16 +19691,18 @@ pub fn sys_prctl(proc: &mut Process, option: u32, _arg2: u32, buf: &mut [u8]) ->
                 .position(|&b| b == 0)
                 .unwrap_or(buf.len())
                 .min(kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1);
-            proc.thread_name = [0u8; kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
-            proc.thread_name[..name_len].copy_from_slice(&buf[..name_len]);
+            let tid = current_tid_for_process(proc);
+            let name = proc.task_name_mut(tid).ok_or(Errno::ESRCH)?;
+            *name = [0u8; kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+            name[..name_len].copy_from_slice(&buf[..name_len]);
             Ok(())
         }
         prctl::PR_GET_NAME => {
             if buf.len() < kernel_scratch_wire::PRCTL_NAME_BYTES as usize {
                 return Err(Errno::EINVAL);
             }
-            buf[..kernel_scratch_wire::PRCTL_NAME_BYTES as usize]
-                .copy_from_slice(&proc.thread_name);
+            let name = proc.task_name(current_tid_for_process(proc)).ok_or(Errno::ESRCH)?;
+            buf[..kernel_scratch_wire::PRCTL_NAME_BYTES as usize].copy_from_slice(name);
             Ok(())
         }
         // Orphans are always adopted by synthetic init. Reporting success
@@ -18990,15 +19797,24 @@ pub fn read_guest_timespec_ns(host: &mut dyn HostIO, task: GuestTask, addr: u64)
         .unwrap_or(i64::MAX))
 }
 
-/// Park the caller until `deadline` (kernel `CLOCK_MONOTONIC` ns), or answer
-/// at once if it has already passed. `remainder` is the guest `rem` address a
-/// signal interruption fills with the unslept time (relative sleeps only).
-fn park_sleep(
-    task: GuestTask,
-    now: i64,
-    deadline: i64,
-    remainder: Option<u64>,
-) -> Result<ParkOutcome, Errno> {
+/// A sleep the kernel accepted, before anything waits. Both ways to wait
+/// start from it: a channel request parks ([`park_sleep`]), and a thread in
+/// the in-thread kernel sleeps itself (`crate::direct_sleep`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SleepRequest {
+    /// When the request was read, on the kernel's `CLOCK_MONOTONIC`.
+    pub now: i64,
+    /// When the sleep ends, on the same clock.
+    pub deadline: i64,
+    /// The guest `rem` address a signal interruption fills with the unslept
+    /// time (relative sleeps only).
+    pub remainder: Option<u64>,
+}
+
+/// Park the caller until the request's deadline, or answer at once if it has
+/// already passed.
+fn park_sleep(task: GuestTask, request: SleepRequest) -> Result<ParkOutcome, Errno> {
+    let SleepRequest { now, deadline, remainder } = request;
     if deadline <= now {
         return Ok(ParkOutcome::Done(0));
     }
@@ -19044,10 +19860,20 @@ pub fn sys_nanosleep(
     req: u64,
     rem: u64,
 ) -> Result<ParkOutcome, Errno> {
+    park_sleep(task, nanosleep_request(host, task, req, rem)?)
+}
+
+/// Read and check a nanosleep(2) request.
+pub fn nanosleep_request(
+    host: &mut dyn HostIO,
+    task: GuestTask,
+    req: u64,
+    rem: u64,
+) -> Result<SleepRequest, Errno> {
     let span = read_guest_timespec_ns(host, task, req)?;
     let now = crate::wait_park::now_ns(host)?;
     credit_image_build_sleep_ns(span);
-    park_sleep(task, now, now.saturating_add(span), (rem != 0).then_some(rem))
+    Ok(SleepRequest { now, deadline: now.saturating_add(span), remainder: (rem != 0).then_some(rem) })
 }
 
 /// clock_nanosleep(2), owned by the kernel. See [`sys_nanosleep`].
@@ -19067,6 +19893,18 @@ pub fn sys_clock_nanosleep(
     req: u64,
     rem: u64,
 ) -> Result<ParkOutcome, Errno> {
+    park_sleep(task, clock_nanosleep_request(host, task, clock_id, flags, req, rem)?)
+}
+
+/// Read and check a clock_nanosleep(2) request.
+pub fn clock_nanosleep_request(
+    host: &mut dyn HostIO,
+    task: GuestTask,
+    clock_id: u32,
+    flags: u32,
+    req: u64,
+    rem: u64,
+) -> Result<SleepRequest, Errno> {
     use wasm_posix_shared::clock::*;
     const TIMER_ABSTIME: u32 = 1;
     if clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_BOOTTIME {
@@ -19076,7 +19914,11 @@ pub fn sys_clock_nanosleep(
     let now = crate::wait_park::now_ns(host)?;
     if flags & TIMER_ABSTIME == 0 {
         credit_image_build_sleep_ns(span);
-        return park_sleep(task, now, now.saturating_add(span), (rem != 0).then_some(rem));
+        return Ok(SleepRequest {
+            now,
+            deadline: now.saturating_add(span),
+            remainder: (rem != 0).then_some(rem),
+        });
     }
     // Measured against the clock the guest computed its deadline on: an
     // image-build kernel's guest clocks are logical, not the kernel's.
@@ -19084,7 +19926,7 @@ pub fn sys_clock_nanosleep(
     if left > 0 {
         credit_image_build_sleep_ns(left);
     }
-    park_sleep(task, now, now.saturating_add(left.max(0)), None)
+    Ok(SleepRequest { now, deadline: now.saturating_add(left.max(0)), remainder: None })
 }
 
 /// Kandelo's `usleep` syscall: a relative sleep with no remainder.
@@ -19092,7 +19934,8 @@ pub fn sys_clock_nanosleep(
 pub fn sys_usleep(host: &mut dyn HostIO, task: GuestTask, usec: u32) -> Result<ParkOutcome, Errno> {
     let now = crate::wait_park::now_ns(host)?;
     credit_image_build_sleep_ns(i64::from(usec) * 1_000);
-    park_sleep(task, now, now.saturating_add(i64::from(usec) * 1_000), None)
+    let deadline = now.saturating_add(i64::from(usec) * 1_000);
+    park_sleep(task, SleepRequest { now, deadline, remainder: None })
 }
 
 
@@ -19313,37 +20156,6 @@ pub(crate) fn thread_clone_settings(
         if flags & CLONE_SETTLS != 0 { tls_ptr } else { 0 },
         if flags & CLONE_CHILD_CLEARTID != 0 { ctid_ptr } else { 0 },
     ))
-}
-
-/// clone — spawn a new thread.
-///
-/// Allocates a TID, stores thread state, and returns the TID. The host's
-/// handleClone then spawns the actual thread Worker.
-pub fn sys_clone(
-    table: &mut crate::process_table::ProcessTable,
-    _fn_ptr: usize,
-    stack_ptr: usize,
-    flags: u32,
-    _arg: usize,
-    _ptid_ptr: usize,
-    tls_ptr: usize,
-    ctid_ptr: usize,
-) -> Result<i32, Errno> {
-    let (effective_tls, effective_ctid) = thread_clone_settings(flags, tls_ptr, ctid_ptr)?;
-    // POSIX: new threads inherit the creator's signal mask. The creator is
-    // identified by current_tid because clone arrives through the caller's
-    // channel mailbox but the kernel stores masks by TID.
-    let caller_tid = table.current_tid();
-    let pid = table.current_pid();
-    // Grouped creation is retained by its canonical operation before identity
-    // allocation. Direct/synthetic ordinary clone dispatch cannot bypass it.
-    if table.memory_group_task(pid, caller_tid)?.is_some() { return Err(Errno::EOPNOTSUPP); }
-    if table.get(pid).is_some_and(|proc| proc.vfork_child) {
-        return Err(Errno::EAGAIN);
-    }
-    let tid = table.create_thread(pid, caller_tid, stack_ptr, effective_tls, effective_ctid)?;
-
-    Ok(tid as i32)
 }
 
 /// ppoll — poll with atomic signal mask swap.
@@ -19820,6 +20632,20 @@ pub fn sys_epoll_ctl(
     // DEL only retires an existing watch; it must remain possible when
     // allocating a source snapshot would fail.
     let sources = if op == 2 { Vec::new() } else { epoll_sources(proc, fd)? };
+    let kernel_owned = match target.file_type {
+        FileType::EventFd => true,
+        FileType::Pipe => target.host_handle < 0,
+        FileType::Socket => proc.sockets.get((-(target.host_handle + 1)) as usize).is_some_and(|sock| {
+            // Kernel pipes and accept queues, whoever fills them, for as long
+            // as the registration lasts. A TCP socket that is not connected
+            // yet may still become the host's.
+            sock.sock_type == crate::socket::SocketType::Stream
+                && (sock.domain == crate::socket::SocketDomain::Unix
+                    || sock.state == crate::socket::SocketState::Listening
+                    || sock.stream_pipes().is_some())
+        }),
+        _ => false,
+    };
     target.mark_epoll_watched();
     crate::descriptor_backing::with_epolls(|table| {
         let ep = table.get(ep_idx).ok_or(Errno::EBADF)?;
@@ -19831,7 +20657,7 @@ pub fn sys_epoll_ctl(
                 registration: 0, ready_prev: None, ready_next: None, queued: false,
                 fd, ofd_id: target_id, events: events | EPOLLERR | EPOLLHUP,
                 data, pending: true, disabled: false, sources,
-                network_generations: [None; 2], device_generation: None,
+                network_generations: [None; 2], device_generation: None, kernel_owned,
             };
             table.register(ep_idx, pos, interest)?;
         }
@@ -21298,8 +22124,7 @@ pub fn sys_ftruncate(
             raise_fsize_signal_for_caller(proc, current_tid_for_process(proc))?;
             return Err(Errno::EFBIG);
         }
-        tmpfs_stamp_now(host)?;
-        return crate::tmpfs::truncate_handle(host_handle, length);
+        return truncate_file(host, host_handle, length);
     }
 
     // In-kernel rootfs overlay: truncate Rust memory (a base file COWs first,
@@ -21314,15 +22139,7 @@ pub fn sys_ftruncate(
             raise_fsize_signal_for_caller(proc, current_tid_for_process(proc))?;
             return Err(Errno::EFBIG);
         }
-        tmpfs_stamp_now(host)?;
-        return crate::rootfs::truncate_handle(host_handle, length, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        });
+        return truncate_file(host, host_handle, length);
     }
 
     let current_size = if file_type == FileType::MemFd {
@@ -21332,7 +22149,7 @@ pub fn sys_ftruncate(
             u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
         })?
     } else {
-        host.host_fstat(host_handle)?.st_size
+        crate::hostdir::fstat(host, host_handle)?.st_size
     };
 
     // RLIMIT_FSIZE forbids an operation that would grow a file beyond the
@@ -21348,17 +22165,10 @@ pub fn sys_ftruncate(
 
     // MemFd: truncate in-memory buffer
     if file_type == FileType::MemFd {
-        let memfd_idx = (-(host_handle + 1)) as usize;
-        let new_len = usize::try_from(length).map_err(|_| Errno::EFBIG)?;
-        crate::descriptor_backing::with_memfds(|table| {
-            let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
-            backing.resize(new_len)
-        })?;
-        crate::kernel_file_mapping::notify_truncated(FileType::MemFd, host_handle, length as u64);
-        return Ok(());
+        return truncate_memfd(host_handle, usize::try_from(length).map_err(|_| Errno::EFBIG)?);
     }
 
-    host.host_ftruncate(host_handle, length)
+    crate::hostdir::ftruncate(host, host_handle, length)
 }
 
 /// fallocate -- ensure space is allocated for a file region.
@@ -21548,9 +22358,9 @@ pub fn sys_fchmod(
                 tmpfs_stamp_now(host)?;
                 return crate::rootfs::chmod(&ofd.path, mode);
             }
-            let st = host.host_fstat(ofd.host_handle)?;
+            let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             check_owner_or_root(proc, &st)?;
-            host.host_fchmod(ofd.host_handle, mode)
+            crate::hostdir::fchmod(host, ofd.host_handle, mode)
         }
         FileType::PtySlave => {
             if ofd.path == b"/dev/tty" {
@@ -21646,9 +22456,9 @@ pub fn sys_fchown(
                 tmpfs_stamp_now(host)?;
                 return crate::rootfs::chown(&ofd.path, uid, gid, true);
             }
-            let st = host.host_fstat(ofd.host_handle)?;
+            let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
-            host.host_fchown(ofd.host_handle, uid, gid)
+            crate::hostdir::fchown(host, ofd.host_handle, uid, gid)
         }
         FileType::PtySlave => {
             if ofd.path == b"/dev/tty" {
@@ -21669,6 +22479,9 @@ pub fn sys_fchown(
     }
 }
 
+/// `MSG_WAITALL`: a stream receive waits for the whole requested length.
+const MSG_WAITALL: u32 = 0x100;
+
 /// What one scatter/gather syscall does once its request is assembled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorIoKind {
@@ -21676,11 +22489,15 @@ pub enum VectorIoKind {
     Read,
     Pwrite { offset: i64 },
     Pread { offset: i64 },
+    /// `send`, or `sendto` with no address, with its `MSG_*` flags.
+    Send { flags: u32 },
+    /// `recv`, or `recvfrom` with no address, with its `MSG_*` flags.
+    Recv { flags: u32 },
 }
 
 impl VectorIoKind {
     fn is_write(self) -> bool {
-        matches!(self, Self::Write | Self::Pwrite { .. })
+        matches!(self, Self::Write | Self::Pwrite { .. } | Self::Send { .. })
     }
 }
 
@@ -21721,6 +22538,21 @@ fn validate_guest_io_ranges(
     Ok(())
 }
 
+/// The kernel pipe that carries one direction of a Unix stream socket, or
+/// `None` for any other socket and a direction that is shut down.
+fn unix_stream_pipe(
+    proc: &Process,
+    ofd: &crate::ofd::OpenFileDesc,
+    send: bool,
+) -> Option<&'static crate::pipe::PipeBuffer> {
+    let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
+    if sock.domain != crate::socket::SocketDomain::Unix || sock.sock_type != crate::socket::SocketType::Stream {
+        return None;
+    }
+    let index = if send { sock.send_buf_idx } else { sock.recv_buf_idx }?;
+    unsafe { crate::pipe::global_pipe_table() }.get(index)
+}
+
 fn prepare_vector_io_request(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -21752,6 +22584,12 @@ fn prepare_vector_io_request(
                 pipe.capacity()
             };
             requested.min(capacity)
+        }
+        // As for a pipe: a stream socket's direction is one kernel pipe.
+        // MSG_WAITALL waits for the whole request, so it keeps its length.
+        FileType::Socket if !matches!(kind, VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0) => {
+            unix_stream_pipe(proc, ofd, kind.is_write())
+                .map_or(requested, |pipe| requested.min(pipe.capacity()))
         }
         _ => requested,
     };
@@ -21795,6 +22633,10 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
         n if n == Syscall::Write as u32 => VectorIoKind::Write,
         n if n == Syscall::Pread as u32 => VectorIoKind::Pread { offset },
         n if n == Syscall::Pwrite as u32 => VectorIoKind::Pwrite { offset },
+        // The fourth argument is these calls' flags. Only the in-thread
+        // kernel sends them here, with no address argument.
+        n if n == Syscall::Send as u32 || n == Syscall::Sendto as u32 => VectorIoKind::Send { flags: offset as u32 },
+        n if n == Syscall::Recv as u32 || n == Syscall::Recvfrom as u32 => VectorIoKind::Recv { flags: offset as u32 },
         _ => return Err(Errno::EINVAL),
     };
     let index = require_io_fd_access(proc, fd, kind)?;
@@ -21884,7 +22726,8 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     let outcome = match kind {
         VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
         VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
-        VectorIoKind::Read | VectorIoKind::Pread { .. } => {
+        VectorIoKind::Send { flags } => sys_send(proc, host, fd, &request.outgoing, flags),
+        VectorIoKind::Read | VectorIoKind::Pread { .. } | VectorIoKind::Recv { .. } => {
             // Include frozen retries: current permissions may have changed
             // while the exact OFD request was parked. Refuse before consuming
             // a pipe/socket/event or advancing a file offset.
@@ -21899,6 +22742,7 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
                         VectorIoKind::Pread { offset } => {
                             sys_pread(proc, host, fd, &mut staging, offset)
                         }
+                        VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, &mut staging, flags),
                         _ => unreachable!("write kinds are handled above"),
                     };
                     match read {
@@ -22329,7 +23173,9 @@ pub fn sys_select_with_peers(
     // needs no second bitmap allocation and skips unrequested descriptors.
     // The host publishes the results only when the operation succeeds.
     let requested_events = [POLLIN, POLLOUT, POLLPRI];
-    let ready_events = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI];
+    // A write to a disconnected descriptor fails at once instead of waiting,
+    // so it is ready although poll reports POLLHUP in place of POLLOUT.
+    let ready_events = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLHUP | POLLERR, POLLPRI];
     let mut ready = 0i32;
     for byte in 0..set_bytes {
         let requested = sets.each_ref().map(|set| set.as_ref().map_or(0, |bits| bits[byte]));
@@ -22460,7 +23306,7 @@ pub fn sys_getrusage(
     }
     let time = match who {
         RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host)?,
-        RUSAGE_THREAD => crate::cpu_time::thread_cpu(host, proc.pid, tid)?,
+        RUSAGE_THREAD => crate::cpu_time::thread_cpu(proc, host, tid)?,
         RUSAGE_CHILDREN => proc.cpu.children,
         _ => return Err(Errno::EINVAL),
     };
@@ -22816,6 +23662,34 @@ pub fn sys_setgroups(proc: &mut Process, groups: &[u32]) -> Result<(), Errno> {
 }
 
 /// Send an IPv6 datagram with explicit per-message socket controls.
+/// Send one IPv4 datagram with a `sendmsg` `IP_PKTINFO` control.
+pub fn sys_send_ipv4_datagram_message(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    buf: &[u8],
+    flags: u32,
+    addr: Option<&[u8]>,
+    control: crate::socket::Ipv4DatagramSendControl,
+) -> Result<usize, Errno> {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
+
+    let index = recvmsg_socket_index(proc, fd)?;
+    let (destination, port) = {
+        let socket = proc.sockets.get(index).ok_or(Errno::EBADF)?;
+        if socket.domain != SocketDomain::Inet || socket.sock_type != SocketType::Dgram {
+            return Err(Errno::EINVAL);
+        }
+        match addr {
+            Some(addr) => parse_sockaddr_in(addr)?,
+            None if socket.state == SocketState::Connected => (socket.peer_addr, socket.peer_port),
+            None => return Err(Errno::EDESTADDRREQ),
+        }
+    };
+    let result = udp_send_datagram(proc, host, index, buf, destination, port, control);
+    finish_datagram_send(proc, flags, result)
+}
+
 pub fn sys_send_ipv6_datagram_message(
     proc: &mut Process,
     fd: i32,
@@ -22981,7 +23855,7 @@ pub(crate) struct RecvmsgOutputShape {
     pub name_len: usize,
     pub rights: usize,
     pub credentials: bool,
-    pub ipv6: Ipv6ReceiveControl,
+    pub ip: IpReceiveControl,
 }
 
 /// Bounded potential output from the exact queued carrier. No payload copy,
@@ -23002,7 +23876,7 @@ pub(crate) fn recvmsg_output_shape(
             shape.name_len = write_datagram_address(&mut [], socket.domain, message);
             shape.rights = message.ancillary_fds.len();
             shape.credentials = unix_datagram_passcred(&socket);
-            shape.ipv6 = ipv6_receive_control(&socket, message);
+            shape.ip = ip_receive_control(&socket, message);
         }
     } else if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
         if let Some(index) = socket.recv_buf_idx {
@@ -23023,7 +23897,6 @@ pub fn sys_recvmsg(
 ) -> Result<MessageReceive, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_OOB, MSG_PEEK};
-    const MSG_WAITALL: u32 = 0x100;
 
     let sock_idx = recvmsg_socket_index(proc, fd)?;
     if proc.sockets.get(sock_idx).is_some_and(|socket| socket.domain == SocketDomain::Netlink) {
@@ -23055,7 +23928,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
     if state != SocketState::Connected {
@@ -23068,7 +23941,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
-            ipv6: Ipv6ReceiveControl::default(),
+            ip: IpReceiveControl::default(),
         });
     }
 
@@ -23097,7 +23970,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: received.ancillary_fds.unwrap_or_default(),
                 credentials: None,
-                ipv6: Ipv6ReceiveControl::default(),
+                ip: IpReceiveControl::default(),
             });
         }
         if !pipe.is_write_end_open() {
@@ -23107,7 +23980,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: crate::pipe::AncillaryFds::new(),
                 credentials: None,
-                ipv6: Ipv6ReceiveControl::default(),
+                ip: IpReceiveControl::default(),
             });
         }
         return Err(Errno::EAGAIN);
@@ -23263,6 +24136,64 @@ pub(crate) mod tests {
     use crate::process::ProcessState;
     use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
     use wasm_posix_shared::poll::{POLLHUP, POLLIN, POLLOUT};
+
+    #[test]
+    fn ipv4_packet_info_names_the_interface_and_local_address() {
+        let datagram = |src: [u8; 4], dst: [u8; 4]| crate::socket::Datagram {
+            data: crate::IoBuffer::new(), src_addr: src, src_addr6: [0; 16], dst_addr: dst,
+            dst_addr6: [0; 16], src_port: 9, src_endpoint_id: 0, src_unix_name: None,
+            ipv6_tclass: 0, src_pid: 0, src_uid: 0, src_gid: 0,
+            ancillary_fds: crate::pipe::AncillaryFds::new(),
+        };
+        let info = |src, dst| ipv4_packet_info(&datagram(src, dst));
+
+        // Unicast from another machine arrives on eth0 for its destination.
+        assert_eq!(info([10, 88, 0, 5], [10, 88, 0, 2]), [2, 0, 0, 0, 10, 88, 0, 2, 10, 88, 0, 2]);
+        // Any 127/8 destination is loopback, and replies come from it.
+        assert_eq!(info([127, 0, 0, 1], [127, 0, 0, 2]), [1, 0, 0, 0, 127, 0, 0, 2, 127, 0, 0, 2]);
+        // Multicast looped back on lo is answered from lo's address.
+        assert_eq!(info([127, 0, 0, 1], [239, 1, 2, 3]), [1, 0, 0, 0, 127, 0, 0, 1, 239, 1, 2, 3]);
+        // Broadcast from the network: the receive path doesn't know eth0's address.
+        assert_eq!(info([10, 88, 0, 5], [255, 255, 255, 255]), [2, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn ipv4_sendmsg_packet_info_sets_the_source_and_checks_the_route() {
+        use crate::socket::Ipv4DatagramSendControl;
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+
+        let mut proc = Process::new(81_260);
+        let mut host = MockHostIO::new();
+        let receiver = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let sender = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let mut destination = [0; 16];
+        destination[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+        sys_bind(&mut proc, &mut host, receiver, &destination).unwrap();
+        sys_getsockname(&proc, receiver, &mut destination).unwrap();
+        destination[4..8].copy_from_slice(&[127, 0, 0, 2]);
+
+        let send = |proc: &mut Process, host: &mut MockHostIO, source: Option<[u8; 4]>, interface| {
+            sys_send_ipv4_datagram_message(
+                proc, host, sender, b"src", 0, Some(&destination),
+                Ipv4DatagramSendControl { source, interface },
+            )
+        };
+        assert_eq!(send(&mut proc, &mut host, Some([127, 0, 0, 3]), 1), Ok(3));
+        let mut buf = [0; 3];
+        let mut from = [0; 16];
+        assert_eq!(sys_recvfrom(&mut proc, &mut host, receiver, &mut buf, 0, &mut from), Ok((3, 16)));
+        assert_eq!(&from[4..8], &[127, 0, 0, 3]);
+
+        // Not one of the machine's addresses.
+        assert_eq!(send(&mut proc, &mut host, Some([192, 0, 2, 1]), 0), Err(Errno::ENETUNREACH));
+        // No interface 9. Naming eth0 doesn't reroute a loopback datagram,
+        // but a loopback source can't leave through it.
+        assert_eq!(send(&mut proc, &mut host, None, 9), Err(Errno::ENODEV));
+        assert_eq!(send(&mut proc, &mut host, None, 2), Ok(3));
+        assert_eq!(send(&mut proc, &mut host, Some([127, 0, 0, 1]), 2), Err(Errno::EINVAL));
+        sys_close(&mut proc, &mut host, sender).unwrap();
+        sys_close(&mut proc, &mut host, receiver).unwrap();
+    }
 
     fn terminal_process(pid: u32) -> Process {
         Process::new_with_stdio(pid, crate::process::StdioConfig::terminal())
@@ -23459,7 +24390,7 @@ pub(crate) mod tests {
         let length = inspect_namespace_read_file(inspector, &mut host, b"/proc/kandelo/fs_memory", 0, &mut bytes).unwrap();
         let text = core::str::from_utf8(&bytes[..length]).unwrap();
         assert!(text.starts_with("version 1\nunits admission_credits\nlifetime kernel\n"));
-        assert!(text.contains("journal_writeback live="));
+        assert!(text.contains("io_writeback live="));
         let mounts = crate::procfs::generate_mounts(false).unwrap();
         let length = inspect_namespace_read_file(inspector, &mut host, b"/proc/self/mounts", 7, &mut bytes[..13]).unwrap();
         assert_eq!(&bytes[..length], &mounts[7..20]);
@@ -24965,26 +25896,11 @@ pub(crate) mod tests {
                 self.host_readlink(&path, buf)
             }
 
-            fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
+            fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<bool, Errno> {
                 let path = mock_at(dir, name);
-                self.host_chmod(&path, mode)
+                self.host_chmod(&path, mode).map(|()| true)
             }
 
-            fn host_fchownat(
-                &mut self,
-                dir: i64,
-                name: &[u8],
-                uid: u32,
-                gid: u32,
-                flags: u32,
-            ) -> Result<(), Errno> {
-                let path = mock_at(dir, name);
-                if flags & wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
-                    self.host_lchown(&path, uid, gid)
-                } else {
-                    self.host_chown(&path, uid, gid)
-                }
-            }
 
             #[allow(clippy::too_many_arguments)]
             fn host_utimensat(
@@ -25005,6 +25921,8 @@ pub(crate) mod tests {
 
     /// Mock host I/O for testing.
     pub(crate) struct MockHostIO {
+        /// Refuse opens of the host's devices, as a process Worker's kernel does.
+        refuse_host_opens: bool,
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -25021,7 +25939,7 @@ pub(crate) mod tests {
         sigsuspend_error: bool,
         clock_time: (i64, i64),
         clock_error: Option<Errno>,
-        clock_gettime_calls: usize,
+        pub(crate) clock_gettime_calls: usize,
         /// When set, CLOCK_MONOTONIC (1) reads return this instead of
         /// `clock_time`, letting tests model hosts where the monotonic and
         /// realtime epochs differ (Node: hrtime-since-boot vs Unix epoch).
@@ -25034,7 +25952,7 @@ pub(crate) mod tests {
         /// Per-handle owner mapping captured at host_open time so host_fstat
         /// returns the same owners host_stat would for the path.
         handle_owners: std::collections::HashMap<i64, (u32, u32)>,
-        handle_paths: std::collections::HashMap<i64, Vec<u8>>,
+        pub(crate) handle_paths: std::collections::HashMap<i64, Vec<u8>>,
         /// What `host_network_interface` reports; `None` is no address.
         network_interface: Option<crate::netif::InterfaceConfig>,
         freeze_exec_handles: bool,
@@ -25045,7 +25963,7 @@ pub(crate) mod tests {
         path_exec_bytes: std::collections::HashMap<Vec<u8>, Vec<u8>>,
         path_inodes: std::collections::HashMap<Vec<u8>, u64>,
         next_inode: u64,
-        missing_paths: std::collections::HashSet<Vec<u8>>,
+        pub(crate) missing_paths: std::collections::HashSet<Vec<u8>>,
         symlink_targets: std::collections::HashMap<Vec<u8>, Vec<u8>>,
         lstat_paths: Vec<Vec<u8>>,
         statfs_by_path: std::collections::HashMap<Vec<u8>, WasmStatfs>,
@@ -25076,14 +25994,9 @@ pub(crate) mod tests {
         net_listen_calls: Vec<(i32, u16, [u8; 4])>,
         getaddrinfo_bytes: Option<Vec<u8>>,
         getaddrinfo_reported: usize,
-        chown_calls: Vec<(Vec<u8>, u32, u32)>,
-        lchown_calls: Vec<(Vec<u8>, u32, u32)>,
-        fchown_calls: Vec<(i64, u32, u32)>,
-        closed_handles: Vec<i64>,
+        pub(crate) closed_handles: Vec<i64>,
         closed_dir_handles: Vec<i64>,
         fstat_error: Option<Errno>,
-        seek_end: i64,
-        seek_calls: Vec<(i64, i64, u32)>,
         stat_size: u64,
         pathconf_result: Result<Option<i64>, Errno>,
         fpathconf_result: Result<Option<i64>, Errno>,
@@ -25097,15 +26010,9 @@ pub(crate) mod tests {
         write_error: Option<Errno>,
         read_reported: Option<usize>,
         write_reported: Option<usize>,
-        append_calls: Vec<(i64, Vec<u8>, Option<u64>)>,
-        append_mutations: Vec<Vec<u8>>,
-        append_error: Option<Errno>,
-        append_reported: Option<usize>,
-        append_start: Option<u64>,
-        append_end: Option<u64>,
         pread_calls: Vec<(i64, i64, usize)>,
         pwrite_calls: Vec<(i64, i64, Vec<u8>)>,
-        pread_error: Option<Errno>,
+        pub(crate) pread_error: Option<Errno>,
         /// Scope `pread_error` to exactly this handle. `None` (the default)
         /// preserves every existing test's behavior: `pread_error` fires for
         /// any handle. Set this to make a test inject a read failure on one
@@ -25113,8 +26020,13 @@ pub(crate) mod tests {
         /// `host_pread` on a different handle in the same call.
         pread_error_handle: Option<i64>,
         pwrite_error: Option<Errno>,
-        pread_reported: Option<usize>,
+        pub(crate) pread_reported: Option<usize>,
         pwrite_reported: Option<usize>,
+        append_calls: Vec<(i64, Vec<u8>)>,
+        append_error: Option<Errno>,
+        append_reported: Option<usize>,
+        /// What another program appends just before the kernel does.
+        append_foreign_bytes: u64,
         prepared_exec_bytes: Option<Vec<u8>>,
         /// Rootfs overlay content byte-leaves keyed by blob id, served by
         /// `fetch_deferred` for `test:blob/<id>` URIs (the one host op a
@@ -25158,6 +26070,7 @@ pub(crate) mod tests {
             // exposes no directory capability, and would make this mock one.
             mock_publish_root_anchor();
             MockHostIO {
+                refuse_host_opens: false,
                 opendir_paths: Vec::new(),
                 next_handle: 100,
                 dir_entry_returned: false,
@@ -25216,14 +26129,9 @@ pub(crate) mod tests {
                 net_listen_calls: Vec::new(),
                 getaddrinfo_bytes: None,
                 getaddrinfo_reported: 0,
-                chown_calls: Vec::new(),
-                lchown_calls: Vec::new(),
-                fchown_calls: Vec::new(),
                 closed_handles: Vec::new(),
                 closed_dir_handles: Vec::new(),
                 fstat_error: None,
-                seek_end: 0,
-                seek_calls: Vec::new(),
                 stat_size: 1024,
                 pathconf_result: Ok(Some(255)),
                 fpathconf_result: Ok(Some(4096)),
@@ -25236,12 +26144,6 @@ pub(crate) mod tests {
                 write_error: None,
                 read_reported: None,
                 write_reported: None,
-                append_calls: Vec::new(),
-                append_mutations: Vec::new(),
-                append_error: None,
-                append_reported: None,
-                append_start: None,
-                append_end: None,
                 pread_calls: Vec::new(),
                 pwrite_calls: Vec::new(),
                 pread_error: None,
@@ -25249,6 +26151,10 @@ pub(crate) mod tests {
                 pwrite_error: None,
                 pread_reported: None,
                 pwrite_reported: None,
+                append_calls: Vec::new(),
+                append_error: None,
+                append_reported: None,
+                append_foreign_bytes: 0,
                 prepared_exec_bytes: None,
                 base_blobs: std::collections::HashMap::new(),
                 dri_cleanup_status: 0,
@@ -25275,6 +26181,17 @@ pub(crate) mod tests {
                 S_IFREG | (_mode & 0o7777)
             };
             self.file_modes.insert(path.to_vec(), full_mode);
+        }
+
+        /// A file to exec. Any number of them may exist.
+        pub(crate) fn add_executable(&mut self, path: &[u8], mode: u32, bytes: &[u8]) {
+            self.set_file_with_owner(path, 0, 0, S_IFREG | mode, bytes);
+            self.path_exec_bytes.insert(path.to_vec(), bytes.to_vec());
+            self.freeze_exec_handles = true;
+            let name = path.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+            if name > 0 {
+                self.set_dir_with_owner(&path[..name], 0, 0, 0o755);
+            }
         }
 
         fn set_dir_with_owner(&mut self, path: &[u8], uid: u32, gid: u32, mode: u32) {
@@ -25306,7 +26223,7 @@ pub(crate) mod tests {
     /// kernel does the namespace work, and the host joins one component to a
     /// directory it already holds.
     impl MockHostIO {
-        fn host_open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
+        pub(crate) fn host_open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
             let handle = self.next_handle;
             self.next_handle += 1;
             if flags & O_CREAT != 0 {
@@ -25320,11 +26237,7 @@ pub(crate) mod tests {
             if let Some(&owner) = self.file_owners.get(path) {
                 self.handle_owners.insert(handle, owner);
             }
-            if !self.path_inodes.contains_key(path) {
-                let inode = self.next_inode;
-                self.next_inode += 1;
-                self.path_inodes.insert(path.to_vec(), inode);
-            }
+            self.inode_of(path);
             self.handle_paths.insert(handle, path.to_vec());
             self.handle_statfs.insert(
                 handle,
@@ -25334,7 +26247,10 @@ pub(crate) mod tests {
                     .unwrap_or_else(default_statfs),
             );
             if self.freeze_exec_handles {
-                let snapshot = self.host_fstat(handle)?;
+                let mut snapshot = self.host_fstat(handle)?;
+                if let Some(bytes) = self.path_exec_bytes.get(path) {
+                    snapshot.st_size = bytes.len() as u64;
+                }
                 self.frozen_handle_stats.insert(handle, snapshot);
                 if let Some(bytes) = self
                     .path_exec_bytes
@@ -25346,6 +26262,16 @@ pub(crate) mod tests {
                 }
             }
             Ok(handle)
+        }
+        /// The file `path` names: every path has one of its own.
+        fn inode_of(&mut self, path: &[u8]) -> u64 {
+            if let Some(&inode) = self.path_inodes.get(path) {
+                return inode;
+            }
+            let inode = self.next_inode;
+            self.next_inode += 1;
+            self.path_inodes.insert(path.to_vec(), inode);
+            inode
         }
         fn host_stat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
             if self.missing_paths.contains(path) {
@@ -25360,8 +26286,8 @@ pub(crate) mod tests {
             let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) =
                 self.file_times.get(path).copied().unwrap_or((0, 0, 0, 0));
             Ok(WasmStat {
-                st_dev: 0,
-                st_ino: 1,
+                st_dev: 1,
+                st_ino: self.inode_of(path),
                 st_mode: mode,
                 st_nlink: 1,
                 st_uid: uid,
@@ -25395,8 +26321,8 @@ pub(crate) mod tests {
             let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) =
                 self.file_times.get(path).copied().unwrap_or((0, 0, 0, 0));
             Ok(WasmStat {
-                st_dev: 0,
-                st_ino: 2,
+                st_dev: 1,
+                st_ino: self.inode_of(path),
                 st_mode: mode,
                 st_nlink: 1,
                 st_uid: uid,
@@ -25445,6 +26371,7 @@ pub(crate) mod tests {
             self.file_owners.remove(path);
             self.file_times.remove(path);
             self.symlink_targets.remove(path);
+            self.path_inodes.remove(path);
             self.missing_paths.insert(path.to_vec());
             Ok(())
         }
@@ -25497,6 +26424,19 @@ pub(crate) mod tests {
             if !self.file_modes.contains_key(newpath) {
                 self.file_modes.insert(newpath.to_vec(), old_mode);
             }
+            self.inode_of(oldpath);
+            let moved_inodes: Vec<_> = self
+                .path_inodes
+                .iter()
+                .filter_map(|(path, inode)| {
+                    crate::fifo::rebase_path(path, oldpath, newpath)
+                        .map(|rebased| (path.clone(), rebased, *inode))
+                })
+                .collect();
+            for (from, to, inode) in moved_inodes {
+                self.path_inodes.remove(&from);
+                self.path_inodes.insert(to, inode);
+            }
             self.missing_paths.insert(oldpath.to_vec());
             self.missing_paths.remove(newpath);
             for handle_path in self.handle_paths.values_mut() {
@@ -25522,6 +26462,8 @@ pub(crate) mod tests {
             if let Some(times) = self.file_times.get(oldpath).copied() {
                 self.file_times.insert(newpath.to_vec(), times);
             }
+            let inode = self.inode_of(oldpath);
+            self.path_inodes.insert(newpath.to_vec(), inode);
             self.missing_paths.remove(newpath);
             Ok(())
         }
@@ -25547,24 +26489,6 @@ pub(crate) mod tests {
                 .unwrap_or(S_IFREG | 0o644);
             self.file_modes
                 .insert(path.to_vec(), (old & S_IFMT) | (mode & 0o7777));
-            Ok(())
-        }
-        fn host_chown(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-            // Mirror the host VFS: chown updates owner state. A subsequent
-            // host_stat(path) must return the new uid/gid. Tests rely on this
-            // to verify sys_chown propagates through to the host VFS.
-            self.chown_calls.push((path.to_vec(), uid, gid));
-            self.file_owners.insert(path.to_vec(), (uid, gid));
-            for (handle, handle_path) in &self.handle_paths {
-                if handle_path.as_slice() == path {
-                    self.handle_owners.insert(*handle, (uid, gid));
-                }
-            }
-            Ok(())
-        }
-        fn host_lchown(&mut self, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-            self.lchown_calls.push((path.to_vec(), uid, gid));
-            self.file_owners.insert(path.to_vec(), (uid, gid));
             Ok(())
         }
         /// Record that this double issued `handle` as a directory, for tests
@@ -25630,8 +26554,7 @@ pub(crate) mod tests {
 
         fn host_close(&mut self, handle: i64) -> Result<(), Errno> {
             // One import closes both kinds of handle, so this double dispatches
-            // on which kind it issued — exactly as `VirtualPlatformIO` and
-            // `NodePlatformIO` do. Directory closes stay in their own list so a
+            // on which kind it issued — as the Node host does. Directory closes stay in their own list so a
             // test asserting "this file handle was released" is not perturbed
             // by the directory handles the kernel's per-component walk opens
             // and releases on the way to it.
@@ -25667,38 +26590,6 @@ pub(crate) mod tests {
             Ok(self.write_reported.unwrap_or(buf.len()))
         }
 
-        fn host_append(
-            &mut self,
-            handle: i64,
-            buf: &[u8],
-            limit: Option<u64>,
-        ) -> Result<HostAppendOutcome, Errno> {
-            self.append_calls.push((handle, buf.to_vec(), limit));
-            if let Some(error) = self.append_error {
-                return Err(error);
-            }
-            let start = self.append_start.unwrap_or(self.stat_size);
-            let available = limit
-                .map(|limit| limit.saturating_sub(start))
-                .unwrap_or(u64::MAX);
-            let available = usize::try_from(available).unwrap_or(usize::MAX);
-            let written = self.append_reported.unwrap_or(buf.len().min(available));
-            let end = self.append_end.unwrap_or_else(|| {
-                start
-                    .checked_add(u64::try_from(written).unwrap_or(u64::MAX))
-                    .unwrap_or(u64::MAX)
-            });
-            if self.append_end.is_none() && end > i64::MAX as u64 {
-                return Err(Errno::EOVERFLOW);
-            }
-            if written > 0 {
-                self.append_mutations
-                    .push(buf[..written.min(buf.len())].to_vec());
-            }
-            self.stat_size = end;
-            Ok(HostAppendOutcome { written, end })
-        }
-
         fn host_pread(&mut self, handle: i64, buf: &mut [u8], offset: i64) -> Result<usize, Errno> {
             self.pread_calls.push((handle, offset, buf.len()));
             if let Some(error) = self.pread_error {
@@ -25726,22 +26617,27 @@ pub(crate) mod tests {
             Ok(self.pread_reported.unwrap_or(copied))
         }
 
+        fn host_append(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno> {
+            self.append_calls.push((handle, buf.to_vec()));
+            if let Some(error) = self.append_error {
+                return Err(error);
+            }
+            self.stat_size += self.append_foreign_bytes;
+            let written = self.append_reported.unwrap_or(buf.len());
+            self.stat_size += written as u64;
+            Ok(written)
+        }
+
         fn host_pwrite(&mut self, handle: i64, buf: &[u8], offset: i64) -> Result<usize, Errno> {
             self.pwrite_calls.push((handle, offset, buf.to_vec()));
             if let Some(error) = self.pwrite_error {
                 return Err(error);
             }
-            Ok(self.pwrite_reported.unwrap_or(buf.len()))
+            let written = self.pwrite_reported.unwrap_or(buf.len());
+            self.stat_size = self.stat_size.max(offset as u64 + written as u64);
+            Ok(written)
         }
 
-        fn host_seek(&mut self, handle: i64, offset: i64, whence: u32) -> Result<i64, Errno> {
-            self.seek_calls.push((handle, offset, whence));
-            if whence == SEEK_END {
-                Ok(self.seek_end + offset)
-            } else {
-                Ok(offset)
-            }
-        }
 
         fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
             if let Some(err) = self.fstat_error {
@@ -25916,21 +26812,10 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
 
-        fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno> {
-            // Mirror the host VFS: fchown updates the owner state visible via
-            // both host_fstat(handle) and host_stat(path) for the underlying
-            // inode. The mock open() captures handle->path indirectly through
-            // file_owners; without a reverse map we update the per-handle
-            // overlay so host_fstat returns the new owner. Tests that also
-            // care about host_stat(path) after fchown can use sys_chown.
-            self.fchown_calls.push((handle, uid, gid));
-            self.handle_owners.insert(handle, (uid, gid));
-            Ok(())
-        }
 
         fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
             Ok(())
@@ -26021,6 +26906,9 @@ pub(crate) mod tests {
         fn unbind_framebuffer(&mut self, _pid: i32) {}
         fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {}
 
+        fn begin_host_open(&mut self) -> Result<(), Errno> {
+            if self.refuse_host_opens { Err(Errno::ENOSYS) } else { Ok(()) }
+        }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {
             self.dri_cleanup_calls.push("drop_master");
             self.dri_cleanup_status
@@ -27679,6 +28567,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn file_version_names_the_content_of_a_file_everyone_may_read() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let path = b"/tmp/file-version.so";
+        let fd = sys_open(&mut proc, &mut host, path, O_CREAT | O_RDWR, 0o644).unwrap();
+        let mut version = |proc: &mut Process, host: &mut MockHostIO| {
+            let open = sys_fcntl(proc, fd, F_KANDELO_FILE_VERSION, 0).unwrap();
+            // The host asks by path and gets the same answer.
+            assert_eq!(inspect_namespace_file_version(proc, host, path), Ok(open));
+            open
+        };
+        let first = version(&mut proc, &mut host);
+        assert!(first > 0);
+        assert_eq!(version(&mut proc, &mut host), first);
+        sys_write(&mut proc, &mut host, fd, b"changed").unwrap();
+        let second = version(&mut proc, &mut host);
+        assert!(second > first);
+        // A guessed version must not name a file its reader may not open.
+        sys_fchmod(&mut proc, &mut host, fd, 0o640).unwrap();
+        assert_eq!(version(&mut proc, &mut host), 0);
+        sys_fchmod(&mut proc, &mut host, fd, 0o644).unwrap();
+        assert_eq!(version(&mut proc, &mut host), second);
+        assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp"), Ok(0));
+        assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp/none"), Err(Errno::ENOENT));
+        assert_eq!(sys_fcntl(&mut proc, -1, F_KANDELO_FILE_VERSION, 0), Err(Errno::EBADF));
+    }
+
+    #[test]
     fn test_fcntl_dupfd_query_uses_open_description_identity() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -27927,6 +28844,22 @@ pub(crate) mod tests {
         let stat = sys_fstat(&mut proc, &mut host, read_fd).unwrap();
 
         assert_eq!(stat.st_mode & S_IFIFO, S_IFIFO);
+    }
+
+    #[test]
+    fn test_fstat_pipe_inode_identifies_the_pipe() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+
+        let (first_read, first_write) = sys_pipe(&mut proc).unwrap();
+        let (second_read, _second_write) = sys_pipe(&mut proc).unwrap();
+        let first = sys_fstat(&mut proc, &mut host, first_read).unwrap();
+        let first_write = sys_fstat(&mut proc, &mut host, first_write).unwrap();
+        let second = sys_fstat(&mut proc, &mut host, second_read).unwrap();
+
+        assert_ne!(first.st_ino, 0);
+        assert_eq!((first.st_dev, first.st_ino), (first_write.st_dev, first_write.st_ino));
+        assert_ne!((first.st_dev, first.st_ino), (second.st_dev, second.st_ino));
     }
 
     #[test]
@@ -28759,6 +29692,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn fifo_open_whose_writer_arrived_completes_despite_a_caught_signal() {
+        use wasm_posix_shared::signal::SIGCHLD;
+
+        // bash's process substitution: the reader blocks opening the FIFO,
+        // the writer opens it, writes, closes and exits, and its SIGCHLD
+        // reaches the reader before the reader resumes. The writer already
+        // arrived, so the open completes, as on Linux and the BSDs; failing
+        // it with EINTR left a restarted open waiting for a writer that had
+        // come and gone.
+        let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
+        let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
+        set_test_current_tid(0);
+        let mut creator = Process::new(81_053);
+        let mut reader = Process::new(81_054);
+        let mut writer = Process::new(81_058);
+        let mut host = MockHostIO::new();
+        let fifo = b"/tmp/fifo_writer_came_and_went";
+        create_test_fifo(&mut creator, &mut host, fifo, 0o600);
+
+        reader
+            .signals
+            .set_handler(SIGCHLD, crate::signal::SignalHandler::Handler(42))
+            .unwrap();
+        assert_eq!(
+            sys_open(&mut reader, &mut host, fifo, O_RDONLY, 0),
+            Err(Errno::EAGAIN),
+        );
+        let wfd = sys_open(&mut writer, &mut host, fifo, O_WRONLY, 0).unwrap();
+        assert_eq!(sys_write(&mut writer, &mut host, wfd, b"x\n"), Ok(2));
+        sys_close(&mut writer, &mut host, wfd).unwrap();
+        reader.signals.raise(SIGCHLD);
+
+        let rfd = sys_open(&mut reader, &mut host, fifo, O_RDONLY, 0).unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(sys_read(&mut reader, &mut host, rfd, &mut buf), Ok(2));
+        assert_eq!(&buf[..2], b"x\n");
+        assert_eq!(sys_read(&mut reader, &mut host, rfd, &mut buf), Ok(0));
+        sys_close(&mut reader, &mut host, rfd).unwrap();
+        sys_unlink(&mut creator, &mut host, fifo).unwrap();
+    }
+
+    #[test]
     fn fifo_exec_cancels_blocked_open_and_releases_reserved_fd() {
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
@@ -28976,6 +29951,47 @@ pub(crate) mod tests {
         let fd = sys_openat(&mut proc, &mut host, AT_FDCWD, b"/existing", O_WRONLY | O_TRUNC, 0).unwrap();
         assert_eq!(crate::rootfs::lstat(b"/existing").unwrap().st_size, 0);
         sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn a_fifo_on_a_disk_opens_after_a_restart_and_its_names_share_one_pipe() {
+        use crate::kifs_v3::{DEFAULT_VOLUME_BLOCKS, KifsNamespace, Timestamp};
+        use crate::rootfs::tests::SharedJournalStorage;
+        let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let mut proc = Process::new(81_064);
+        let mut host = MockHostIO::new();
+        let pipes = || unsafe { crate::pipe::global_pipe_table() }.count_active();
+        let mount = |disk: &SharedJournalStorage| {
+            crate::rootfs::reset();
+            crate::rootfs::mount_kifs_v3(alloc::boxed::Box::new(disk.clone()), [7; 32]).unwrap();
+        };
+        let disk = SharedJournalStorage(Default::default());
+        KifsNamespace::format(disk.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], Timestamp { seconds: 1, nanoseconds: 0 }).unwrap();
+        mount(&disk);
+        let before = pipes();
+        sys_mkfifo(&mut proc, &mut host, b"/fifo", 0o640).unwrap();
+        sys_link(&mut proc, &mut host, b"/fifo", b"/alias").unwrap();
+        crate::rootfs::sync_persistence().unwrap();
+
+        mount(&disk);
+        assert_eq!(pipes(), before);
+        let nonblocking = O_RDWR | O_NONBLOCK;
+        assert_eq!(sys_open(&mut proc, &mut host, b"/fifo", nonblocking | O_CREAT | O_EXCL, 0o600), Err(Errno::EEXIST));
+        let writer = sys_open(&mut proc, &mut host, b"/fifo", nonblocking, 0).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, writer, b"one pipe"), Ok(8));
+        // The name that opened it goes; the other one still leads to the open pipe.
+        sys_unlink(&mut proc, &mut host, b"/fifo").unwrap();
+        let reader = sys_openat(&mut proc, &mut host, AT_FDCWD, b"/alias", O_RDONLY | O_NONBLOCK, 0).unwrap();
+        assert_eq!(pipes(), before + 1);
+        let stat = sys_fstat(&mut proc, &mut host, reader).unwrap();
+        assert_eq!((stat.st_mode, stat.st_nlink), (S_IFIFO | 0o640, 1));
+        let mut bytes = [0; 8];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(8));
+        assert_eq!(&bytes, b"one pipe");
+        for fd in [writer, reader] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+        sys_unlink(&mut proc, &mut host, b"/alias").unwrap();
+        assert_eq!(pipes(), before);
     }
 
     #[test]
@@ -29924,6 +30940,11 @@ pub(crate) mod tests {
         assert_eq!(st.st_gid, 4343);
     }
 
+    fn owner(proc: &mut Process, host: &mut MockHostIO, path: &[u8]) -> (u32, u32) {
+        let stat = sys_lstat(proc, host, path).unwrap();
+        (stat.st_uid, stat.st_gid)
+    }
+
     /// sys_chown must propagate uid/gid into the host VFS so that a subsequent
     /// sys_stat returns the freshly written values. The asymmetric (uid != gid,
     /// neither equal to the caller's effective UID) pair catches any
@@ -29937,8 +30958,8 @@ pub(crate) mod tests {
         host.set_file_with_owner(b"/foo", 0, 0, 0o644, b"hi");
         sys_chown(&mut proc, &mut host, b"/foo", 1000, 2000).unwrap();
         let st = sys_stat(&mut proc, &mut host, b"/foo").unwrap();
-        assert_eq!(st.st_uid, 1000, "sys_chown uid did not reach host VFS");
-        assert_eq!(st.st_gid, 2000, "sys_chown gid did not reach host VFS");
+        assert_eq!(st.st_uid, 1000, "sys_chown uid was lost");
+        assert_eq!(st.st_gid, 2000, "sys_chown gid was lost");
     }
 
     #[test]
@@ -30026,45 +31047,24 @@ pub(crate) mod tests {
             sys_chown(&mut proc, &mut host, b"/owned", 1001, CHOWN_ID_UNCHANGED,),
             Err(Errno::EPERM),
         );
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/owned".to_vec(), 1000, 1000),
-                (b"/owned".to_vec(), 1000, 2000),
-            ],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/owned"), (1000, 2000));
     }
 
     #[test]
-    fn test_sys_chown_preserves_sentinels_and_delegates_same_ids() {
+    fn test_sys_chown_preserves_sentinels() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/owned", 1000, 2000, 0o644, b"hi");
 
-        sys_chown(&mut proc, &mut host, b"/owned", CHOWN_ID_UNCHANGED, 3000).unwrap();
-        sys_chown(&mut proc, &mut host, b"/owned", 4000, CHOWN_ID_UNCHANGED).unwrap();
-        // An explicit request for the current IDs is not the (-1, -1)
-        // sentinel case: it must still reach the backend for ctime, set-ID,
-        // and filesystem error semantics.
-        sys_chown(&mut proc, &mut host, b"/owned", 4000, 3000).unwrap();
-        sys_chown(
-            &mut proc,
-            &mut host,
-            b"/owned",
-            CHOWN_ID_UNCHANGED,
-            CHOWN_ID_UNCHANGED,
-        )
-        .unwrap();
-
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/owned".to_vec(), 1000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-                (b"/owned".to_vec(), 4000, 3000),
-            ],
-        );
+        for (uid, gid, expected) in [
+            (CHOWN_ID_UNCHANGED, 3000, (1000, 3000)),
+            (4000, CHOWN_ID_UNCHANGED, (4000, 3000)),
+            (4000, 3000, (4000, 3000)),
+            (CHOWN_ID_UNCHANGED, CHOWN_ID_UNCHANGED, (4000, 3000)),
+        ] {
+            sys_chown(&mut proc, &mut host, b"/owned", uid, gid).unwrap();
+            assert_eq!(owner(&mut proc, &mut host, b"/owned"), expected);
+        }
     }
 
     #[test]
@@ -30082,7 +31082,7 @@ pub(crate) mod tests {
             CHOWN_ID_UNCHANGED,
         )
         .unwrap();
-        assert_eq!(host.chown_calls, vec![(b"/owned".to_vec(), 1000, 2000)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/owned"), (1000, 2000));
 
         set_test_credentials(&mut proc, 1000, 2000, 0, 0, &[]);
         assert_eq!(
@@ -30131,8 +31131,6 @@ pub(crate) mod tests {
         let target = sys_stat(&mut proc, &mut host, b"/link").unwrap();
         assert_eq!((link.st_uid, link.st_gid), (50, 60));
         assert_eq!((target.st_uid, target.st_gid), (10, 20));
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 50, 60)],);
-        assert!(host.chown_calls.is_empty());
     }
 
     #[test]
@@ -30148,11 +31146,11 @@ pub(crate) mod tests {
             sys_chown(&mut proc, &mut host, b"/dangling", 1, 2),
             Err(Errno::ENOENT),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/dangling".to_vec(), 90, 100)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/dangling"), (90, 100));
     }
 
     #[test]
-    fn test_sys_lchown_sentinels_use_link_owner_and_still_delegate() {
+    fn test_sys_lchown_sentinels_use_link_owner() {
         let mut proc = Process::new(1);
         set_test_credentials(&mut proc, 123, 123, 0, 0, &[]);
         let mut host = MockHostIO::new();
@@ -30168,7 +31166,8 @@ pub(crate) mod tests {
             CHOWN_ID_UNCHANGED,
         )
         .unwrap();
-        assert_eq!(host.lchown_calls, vec![(b"/owned-link".to_vec(), 123, 456)],);
+        assert_eq!(owner(&mut proc, &mut host, b"/owned-link"), (123, 456));
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (999, 888));
         assert_eq!(
             sys_lchown(
                 &mut proc,
@@ -30195,11 +31194,8 @@ pub(crate) mod tests {
             sys_lchown(&mut proc, &mut host, b"/link", CHOWN_ID_UNCHANGED, 5000,),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 1000, 2000)],);
-        assert_eq!(
-            host.file_owners.get(b"/target".as_slice()),
-            Some(&(9999, 9999))
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/link"), (1000, 2000));
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (9999, 9999));
     }
 
     /// sys_fchown must propagate uid/gid into the host VFS via the open file
@@ -30212,8 +31208,8 @@ pub(crate) mod tests {
         let fd = sys_open(&mut proc, &mut host, b"/bar", O_RDONLY, 0o644).unwrap();
         sys_fchown(&mut proc, &mut host, fd, 3000, 4000).unwrap();
         let st = sys_fstat(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(st.st_uid, 3000, "sys_fchown uid did not reach host VFS");
-        assert_eq!(st.st_gid, 4000, "sys_fchown gid did not reach host VFS");
+        assert_eq!(st.st_uid, 3000, "sys_fchown uid was lost");
+        assert_eq!(st.st_gid, 4000, "sys_fchown gid was lost");
     }
 
     #[test]
@@ -30235,15 +31231,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let handle = proc
-            .ofd_table
-            .get(proc.fd_table.get(fd).unwrap().ofd_ref.0)
-            .unwrap()
-            .host_handle;
-        assert_eq!(
-            host.fchown_calls,
-            vec![(handle, 10, 30), (handle, 40, 30), (handle, 40, 30)],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/fd-owned"), (40, 30));
         assert_eq!(
             sys_fchown(
                 &mut proc,
@@ -30270,7 +31258,7 @@ pub(crate) mod tests {
             sys_fchown(&mut proc, &mut host, fd, CHOWN_ID_UNCHANGED, 5000,),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.fchown_calls.len(), 2);
+        assert_eq!(owner(&mut proc, &mut host, b"/fd-group"), (1000, 2000));
     }
 
     /// sys_fchownat with AT_FDCWD shares its propagation path with sys_chown
@@ -30285,8 +31273,8 @@ pub(crate) mod tests {
         host.set_file_with_owner(b"/baz", 0, 0, 0o644, b"hi");
         sys_fchownat(&mut proc, &mut host, AT_FDCWD, b"/baz", 5000, 6000, 0).unwrap();
         let st = sys_stat(&mut proc, &mut host, b"/baz").unwrap();
-        assert_eq!(st.st_uid, 5000, "sys_fchownat uid did not reach host VFS");
-        assert_eq!(st.st_gid, 6000, "sys_fchownat gid did not reach host VFS");
+        assert_eq!(st.st_uid, 5000, "sys_fchownat uid was lost");
+        assert_eq!(st.st_gid, 6000, "sys_fchownat gid was lost");
     }
 
     #[test]
@@ -30317,13 +31305,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            host.chown_calls,
-            vec![
-                (b"/at-owned".to_vec(), 70, 90),
-                (b"/at-owned".to_vec(), 100, 90),
-            ],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/at-owned"), (100, 90));
     }
 
     #[test]
@@ -30348,8 +31330,8 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        assert_eq!(host.chown_calls, vec![(b"/target".to_vec(), 5, 6)]);
-        assert_eq!(host.lchown_calls, vec![(b"/link".to_vec(), 7, 8)]);
+        assert_eq!(owner(&mut proc, &mut host, b"/target"), (5, 6));
+        assert_eq!(owner(&mut proc, &mut host, b"/link"), (7, 8));
         assert_eq!(
             sys_fchownat(&mut proc, &mut host, AT_FDCWD, b"/link", 9, 10, 0x200),
             Err(Errno::EINVAL),
@@ -30401,11 +31383,8 @@ pub(crate) mod tests {
             ),
             Err(Errno::EPERM),
         );
-        assert_eq!(host.lchown_calls, vec![(b"/dir/link".to_vec(), 1000, 2000)],);
-        assert_eq!(
-            host.chown_calls,
-            vec![(b"/dir/target".to_vec(), 1000, 3000)],
-        );
+        assert_eq!(owner(&mut proc, &mut host, b"/dir/link"), (1000, 2000));
+        assert_eq!(owner(&mut proc, &mut host, b"/dir/target"), (1000, 3000));
     }
 
     #[test]
@@ -31914,6 +32893,59 @@ pub(crate) mod tests {
             Err(Errno::EIO)
         );
         assert!(locks.is_empty());
+    }
+
+    #[test]
+    fn advisory_lock_would_wait_answers_as_the_request_would() {
+        use wasm_posix_shared::fcntl_cmd::{F_OFD_SETLK, F_OFD_SETLKW};
+        let mut proc = Process::new(1);
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        let first = sys_open(&mut proc, &mut host, b"/tmp/would-wait", O_RDWR | O_CREAT, 0o644).unwrap();
+        let second = sys_open(&mut proc, &mut host, b"/tmp/would-wait", O_RDWR, 0).unwrap();
+        let byte = |lock_type: u32, start: i64| WasmFlock {
+            l_type: lock_type as i16,
+            l_whence: SEEK_SET as i16,
+            _pad1: 0,
+            l_start: start,
+            l_len: 1,
+            l_pid: 0,
+            _pad2: 0,
+        };
+        let fcntl = |cmd: u32, flock: WasmFlock| AdvisoryLockCall::Fcntl { cmd, flock };
+
+        let mut held = byte(F_WRLCK, 0);
+        sys_fcntl_lock(&mut proc, &mut locks, first, F_OFD_SETLK, &mut held, &mut host).unwrap();
+        // A blocking request on the held byte would wait, and does.
+        assert!(advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+        assert_eq!(
+            sys_fcntl_lock(&mut proc, &mut locks, second, F_OFD_SETLKW, &mut byte(F_WRLCK, 0), &mut host),
+            Err(Errno::EAGAIN)
+        );
+        // A nonblocking request, an unlock, the holder's own request and a
+        // free byte never wait.
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLK, byte(F_WRLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_UNLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, second, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 1)), &mut host));
+        sys_fcntl_lock(&mut proc, &mut locks, second, F_OFD_SETLKW, &mut byte(F_WRLCK, 1), &mut host).unwrap();
+        // A request that fails to resolve completes with its error.
+        assert!(!advisory_lock_would_wait(&proc, &locks, 99, fcntl(F_OFD_SETLKW, byte(F_WRLCK, 0)), &mut host));
+
+        // A flock conversion waits for the other shared holder, and asking
+        // leaves the asker's shared lock in place.
+        let file = proc.ofd_table.get(proc.fd_table.get(first).unwrap().ofd_ref.0).unwrap().file_id.unwrap();
+        let first_ofd = proc.ofd_table.get(proc.fd_table.get(first).unwrap().ofd_ref.0).unwrap().ofd_id;
+        sys_flock(&mut proc, &mut locks, first, LOCK_SH, &mut host).unwrap();
+        sys_flock(&mut proc, &mut locks, second, LOCK_SH, &mut host).unwrap();
+        let flock = |operation: u32| AdvisoryLockCall::Flock { operation };
+        assert!(advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX), &mut host));
+        assert_eq!(locks.flock_type(file, first_ofd), Some(AdvisoryLockType::Read));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX | LOCK_NB), &mut host));
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_SH), &mut host));
+        sys_flock(&mut proc, &mut locks, second, LOCK_UN, &mut host).unwrap();
+        assert!(!advisory_lock_would_wait(&proc, &locks, first, flock(LOCK_EX), &mut host));
+        sys_flock(&mut proc, &mut locks, first, LOCK_EX, &mut host).unwrap();
     }
 
     #[test]
@@ -35235,6 +36267,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fork_child_does_not_hold_the_process_locks_of_its_parent() {
+        use wasm_posix_shared::fcntl_cmd::F_SETLK;
+        let mut parent = Process::new(86);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut parent, &mut host, b"/etc/mtab", O_RDONLY, 0).unwrap();
+        let mut locks = AdvisoryLockManager::new();
+        let mut flock = WasmFlock {
+            l_type: F_RDLCK as i16, l_whence: SEEK_SET as i16, _pad1: 0, l_start: 0, l_len: 0, l_pid: 0, _pad2: 0,
+        };
+        sys_fcntl_lock(&mut parent, &mut locks, fd, F_SETLK, &mut flock, &mut host).unwrap();
+
+        let mut fork_state = vec![0u8; 64 * 1024];
+        let written = crate::fork::serialize_fork_state(&parent, &mut fork_state).unwrap();
+        let mut child = Process::new_empty_for_test(87);
+        crate::fork::deserialize_allocated_fork_state(&fork_state[..written], &mut child).unwrap();
+        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child).unwrap();
+
+        // Closing any descriptor of a file drops the locks its process has on
+        // it, and the child has none.
+        sys_close_with_locks(&mut child, &mut locks, &mut host, fd).unwrap();
+        assert_eq!(locks.len(), 1);
+        sys_close_with_locks(&mut parent, &mut locks, &mut host, fd).unwrap();
+        assert!(locks.is_empty());
+    }
+
+    #[test]
     fn synthetic_regular_ofd_lock_survives_fork_until_final_close() {
         let mut parent = Process::new(86);
         let mut host = MockHostIO::new();
@@ -35713,6 +36771,16 @@ pub(crate) mod tests {
                 Ok(()),
             );
             assert_eq!(keyboard_type, [0x02]);
+            let mut mode = |request, value: i32| {
+                let mut buf = value.to_le_bytes();
+                sys_ioctl(proc, host, fd, request, &mut buf).map(|()| i32::from_le_bytes(buf))
+            };
+            use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDSKBMODE};
+            assert_eq!(mode(KDSKBMODE, 2), Ok(2));
+            assert_eq!(mode(KDGKBMODE, 0), Ok(2));
+            assert_eq!(mode(KDSKBMODE, 5), Err(Errno::EINVAL));
+            assert_eq!(mode(KDSKBMODE, 3), Ok(3));
+            assert_eq!(mode(KDGKBMODE, 0), Ok(3));
         }
 
         let mut terminal = terminal_process(1);
@@ -35724,6 +36792,31 @@ pub(crate) mod tests {
         let mut fixture = PtyFixture::new();
         for fd in [fixture.master_fd, fixture.slave_fd] {
             assert_terminal_surface(&mut fixture.proc, &mut fixture.host, fd);
+        }
+    }
+
+    #[test]
+    fn a_new_keyboard_mode_discards_input_typed_in_the_old_one() {
+        use wasm_posix_shared::ioctl_contract::KDSKBMODE;
+        let mut fixture = PtyFixture::new();
+        let raw = {
+            let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
+            sys_tcgetattr(&mut fixture.proc, fixture.slave_fd, &mut attrs).unwrap();
+            attrs[12..16].fill(0);
+            attrs
+        };
+        sys_tcsetattr(&mut fixture.proc, fixture.slave_fd, crate::terminal::TCSANOW, &raw).unwrap();
+        for value in [2, 9, 1] {
+            sys_write(&mut fixture.proc, &mut fixture.host, fixture.master_fd, b"q").unwrap();
+            let changed = sys_ioctl(
+                &mut fixture.proc, &mut fixture.host, fixture.slave_fd, KDSKBMODE,
+                &mut i32::to_le_bytes(value),
+            );
+            let mut unread = [0; 4];
+            sys_ioctl(&mut fixture.proc, &mut fixture.host, fixture.slave_fd, 0x541B, &mut unread).unwrap();
+            // FIONREAD. A mode that does not exist changes nothing.
+            let expected = if value == 9 { (Err(Errno::EINVAL), 1) } else { (Ok(()), 0) };
+            assert_eq!((changed, i32::from_le_bytes(unread)), expected);
         }
     }
 
@@ -35807,6 +36900,31 @@ pub(crate) mod tests {
                 "{path:?}",
             );
         }
+    }
+
+    #[test]
+    fn test_open_directory_on_a_device_node_is_enotdir() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        for path in [
+            b"/dev/null".as_slice(),
+            b"/dev/zero",
+            b"/dev/urandom",
+            b"/dev/ptmx",
+            b"/dev/tty",
+        ] {
+            assert_eq!(
+                sys_open(&mut proc, &mut host, path, O_RDONLY | O_DIRECTORY, 0),
+                Err(Errno::ENOTDIR),
+                "open {path:?}",
+            );
+            assert_eq!(
+                sys_openat(&mut proc, &mut host, AT_FDCWD, path, O_RDONLY | O_DIRECTORY, 0),
+                Err(Errno::ENOTDIR),
+                "openat {path:?}",
+            );
+        }
+        assert!(sys_open(&mut proc, &mut host, b"/dev/null", O_RDONLY, 0).is_ok());
     }
 
     #[test]
@@ -35959,17 +37077,6 @@ pub(crate) mod tests {
         assert_ne!(addr, 0xFFFFFFFF);
     }
 
-    #[test]
-    fn test_mmap_file_backed_private() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        // Open a file to get a valid fd
-        let fd = sys_open(&mut proc, &mut host, b"/tmp/mmaptest", 0x42, 0o644).unwrap(); // O_CREAT|O_RDWR
-                                                                                         // MAP_PRIVATE without MAP_ANONYMOUS should succeed (host populates data)
-        let addr = sys_mmap(&mut proc, &mut host, 0, 4096, 3, 0x02, fd, 0).unwrap(); // PROT_READ|WRITE, MAP_PRIVATE
-        assert_ne!(addr, 0xFFFFFFFF);
-    }
-
     /// The maps line a process reports for the mapping that starts at `addr`.
     fn maps_line_at(proc: &Process, addr: usize) -> String {
         let maps = crate::procfs::format_maps(proc, |_| None).unwrap().to_vec();
@@ -36015,7 +37122,7 @@ pub(crate) mod tests {
     fn mremap_move_keeps_the_mapped_file_and_offset() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/tmp/maps-move", 0x42, 0o644).unwrap();
+        let fd = sys_memfd_create(&mut proc, b"maps-move", 0).unwrap();
         let addr = sys_mmap(&mut proc, &mut host, 0, 0x20000, 1, 0x02, fd, 0x30000).unwrap();
         let blocker = addr + 0x20000;
         assert_eq!(
@@ -36029,7 +37136,7 @@ pub(crate) mod tests {
         assert_eq!(moved, blocker + 0x10000);
         let line = maps_line_at(&proc, moved);
         assert!(line.contains(" r--p 00040000 "), "{line}");
-        assert!(line.ends_with(" /tmp/maps-move"), "{line}");
+        assert!(line.ends_with(" /memfd:maps-move (deleted)"), "{line}");
     }
 
     #[test]
@@ -36224,15 +37331,15 @@ pub(crate) mod tests {
     #[test]
     fn test_brk_query() {
         let mut proc = Process::new(1);
-        let brk = sys_brk(&mut proc, 0);
+        let brk = sys_brk(&mut proc, &mut MockHostIO::new(), 0);
         assert!(brk > 0);
     }
 
     #[test]
     fn test_brk_set() {
         let mut proc = Process::new(1);
-        let initial = sys_brk(&mut proc, 0);
-        let new_brk = sys_brk(&mut proc, initial + 4096);
+        let initial = sys_brk(&mut proc, &mut MockHostIO::new(), 0);
+        let new_brk = sys_brk(&mut proc, &mut MockHostIO::new(), initial + 4096);
         assert_eq!(new_brk, initial + 4096);
     }
 
@@ -37311,8 +38418,8 @@ pub(crate) mod tests {
         for (closing_shutdown, peer_fin, error) in [
             (None, false, Some(Errno::ECONNRESET)),
             (Some(SHUT_RD), false, Some(Errno::ECONNRESET)),
-            (Some(SHUT_WR), false, Some(Errno::EPIPE)),
-            (Some(SHUT_RDWR), false, Some(Errno::EPIPE)),
+            (Some(SHUT_WR), false, Some(Errno::ECONNRESET)),
+            (Some(SHUT_RDWR), false, Some(Errno::ECONNRESET)),
             (Some(SHUT_RDWR), true, None),
         ] {
             let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -37353,6 +38460,44 @@ pub(crate) mod tests {
             assert!(pipes.get(send_idx).is_none());
             assert!(pipes.get(recv_idx).is_none());
         }
+        sys_close(&mut proc, &mut host, listener).unwrap();
+    }
+
+    #[test]
+    fn tcp_peer_read_shutdown_keeps_writes_succeeding() {
+        use wasm_posix_shared::socket::*;
+
+        // gnulib's test-select: the peer reads, shuts its read half and
+        // closes, and the next write to it must still succeed, as on macOS,
+        // Linux and the BSDs, where a read shutdown sends nothing to the peer.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let addr = [2, 0, 0x46, 0xb7, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(&mut proc, &mut host, client, &addr).unwrap();
+        let peer = sys_accept(&mut proc, &mut host, listener).unwrap();
+
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"queued"), Ok(6));
+        sys_shutdown(&mut proc, &mut host, peer, SHUT_RD).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(sys_read(&mut proc, &mut host, peer, &mut buf), Ok(0));
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"bar"), Ok(3));
+        assert_eq!(sys_read(&mut proc, &mut host, peer, &mut buf), Ok(0));
+
+        // The peer can still send, and its close is orderly.
+        assert_eq!(sys_write(&mut proc, &mut host, peer, b"reply"), Ok(5));
+        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Ok(5));
+        assert_eq!(&buf[..5], b"reply");
+        sys_close(&mut proc, &mut host, peer).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
+        assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Err(Errno::ECONNRESET));
+
+        sys_close(&mut proc, &mut host, client).unwrap();
         sys_close(&mut proc, &mut host, listener).unwrap();
     }
 
@@ -40222,6 +41367,41 @@ pub(crate) mod tests {
         assert_eq!(out[5], 0);
     }
 
+    // Linux, where prctl comes from, names each task: a thread that names
+    // itself keeps the process's name (/proc/PID/comm is the leader's), and
+    // each task reads back its own name.
+    #[test]
+    fn test_prctl_name_is_per_thread() {
+        use wasm_posix_shared::{kernel_scratch_wire, prctl};
+        const N: usize = kernel_scratch_wire::PRCTL_NAME_BYTES as usize;
+        let named = |name: &[u8]| {
+            let mut buf = [0u8; N];
+            buf[..name.len()].copy_from_slice(name);
+            buf
+        };
+
+        let mut proc = Process::new(7);
+        proc.argv.try_push(&b"/usr/bin/node".to_vec()).unwrap();
+        proc.thread_name = crate::procfs::comm_for_exec_path(b"/usr/bin/node");
+        proc.add_thread(crate::process::ThreadInfo::new(8, 0, 0, 0));
+        // A new thread starts with its creator's name.
+        *proc.task_name_mut(8).unwrap() = proc.thread_name;
+
+        proc.blocked_retries.bind_task(8);
+        sys_prctl(&mut proc, prctl::PR_SET_NAME, 0, &mut named(b"JS Helper")).unwrap();
+        let mut out = [0u8; N];
+        sys_prctl(&mut proc, prctl::PR_GET_NAME, 0, &mut out).unwrap();
+        assert_eq!(out, named(b"JS Helper"));
+        assert_eq!(&crate::procfs::generate_comm(&proc).unwrap()[..], b"node\n");
+
+        proc.blocked_retries.bind_task(7);
+        sys_prctl(&mut proc, prctl::PR_GET_NAME, 0, &mut out).unwrap();
+        assert_eq!(out, named(b"node"));
+        sys_prctl(&mut proc, prctl::PR_SET_NAME, 0, &mut named(b"main")).unwrap();
+        assert_eq!(&crate::procfs::generate_comm(&proc).unwrap()[..], b"main\n");
+        assert_eq!(proc.task_name(8).unwrap(), &named(b"JS Helper"));
+    }
+
     #[test]
     fn test_prctl_child_subreaper_is_unsupported() {
         // Orphans are always adopted by synthetic init. Claiming subreaper
@@ -40251,6 +41431,17 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let result = sys_fcntl(&mut proc, 0, 9, 0); // F_GETOWN
         assert_eq!(result, Ok(0));
+    }
+
+    #[test]
+    fn test_fcntl_rejects_a_bad_fd_before_the_command() {
+        let mut proc = Process::new(1);
+        // musl's F_GETOWN first tries F_GETOWN_EX (16), which the kernel
+        // doesn't implement, and falls back only on EINVAL.
+        assert_eq!(sys_fcntl(&mut proc, -1, 16, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, 99, 16, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, -1, F_GETOWN, 0), Err(Errno::EBADF));
+        assert_eq!(sys_fcntl(&mut proc, 0, 16, 0), Err(Errno::EINVAL));
     }
 
     #[test]
@@ -41957,7 +43148,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(sys_lseek(&mut proc, &mut host, fd, 37, SEEK_SET), Ok(37));
-        host.seek_calls.clear();
 
         let offset = (1i64 << 53) + 0x1234_5678;
         let mut bytes = [0xAA; 6];
@@ -41975,10 +43165,6 @@ pub(crate) mod tests {
         assert_eq!(host.pwrite_calls, vec![(100, offset + 7, b"xyz".to_vec())],);
         assert_eq!(host.read_calls, 0);
         assert_eq!(host.write_calls, 0);
-        assert!(
-            host.seek_calls.is_empty(),
-            "positioned host I/O must not emulate with seek"
-        );
         let entry = proc.fd_table.get(fd).unwrap();
         assert_eq!(
             proc.ofd_table.get(entry.ofd_ref.0).unwrap().offset(),
@@ -42013,7 +43199,6 @@ pub(crate) mod tests {
         );
         assert_eq!(host.pread_calls, vec![(100, 17, 1)]);
         assert_eq!(host.pwrite_calls, vec![(100, 23, b"x".to_vec())]);
-        assert!(host.seek_calls.is_empty());
     }
 
     #[test]
@@ -42040,7 +43225,6 @@ pub(crate) mod tests {
             sys_pwrite(&mut proc, &mut host, fd, b"x", 41),
             Err(Errno::EIO),
         );
-        assert!(host.seek_calls.is_empty());
     }
 
     #[test]
@@ -42058,10 +43242,8 @@ pub(crate) mod tests {
         let duplicate = sys_dup(&mut proc, fd).unwrap();
 
         assert_eq!(sys_lseek(&mut proc, &mut host, fd, 3, SEEK_SET), Ok(3));
-        host.seek_calls.clear();
         assert_eq!(sys_write(&mut proc, &mut host, duplicate, b"ab"), Ok(2));
         assert_eq!(host.pwrite_calls, vec![(100, 3, b"ab".to_vec())]);
-        assert!(host.append_calls.is_empty());
 
         host.stat_size = 10;
         assert_eq!(sys_fcntl(&mut proc, duplicate, F_SETFL, O_APPEND), Ok(0),);
@@ -42070,7 +43252,7 @@ pub(crate) mod tests {
             0,
         );
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"cd"), Ok(2));
-        assert_eq!(host.append_calls, vec![(100, b"cd".to_vec(), None)]);
+        assert_eq!(host.append_calls, vec![(100, b"cd".to_vec())]);
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 12);
 
@@ -42091,94 +43273,50 @@ pub(crate) mod tests {
             sys_lseek(&mut proc, &mut host, duplicate, 4, SEEK_SET),
             Ok(4),
         );
-        host.seek_calls.clear();
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"Y"), Ok(1));
         assert_eq!(host.pwrite_calls.last(), Some(&(100, 4, b"Y".to_vec())),);
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 5);
-        assert!(
-            host.seek_calls.is_empty(),
-            "ordinary regular writes must not synchronize a backend cursor",
-        );
     }
 
-    #[test]
-    fn append_outcome_is_checked_before_publishing_the_rust_cursor() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-boundary",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
+    fn open_append(proc: &mut Process, host: &mut MockHostIO) -> (i32, usize) {
+        let fd = sys_open(proc, host, b"/append", O_WRONLY | O_CREAT | O_APPEND, 0o644).unwrap();
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         proc.ofd_table.get_mut(ofd_idx).unwrap().set_offset(7);
-
-        host.stat_size = i64::MAX as u64;
-        assert_eq!(
-            sys_write(&mut proc, &mut host, fd, b"x"),
-            Err(Errno::EOVERFLOW),
-        );
-        assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), None)]);
-        assert!(host.append_mutations.is_empty());
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
-
-        host.append_calls.clear();
-        host.stat_size = 20;
-        host.append_reported = Some(2);
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EIO),);
-        assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), None)]);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
+        (fd, ofd_idx)
     }
 
     #[test]
-    fn append_rejects_malformed_end_and_limit_outcomes() {
+    fn a_refused_or_impossible_append_leaves_the_cursor() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-malformed-end",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        proc.ofd_table.get_mut(ofd_idx).unwrap().set_offset(3);
+        let (fd, ofd_idx) = open_append(&mut proc, &mut host);
 
-        host.stat_size = 8;
+        host.append_error = Some(Errno::ENOSPC);
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::ENOSPC));
+        host.append_error = None;
         host.append_reported = Some(2);
-        host.append_end = Some(1);
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"ab"), Err(Errno::EIO),);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 3);
-
-        host.append_end = Some(11);
-        sys_setrlimit(&mut proc, RLIMIT_FSIZE, 10, 10).unwrap();
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"ab"), Err(Errno::EIO),);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 3);
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EIO));
+        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
+        assert!(host.pwrite_calls.is_empty());
     }
 
     #[test]
-    fn append_short_result_uses_the_backing_owned_end() {
+    fn append_moves_the_cursor_to_the_end_of_the_file() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
+        let (fd, ofd_idx) = open_append(&mut proc, &mut host);
+
         host.stat_size = 40;
         host.append_reported = Some(2);
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-short",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
-
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcd"), Ok(2));
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        assert_eq!(host.append_calls, vec![(100, b"abcd".to_vec())]);
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 42);
-        assert_eq!(host.append_mutations, vec![b"ab".to_vec()]);
+
+        // Another program on the host appended first: these bytes follow its.
+        host.append_reported = None;
+        host.append_foreign_bytes = 10;
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcd"), Ok(4));
+        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 56);
     }
 
     #[test]
@@ -42549,6 +43687,379 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_blocked_guest_receive_keeps_its_socket_after_close_and_reuse() {
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        let mut proc = Process::new(81_156); let tid = proc.pid;
+        let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
+        for (nr, operation) in [
+            (Syscall::Recv, BlockingRetryOperation::Recv),
+            (Syscall::Recvfrom, BlockingRetryOperation::Recvfrom),
+        ] {
+            let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+            let (other, other_peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+            let address = IOV_BUFFERS_ADDR;
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, nr as u32, mine, address, 8, 0), Err(Errno::EAGAIN));
+            let token = proc.blocked_retries.token_for(tid, operation).unwrap();
+            let pinned = proc.blocked_retries.binding_for_token(token).unwrap().target.single_ofd().unwrap();
+            assert_eq!(pinned.original_fd, mine);
+            assert_eq!(sys_write(&mut proc, &mut host, other_peer, b"wrong"), Ok(5));
+            assert_eq!(sys_dup2_with_locks(&mut proc, &mut locks, &mut host, other, mine), Ok(mine));
+            // sendto carries the same bytes to the pinned socket's peer.
+            host.proc_memory[address as usize..address as usize + 4].copy_from_slice(b"mine");
+            // The task's own blocked receive holds its one binding, so the
+            // send is another task's.
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid + 1, Syscall::Sendto as u32, peer, address, 4, 0),
+                Ok(GuestIoOutcome::Complete(4)));
+            host.proc_memory[address as usize..address as usize + 4].fill(0);
+            proc.blocked_retries.activate(tid, token, operation).unwrap();
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, nr as u32, mine, address, 8, 0),
+                Ok(GuestIoOutcome::Complete(4)));
+            proc.blocked_retries.clear_active();
+            assert_eq!(&host.proc_memory[address as usize..address as usize + 4], b"mine");
+            release_blocking_retry_binding(&mut proc, &mut locks, &mut host, tid, token).unwrap();
+            for fd in [mine, peer, other, other_peer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        }
+    }
+
+    /// Every change to a Unix stream socket that can end a wait must wake the
+    /// threads asleep in the in-thread kernel on that direction's pipe. The
+    /// sleeper re-runs its call, so a wake too many is harmless and a wake
+    /// missed is a hang.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_unix_stream_change_wakes_its_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use wasm_posix_shared::socket::{AF_UNIX, SHUT_RD, SHUT_WR, SOCK_STREAM};
+        type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
+        let pipes = |proc: &Process, fd: i32| {
+            let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+            let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
+            (sock.recv_buf_idx.unwrap() as u32, sock.send_buf_idx.unwrap() as u32)
+        };
+        // `mine` sleeps; the change is made to it or its peer.
+        let receiver: [(&str, Change); 5] = [
+            ("the peer sends", |p, h, _, peer| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer passes a descriptor", |p, h, _, peer| {
+                let passed = snapshot_scm_rights_fd(p, peer).unwrap();
+                sys_sendmsg(p, h, peer, b"x", 0, None, vec![passed]).unwrap();
+            }),
+            ("the peer shuts down its sending", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_WR).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("this side shuts down its receiving", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_RD).unwrap()),
+        ];
+        let sender: [(&str, Change); 4] = [
+            ("the peer receives", |p, h, _, peer| { sys_read(p, h, peer, &mut [0; 8]).unwrap(); }),
+            ("the peer shuts down its receiving", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_RD).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("this side shuts down its sending", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_WR).unwrap()),
+        ];
+        let mut proc = Process::new(81_157);
+        let mut host = MockHostIO::new();
+        for (sends, changes) in [(false, &receiver[..]), (true, &sender[..])] {
+            for (what, change) in changes {
+                let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+                let (recv, send) = pipes(&proc, mine);
+                if sends { sys_write(&mut proc, &mut host, mine, b"queued").unwrap(); }
+                let word = WakeWord::new();
+                let channel = WaitChannel::Pipe(if sends { send } else { recv });
+                unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+                assert!(word.is_armed());
+                change(&mut proc, &mut host, mine, peer);
+                let woke = !word.is_armed();
+                sleepq::unregister(&word);
+                assert!(woke, "a sleeping {} wakes when {what}", if sends { "sender" } else { "receiver" });
+                let _ = sys_close(&mut proc, &mut host, mine);
+                let _ = sys_close(&mut proc, &mut host, peer);
+            }
+        }
+    }
+
+    /// A connected TCP pair within one process: the client and the accepted
+    /// end, and the listener.
+    fn local_tcp_pair(proc: &mut Process, host: &mut MockHostIO) -> (i32, i32, i32) {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        let listener = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(proc, host, listener, &[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        sys_listen(proc, host, listener, 1).unwrap();
+        let mut addr = [0u8; 16];
+        sys_getsockname(proc, listener, &mut addr).unwrap();
+        let client = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(proc, host, client, &addr).unwrap();
+        (client, sys_accept(proc, host, listener).unwrap(), listener)
+    }
+
+    fn stream_pipes_of(proc: &Process, fd: i32) -> Option<crate::socket::StreamPipes> {
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+        proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap().stream_pipes()
+    }
+
+    /// As `every_unix_stream_change_wakes_its_in_thread_sleepers`, for TCP
+    /// within the machine, whose shutdowns keep both pipes and whose close
+    /// can reset the connection (`SO_LINGER` with no time).
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_local_tcp_change_wakes_its_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use wasm_posix_shared::socket::{SHUT_RD, SHUT_WR};
+        type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
+        let receiver: [(&str, Change); 5] = [
+            ("the peer sends", |p, h, _, peer| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer shuts down its sending", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_WR).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("the peer resets", |p, h, _, peer| {
+                sys_setsockopt_linger(p, peer, 1, 0).unwrap();
+                sys_close(p, h, peer).unwrap();
+            }),
+            ("this side shuts down its receiving", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_RD).unwrap()),
+        ];
+        let sender: [(&str, Change); 5] = [
+            ("the peer receives", |p, h, _, peer| { sys_read(p, h, peer, &mut [0; 8]).unwrap(); }),
+            ("the peer shuts down its receiving", |p, h, _, peer| sys_shutdown(p, h, peer, SHUT_RD).unwrap()),
+            ("the peer closes", |p, h, _, peer| sys_close(p, h, peer).unwrap()),
+            ("the peer resets", |p, h, _, peer| {
+                sys_setsockopt_linger(p, peer, 1, 0).unwrap();
+                sys_close(p, h, peer).unwrap();
+            }),
+            ("this side shuts down its sending", |p, h, mine, _| sys_shutdown(p, h, mine, SHUT_WR).unwrap()),
+        ];
+        let mut proc = Process::new(81_162);
+        let mut host = MockHostIO::new();
+        for (sends, changes) in [(false, &receiver[..]), (true, &sender[..])] {
+            for (what, change) in changes {
+                for accepted in [false, true] {
+                    let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+                    let (mine, peer) = if accepted { (server, client) } else { (client, server) };
+                    let pipes = stream_pipes_of(&proc, mine).unwrap();
+                    assert!(!pipes.host_peer);
+                    if sends { sys_write(&mut proc, &mut host, mine, b"queued").unwrap(); }
+                    let word = WakeWord::new();
+                    let channel = WaitChannel::Pipe(if sends { pipes.send } else { pipes.recv }.unwrap());
+                    unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+                    change(&mut proc, &mut host, mine, peer);
+                    let woke = !word.is_armed();
+                    sleepq::unregister(&word);
+                    assert!(woke, "a sleeping {} wakes when {what}", if sends { "sender" } else { "receiver" });
+                    for fd in [mine, peer, listener] {
+                        let _ = sys_close(&mut proc, &mut host, fd);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A send to a closed peer resets the connection, which wakes the
+    /// sender's own threads asleep on either direction.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn a_reset_by_a_closed_tcp_peer_wakes_the_senders_other_threads() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let mut proc = Process::new(81_164);
+        let mut host = MockHostIO::new();
+        for receives in [true, false] {
+            let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+            sys_close(&mut proc, &mut host, server).unwrap();
+            let pipes = stream_pipes_of(&proc, client).unwrap();
+            let word = WakeWord::new();
+            let channel = WaitChannel::Pipe(if receives { pipes.recv } else { pipes.send }.unwrap());
+            unsafe { sleepq::register(proc.pid, proc.pid, channel, &word) };
+            assert!(word.is_armed());
+            assert_eq!(sys_write(&mut proc, &mut host, client, b"lost"), Ok(4));
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            assert!(woke, "receives {receives}");
+            for fd in [client, listener] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+        }
+    }
+
+    /// Which stream sockets are kernel pipes, and which have a peer outside
+    /// the machine, a forked copy included: the pipe carries the connection.
+    #[test]
+    fn stream_pipes_tell_a_local_peer_from_an_outside_one() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
+        let mut proc = Process::new(81_163);
+        let mut host = MockHostIO::new();
+        let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+        let (ours, theirs) = (stream_pipes_of(&proc, client).unwrap(), stream_pipes_of(&proc, server).unwrap());
+        assert_eq!((ours.recv, ours.send, ours.host_peer), (theirs.send, theirs.recv, false));
+        assert_eq!(stream_pipes_of(&proc, listener), None);
+        for kind in [SOCK_STREAM, SOCK_DGRAM] {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, kind, 0).unwrap();
+            assert_eq!(stream_pipes_of(&proc, fd), None, "not connected");
+        }
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let (recv, send) = pipes.alloc_tcp_pair(16).unwrap();
+        assert_ne!(pipes.get(recv).unwrap().tcp_connection_id(), 0);
+        let index = (-(proc.ofd_table.get(proc.fd_table.get(server).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as usize;
+        {
+            // As a fork leaves an accepted outside connection.
+            let mut sock = proc.sockets.get_mut(index).unwrap();
+            (sock.recv_buf_idx, sock.send_buf_idx, sock.host_connection_id) = (Some(recv), Some(send), 0);
+        }
+        assert!(stream_pipes_of(&proc, server).unwrap().host_peer);
+    }
+
+    /// What an in-thread `poll` waits for besides pipes and eventfds: a
+    /// connection on a listener, urgent data, and a descriptor closed by
+    /// another thread, which `poll` reports as `POLLNVAL`.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn accepts_urgent_data_and_closes_wake_an_in_thread_poll() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let pid = 81_159;
+        let woke_by = |channel: WaitChannel, change: &mut dyn FnMut()| {
+            let word = WakeWord::new();
+            unsafe { sleepq::register(pid, pid, channel, &word) };
+            change();
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            woke
+        };
+        let token = crate::wakeup::alloc_accept_wake_idx();
+        assert!(woke_by(WaitChannel::Accept(token), &mut || crate::wakeup::push_accept(token)));
+        assert!(!woke_by(WaitChannel::Accept(token), &mut || crate::wakeup::push_accept(token + 1)));
+        assert!(woke_by(WaitChannel::Pipe(900_001), &mut || crate::wakeup::push_urgent(900_001)));
+
+        let mut proc = Process::new(pid);
+        let mut host = MockHostIO::new();
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        assert!(woke_by(WaitChannel::Descriptors(pid), &mut || sys_close(&mut proc, &mut host, reader).unwrap()));
+        assert!(!woke_by(WaitChannel::Descriptors(pid + 1), &mut || sys_close(&mut proc, &mut host, writer).unwrap()));
+    }
+
+    /// An in-thread `epoll_wait` sleeps on its instance alone, so every
+    /// readiness change of a registered description, and a registration
+    /// that is ready at once, must reach that instance's sleepers.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn every_registered_change_wakes_an_in_thread_epoll_wait() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        use crate::syscalls::GuestTask;
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        let mut proc = Process::new(81_160);
+        let mut host = MockHostIO::new();
+        let task = GuestTask { pid: proc.pid, tid: proc.pid, pointer_width: 4 };
+        let (events, one) = (IOV_BUFFERS_ADDR, 1u64.to_le_bytes());
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let (mine, peer) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        type Change<'a> = &'a mut dyn FnMut(&mut Process, &mut MockHostIO, i32);
+        let changes: [(&str, i32, Change); 5] = [
+            ("a pipe write", reader, &mut |p, h, _| { sys_write(p, h, writer, b"x").unwrap(); }),
+            ("an eventfd write", counter, &mut |p, h, _| { sys_write(p, h, counter, &one).unwrap(); }),
+            ("a socket send", mine, &mut |p, h, _| { sys_write(p, h, peer, b"x").unwrap(); }),
+            ("the peer's close", mine, &mut |p, h, _| sys_close(p, h, peer).unwrap()),
+            ("a ready descriptor added", -1, &mut |p, _, ep| sys_epoll_ctl(p, ep, 1, reader, POLLIN as u32, 0).unwrap()),
+        ];
+        for (what, watched, change) in changes {
+            let ep = sys_epoll_create1(&mut proc, 0).unwrap();
+            if watched >= 0 {
+                // Edge-triggered, so what earlier changes left ready is
+                // consumed below and only the new change is reported.
+                sys_epoll_ctl(&mut proc, ep, 1, watched, POLLIN as u32 | wasm_posix_shared::epoll::EPOLLET, 0).unwrap();
+            }
+            let wait = |proc: &mut Process, host: &mut MockHostIO| {
+                crate::wait_epoll::Request::attempt_unparked(proc, &mut [], host, task, ep, events, 4, -1)
+            };
+            let mut attempt = wait(&mut proc, &mut host);
+            if attempt == Ok(1) { attempt = wait(&mut proc, &mut host); }
+            assert_eq!(attempt, Err(Errno::EAGAIN), "{what}: nothing new is ready");
+            let index = proc.epoll_waits.iter().find(|(tid, _)| *tid == task.tid).expect("the wait holds a lease").1.index;
+            assert!(crate::descriptor_backing::with_epolls(|t| t.get(index).unwrap().kernel_owned()));
+            let word = WakeWord::new();
+            unsafe { sleepq::register(task.pid, task.tid, WaitChannel::Epoll(index as u32), &word) };
+            change(&mut proc, &mut host, ep);
+            let woke = !word.is_armed();
+            sleepq::unregister(&word);
+            assert!(woke, "{what} wakes the sleeper");
+            assert_eq!(wait(&mut proc, &mut host), Ok(1), "{what}: the retry reports it");
+            assert!(proc.epoll_waits.is_empty(), "a finished wait leaves no lease");
+            sys_close(&mut proc, &mut host, ep).unwrap();
+        }
+    }
+
+    /// One registration that needs the host keeps an instance's waits on the
+    /// channel, and removing it brings them back.
+    #[test]
+    fn an_epoll_instance_is_kernel_owned_only_while_all_its_descriptions_are() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        let mut proc = Process::new(81_161);
+        let mut host = MockHostIO::new();
+        let ep = sys_epoll_create1(&mut proc, 0).unwrap();
+        let index = (-(proc.ofd_table.get(proc.fd_table.get(ep).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as usize;
+        let owned = || crate::descriptor_backing::with_epolls(|t| t.get(index).unwrap().kernel_owned());
+        let events = POLLIN as u32;
+        let counter = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        sys_epoll_ctl(&mut proc, ep, 1, counter, events, 0).unwrap();
+        assert!(owned());
+        // TCP within the machine: pipes and an accept queue.
+        let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
+        for fd in [client, server, listener] {
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            assert!(owned());
+        }
+        let network = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let timer = sys_timerfd_create(&mut proc, 0, 0).unwrap();
+        let nested = sys_epoll_create1(&mut proc, 0).unwrap();
+        for fd in [network, timer, nested] {
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            assert!(!owned());
+            sys_epoll_ctl(&mut proc, ep, 3, fd, events, 1).unwrap();
+            assert!(!owned(), "modifying it changes nothing");
+            sys_epoll_ctl(&mut proc, ep, 2, fd, 0, 0).unwrap();
+            assert!(owned());
+            sys_epoll_ctl(&mut proc, ep, 1, fd, events, 0).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert!(owned(), "its last close removes it");
+        }
+    }
+
+    /// As `every_unix_stream_change_wakes_its_in_thread_sleepers`, for an
+    /// eventfd: a write wakes readers, and the read that makes room wakes a
+    /// writer that was refused. A read nobody waits behind wakes no one.
+    #[cfg(feature = "direct-entry")]
+    #[test]
+    fn eventfd_changes_wake_their_in_thread_sleepers() {
+        use crate::kernel_sync::WakeWord;
+        use crate::sleepq::{self, WaitChannel};
+        let mut proc = Process::new(81_158);
+        let mut host = MockHostIO::new();
+        let fd = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let other = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let index = |proc: &Process, fd: i32| {
+            (-(proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().host_handle + 1)) as u32
+        };
+        let (word, unrelated) = (WakeWord::new(), WakeWord::new());
+        let channel = WaitChannel::EventFd(index(&proc, fd));
+        let mut woke_by = |proc: &mut Process, change: &mut dyn FnMut(&mut Process, &mut MockHostIO)| {
+            unsafe {
+                sleepq::register(proc.pid, proc.pid, channel, &word);
+                sleepq::register(proc.pid, proc.pid + 1, WaitChannel::EventFd(index(proc, other)), &unrelated);
+            }
+            change(proc, &mut host);
+            let woke = !word.is_armed();
+            assert!(unrelated.is_armed(), "another eventfd's sleeper sleeps on");
+            sleepq::unregister(&word);
+            sleepq::unregister(&unrelated);
+            woke
+        };
+        let full = (u64::MAX - 1).to_le_bytes();
+        let one = 1u64.to_le_bytes();
+        let mut value = [0u8; 8];
+        assert!(woke_by(&mut proc, &mut |p, h| { sys_write(p, h, fd, &one).unwrap(); }), "a write wakes a reader");
+        assert!(!woke_by(&mut proc, &mut |p, h| { sys_read(p, h, fd, &mut value).unwrap(); }), "no writer waits");
+        assert!(woke_by(&mut proc, &mut |p, h| {
+            sys_write(p, h, fd, &one).unwrap();
+            assert_eq!(sys_write(p, h, fd, &full), Err(Errno::EAGAIN));
+        }));
+        assert!(woke_by(&mut proc, &mut |p, h| { sys_read(p, h, fd, &mut value).unwrap(); }), "a refused writer wakes");
+    }
+
+    #[test]
     fn guest_read_retry_checks_current_destination_before_consuming() {
         let mut proc = Process::new(81_155); let tid = proc.pid; set_test_current_tid(tid);
         let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
@@ -42850,7 +44361,6 @@ pub(crate) mod tests {
     fn test_rlimit_fsize_append_uses_file_end() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        host.seek_end = 8;
         host.stat_size = 8;
         let fd = sys_open(
             &mut proc,
@@ -42865,9 +44375,7 @@ pub(crate) mod tests {
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcde"), Ok(2));
         let entry = proc.fd_table.get(fd).unwrap();
         assert_eq!(proc.ofd_table.get(entry.ofd_ref.0).unwrap().offset(), 10);
-        assert!(host.seek_calls.is_empty());
-        assert_eq!(host.append_calls, vec![(100, b"abcde".to_vec(), Some(10))],);
-        assert_eq!(host.append_mutations, vec![b"ab".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"ab".to_vec())]);
         assert!(!fsize_signal_pending(&proc));
     }
 
@@ -42892,8 +44400,7 @@ pub(crate) mod tests {
             assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EFBIG),);
             assert!(fsize_signal_pending(&proc));
             assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 4);
-            assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), Some(10))],);
-            assert!(host.append_mutations.is_empty());
+            assert!(host.append_calls.is_empty());
         }
     }
 
@@ -42972,7 +44479,6 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.stat_size = 8;
-        host.seek_end = 8;
         let output = sys_open(
             &mut proc,
             &mut host,
@@ -42988,7 +44494,6 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
 
         let input = sys_memfd_create(&mut proc, b"invalid-offset-input", 0).unwrap();
         assert_eq!(
@@ -42997,14 +44502,12 @@ pub(crate) mod tests {
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, input, 0, SEEK_CUR), Ok(0));
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
         assert_eq!(
             sys_splice(&mut proc, &mut host, input, Some(-1), output, None, 1, 0,),
             Err(Errno::EINVAL)
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, input, 0, SEEK_CUR), Ok(0));
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
 
         sys_setrlimit(&mut proc, RLIMIT_FSIZE, 10, 10).unwrap();
         let empty_input = sys_memfd_create(&mut proc, b"empty-input", 0).unwrap();
@@ -43019,7 +44522,6 @@ pub(crate) mod tests {
             proc.ofd_table.get(output_ofd).unwrap().offset(),
             original_offset
         );
-        assert!(host.seek_calls.is_empty());
         assert!(!fsize_signal_pending(&proc));
     }
 
@@ -43033,14 +44535,14 @@ pub(crate) mod tests {
         let output = sys_open(
             &mut proc,
             &mut host,
-            b"/tmp/external-append-output",
+            b"/tmp/append-output",
             O_WRONLY | O_CREAT | O_APPEND,
             0o644,
         )
         .unwrap();
         host.stat_size = 0;
-        host.append_error = Some(Errno::EOPNOTSUPP);
 
+        host.append_error = Some(Errno::ENOSPC);
         for operation in 0..3 {
             sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
             let result = match operation {
@@ -43048,7 +44550,7 @@ pub(crate) mod tests {
                 1 => sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 4),
                 _ => sys_splice(&mut proc, &mut host, source, None, output, None, 4, 0),
             };
-            assert_eq!(result, Err(Errno::EOPNOTSUPP));
+            assert_eq!(result, Err(Errno::ENOSPC));
             assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(0),);
         }
 
@@ -43059,7 +44561,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             sys_splice(&mut proc, &mut host, pipe_reader, None, output, None, 6, 0,),
-            Err(Errno::EOPNOTSUPP),
+            Err(Errno::ENOSPC),
         );
         let mut queued = [0u8; 6];
         assert_eq!(
@@ -43086,7 +44588,6 @@ pub(crate) mod tests {
         .unwrap();
         host.stat_size = 0;
         host.append_reported = Some(2);
-        host.append_end = Some(2);
 
         assert_eq!(
             sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 5),
@@ -43134,7 +44635,7 @@ pub(crate) mod tests {
             Ok(1),
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(1),);
-        assert_eq!(host.append_mutations, vec![b"a".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"a".to_vec())]);
         assert!(!fsize_signal_pending(&proc));
 
         assert_eq!(
@@ -43142,41 +44643,8 @@ pub(crate) mod tests {
             Err(Errno::EFBIG),
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(1),);
-        assert_eq!(host.append_mutations, vec![b"a".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"a".to_vec())]);
         assert!(fsize_signal_pending(&proc));
-    }
-
-    #[test]
-    fn append_transfer_uses_atomic_end_when_preflight_stat_is_stale() {
-        for (stale_stat, append_start, expected) in [(6, 0, 4), (0, 4, 1)] {
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let source = sys_memfd_create(&mut proc, b"stale-stat-source", 0).unwrap();
-            sys_write(&mut proc, &mut host, source, b"abcd").unwrap();
-            sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
-            host.stat_size = stale_stat;
-            host.append_start = Some(append_start);
-            let output = sys_open(
-                &mut proc,
-                &mut host,
-                b"/tmp/stale-stat-append-output",
-                O_WRONLY | O_CREAT | O_APPEND,
-                0o644,
-            )
-            .unwrap();
-            sys_setrlimit(&mut proc, RLIMIT_FSIZE, 5, 5).unwrap();
-
-            assert_eq!(
-                sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 4),
-                Ok(expected),
-            );
-            assert_eq!(
-                sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR),
-                Ok(expected as i64),
-            );
-            assert_eq!(host.append_mutations, vec![b"abcd"[..expected].to_vec()],);
-            assert!(!fsize_signal_pending(&proc));
-        }
     }
 
     #[test]
@@ -44183,7 +45651,6 @@ pub(crate) mod tests {
         last_rename_old: Vec<u8>,
         last_rename_new: Vec<u8>,
         last_chmod_path: Vec<u8>,
-        last_chown_path: Vec<u8>,
         last_link_old: Vec<u8>,
         last_link_new: Vec<u8>,
         last_symlink_target: Vec<u8>,
@@ -44197,9 +45664,6 @@ pub(crate) mod tests {
     impl TrackingHostIO {
         /// This double never implemented `lchown`; the old trait default
         /// was `ENOSYS`, and keeping that preserves what its tests assert.
-        fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
-        }
 
         fn new() -> Self {
             TrackingHostIO {
@@ -44214,7 +45678,6 @@ pub(crate) mod tests {
                 last_rename_old: Vec::new(),
                 last_rename_new: Vec::new(),
                 last_chmod_path: Vec::new(),
-                last_chown_path: Vec::new(),
                 last_link_old: Vec::new(),
                 last_link_new: Vec::new(),
                 last_symlink_target: Vec::new(),
@@ -44328,10 +45791,6 @@ pub(crate) mod tests {
             self.last_chmod_path = path.to_vec();
             Ok(())
         }
-        fn host_chown(&mut self, path: &[u8], _uid: u32, _gid: u32) -> Result<(), Errno> {
-            self.last_chown_path = path.to_vec();
-            Ok(())
-        }
         fn host_opendir(&mut self, _path: &[u8]) -> Result<i64, Errno> {
             Ok(mock_next_dir_handle())
         }
@@ -44375,9 +45834,6 @@ impl HostIO for TrackingHostIO {
         fn host_pwrite(&mut self, _handle: i64, buf: &[u8], _offset: i64) -> Result<usize, Errno> {
             Ok(buf.len())
         }
-        fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-            Ok(0)
-        }
         fn host_fstat(&mut self, _handle: i64) -> Result<WasmStat, Errno> {
             Ok(WasmStat {
                 st_dev: 0,
@@ -44415,11 +45871,8 @@ impl HostIO for TrackingHostIO {
         fn host_fsync(&mut self, _handle: i64) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
         fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
             Ok(())
@@ -44640,7 +46093,8 @@ impl HostIO for TrackingHostIO {
         let dirfd = open_dir_fd(&mut proc, &mut host, b"/var/dir");
         let result = sys_fchownat(&mut proc, &mut host, dirfd, b"file", 1000, 1000, 0);
         assert!(result.is_ok());
-        assert_eq!(host.last_chown_path, b"/var/dir/file");
+        // The owner is the kernel's; the host only stamps the change.
+        assert_eq!(host.last_chmod_path, b"/var/dir/file");
     }
 
     #[test]
@@ -45474,9 +46928,6 @@ impl HostIO for TrackingHostIO {
         impl NetMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -45511,9 +46962,6 @@ impl HostIO for TrackingHostIO {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -45542,9 +46990,6 @@ impl HostIO for NetMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -45564,11 +47009,8 @@ impl HostIO for NetMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -46507,7 +47949,7 @@ impl HostIO for NetMock {
     }
 
     #[test]
-    fn test_tcp_loopback_close_drains_then_discards_post_fin_writes() {
+    fn test_tcp_loopback_close_drains_then_resets_on_a_later_write() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         use wasm_posix_shared::socket::*;
@@ -46565,9 +48007,11 @@ impl HostIO for NetMock {
             12
         );
         assert_eq!(
-            sys_write(&mut proc, &mut host, client_fd, b"post-fin-two").unwrap(),
-            12
+            sys_write(&mut proc, &mut host, client_fd, b"post-fin-two"),
+            Err(Errno::EPIPE)
         );
+        assert_eq!(sys_read(&mut proc, &mut host, client_fd, &mut buf), Err(Errno::ECONNRESET));
+        assert_eq!(sys_read(&mut proc, &mut host, client_fd, &mut buf), Ok(0));
 
         sys_close(&mut proc, &mut host, client_fd).unwrap();
         let pipe_table = unsafe { crate::pipe::global_pipe_table() };
@@ -46672,7 +48116,7 @@ impl HostIO for NetMock {
                 .unwrap(),
                 20,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, Some(&destination)).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, Some(&destination), Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -46709,7 +48153,7 @@ impl HostIO for NetMock {
                 sys_send(sender, &mut host, send_fd, b"connected one", 0).unwrap(),
                 13,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -46730,7 +48174,7 @@ impl HostIO for NetMock {
 
         let route = {
             let sender = table.get(sender_pid).unwrap();
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None).unwrap()
+            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
         };
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
@@ -48347,7 +49791,7 @@ impl HostIO for NetMock {
         destination[4..8].copy_from_slice(&group);
         sys_sendto(sender, &mut host, fd, b"all", 0, &destination).unwrap();
         let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).unwrap();
+            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
         assert!(deliver_cross_process_loopback_udp(
             &mut table, route, b"all"
         ));
@@ -48374,7 +49818,7 @@ impl HostIO for NetMock {
         let sender = table.get_mut(pids[0]).unwrap();
         sys_sendto(sender, &mut host, fd, b"remaining", 0, &destination).unwrap();
         let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).unwrap();
+            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
         assert!(deliver_cross_process_loopback_udp(
             &mut table,
             route,
@@ -48390,7 +49834,7 @@ impl HostIO for NetMock {
         let sender = table.get_mut(pids[0]).unwrap();
         sys_setsockopt(sender, fd, IPPROTO_IP, IP_MULTICAST_LOOP, 0).unwrap();
         sys_sendto(sender, &mut host, fd, b"no-loop", 0, &destination).unwrap();
-        assert!(cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination)).is_none());
+        assert!(cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).is_none());
         for pid in pids {
             crate::socket::udp_cleanup_process(pid);
         }
@@ -49834,66 +51278,6 @@ impl HostIO for NetMock {
         // Linux requires flags == 0 for QUERY; a nonzero value is the caller's
         // error, not a request for the (empty) mask.
         assert_eq!(sys_membarrier(MEMBARRIER_CMD_QUERY, 1), Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn test_clone_rejects_non_thread() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        // Without CLONE_VM | CLONE_THREAD, clone should return ENOSYS
-        let result = sys_clone(&mut table, 0, 0, 0, 0, 0, 0, 0);
-        assert_eq!(result, Err(Errno::ENOSYS));
-    }
-
-    #[test]
-    fn test_clone_rejects_clone_vm_only() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        // CLONE_VM without CLONE_THREAD should fail
-        let result = sys_clone(&mut table, 0, 0x8000, CLONE_VM, 0, 0, 0, 0);
-        assert_eq!(result, Err(Errno::ENOSYS));
-    }
-
-    #[test]
-    fn test_clone_thread_allocates_kernel_thread() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        const CLONE_THREAD: u32 = 0x00010000;
-        let flags = CLONE_VM | CLONE_THREAD;
-        let result = sys_clone(&mut table, 0, 0x8000, flags, 0, 0, 0, 0);
-        let tid = result.expect("thread-style clone should allocate a tid");
-        assert_eq!(tid, 101);
-        assert!(table.get(pid).unwrap().get_thread(tid as u32).is_some());
-    }
-
-    #[test]
-    fn test_vfork_child_rejects_thread_clone() {
-        let mut table = crate::process_table::ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        table.get_mut(pid).unwrap().vfork_child = true;
-        table.bind_current_tid(pid, pid).unwrap();
-        const CLONE_VM: u32 = 0x00000100;
-        const CLONE_THREAD: u32 = 0x00010000;
-
-        assert_eq!(
-            sys_clone(
-                &mut table,
-                0,
-                0x8000,
-                CLONE_VM | CLONE_THREAD,
-                0,
-                0,
-                0,
-                0,
-            ),
-            Err(Errno::EAGAIN),
-        );
-        assert!(table.get(pid).unwrap().get_thread(pid + 1).is_none());
     }
 
     #[test]
@@ -51752,9 +53136,6 @@ impl HostIO for NetMock {
         impl SymlinkMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -51820,9 +53201,6 @@ impl HostIO for NetMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -51851,9 +53229,6 @@ impl HostIO for SymlinkMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -51873,11 +53248,8 @@ impl HostIO for SymlinkMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -51958,9 +53330,6 @@ impl HostIO for SymlinkMock {
         impl LoopMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -52028,9 +53397,6 @@ impl HostIO for SymlinkMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -52059,9 +53425,6 @@ impl HostIO for LoopMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -52081,11 +53444,8 @@ impl HostIO for LoopMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -52165,9 +53525,6 @@ impl HostIO for LoopMock {
         impl RelSymlinkMock {
             /// This double never implemented `lchown`; the old trait default
             /// was `ENOSYS`, and keeping that preserves what its tests assert.
-            fn host_lchown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Err(Errno::ENOSYS)
-            }
 
             fn host_open(&mut self, _p: &[u8], _f: u32, _m: u32) -> Result<i64, Errno> {
                 Ok(100)
@@ -52233,9 +53590,6 @@ impl HostIO for LoopMock {
             fn host_chmod(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_chown(&mut self, _p: &[u8], _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_opendir(&mut self, _p: &[u8]) -> Result<i64, Errno> {
                 Ok(mock_next_dir_handle())
             }
@@ -52264,9 +53618,6 @@ impl HostIO for RelSymlinkMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -52286,11 +53637,8 @@ impl HostIO for RelSymlinkMock {
             fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-                Ok(())
+            fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+                Ok(true)
             }
             fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
                 Ok(())
@@ -52857,6 +54205,8 @@ impl HostIO for RelSymlinkMock {
         assert!(!proc.memory.is_mapped(address));
         assert!(proc.memory.is_mapped(blocker));
         assert!(proc.memory.has_shared_mapping(), "moving the sole shared mapping must not disable publication boundaries");
+        assert!(proc.memory.needs_shared_mapping_step(None));
+        assert!(proc.memory.needs_shared_mapping_step(Some(1)), "a mirrored mapping needs its step in any group");
         let metadata = proc.memory.mappings().iter().find(|mapping| mapping.addr == moved).unwrap();
         assert_eq!(metadata.prot, PROT_READ);
         assert_eq!(metadata.flags, MAP_SHARED | MAP_ANONYMOUS);
@@ -53560,6 +54910,140 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn opening_a_descriptor_link_gives_a_new_description_of_the_same_memfd() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let mut locks = AdvisoryLockManager::new();
+        let fd = sys_memfd_create(&mut proc, b"reopened", 0).unwrap();
+        sys_write(&mut proc, &mut host, fd, b"abcdef").unwrap();
+        let link = alloc::format!("/proc/self/fd/{fd}").into_bytes();
+
+        let reader = sys_open(&mut proc, &mut host, &link, O_RDONLY | O_CLOEXEC, 0).unwrap();
+        assert_eq!(sys_fcntl(&mut proc, reader, F_GETFD, 0).unwrap() as u32, FD_CLOEXEC);
+        // Its own position, and only the access it asked for.
+        let mut two = [0u8; 2];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut two).unwrap(), 2);
+        assert_eq!(&two, b"ab");
+        assert_eq!(sys_lseek(&mut proc, &mut host, fd, 0, SEEK_CUR).unwrap(), 6);
+        assert_eq!(sys_write(&mut proc, &mut host, reader, b"x"), Err(Errno::EBADF));
+        // The same file: a write through one is read through the other.
+        sys_pwrite(&mut proc, &mut host, fd, b"CD", 2).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut two).unwrap(), 2);
+        assert_eq!(&two, b"CD");
+        assert_eq!(
+            sys_fstat(&proc, &mut host, reader).unwrap().st_ino,
+            sys_fstat(&proc, &mut host, fd).unwrap().st_ino,
+        );
+        // Two descriptions of one file conflict over a lock on it.
+        sys_flock(&mut proc, &mut locks, fd, wasm_posix_shared::flock_op::LOCK_EX, &mut host).unwrap();
+        assert_eq!(
+            sys_flock(
+                &mut proc, &mut locks, reader,
+                wasm_posix_shared::flock_op::LOCK_EX | wasm_posix_shared::flock_op::LOCK_NB, &mut host,
+            ),
+            Err(Errno::EAGAIN),
+        );
+
+        let truncated = sys_openat(&mut proc, &mut host, AT_FDCWD, &link, O_WRONLY | O_CREAT | O_TRUNC, 0o600).unwrap();
+        assert_eq!(sys_fstat(&proc, &mut host, fd).unwrap().st_size, 0);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        sys_write(&mut proc, &mut host, truncated, b"new").unwrap();
+        assert_eq!(sys_fstat(&proc, &mut host, reader).unwrap().st_size, 3);
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_opens_an_end_of_the_same_pipe() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let (read_end, write_end) = sys_pipe(&mut proc).unwrap();
+        // The access asked for picks the end, whichever descriptor is named.
+        let link = alloc::format!("/proc/self/fd/{read_end}").into_bytes();
+        let writer = sys_open(&mut proc, &mut host, &link, O_WRONLY, 0).unwrap();
+        sys_close(&mut proc, &mut host, write_end).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, writer, b"hi").unwrap(), 2);
+        // O_NONBLOCK belongs to the new description alone.
+        let reader = sys_open(&mut proc, &mut host, &link, O_RDONLY | O_NONBLOCK, 0).unwrap();
+        assert_eq!(sys_fcntl(&mut proc, read_end, F_GETFL, 0).unwrap() as u32 & O_NONBLOCK, 0);
+        let mut buf = [0u8; 4];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut buf).unwrap(), 2);
+        // The new writer is what kept the pipe from end-of-file.
+        assert_eq!(sys_read(&mut proc, &mut host, read_end, &mut buf), Err(Errno::EAGAIN));
+        sys_close(&mut proc, &mut host, writer).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, read_end, &mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_refuses_what_has_no_open() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let (socket, _peer) = {
+            use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+            sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap()
+        };
+        let event = sys_eventfd2(&mut proc, 0, 0).unwrap();
+        let memfd = sys_memfd_create(&mut proc, b"m", 0).unwrap();
+        let mut open = |fd: i32, flags| {
+            sys_open(&mut proc, &mut host, alloc::format!("/proc/self/fd/{fd}").as_bytes(), flags, 0)
+        };
+        for fd in [socket, event] {
+            assert_eq!(open(fd, O_RDWR), Err(Errno::ENXIO));
+        }
+        assert_eq!(open(memfd, O_RDONLY | O_DIRECTORY), Err(Errno::ENOTDIR));
+        assert_eq!(open(memfd, O_RDONLY | O_NOFOLLOW), Err(Errno::ELOOP));
+        assert_eq!(open(memfd, O_RDWR | O_CREAT | O_EXCL), Err(Errno::EEXIST));
+        assert_eq!(open(999, O_RDONLY), Err(Errno::ENOENT));
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_opens_its_device_stream_and_procfs_file() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        let mut open = |proc: &mut Process, path: &[u8], flags| sys_open(proc, &mut host, path, flags, 0);
+        let null = open(&mut proc, b"/dev/null", O_RDONLY).unwrap();
+        let writable = open(&mut proc, alloc::format!("/proc/self/fd/{null}").as_bytes(), O_WRONLY).unwrap();
+        let status = open(&mut proc, b"/proc/self/stat", O_RDONLY).unwrap();
+        let again = open(&mut proc, alloc::format!("/proc/self/fd/{status}").as_bytes(), O_RDONLY).unwrap();
+        // The host gives each standard stream one direction.
+        let stdout = open(&mut proc, b"/proc/self/fd/1", O_WRONLY | O_CREAT | O_TRUNC).unwrap();
+        assert_eq!(open(&mut proc, b"/proc/self/fd/1", O_RDONLY), Err(Errno::EACCES));
+        assert_ne!(proc.fd_table.get(stdout).unwrap().ofd_ref.0, proc.fd_table.get(1).unwrap().ofd_ref.0);
+
+        assert_eq!(sys_write(&mut proc, &mut host, writable, b"gone").unwrap(), 4);
+        let mut first = [0u8; 2];
+        sys_read(&mut proc, &mut host, status, &mut [0u8; 5]).unwrap();
+        sys_read(&mut proc, &mut host, again, &mut first).unwrap();
+        assert_eq!(&first, b"42");
+    }
+
+    #[test]
+    fn opening_a_descriptor_link_shares_or_reopens_a_file_the_host_holds() {
+        let mut proc = Process::new(42);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/srv/file", 0, 0, 0o644, b"contents");
+        let fd = sys_open(&mut proc, &mut host, b"/srv/file", O_RDONLY, 0).unwrap();
+        let link = alloc::format!("/proc/self/fd/{fd}").into_bytes();
+        let handle = |proc: &Process, fd| fd_host_handle(proc, fd);
+
+        // The access the descriptor has needs nothing of the file's name.
+        let shared = sys_open(&mut proc, &mut host, &link, O_RDONLY, 0).unwrap();
+        assert_eq!(handle(&proc, shared), handle(&proc, fd));
+        // More access than that needs a new handle from the host.
+        let writable = sys_open(&mut proc, &mut host, &link, O_RDWR, 0).unwrap();
+        assert_ne!(handle(&proc, writable), handle(&proc, fd));
+        // A program's Worker hands both to the kernel Worker.
+        host.refuse_host_opens = true;
+        let before = proc.fd_table.iter().count();
+        assert_eq!(sys_open(&mut proc, &mut host, &link, O_RDONLY | O_CREAT, 0), Err(Errno::ENOSYS));
+        assert_eq!(proc.fd_table.iter().count(), before);
+        host.refuse_host_opens = false;
+        // The shared handle outlives the descriptor it came from.
+        let closed = handle(&proc, fd);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert_eq!(handle(&proc, shared), closed);
+        assert!(sys_fstat(&proc, &mut host, shared).is_ok());
+    }
+
+    #[test]
     fn test_procfs_fd_dir_getdents64() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -54097,6 +55581,22 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn a_vfork_child_cannot_show_its_parents_memory() {
+        use wasm_posix_shared::flags::O_RDWR;
+        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_WRITE};
+        let _device = crate::framebuffer::lock_device_for_test();
+
+        let mut proc = Process::new(1);
+        proc.vfork_child = true;
+        let mut host = TrackingHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/dev/fb0", O_RDWR, 0).unwrap();
+        let len = 640 * 400 * 4;
+        assert_eq!(sys_mmap(&mut proc, &mut host, 0, len, PROT_WRITE, MAP_SHARED, fd, 0), Err(Errno::EAGAIN));
+        assert!(host.bind_framebuffer_calls.is_empty());
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
     fn munmap_of_fb_region_clears_binding_and_unbinds_host() {
         use core::sync::atomic::Ordering;
         use wasm_posix_shared::flags::O_RDWR;
@@ -54434,7 +55934,7 @@ impl HostIO for RelSymlinkMock {
             Err(Errno::EBUSY)
         );
         let dup = sys_dup(&mut agent, fd).unwrap();
-        crate::clipboard::offer(b"private").unwrap();
+        crate::clipboard::offer(b"private", i64::MAX).unwrap();
         sys_close(&mut agent, &mut host, fd).unwrap();
         // A surviving descriptor keeps ownership and the unread text.
         assert_eq!(crate::clipboard::CLIPBOARD_OWNER.load(Ordering::SeqCst), 1);
@@ -54455,7 +55955,7 @@ impl HostIO for RelSymlinkMock {
         let mut other = Process::new(2);
         let mut host = MockHostIO::new();
         sys_open(&mut agent, &mut host, b"/dev/kandelo/clipboard", O_RDWR, 0).unwrap();
-        crate::clipboard::offer(b"private").unwrap();
+        crate::clipboard::offer(b"private", i64::MAX).unwrap();
 
         sys_exit(&mut agent, &mut host, 0);
 
@@ -54487,7 +55987,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_poll(&mut proc, &mut host, &mut pfd, 0), Ok(1));
         assert_eq!(pfd[0].revents, POLLOUT);
 
-        let seq = crate::clipboard::offer(b"hello").unwrap();
+        let seq = crate::clipboard::offer(b"hello", i64::MAX).unwrap();
         pfd[0].revents = 0;
         sys_poll(&mut proc, &mut host, &mut pfd, 0).unwrap();
         assert_eq!(pfd[0].revents, POLLIN | POLLOUT);
@@ -54501,7 +56001,12 @@ impl HostIO for RelSymlinkMock {
         let mut ack = [0u8; 8];
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack), Ok(8));
-        assert_eq!(crate::clipboard::ack_status(seq), 0);
+        let answered = crate::device_notice::DeviceNotice {
+            kind: wasm_posix_shared::device_notice_wire::KIND_CLIPBOARD_OFFER,
+            id: seq,
+            status: 0,
+        };
+        assert_eq!(crate::device_notice::take(usize::MAX), [answered]);
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack[..4]), Err(Errno::EINVAL));
         // The agent's report of the desktop selection is one write too.
         let mut rec = Vec::new();
@@ -57695,6 +59200,48 @@ impl HostIO for RelSymlinkMock {
                 .unwrap()
                 .holds_master
         );
+    }
+
+    #[test]
+    fn a_process_worker_leaves_the_hosts_devices_to_the_kernel_worker() {
+        // The refusal must come before the open claims anything, so that the
+        // kernel Worker's run of the same call finds the device untouched.
+        let _g_master = crate::dri::master::lock_for_test();
+        let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.refuse_host_opens = true;
+        let open_descriptors = proc.fd_table.iter().count();
+        for path in [
+            b"/dev/dri/card0".as_slice(),
+            b"/dev/dri/renderD128",
+            b"/dev/fb0",
+            b"/dev/input/mice",
+            b"/dev/input/event0",
+            b"/dev/input/event1",
+            b"/dev/dsp",
+            b"/dev/kandelo/clipboard",
+            b"/dev/console",
+        ] {
+            for oflags in [O_RDWR, O_RDWR | O_CREAT] {
+                assert_eq!(sys_open(&mut proc, &mut host, path, oflags, 0o666), Err(Errno::ENOSYS));
+                assert_eq!(sys_openat(&mut proc, &mut host, AT_FDCWD, path, oflags, 0o666), Err(Errno::ENOSYS));
+            }
+        }
+        assert_eq!(proc.fd_table.iter().count(), open_descriptors);
+        assert!(crate::dri::master::current().is_none());
+
+        for path in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/full", b"/dev/urandom", b"/dev/kmsg"] {
+            let fd = sys_open(&mut proc, &mut host, path, O_RDONLY, 0).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+
+        host.refuse_host_opens = false;
+        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+        assert!(crate::dri::master::current().is_some());
+        sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
     #[test]
@@ -61313,8 +62860,7 @@ impl HostIO for RelSymlinkMock {
     /// A host-mount file the spawn probe can open, executable unless `mode`
     /// says otherwise, holding `bytes`.
     fn probe_file(host: &mut MockHostIO, path: &[u8], mode: u32, bytes: &[u8]) {
-        host.set_file_with_owner(path, 0, 0, S_IFREG | mode, bytes);
-        host.path_exec_bytes.insert(path.to_vec(), bytes.to_vec());
+        host.add_executable(path, mode, bytes);
     }
 
     fn probe_host() -> MockHostIO {
@@ -61925,7 +63471,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn exec_target_normal_and_signal_exit_drain_all_leases() {
         // Failed-vfork children converge on the normal exit half; worker traps
-        // and containment call kernel_mark_process_signaled, which converges
+        // and containment call kernel_mark_process_failed, which converges
         // on the signal half. Host-route tests assert those entry paths.
         for signal in [None, Some(wasm_posix_shared::signal::SIGTERM)] {
             let mut proc = Process::new(88 + signal.is_some() as u32);
@@ -62852,18 +64398,6 @@ impl HostIO for RelSymlinkMock {
         assert!(r.is_err(), "/dev/input/event2 must NOT open as a virtual device");
     }
 
-    #[test]
-    fn read_eventN_returns_zero_before_any_event() {
-        let mut proc = Process::new(401);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/input/event0", O_RDONLY, 0).unwrap();
-        let mut buf = [0u8; 24];
-        // Blocking read of an empty ring returns Ok(0) (the host retries on its
-        // poll timer); the read-until-empty drain loop relies on this.
-        let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
-        assert_eq!(n, 0);
-    }
-
     const fn evioc(dir: u32, nr: u32, size: u32) -> u32 {
         (dir << 30) | (size << 16) | ((b'E' as u32) << 8) | nr
     }
@@ -63040,9 +64574,9 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn evioc_gabs_pointer_x_returns_canvas_width_minus_one() {
+    fn evioc_gabs_reports_the_range_of_an_axis() {
         use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, WpkInputAbsinfo};
-        crate::input::set_canvas_dims(800, 600);
+        crate::input::set_pointer_range(800, 600);
         let (mut proc, mut host, fd) = open_evdev(610, b"/dev/input/event1");
         let mut buf = [0u8; core::mem::size_of::<WpkInputAbsinfo>()];
         let req_x = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
@@ -63057,7 +64591,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(aby.maximum, 599);
         // Restore the default so other tests running in parallel see
         // the boot value.
-        crate::input::set_canvas_dims(1280, 720);
+        crate::input::set_pointer_range(0x10000, 0x10000);
     }
 
     #[test]
@@ -63644,6 +65178,19 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(err, Errno::EAGAIN);
     }
 
+    /// 0 would be end-of-file. EAGAIN is how the kernel tells the host to
+    /// park a blocking read until an event arrives.
+    #[test]
+    fn a_blocking_read_of_an_empty_ring_waits() {
+        use wasm_posix_shared::input::{EV_KEY, KEY_A};
+        let (mut proc, mut host, fd) = open_evdev(713, b"/dev/input/event0");
+        let mut buf = [0u8; 24];
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        push_event_into_ofd(&mut proc, ofd_idx, EV_KEY, KEY_A, 1);
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Ok(24));
+    }
+
     #[test]
     fn poll_pollin_idle_then_ready_after_event_pushed() {
         use wasm_posix_shared::WasmPollFd;
@@ -64136,6 +65683,55 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(sys_rename(&mut proc, &mut host, &again, published), Err(Errno::EEXIST));
             sys_unlink(&mut proc, &mut host, published).unwrap();
             assert!(batches::take_notifications().contains(&Notification::OutputWithdrawn { output }));
+            sys_close(&mut proc, &mut host, session).unwrap();
+        }
+
+        /// The host may take an output and release it before the publisher's
+        /// next call, so its ID has to be readable before the rename.
+        #[test]
+        fn a_publisher_knows_the_output_id_before_the_host_can_release_it() {
+            use crate::exchange::batches::{self, Notification};
+            use crate::xattr::{sys_getxattr, sys_removexattr, XattrTarget};
+            let _batches = batches::tests::TestGuard::acquire();
+            let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+            let mut proc = Process::new(7);
+            set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
+            let mut host = MockHostIO::new();
+            let (session, dir) = open_session(&mut proc, &mut host);
+            crate::exchange::device::set_outputs_accepting(true);
+            let id_of = |proc: &mut Process, host: &mut MockHostIO, path: &[u8]| {
+                let mut id = [0u8; 36];
+                sys_getxattr(proc, host, XattrTarget::Path { path, follow: true }, b"user.kandelo.id", &mut id).map(|_| id)
+            };
+            let mut seen = Vec::new();
+            for name in [&b"file"[..], b"stream"] {
+                let staged = join(&dir, name);
+                if name == b"stream" {
+                    sys_mkfifo(&mut proc, &mut host, &staged, 0o600).unwrap();
+                } else {
+                    let fd = sys_open(&mut proc, &mut host, &staged, O_WRONLY | O_CREAT, 0o644).unwrap();
+                    sys_close(&mut proc, &mut host, fd).unwrap();
+                }
+                let id = id_of(&mut proc, &mut host, &staged).unwrap();
+                assert_eq!(id_of(&mut proc, &mut host, &staged), Ok(id), "the ID stays");
+                assert_eq!(
+                    sys_removexattr(&mut proc, &mut host, XattrTarget::Path { path: &staged, follow: true }, b"user.kandelo.id"),
+                    Err(Errno::EPERM),
+                );
+                let published = join(b"/run/kandelo/exchange/outbox", name);
+                sys_rename(&mut proc, &mut host, &staged, &published).unwrap();
+                let notes = batches::take_notifications();
+                let Some(Notification::OutputPublished { output, .. }) = notes.last() else {
+                    panic!("no publication in {notes:?}");
+                };
+                assert_eq!(crate::exchange::ids::format(output), id);
+                assert_eq!(id_of(&mut proc, &mut host, &published), Ok(id));
+                crate::exchange::outputs::release_output(output).unwrap();
+                assert!(!seen.contains(&id));
+                seen.push(id);
+            }
+            // Only what can be published has an ID here.
+            assert_eq!(id_of(&mut proc, &mut host, &dir), Err(Errno::ENODATA));
             sys_close(&mut proc, &mut host, session).unwrap();
         }
 

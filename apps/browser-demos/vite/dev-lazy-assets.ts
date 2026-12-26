@@ -213,7 +213,7 @@ export interface BatchedResolverFilesOptions {
   projectionPath: string;
   /** Every package-mirror path the projection publishes. */
   listMembers(projectionPath: string): string[];
-  /** Resolve many paths at once, inside one program-index freshness check. */
+  /** Resolve many paths at once. */
   resolveBatch(relPaths: readonly string[]): Array<string | null | Error>;
   /** Resolve one path the projection does not list (a fetched mirror). */
   resolveOne(relPath: string): string | null;
@@ -227,7 +227,7 @@ export interface BatchedResolverFilesOptions {
 /**
  * `serve` for the ordinary resolver: its exact, approved file.
  *
- * Each resolver call checks the program index first, which takes seconds and
+ * Each resolver call reads the package registry and checks files, and it
  * runs synchronously; resolving per request would block the dev server and
  * serialize a desktop's dozens of lazy fetches behind it. So every member the
  * published projection lists is resolved in one batch, with an optional warmup

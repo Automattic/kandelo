@@ -86,8 +86,8 @@ wasm = "infotocap.wasm"
 #
 # NOTE: unlike other [[runtime_files]] (e.g. perl-runtime.zip, python-runtime.
 # zip) which are placed verbatim at their guest_path, this archive is NOT
-# shipped as a file. The shell VFS image builders (populateTerminfoDatabase in
-# images/vfs/scripts/shell-lazy-archives.ts) EXTRACT its members into
+# shipped as a file. The shell image's manifest (the eager-archives section of
+# images/vfs/manifests/shell/shell.kandelo-manifest) EXTRACTS its members into
 # /usr/share/terminfo. guest_path below is the nominal artifact location; the
 # .zip itself never appears in the guest filesystem.
 [[runtime_files]]

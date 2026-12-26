@@ -6,7 +6,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import {
   ensureDirRecursive,
   writeVfsFile,
-} from "../src/vfs/image-helpers";
+} from "../../images/vfs/lib/image-helpers";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { prewarmOpcache } from "../../images/vfs/scripts/opcache-prewarm";
 import { startOpcacheCompiler } from "../../images/vfs/scripts/opcache-fpm";

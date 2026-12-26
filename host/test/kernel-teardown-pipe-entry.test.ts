@@ -96,7 +96,7 @@ function makeHarness(): EntryHarness {
     kernel_get_process_exit_status: () => -1,
     kernel_handle_channel: handleChannel,
     kernel_drain_wakeup_events: () => 0,
-    kernel_inject_mouse_event: () => 0,
+    kernel_is_fd_nonblock: () => 0,
     kernel_set_current_tid: () => 0,
   };
   const gate = new KernelEntryGate();
@@ -204,8 +204,7 @@ function mutableState(harness: EntryHarness) {
 describe("teardown and pipe notifications at the kernel entry gate", () => {
   it("includes an already-exited parked worker in terminal retirement without dispatching Rust", async () => {
     const harness = makeHarness();
-    const state = harness.worker as unknown as { hostReaped: Set<number> };
-    state.hostReaped.add(PID);
+    harness.worker.processes.get(PID)!.ended = 0;
     const completeRaw = vi.fn(() => {
       harness.channelView.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
     });
@@ -217,19 +216,12 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
     expect(harness.channelView.getUint32(CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
   });
 
-  it("drops a stopped channel's obsolete parked completion before its terminal wake", async () => {
+  it("drops the held result of a stopped process before its terminal wake", async () => {
     const harness = makeHarness();
-    const state = harness.worker as unknown as {
-      parkedChannelCompletions: Map<TestChannel, unknown>;
-      deferredStoppedChannels: Map<TestChannel, boolean>;
-      stoppedPids: Set<number>;
-    };
-    state.parkedChannelCompletions = new Map([[harness.channel, {}]]);
-    state.deferredStoppedChannels = new Map([[harness.channel, true]]);
-    state.stoppedPids = new Set([PID]);
+    const channel = harness.channel as { heldResult?: unknown };
+    channel.heldResult = {};
     await harness.worker.beginKernelTeardown();
-    expect(state.parkedChannelCompletions.size).toBe(0);
-    expect(state.deferredStoppedChannels.size).toBe(0);
+    expect(channel.heldResult).toBeUndefined();
     expect(harness.completeChannel).toHaveBeenCalledOnce();
   });
 
@@ -275,17 +267,17 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
     harness.implementations.kernel_get_process_exit_status = getExitStatus;
     let teardown!: Promise<Set<number>>;
 
-    harness.implementations.kernel_inject_mouse_event = () => {
+    harness.implementations.kernel_is_fd_nonblock = () => {
       teardown = harness.worker.killAllBlockedForTeardown();
       expect(getExitStatus).not.toHaveBeenCalled();
       expect(harness.completeChannel).not.toHaveBeenCalled();
       expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(0);
       return 0;
     };
-    const outer = harness.gatedInstance.exports.kernel_inject_mouse_event as
-      (dx: number, dy: number, buttons: number) => number;
+    const outer = harness.gatedInstance.exports.kernel_is_fd_nonblock as
+      (pid: number, fd: number) => number;
 
-    expect(outer(0, 0, 0)).toBe(0);
+    expect(outer(0, 0)).toBe(0);
     expect(getExitStatus).not.toHaveBeenCalled();
     const woken = await teardown;
 
@@ -308,11 +300,10 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
   it.each(["all", "pid"])("%s teardown wakes an exited process without changing its recorded status", async mode => {
     const harness = makeHarness();
     const state = harness.worker as unknown as {
-      hostReaped: Set<number>;
       processes: Map<number, unknown>;
       activeChannels: TestChannel[];
     };
-    state.hostReaped.add(PID);
+    harness.worker.processes.get(PID)!.ended = 0;
     const exitStatus = vi.fn(() => 0);
     harness.implementations.kernel_get_process_exit_status = exitStatus;
     const woken = await (mode === "all"
@@ -349,17 +340,17 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
       acceptIndices: [],
     });
 
-    harness.implementations.kernel_inject_mouse_event = () => {
+    harness.implementations.kernel_is_fd_nonblock = () => {
       harness.worker.notifyPipeReadable(PIPE_INDEX);
       expect(state.pendingPipeReaders.has(PIPE_INDEX)).toBe(true);
       expect(state.pendingPollRetries.has(harness.channel)).toBe(true);
       expect(harness.handleChannel).not.toHaveBeenCalled();
       return 0;
     };
-    const outer = harness.gatedInstance.exports.kernel_inject_mouse_event as
-      (dx: number, dy: number, buttons: number) => number;
+    const outer = harness.gatedInstance.exports.kernel_is_fd_nonblock as
+      (pid: number, fd: number) => number;
 
-    expect(outer(0, 0, 0)).toBe(0);
+    expect(outer(0, 0)).toBe(0);
     expect(harness.handleChannel).not.toHaveBeenCalled();
     await Promise.resolve();
 

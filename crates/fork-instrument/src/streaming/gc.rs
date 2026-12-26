@@ -19,7 +19,7 @@ pub use provenance::*;
 #[derive(Clone, Copy, Debug)]
 pub struct GcPlanLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub ir: IrLimits,
 }
 impl Default for GcPlanLimits {
@@ -33,7 +33,7 @@ impl Default for GcPlanLimits {
 }
 struct Budget {
     metadata: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl Budget {
     fn new(limits: GcPlanLimits) -> Self {
@@ -52,7 +52,7 @@ impl Budget {
     fn step(&mut self, units: usize) -> Result<()> {
         self.work = self
             .work
-            .checked_sub(units)
+            .checked_sub(crate::limits::units(units))
             .context("GC planning exceeds work budget")?;
         Ok(())
     }

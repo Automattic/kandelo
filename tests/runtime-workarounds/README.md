@@ -48,9 +48,10 @@ These do **not** get an entry:
   and test tooling is not something Kandelo or its users run on.
 - Deliberate runtime design choices that Kandelo is built around and that
   are not expected to change, such as JavaScriptCore charging a shared
-  memory's declared maximum up front. Those are boundaries documented in
-  `docs/browser-support.md` and `CLAUDE.md`. They become entries only if the
-  runtime announces a change.
+  memory's declared maximum up front, which WebKit calls expected
+  (https://bugs.webkit.org/show_bug.cgi?id=260017). Those are boundaries
+  documented in `docs/browser-support.md` and `CLAUDE.md`. They become entries
+  only if the runtime announces a change.
 
 ## Statuses
 

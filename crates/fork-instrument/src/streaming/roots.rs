@@ -21,7 +21,7 @@ pub use imports::RootStateImports;
 #[derive(Clone, Copy, Debug)]
 pub struct RootStateLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for RootStateLimits {
     fn default() -> Self {
@@ -190,7 +190,7 @@ fn tracker(
         "segment trackers exceed metadata budget"
     );
     ensure!(
-        initial.len() <= limits.work,
+        crate::limits::units(initial.len()) <= limits.work,
         "segment trackers exceed work budget"
     );
     let mut words = Vec::new();

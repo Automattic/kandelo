@@ -22,6 +22,8 @@ const phaseCount = positiveIntegerSetting("KANDELO_SYSCALL_PHASE_COUNT", 1000);
 const iterations = positiveIntegerSetting("KANDELO_SYSCALL_ITERATIONS", 10000);
 const browserBatch = positiveIntegerSetting("KANDELO_SYSCALL_BATCH", 1);
 const nodeBatch = positiveIntegerSetting("KANDELO_SYSCALL_BATCH", 64);
+/** The guest holds a MAP_SHARED mapping while it makes its calls. */
+const sharedMapping = process.env.KANDELO_SYSCALL_SHARED_MAPPING === "1";
 const splitCapture = process.env.KANDELO_SYSCALL_SPLIT_CAPTURE === "1";
 const plugins = phaseMode || splitCapture
   ? [instrumentRuntime({ phases: phaseMode, splitCapture })]
@@ -54,7 +56,7 @@ test.beforeAll(async () => {
     ], { cwd: repo, stdio: "pipe" });
   };
   if (phaseMode) phaseGlue(resolve(repo, "libc/glue"), phaseCount, () => compile(["-DROUND_TRIP_PHASES"]));
-  else compile([]);
+  else compile(sharedMapping ? ["-DROUND_TRIP_SHARED_MAPPING"] : []);
   execFileSync(resolve(repo, "scripts/run-wasm-fork-instrument.sh"), [linked, "-o", program],
     { cwd: repo, stdio: "pipe" });
   execFileSync(resolve(repo, "sdk/bin/wasm32posix-shared-memory"), [program, "-o", groupedProgram],
@@ -158,7 +160,7 @@ function report(result: Record<string, unknown>, context: Record<string, unknown
     expect(values).toHaveLength(5);
     expect(values.every(value => value > 0)).toBe(true);
   }
-  console.log(JSON.stringify({ ...context, os: release(), cpu: cpus()[0]?.model,
+  console.log(JSON.stringify({ ...context, sharedMapping, os: release(), cpu: cpus()[0]?.model,
     loadAfter: loadavg(), inputs, samples }));
 }
 

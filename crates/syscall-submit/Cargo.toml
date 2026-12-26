@@ -1,0 +1,16 @@
+[package]
+name = "kandelo-syscall-submit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Delivers a filled-in syscall channel request to the kernel for every language runtime"
+
+[[bin]]
+name = "kandelo-syscall-submit"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+wasm-posix-shared = { path = "../shared" }

@@ -49,7 +49,7 @@ for program in bin/ldc2 bin/dub libexec/kandelo-d-link; do
     wasm_require_no_legacy_asyncify "$wasm"
     wasm_require_approved_reserved_env_imports "$wasm"
     wasm_require_fork_instrumentation_if_needed "$wasm"
-    wasm_drop_compiler_facts "$wasm"
+    wasm_drop_build_only_sections "$wasm"
     abi="$(wasm_extract_abi_version "$wasm")"
     [ "$abi" = "$current_abi" ] || fail "$program has ABI '$abi', expected $current_abi"
     chmod 0755 "$wasm"

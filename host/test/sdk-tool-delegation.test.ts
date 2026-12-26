@@ -7,7 +7,8 @@
  * delegation and one without, and everything they produce must be the same
  * bytes: objects (with and without debug info), programs, archives, symbol
  * listings, dependency files, preprocessor output, diagnostics and exit
- * statuses. Programs built either way run in the guest. Delegated links
+ * statuses. Programs built either way run in the guest, one that forks
+ * included: each SDK instruments it as it links it. Delegated links
  * reuse the glue an earlier link of the same service compiled. Then: a command that
  * names a file off the host-backed mounts runs in the guest; commands the
  * mapping cannot translate are refused and never reach a host path outside
@@ -36,12 +37,8 @@ import {
   tryResolveBinaries,
 } from "../src/binary-resolver";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
-import { parseGuestBuildArgs, validateGuestBuildRequest } from "../src/guest-build-request";
 import {
-  SDK_DRIVER_PROGRAMS,
   SdkToolDelegationService,
-  copiedLinkTarget,
-  validateSdkToolDelegationOptions,
   type SdkToolDecision,
 } from "../src/sdk-tool-delegation";
 import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
@@ -79,6 +76,20 @@ int main(void) { printf("%d\\n", util_value(4)); return 0; }
   "dep.h": "#define DEP_VALUE 5\n",
   "dep.c": "#include \"dep.h\"\n#include <stdio.h>\nint dep(void) { return DEP_VALUE; }\n",
   "bad.c": "int main(void) { return undeclared_name; }\n",
+  // A program that forks: either SDK instruments it when it links it, so it
+  // runs as linked (docs/sdk-guide.md, "Where instrumentation runs").
+  "fork.c": `#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  pid_t pid = fork();
+  if (pid == 0) { write(1, "child\\n", 6); _exit(3); }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  printf("parent %d\\n", WEXITSTATUS(status));
+  return 0;
+}
+`,
   "io.cpp": `#include <iostream>
 #include <vector>
 int main() { std::vector<int> v{1, 2, 3}; std::cout << v.size() << std::endl; return 0; }
@@ -100,6 +111,8 @@ const comparisonScript = String.raw`set -u
 run() { "$@"; echo "status $?: $*" >> transcript; }
 run cc -O2 -c hello.c -o hello.o
 run cc -g -O0 -c hello.c -o hello-g.o
+run cc -g -O0 -ffile-prefix-map="$PWD"=. -c "$PWD/hello.c" -o hello-map.o
+run cc -O2 -fmacro-prefix-map="$PWD"=src "$PWD/hello.c" -o hello-map.wasm
 run cc -O2 hello.c -o hello.wasm
 run c++ -O2 io.cpp -o io.wasm
 run cc -O2 -c util.c main.c
@@ -113,10 +126,12 @@ run cc -MMD -MP -c dep.c -o dep.o
 cc -M dep.c > dep.M; echo "status $?: cc -M" >> transcript
 cc -E hello.c > hello.i; echo "status $?: cc -E" >> transcript
 run cc @link.rsp
+run cc -O2 fork.c -o fork.wasm
+run cc fork.c -o fork-O0.wasm
 cc -c bad.c 2> bad.err; echo "status $?: cc -c bad.c" >> transcript
 (ulimit -f 1; cc -O0 -c big.c -o big.o 2> /dev/null; echo "status $?: fsize" >> transcript)
 cc -E wide.c 2> wide.err | head -c 64 > wide.head; echo "status $PIPESTATUS: cc -E | head" >> transcript
-for p in hello.wasm io.wasm archive.wasm abs.wasm rsp.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
+for p in hello.wasm hello-map.wasm io.wasm archive.wasm abs.wasm rsp.wasm fork.wasm fork-O0.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
 `;
 
 const decisions: SdkToolDecision[] = [];
@@ -147,12 +162,11 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
     rootfsImage: shell!,
     // Files a native tool creates take the mount's owner; the build user
     // owns the workspace, as it owns what it creates in the guest.
-    extraMounts: [{ mountPoint: "/work", hostPath: workspace, exclusiveNativeWriters: true, uid: 1000, gid: 1000 }],
+    extraMounts: [{ mountPoint: "/work", hostPath: workspace, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     ...(delegate && {
       sdkToolDelegation: {
-        programs: SDK_DRIVER_PROGRAMS,
         driver: nativeDriver,
         onDecision: (decision: SdkToolDecision) => decisions.push(decision),
       },
@@ -253,6 +267,11 @@ function delegationService(machine: Machine): Promise<SdkToolDelegationService> 
   return service;
 }
 
+/** The glue cache in the service's private directory (delegate/service.rs). */
+function glueCacheOf(service: SdkToolDelegationService): string {
+  return join(dirname(service.socket), "glue-cache");
+}
+
 /** The published entries of a glue cache (crates/kandelo-cc/src/glue_cache.rs). */
 function glueCacheEntries(cache: string): string[] {
   return readdirSync(cache).filter((name) => !name.startsWith("."));
@@ -266,16 +285,6 @@ async function eventually(check: () => boolean | Promise<boolean>, ms = 10_000):
   }
   return check();
 }
-
-describe("copying the guest SDK", () => {
-  it("keeps symbolic links inside the copy", () => {
-    const root = "/usr/lib/kandelo/wasm32posix/sysroot";
-    expect(copiedLinkTarget(root, `${root}/lib/libc.so`, "libc.a")).toBe("libc.a");
-    expect(copiedLinkTarget(root, `${root}/lib/x.a`, `${root}/include/x.h`)).toBe("../include/x.h");
-    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "/etc/passwd")).toThrow(/points outside/);
-    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "../../../../../etc/passwd")).toThrow(/points outside/);
-  });
-});
 
 let delegated: Machine | undefined;
 let delegatedWork = "";
@@ -292,36 +301,6 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
   afterAll(async () => {
     await delegated?.host.destroy();
     rmSync(scratch, { recursive: true, force: true });
-  });
-
-  it("validates operator options", async () => {
-    expect(() => validateSdkToolDelegationOptions({ programs: [], driver: nativeDriver })).toThrow(/at least one/);
-    // Which programs may be delegated is the native driver's decision, made
-    // before the service listens.
-    const unusedHost = {
-      serveHostTcp: () => { throw new Error("the service must not listen"); },
-      readDirFromVfs: () => { throw new Error("unused"); },
-      readFileRangeFromVfs: () => { throw new Error("unused"); },
-    };
-    for (const program of ["/bin/sh", "/usr/bin/git"]) {
-      await expect(SdkToolDelegationService.start(unusedHost, { programs: [program], driver: nativeDriver }, []))
-        .rejects.toThrow(/does not name a delegable SDK tool/);
-    }
-    expect(() => validateSdkToolDelegationOptions({ programs: ["usr/bin/cc"], driver: nativeDriver }))
-      .toThrow(/absolute guest path/);
-    expect(() => validateSdkToolDelegationOptions({ programs: ["/usr/bin/cc"], driver: "kandelo-cc" }))
-      .toThrow(/absolute host path/);
-    const cli = parseGuestBuildArgs([
-      "--kernel", "/k", "--image", "/i", "--workspace", "/w", "--timeout-ms", "1",
-      "--source-date-epoch", "0", "--delegate-sdk-tools", "/d/kandelo-cc", "--", "/bin/sh",
-    ]);
-    expect(cli.request.delegateSdkTools).toEqual({ driver: "/d/kandelo-cc" });
-    expect(validateGuestBuildRequest(cli.request).sdkDriver).toBe("/d/kandelo-cc");
-    const off = parseGuestBuildArgs([
-      "--kernel", "/k", "--image", "/i", "--workspace", "/w", "--timeout-ms", "1",
-      "--source-date-epoch", "0", "--", "/bin/sh",
-    ]);
-    expect(validateGuestBuildRequest(off.request).sdkDriver).toBeUndefined();
   });
 
   it("builds the same bytes with and without delegation", async () => {
@@ -342,7 +321,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // Every SDK tool ran natively: no command here needs the guest.
           expect(decisions.filter((d) => !d.delegated)).toEqual([]);
           // One per SDK command in comparisonScript.
-          expect(decisions).toHaveLength(18);
+          expect(decisions).toHaveLength(22);
         }
         // Natively created files look to the guest as guest-created ones do.
         const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
@@ -352,7 +331,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // glue of links that compile a source, which the C++ link reuses
           // too; the C glue of links of objects only, which declares the
           // thread slot differently; and the C++ glue.
-          glueCache = (await delegationService(machine)).glueCache;
+          glueCache = glueCacheOf(await delegationService(machine));
           expect(glueCacheEntries(glueCache)).toHaveLength(3);
         }
       } finally {
@@ -368,7 +347,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     expect(transcripts.off).not.toMatch(/status 0: cc -E \| head/);
     expect(transcripts["on-modes"]).toBe(transcripts["off-modes"]);
     expect(readFileSync(join(work.on, "c/runs.txt"), "utf8"))
-      .toBe("hello 3 hello.c\n3\n12\n12\n12\n");
+      .toBe("hello 3 hello.c\nhello 3 src/hello.c\n3\n12\n12\n12\nchild\nparent 3\nchild\nparent 3\n");
     // The listings the native tools print name guest files only.
     for (const name of ["dep.d", "dep.M", "hello.i", "bad.err"]) {
       const text = readFileSync(join(work.on, "c", name), "utf8");
@@ -438,7 +417,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     it("links with the glue an earlier link compiled, to the same bytes", async () => {
       // The service makes its cache when it first delegates a run; empty
       // it of what earlier tests' links left, so the first link compiles.
-      const cache = (await delegationService(delegated!)).glueCache;
+      const cache = glueCacheOf(await delegationService(delegated!));
       if (existsSync(cache)) {
         for (const entry of readdirSync(cache)) rmSync(join(cache, entry), { recursive: true, force: true });
       }
@@ -499,6 +478,8 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         "cc -c hello.c -o x9.o -dependency-file x9.d",
         "cc -c hello.c -o x10.o --serialize-diagnostics x10.dia",
         "cc -c hello.c -o x11.o -fnot-an-option x11.out",
+        "cc -fdebug-prefix-map=/etc=/x -c hello.c -o x12.o",
+        "cc -ffile-prefix-map=c=/x -c hello.c -o x13.o",
       ];
       for (const command of commands) await delegated!.run(command, { cwd: "/work/c" });
       expect(decisions.map((d) => [d.args.join(" "), d.delegated])).toEqual(
@@ -604,6 +585,72 @@ wait $pid; echo "status=$?"
       expect(await eventually(async () => !await hasNativeProcess(orphan))).toBe(true);
     }, 600_000);
   });
+
+  it("searches the guest's /usr/local unasked, delegated or not", async () => {
+    // As a Unix compiler does, the guest's cc searches /usr/local/include
+    // and /usr/local/lib without -I or -L (toolchain::LocalDirs in
+    // crates/kandelo-cc). Delegated, the native tool must search the same
+    // directories: at their host path when /usr/local is a host-backed
+    // mount, and not at all, keeping the run in the guest, when the guest's
+    // copy holds files the host cannot reach.
+    const library = "int kdemo_value(void) { return 42; }\n";
+    const program = "#include <stdio.h>\n#include <kdemo/kdemo.h>\nint main(void) { printf(\"kdemo %d\\n\", kdemo_value()); return 0; }\n";
+    const install = String.raw`set -e
+mkdir -p /usr/local/include/kdemo /usr/local/lib
+printf 'int kdemo_value(void);\n' > /usr/local/include/kdemo/kdemo.h
+cc -O2 -c kdemo.c -o kdemo.o
+wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
+`;
+    const build = "set -e; cc -O2 use.c -lkdemo -o use.wasm; ./use.wasm";
+    const programs: Record<string, string> = {};
+    for (const side of ["off", "on", "image"] as const) {
+      const work = join(scratch, `local-${side}`);
+      mkdirSync(join(work, "c"), { recursive: true });
+      writeFileSync(join(work, "c/kdemo.c"), library);
+      writeFileSync(join(work, "c/use.c"), program);
+      const prefix = join(scratch, `local-${side}-prefix`);
+      mkdirSync(prefix, { recursive: true });
+      const machine = await boot(work, side !== "off", side === "image" ? {} : {
+        extraMounts: [
+          { mountPoint: "/work", hostPath: work, uid: 1000, gid: 1000 },
+          { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000 },
+        ],
+      });
+      try {
+        decisions.length = 0;
+        if (side === "image") {
+          // The image's /usr/local belongs to root.
+          const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
+            env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C"], cwd: "/work/c", uid: 0, gid: 0,
+            stdin: new Uint8Array(),
+          });
+          expect(await exit).toBe(0);
+        } else {
+          const installed = await machine.run(install, { cwd: "/work/c" });
+          expect(installed.exitCode, installed.stderr).toBe(0);
+        }
+        const before = decisions.length;
+        const result = await machine.run(build, { cwd: "/work/c" });
+        expect(result.exitCode, result.stderr).toBe(0);
+        expect(result.stdout).toBe("kdemo 42\n");
+        programs[side] = sha256(readFileSync(join(work, "c/use.wasm")));
+        const link = decisions.slice(before);
+        if (side === "on") {
+          expect(decisions.filter((d) => !d.delegated)).toEqual([]);
+          expect(link).toHaveLength(1);
+        }
+        if (side === "image") {
+          // The run needs the guest's /usr/local, which the host cannot see.
+          expect(link).toMatchObject([{ name: "cc", delegated: false }]);
+          expect(link[0]!.reason).toMatch(/the guest's \/usr\/local\/(include|lib) holds files/);
+        }
+      } finally {
+        await machine.host.destroy();
+      }
+    }
+    expect(programs.on).toBe(programs.off);
+    expect(programs.image).toBe(programs.off);
+  }, 1_800_000);
 
   it("gives the native tool terminals where the guest has them", async () => {
     const outputs: Record<string, string> = {};

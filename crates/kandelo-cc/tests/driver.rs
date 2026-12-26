@@ -6,11 +6,15 @@ use kandelo_cc::arch::{Language, WasmArch};
 use kandelo_cc::driver::{
     Glue, LinkerPreparation, SKIP_CONSTRAINT_ANALYSIS, TempDir, build_clang_args,
     build_cxx_glue_compile_args, build_glue_compile_args, decode_llvm_response_file, glue_sources,
-    linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
+    default_link_optimization, linker_args_from_clang_trace, post_link_wasm_opt_job,
+    run_compiler_driver, SMALL_ONE_CALLER_INLINING,
     working_directory_from_clang_trace,
 };
-use kandelo_cc::flags::{MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE};
-use kandelo_cc::toolchain::Toolchain;
+use kandelo_cc::flags::{
+    parse_args,
+    MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
+};
+use kandelo_cc::toolchain::{LocalDirs, Toolchain};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -27,6 +31,7 @@ fn toolchain() -> Toolchain {
         sysroot: "/tmp/sysroot".into(),
         glue_dir: "/tmp/glue".into(),
         calltypes_plugin: None,
+        local_dirs: LocalDirs::default(),
     }
 }
 
@@ -34,6 +39,7 @@ fn toolchain() -> Toolchain {
 fn executable_link(stack: u64) -> Option<LinkerPreparation> {
     Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: stack,
+        stack_size_requested: false,
         function_table_base: MIN_FUNCTION_TABLE_BASE,
     })
 }
@@ -165,6 +171,43 @@ fn shared_library_can_limit_exports_to_its_explicit_abi() {
         WasmArch::Wasm32, Language::C, None, None,
     ).unwrap();
     assert!(has(&ordinary, "-Wl,--export-all"));
+}
+
+#[test]
+fn one_option_builds_libraries_that_programs_link_against() {
+    let option = "-fkandelo-shared-libraries";
+    let library = build(&[option, "-shared", "a.c", "-Wl,-soname,liba.so.1", "-o", "liba.so.1"]);
+    for flag in ["-Wl,--export-dynamic", "-Wl,--Bsymbolic", "-Wl,--kandelo-table-bound-dynsym", "-Wl,-soname,liba.so.1", "-fPIC"] {
+        assert!(has(&library, flag), "{flag}");
+    }
+    assert!(!has(&library, "-Wl,--export-all"));
+    // zlib's name for position-independent objects.
+    assert!(has(&build(&[option, "-shared", "a.lo", "-o", "liba.so"]), "-nostdlib"));
+
+    assert!(!has(&library, "-lunwind-module"));
+    let cxx = build_clang_args(
+        &strings(&[option, "-shared", "a.cpp", "-lc++abi"]), &toolchain(),
+        WasmArch::Wasm32, Language::Cxx, None, None,
+    ).unwrap();
+    assert!(has(&cxx, "-lunwind-module") && !has(&cxx, "-lc++abi"));
+
+    assert!(has(&library, "-Wl,--kandelo-link-default=static") && !has(&library, option));
+    let shared = build(&[option, "-shared", "a.c", "-fkandelo-link-default=shared", "-o", "liba.so"]);
+    assert!(has(&shared, "-Wl,--kandelo-link-default=shared"));
+}
+
+#[test]
+fn a_program_chooses_how_to_link_one_library_or_all() {
+    let program = build(&["main.c", "-lgtk-3", "-lz", "-o", "main.wasm"]);
+    assert!(!joined_contains(&program, "--kandelo-link="));
+    let program = build(&["main.c", "-static", "-fkandelo-link=gtk-3:shared,z:static", "-lgtk-3"]);
+    let at = |flag: &str| index_of(&program, flag).unwrap_or_else(|| panic!("{flag}: {program:?}"));
+    // The linker takes the choice for one library over the one for all.
+    assert!(at("-Wl,--kandelo-link=static") < at("-Wl,--kandelo-link=gtk-3:shared"));
+    at("-Wl,--kandelo-link=z:static");
+    for bad in ["-fkandelo-link=dynamic", "-fkandelo-link=z:", "-fkandelo-link-default=yes"] {
+        assert!(kandelo_cc::flags::parse_args(&strings(&["main.c", bad])).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -459,7 +502,7 @@ fn compiles_glue_as_optimized_c_regardless_of_the_link_command() {
         ]),
         &toolchain,
         WasmArch::Wasm32,
-        Some("-DSLOTS=4"),
+        &strings(&["-DSLOTS=4"]),
     );
     assert!(has(&args, "-O2"));
     assert!(has(&args, "-DSLOTS=4"));
@@ -849,6 +892,31 @@ fn honours_a_prepared_stack_size_below_the_8_mib_default_floor() {
 }
 
 #[test]
+fn only_a_requested_stack_size_becomes_the_thread_default() {
+    let requested_symbol = format!("-Wl,-u,{STACK_SIZE_REQUESTED_SYMBOL}");
+    // The SDK's floor sizes the main thread only.
+    assert!(!has(
+        &build(&["foo.c", "-o", "foo.wasm"]),
+        &requested_symbol
+    ));
+    // A request, even one equal to the floor, also sizes new threads.
+    let args = build_clang_args(
+        &strings(&["foo.c", "-Wl,-z,stack-size=8388608", "-o", "foo.wasm"]),
+        &toolchain(),
+        WasmArch::Wasm32,
+        Language::C,
+        Some(LinkerPreparation::ExecutableLink {
+            main_thread_stack_size_bytes: 8 * MIB,
+            stack_size_requested: true,
+            function_table_base: MIN_FUNCTION_TABLE_BASE,
+        }),
+        None,
+    )
+    .unwrap();
+    assert!(has(&args, &requested_symbol));
+}
+
+#[test]
 fn extracts_the_exact_pinned_wasm_ld_argv_from_a_clang_trace() {
     const LD: &str = "/opt/llvm/bin/wasm-ld";
     let expect_error = |trace: &str, linker: &str, message: &str| {
@@ -986,7 +1054,7 @@ fn post_link_wasm_opt_skips_constraint_analysis() {
     assert_eq!(SKIP_CONSTRAINT_ANALYSIS, "--skip-pass=constraint-analysis");
     let scheduled = strings(&["/opt/bin/wasm-opt", "-Oz", "a.wasm", "-o", "a.wasm"]);
     assert_eq!(
-        post_link_wasm_opt_job(&scheduled),
+        post_link_wasm_opt_job(&scheduled, false),
         strings(&[
             "/opt/bin/wasm-opt",
             "-Oz",
@@ -994,8 +1062,58 @@ fn post_link_wasm_opt_skips_constraint_analysis() {
             "-o",
             "a.wasm",
             "--skip-pass=constraint-analysis",
+            SMALL_ONE_CALLER_INLINING,
         ])
     );
+}
+
+#[test]
+fn post_link_wasm_opt_keeps_names_and_calls_on_request() {
+    let scheduled = strings(&["/opt/bin/wasm-opt", "a.wasm", "-O3", "-o", "a.wasm"]);
+    assert_eq!(
+        post_link_wasm_opt_job(&scheduled, true),
+        strings(&[
+            "/opt/bin/wasm-opt",
+            "--strip-dwarf",
+            "-g",
+            "--no-inline=*",
+            "a.wasm",
+            "-O3",
+            "-o",
+            "a.wasm",
+            "--skip-pass=constraint-analysis",
+        ])
+    );
+}
+
+#[test]
+fn a_command_that_only_links_a_program_is_optimized_unless_it_says_otherwise() {
+    let link = |command: &[&str], package_build| {
+        let command = strings(command);
+        default_link_optimization(&parse_args(&command).unwrap(), &command, package_build)
+    };
+    let level = |command: &[&str]| link(command, false);
+    assert_eq!(level(&["a.o", "libb.a", "-lm", "-o", "a.wasm"]), Some("-Os"));
+    assert_eq!(level(&["a.o", "-g0", "-o", "a.wasm"]), Some("-Os"));
+    for command in [
+        // The command names a level, and wins.
+        &["-O2", "a.o", "-o", "a.wasm"][..],
+        &["-O0", "a.o", "-o", "a.wasm"],
+        // A program to debug.
+        &["-g", "a.o", "-o", "a.wasm"],
+        // It compiles too: no level means -O0 to a C compiler.
+        &["a.c", "b.o", "-o", "a.wasm"],
+        &["-x", "c", "-", "b.o"],
+        // Not a program.
+        &["-shared", "a.o", "-o", "a.so"],
+        &["-r", "a.o", "-o", "b.o"],
+        &["-c", "a.c"],
+    ] {
+        assert_eq!(level(command), None, "{command:?}");
+    }
+    // Installing a package discards its DWARF, so there `-g` does not count.
+    assert_eq!(link(&["-g", "a.o", "-o", "a.wasm"], true), Some("-Os"));
+    assert_eq!(link(&["-g", "-O0", "a.o", "-o", "a.wasm"], true), None);
 }
 
 // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] The driver itself
@@ -1048,6 +1166,7 @@ printf '%s\n' "$@" > "$(dirname "$0")/wasm-opt.args"
         &strings(&["main.o", "-o", &output]),
         true,
         None,
+        kandelo_cc::driver::LinkTarget::Cross,
     )
     .unwrap();
     assert_eq!(status, 0);
@@ -1059,7 +1178,8 @@ printf '%s\n' "$@" > "$(dirname "$0")/wasm-opt.args"
             output.as_str(),
             "-o",
             output.as_str(),
-            SKIP_CONSTRAINT_ANALYSIS
+            SKIP_CONSTRAINT_ANALYSIS,
+            SMALL_ONE_CALLER_INLINING
         ]
     );
 }
@@ -1214,7 +1334,236 @@ fn glue_compiles_stay_c() {
         &strings(&["/tmp/glue/channel_syscall.c"]),
         &toolchain(),
         WasmArch::Wasm32,
-        None,
+        &[],
     );
     assert!(!has(&args, "-fwasm-exceptions"));
+}
+
+// The guest's local directories (`toolchain::LocalDirs`).
+
+/// The toolchain of a build for a Kandelo guest.
+fn guest_toolchain() -> Toolchain {
+    Toolchain {
+        local_dirs: LocalDirs::guest(),
+        ..toolchain()
+    }
+}
+
+fn build_for(toolchain: &Toolchain, language: Language, user_args: &[&str]) -> Vec<String> {
+    build_clang_args(
+        &strings(user_args),
+        toolchain,
+        WasmArch::Wasm32,
+        language,
+        executable_link(8 * MIB),
+        None,
+    )
+    .unwrap()
+}
+
+/// The command shapes the local directories matter to: compiles, links
+/// with and without sources, side modules, C and C++.
+const LOCAL_DIR_COMMANDS: &[(Language, &[&str])] = &[
+    (Language::C, &["-c", "a.c", "-o", "a.o"]),
+    (Language::C, &["-E", "a.c"]),
+    (Language::C, &["a.c", "-lfoo", "-o", "a.wasm"]),
+    (Language::C, &["a.o", "-lfoo", "-o", "a.wasm"]),
+    (Language::C, &["-shared", "-fPIC", "lib.c", "-o", "lib.so"]),
+    (Language::Cxx, &["-c", "a.cpp"]),
+    (Language::Cxx, &["a.cpp", "-o", "a.wasm"]),
+];
+
+#[test]
+fn a_cross_build_searches_no_local_directories() {
+    // The build machine's /usr/local belongs to another system.
+    for (language, command) in LOCAL_DIR_COMMANDS {
+        let args = build_for(&toolchain(), *language, command);
+        assert!(
+            !joined_contains(&args, "/usr/local"),
+            "{command:?}: {args:?}"
+        );
+        assert!(!has(&args, "-nostdinc++"), "{command:?}: {args:?}");
+    }
+}
+
+#[test]
+fn a_guest_build_searches_local_headers_after_the_callers_as_system_headers() {
+    let args = build_for(
+        &guest_toolchain(),
+        Language::C,
+        &[
+            "-Iinc",
+            "-isystem",
+            "sys",
+            "-idirafter",
+            "late",
+            "-c",
+            "a.c",
+        ],
+    );
+    let local = position(&args, "/usr/local/include");
+    assert_eq!(args[local - 1], "-isystem", "{args:?}");
+    assert!(position(&args, "-Iinc") < local, "{args:?}");
+    assert!(position(&args, "sys") < local, "{args:?}");
+    // An assembly-only compile reads no headers; clang must not warn.
+    let start = position(&args, "--start-no-unused-arguments");
+    let end = position(&args, "--end-no-unused-arguments");
+    assert!(start < local && local < end, "{args:?}");
+    // A compile links nothing: clang would warn about an unused -L.
+    assert!(!joined_contains(&args, "-L/usr/local/lib"), "{args:?}");
+    assert!(
+        !has(&args, "-nostdinc++"),
+        "C needs no C++ header order: {args:?}"
+    );
+}
+
+#[test]
+fn a_guest_link_searches_local_libraries_after_the_callers() {
+    for command in [
+        &["main.c", "-Llib", "-lfoo", "-o", "app.wasm"][..],
+        &["main.o", "-L", "lib", "-lfoo", "-o", "app.wasm"],
+        &[
+            "-shared", "-fPIC", "lib.c", "-Llib", "-lfoo", "-o", "lib.so",
+        ],
+        // -nostdlib leaves out libraries, not directories: clang keeps its
+        // sysroot's lib with it, and the local one stays too.
+        &["main.o", "-nostdlib", "-Llib", "-o", "app.wasm"],
+        &["main.o", "-nodefaultlibs", "-Llib", "-o", "app.wasm"],
+    ] {
+        let args = build_for(&guest_toolchain(), Language::C, command);
+        let local = position(&args, "-L/usr/local/lib");
+        let caller = args
+            .iter()
+            .position(|a| a == "-Llib" || a == "lib")
+            .unwrap();
+        assert!(caller < local, "{command:?}: {args:?}");
+        assert_eq!(
+            args.iter().filter(|a| a.contains("/usr/local/lib")).count(),
+            1,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn guest_cxx_compiles_search_libcxx_headers_before_the_local_ones() {
+    // As a Unix C++ compiler does: the C++ library's headers, then the
+    // local headers, then clang's and the sysroot's.
+    let args = build_for(
+        &guest_toolchain(),
+        Language::Cxx,
+        &["-isystem", "sys", "-c", "a.cpp"],
+    );
+    let libcxx = position(&args, "/tmp/sysroot/include/c++/v1");
+    assert_eq!(args[libcxx - 1], "-isystem", "{args:?}");
+    assert!(has(&args, "-nostdinc++"), "{args:?}");
+    assert!(position(&args, "sys") < libcxx, "{args:?}");
+    assert!(libcxx < position(&args, "/usr/local/include"), "{args:?}");
+    // A caller who chooses the C++ headers keeps clang's handling of them.
+    for chooser in [
+        "-nostdinc++",
+        "-stdlib=libstdc++",
+        "-stdlib++-isystem/opt/cxx",
+    ] {
+        let args = build_for(&guest_toolchain(), Language::Cxx, &[chooser, "-c", "a.cpp"]);
+        assert!(!joined_contains(&args, "c++/v1"), "{chooser}: {args:?}");
+        let expected = usize::from(chooser == "-nostdinc++");
+        assert_eq!(
+            args.iter().filter(|a| *a == "-nostdinc++").count(),
+            expected,
+            "{args:?}"
+        );
+        assert!(has(&args, "/usr/local/include"), "{chooser}: {args:?}");
+    }
+    let args = build_for(
+        &guest_toolchain(),
+        Language::Cxx,
+        &["-stdlib=libc++", "-c", "a.cpp"],
+    );
+    assert!(has(&args, "/tmp/sysroot/include/c++/v1"), "{args:?}");
+}
+
+/// A guest toolchain whose sysroot holds musl's `<stdc-predef.h>`.
+fn toolchain_with_stdc_predef(name: &str) -> (Toolchain, String) {
+    let sysroot = std::env::temp_dir().join(format!("kandelo-cc-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(sysroot.join("include")).unwrap();
+    std::fs::write(sysroot.join("include/stdc-predef.h"), "#define __STDC_ISO_10646__ 201206L\n")
+        .unwrap();
+    let sysroot = sysroot.to_str().unwrap().to_string();
+    (Toolchain { sysroot, ..guest_toolchain() }, "stdc-predef.h".to_string())
+}
+
+#[test]
+fn a_compile_reads_musls_stdc_predef_header_first() {
+    let (toolchain, header) = toolchain_with_stdc_predef("predef");
+    for command in [&["-c", "a.c", "-o", "a.o"][..], &["-E", "a.c"], &["a.c", "-o", "a.wasm"]] {
+        let args = build_for(&toolchain, Language::C, command);
+        let at = index_of(&args, &header).expect("stdc-predef include");
+        assert_eq!(args[at - 1], "-include", "{command:?}: {args:?}");
+    }
+    assert!(has(&build_for(&toolchain, Language::Cxx, &["-c", "a.cpp"]), &header));
+}
+
+#[test]
+fn a_sysroot_without_stdc_predef_includes_nothing() {
+    let args = build_for(&guest_toolchain(), Language::C, &["-c", "a.c"]);
+    assert!(!joined_contains(&args, "stdc-predef.h"), "{args:?}");
+}
+
+#[test]
+fn nostdinc_and_freestanding_leave_out_stdc_predef() {
+    let (toolchain, header) = toolchain_with_stdc_predef("nostdinc");
+    for option in ["-nostdinc", "--no-standard-includes", "-nostdlibinc", "-ffreestanding"] {
+        let args = build_for(&toolchain, Language::C, &[option, "-c", "a.c"]);
+        assert!(!has(&args, &header), "{option}: {args:?}");
+    }
+}
+
+#[test]
+fn nostdinc_and_nostdlibinc_leave_out_the_local_headers() {
+    for option in ["-nostdinc", "--no-standard-includes", "-nostdlibinc"] {
+        for language in [Language::C, Language::Cxx] {
+            let source = if language == Language::C {
+                "a.c"
+            } else {
+                "a.cpp"
+            };
+            let args = build_for(&guest_toolchain(), language, &[option, "-c", source]);
+            assert!(
+                !joined_contains(&args, "/usr/local/include"),
+                "{option}: {args:?}"
+            );
+            assert!(!joined_contains(&args, "c++/v1"), "{option}: {args:?}");
+            assert!(!has(&args, "-nostdinc++"), "{option}: {args:?}");
+        }
+    }
+}
+
+#[test]
+fn a_delegated_call_builds_the_guests_arguments_at_host_paths() {
+    // The build machine's driver serving a guest's call searches what the
+    // guest's driver searches, where the build machine reaches it.
+    let guest_sysroot = "/usr/lib/kandelo/wasm32posix/sysroot";
+    let guest = Toolchain {
+        sysroot: guest_sysroot.into(),
+        ..guest_toolchain()
+    };
+    let delegated = Toolchain {
+        sysroot: "/host/sdk/sysroot".into(),
+        local_dirs: LocalDirs::from_delegated_maps(
+            "/host/prefix/include=/usr/local/include\n/host/prefix/lib=/usr/local/lib",
+        ),
+        ..toolchain()
+    };
+    for (language, command) in LOCAL_DIR_COMMANDS {
+        let in_guest = build_for(&guest, *language, command);
+        let native: Vec<String> = build_for(&delegated, *language, command)
+            .iter()
+            .map(|arg| {
+                arg.replace("/host/sdk/sysroot", guest_sysroot)
+                    .replace("/host/prefix", "/usr/local")
+            })
+            .collect();
+        assert_eq!(native, in_guest, "{command:?}");
+    }
 }

@@ -1,0 +1,1 @@
+A thread that names itself with `prctl(PR_SET_NAME)` or `pthread_setname_np` no longer renames its process, so `ps` and `/proc/<pid>/comm` keep showing the program's own name.

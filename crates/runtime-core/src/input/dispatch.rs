@@ -75,7 +75,7 @@ pub fn push_event(
     // distinct ring exactly once — mirroring Linux, where a forked
     // `struct file` carries one `struct evdev_client`. Independent
     // `open()`s keep distinct rings and each still receive the event.
-    let epoch = LAST_DELIVERY_EPOCH.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+    let epoch = LAST_DELIVERY_EPOCH.try_update(Ordering::Relaxed, Ordering::Relaxed,
         |previous| previous.checked_add(1)).expect("input delivery epoch exhausted") + 1;
     crate::process_table::with_processes(|proc| {
         for (_idx, ofd) in proc.ofd_table.iter_mut() {

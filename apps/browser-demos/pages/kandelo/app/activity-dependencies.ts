@@ -10,8 +10,13 @@ export async function localDependency(host: KernelHost, path: string, expected: 
   const entries = await host.readVfsDir(path.slice(0, path.lastIndexOf("/")) || "/");
   const stat = entries?.find(entry => entry.name === path.slice(path.lastIndexOf("/") + 1));
   if (!stat || (stat.mode & 0o170000) !== 0o100000 || stat.size !== expected.size) return null;
-  const bytes = await host.readFile(path);
-  try { await verifyDependency(bytes, expected); return bytes; } catch { return null; }
+  // The image's own copy may still be at its web address. When it cannot be
+  // read, another source can supply the same bytes.
+  try {
+    const bytes = await host.readFile(path);
+    await verifyDependency(bytes, expected);
+    return bytes;
+  } catch { return null; }
 }
 export async function selectedDependency(host: KernelHost, dependency: SessionDependency, selection: DependencySelections[string] | undefined, delivery: "peer" | "hint", signal: AbortSignal) {
   const source = dependency.sources.find(s => s.id === (selection?.source ?? dependency.sources[0]?.id));

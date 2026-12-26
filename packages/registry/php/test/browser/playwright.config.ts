@@ -1,4 +1,5 @@
 import { playwrightRun, playwrightPort } from "../../../../../tests/playwright-run";
+import { browserStorageHome } from "../../../../../apps/browser-demos/playwright-storage";
 import { defineConfig } from "@playwright/test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,24 @@ export default defineConfig({
           args: silentAudio ? ["--mute-audio"] : [],
           ignoreDefaultArgs: silentAudio ? undefined : ["--mute-audio"],
         },
+      },
+    },
+    {
+      name: "firefox",
+      use: {
+        browserName: "firefox",
+        launchOptions: {
+          firefoxUserPrefs: silentAudio ? { "media.volume_scale": "0.0" } : {},
+        },
+      },
+    },
+    {
+      name: "webkit",
+      use: {
+        browserName: "webkit",
+        launchOptions: process.platform === "darwin"
+          ? { env: { ...process.env, CFFIXED_USER_HOME: browserStorageHome("webkit") } }
+          : {},
       },
     },
   ],

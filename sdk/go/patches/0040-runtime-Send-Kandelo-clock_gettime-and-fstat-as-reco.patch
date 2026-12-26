@@ -1,0 +1,236 @@
+runtime: Send Kandelo clock_gettime and fstat as records
+
+The kernel can run a syscall in the calling thread's Worker instead of
+in the kernel Worker, which saves a round trip. It takes a call that
+returns data through a pointer only when the request is a record that
+carries the output buffer in the channel. libc writes such records. The
+runtime passed raw addresses, so each nanotime, walltime and fstat
+still made the round trip.
+
+Add doSyscallOut, which submits a call with one output buffer as a
+record, and use it for nanotime1, walltime1, fstat and the syscall
+package's clock reads. It copies the output from the channel before it
+delivers signals, because a delivery makes syscalls of its own. The
+clock therefore no longer needs a buffer in the M: a nested nanotime
+could overwrite that buffer before the outer call read it.
+
+The record layout comes from Kandelo's Rust definitions through the
+generated zchannel_kandelo.go. Cgo programs still make these syscalls
+from the syscall package through libc, which writes its own records.
+
+Drop this patch if Go gains upstream Kandelo support that submits
+these calls the same way.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index a65c58d5..19b68a48 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -146,6 +146,23 @@ func syscall_kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret in
+ 	return ret, errno
+ }
+ 
++// syscall_kandeloSyscallOut is syscall_kandeloSyscall6 for a call whose
++// argument 1 is an output buffer; see doSyscallOut.
++//
++//go:linkname syscall_kandeloSyscallOut syscall.kandeloSyscallOut
++//go:nosplit
++func syscall_kandeloSyscallOut(number int32, a0 int64, out unsafe.Pointer, size uintptr) (errno int32) {
++	if iscgo {
++		// libc takes the buffer's address and writes the record itself.
++		_, errno = syscall_kandeloSyscall6(number, a0, int64(uintptr(out)), 0, 0, 0, 0)
++		return errno
++	}
++	entersyscall()
++	errno = doSyscallOut(number, a0, out, size)
++	exitsyscall()
++	return errno
++}
++
+ // syscall_kandeloRawSyscall6 backs syscall.RawSyscall: the same channel
+ // submission without entersyscall, for syscalls that do not block. Cgo builds
+ // keep libc's typed path, whose cgocall already accounts for the call.
+@@ -374,14 +391,82 @@ func doSyscall6Raw(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno
+ 		return 0, 38
+ 	}
+ 
+-	*(*uint32)(unsafe.Pointer(base + chNumber)) = uint32(number)
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 0*8)) = a0
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 1*8)) = a1
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 2*8)) = a2
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 3*8)) = a3
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 4*8)) = a4
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 5*8)) = a5
+-	*(*uint32)(unsafe.Pointer(base + chFlags)) = 0
++	return kandeloSubmitRequest(base, number, 0)
++}
++
++// doSyscallOut submits a call whose argument 1 is an output buffer: size
++// bytes at out, a multiple of 8. It sends the call as a record that carries
++// the buffer in the channel, as libc does, instead of the buffer's address:
++// the kernel can run clock_gettime and fstat in the calling Worker only when
++// they arrive this way (docs/in-thread-kernel.md in the Kandelo repository).
++// Returns the kernel's errno, and writes the buffer when it is 0.
++//
++//go:nosplit
++func doSyscallOut(number int32, a0 int64, out unsafe.Pointer, size uintptr) (errno int32) {
++	for {
++		errno = doSyscallOutRaw(number, a0, out, size)
++		if !kandeloDeliverSignals(errno == kandeloEINTR, number, a0, int64(uintptr(out)), false) {
++			return errno
++		}
++	}
++}
++
++// doSyscallOutRaw copies the output out of the channel before it returns:
++// delivering a signal makes syscalls that overwrite the data area.
++//
++//go:nosplit
++func doSyscallOutRaw(number int32, a0 int64, out unsafe.Pointer, size uintptr) (errno int32) {
++	base := getg().m.channelBase
++	if base == 0 {
++		return 38 // ENOSYS, as in doSyscall6Raw
++	}
++	// The payload follows the header and one descriptor, 8-aligned.
++	const payload = (recordHeader + spanDescriptor + 7) &^ 7
++	a1 := int64(uintptr(out))
++	record := base + chData
++	for i := uintptr(0); i < 6; i++ {
++		*(*int64)(unsafe.Pointer(base + chArgs + i*8)) = 0
++		*(*int64)(unsafe.Pointer(record + recordArgsAt + i*8)) = 0
++	}
++	*(*int64)(unsafe.Pointer(base + chArgs + 0*8)) = a0
++	*(*int64)(unsafe.Pointer(base + chArgs + 1*8)) = a1
++	*(*uint32)(unsafe.Pointer(record + recordMagicAt)) = recordMagic
++	*(*uint16)(unsafe.Pointer(record + recordABIAt)) = recordABI
++	*(*uint16)(unsafe.Pointer(record + recordSyscallAt)) = uint16(number)
++	*(*uint16)(unsafe.Pointer(record + recordSpansAt)) = 1
++	*(*uint16)(unsafe.Pointer(record + recordFlagsAt)) = 0
++	*(*uint32)(unsafe.Pointer(record + recordLenAt)) = uint32(payload + size)
++	*(*int64)(unsafe.Pointer(record + recordArgsAt + 0*8)) = a0
++	*(*int64)(unsafe.Pointer(record + recordArgsAt + 1*8)) = a1
++	*(*uint8)(unsafe.Pointer(record + recordHeader + spanKindAt)) = spanKindOut
++	*(*uint8)(unsafe.Pointer(record + recordHeader + spanArgAt)) = 1
++	*(*uint16)(unsafe.Pointer(record + recordHeader + spanPadAt)) = 0
++	*(*uint32)(unsafe.Pointer(record + recordHeader + spanOffsetAt)) = payload
++	*(*uint32)(unsafe.Pointer(record + recordHeader + spanLenAt)) = uint32(size)
++
++	_, errno = kandeloSubmitRequest(base, number, chFlagRecord)
++	if errno != 0 {
++		return errno
++	}
++	for i := uintptr(0); i < size; i += 8 {
++		*(*uint64)(add(out, i)) = *(*uint64)(unsafe.Pointer(record + payload + i))
++	}
++	return 0
++}
++
++// kandeloSubmitRequest submits the request whose arguments are in the channel
++// at base and returns the kernel's reply.
++//
++//go:nosplit
++func kandeloSubmitRequest(base uintptr, number int32, flags uint32) (ret int64, errno int32) {
++	*(*uint32)(unsafe.Pointer(base + chNumber)) = uint32(number)
++	*(*uint32)(unsafe.Pointer(base + chFlags)) = flags
+ 
+ 	// Deliver the request through the host's submit import. It returns 0
+ 	// once the channel holds the result. Whether the call ran in this
+diff --git a/src/runtime/os_kandelo.go b/src/runtime/os_kandelo.go
+index bf4dd2f9..bec33087 100644
+--- a/src/runtime/os_kandelo.go
++++ b/src/runtime/os_kandelo.go
+@@ -219,10 +219,8 @@ func walltime() (sec int64, nsec int32) {
+ }
+ 
+ func walltime1() (sec int64, nsec int32) {
+-	timespec := &getg().m.clockTimespec
+-	_, errno := doSyscall(sysClockGettime, kandeloClockRealtime,
+-		int64(uintptr(unsafe.Pointer(&timespec[0]))), 0)
+-	if errno != 0 {
++	var timespec [2]int64
++	if doSyscallOut(sysClockGettime, kandeloClockRealtime, unsafe.Pointer(&timespec), unsafe.Sizeof(timespec)) != 0 {
+ 		return 0, 0
+ 	}
+ 	return timespec[0], int32(timespec[1])
+@@ -243,10 +241,8 @@ func walltime1() (sec int64, nsec int32) {
+ //
+ //go:nosplit
+ func nanotime1() int64 {
+-	timespec := &getg().m.clockTimespec
+-	_, errno := doSyscall(sysClockGettime, kandeloClockMonotonic,
+-		int64(uintptr(unsafe.Pointer(&timespec[0]))), 0)
+-	if errno != 0 {
++	var timespec [2]int64
++	if doSyscallOut(sysClockGettime, kandeloClockMonotonic, unsafe.Pointer(&timespec), unsafe.Sizeof(timespec)) != 0 {
+ 		return 0
+ 	}
+ 	return timespec[0]*1000000000 + timespec[1]
+@@ -266,7 +262,6 @@ type mOS struct {
+ 	callbackCurgHandle      uintptr
+ 	callbackG0SP            uintptr
+ 	foreignCStackActive     uintptr
+-	clockTimespec           [2]int64
+ 	signalDeliveryActive    bool
+ 	waitsema                uint32 // semaphore for parking on locks
+ }
+diff --git a/src/syscall/channel_kandelo.go b/src/syscall/channel_kandelo.go
+index 0b5acdc1..f6ae3312 100644
+--- a/src/syscall/channel_kandelo.go
++++ b/src/syscall/channel_kandelo.go
+@@ -6,7 +6,7 @@
+ 
+ package syscall
+ 
+-import _ "unsafe" // for go:linkname
++import "unsafe" // also for go:linkname
+ 
+ // This file gives the syscall package direct access to the Kandelo syscall
+ // channel. The runtime owns writing and submitting channel requests (see
+@@ -36,6 +36,14 @@ func kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, err
+ //go:linkname kandeloRawSyscall6
+ func kandeloRawSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno int32)
+ 
++// kandeloSyscallOut is kandeloSyscall6 for a call whose argument 1 is an
++// output buffer: size bytes at out, a multiple of 8. The runtime supplies it
++// too, and sends the buffer in the channel so the kernel can run the call in
++// the calling Worker.
++//
++//go:noescape
++func kandeloSyscallOut(number int32, a0 int64, out unsafe.Pointer, size uintptr) (errno int32)
++
+ // Kandelo kernel syscall numbers. These match crates/shared/src/lib.rs
+ // (enum Syscall / mod extended_syscalls) and the musl overlay's bits/syscall.h;
+ // they are the kernel's own numbering, not the classic Linux amd64 numbers.
+diff --git a/src/syscall/fs_kandelo.go b/src/syscall/fs_kandelo.go
+index 99a6b4fa..c66a1eb5 100644
+--- a/src/syscall/fs_kandelo.go
++++ b/src/syscall/fs_kandelo.go
+@@ -224,12 +224,11 @@ func fd_seek(fd int32, offset filedelta, whence uint32, newoffset *filesize) Err
+ // https://github.com/WebAssembly/WASI/blob/a2b96e81c0586125cc4dc79a5be0b78d9a059925/legacy/preview1/docs.md#-fd_fdstat_set_rightsfd-fd-fs_rights_base-rights-fs_rights_inheriting-rights---result-errno
+ func fd_fdstat_set_rights(fd int32, rightsBase rights, rightsInheriting rights) Errno { return ENOSYS }
+ 
+-// fd_filestat_get fills a Stat_t from the kernel fstat(2). The kernel writes a
+-// native struct stat directly into the target via the raw pointer, so this
+-// converts that into the Go Stat_t layout expected by the os package.
++// fd_filestat_get fills a Stat_t from the kernel fstat(2), converting the
++// kernel's native struct stat into the Go Stat_t layout the os package expects.
+ func fd_filestat_get(fd int32, buf unsafe.Pointer) Errno {
+ 	var ks kernelStat
+-	_, errno := kandeloSyscall6(kSysFstat, int64(fd), int64(uintptr(unsafe.Pointer(&ks))), 0, 0, 0, 0)
++	errno := kandeloSyscallOut(kSysFstat, int64(fd), unsafe.Pointer(&ks), unsafe.Sizeof(ks))
+ 	if errno != 0 {
+ 		return kandeloErrno(errno)
+ 	}
+diff --git a/src/syscall/syscall_kandelo.go b/src/syscall/syscall_kandelo.go
+index 46bf10d9..8aa69007 100644
+--- a/src/syscall/syscall_kandelo.go
++++ b/src/syscall/syscall_kandelo.go
+@@ -617,8 +617,7 @@ func clock_time_get(id clockid, _ timestamp, time *timestamp) Errno {
+ 		return EFAULT
+ 	}
+ 	var timespec [2]int64
+-	_, errno := kandeloSyscall6(kSysClockGettime, int64(id), int64(uintptr(unsafe.Pointer(&timespec[0]))), 0, 0, 0, 0)
+-	runtime.KeepAlive(&timespec)
++	errno := kandeloSyscallOut(kSysClockGettime, int64(id), unsafe.Pointer(&timespec), unsafe.Sizeof(timespec))
+ 	if errno != 0 {
+ 		return kandeloErrno(errno)
+ 	}

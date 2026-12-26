@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // The GNU build tools work together inside Kandelo: autoreconf (Autoconf,
 // Automake, Libtool, autopoint, an Autoconf Archive macro) generates the
@@ -44,12 +45,12 @@ describe.skipIf(!available)("GNU build tools inside Kandelo (Node host, build im
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "-c", script],
         sourceDateEpoch: 1704067200,
         timeoutMs: 1_500_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     const read = (name: string) => {
@@ -62,8 +63,8 @@ describe.skipIf(!available)("GNU build tools inside Kandelo (Node host, build im
     // config.guess identified the machine, so this is a native build: the
     // configure tests ran inside Kandelo rather than being assumed.
     const configureLog = read("configure.log");
-    expect(configureLog).toMatch(/checking build system type\.\.\. wasm32-unknown-kandelo/);
-    expect(configureLog).toMatch(/checking host system type\.\.\. wasm32-unknown-kandelo/);
+    expect(configureLog).toMatch(/checking build system type\.\.\. wasm32-unknown-kandelo-musl$/m);
+    expect(configureLog).toMatch(/checking host system type\.\.\. wasm32-unknown-kandelo-musl$/m);
     expect(configureLog).toMatch(/checking whether we are cross compiling\.\.\. no/);
     expect(configureLog).toMatch(/checking for greeting >= 1\.0\.\.\. yes/);
     expect(configureLog).toMatch(/checking whether to use NLS\.\.\. yes/);

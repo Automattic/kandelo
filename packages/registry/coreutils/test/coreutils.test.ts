@@ -235,6 +235,21 @@ describe.skipIf(!hasCoreutils)("GNU coreutils", () => {
     );
   }, 60_000);
 
+  // The rootfs links /usr/bin/arch to coreutils, as macOS and Linux
+  // provide arch. coreutils builds arch only when asked; without it the
+  // link printed "unknown program", and Perl's Configure took that output
+  // for the architecture name.
+  it("arch prints the machine name", async () => {
+    const result = await runCentralizedProgram({
+      programPath: coreutilsBinary!,
+      argv: ["arch"],
+      timeout: 10_000,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("wasm32");
+  }, 60_000);
+
   it("cut extracts fields", async () => {
     const result = await runCentralizedProgram({
       programPath: coreutilsBinary!,

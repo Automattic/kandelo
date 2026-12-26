@@ -136,9 +136,11 @@ machine is given its RAM size, and the kernel charges every group against it:
 memoryGroups: { totalBytes: 1024 * 1024 * 1024, maximumGroups: 8 }
 ```
 
-When the option is omitted the hosts use the runtime memory profile: 1 GiB
+When the option is omitted the hosts use the runtime memory profile: 2 GiB
 and 8 groups on a desktop browser and on Node.js, 512 MiB and 2 groups on a
-constrained browser. On WebKit a shared memory's maximum is reserved when it
+constrained browser. The shell image asks for a 1 GiB `display` group, the
+most one group can hold; the browser app lowers that to 512 MiB on a
+constrained browser before it asks the kernel. On WebKit a shared memory's maximum is reserved when it
 is constructed, so the kernel constructs a group's backing at its full budget
 there and the total is real address space; elsewhere a backing starts at one
 granule and grows. A reservation the engine has not yet collected can make a
@@ -226,7 +228,7 @@ Process-exit stopping and publication use a kernel continuation as well. It reta
 A reaped process-group leader retained in `Limbo` carries identity, not live execution, so it cannot block retirement of its already stopped image. Cooperative stop changes the SDK pause wait predicate before notifying; a task entering its wait after the notification must observe the changed predicate instead of sleeping indefinitely.
 A stop can also land while a Worker is inside a host import, for example while a sibling thread follows its exit-retirement marker into `kernel_exit` during process exit. The Worker's address-space accessor treats the replica's cleared run word as that stop and unwinds the Worker, as the native checkpoint does, instead of reading the stopped address space. Import failure classification counts that unwind as retirement. A replica whose serial, generation or root names another image is still a protocol fault.
 
-Grouped completion authority also belongs to the actual `ProcessTable`. It retains the exact task/channel/request, full-width result, prepared signal and native observation identity. Rust consumes flags and grants dispatch, publication, stop holds, interruption, discard and the terminal unwind selected by actual thread exit, process exit or exec commit. Native Promise settlement grants no publication or reuse permission. A completion holds physical controls independently of native pins until Rust accepts its final acknowledgement; physical release prunes idle metadata without a later host callback. Ordinary signal dequeue and direct host transfer publication cannot bypass this owner for grouped tasks.
+Grouped completion authority also belongs to the actual `ProcessTable`. It retains the exact task/channel/request, full-width result, prepared signal and native observation identity. Rust consumes flags and grants dispatch, publication, stop holds, interruption, discard and the terminal unwind selected by actual thread exit, process exit or exec commit. A request can outlive its image: a Worker parks on a request it has just published, a parked Worker counts as quiescent, and so a stop can finish before the host dispatches that request. Capture and terminal both acknowledge such a request without a call, and its channel goes with the image's retirement (`ProcessTable::group_request_outlived_image`). Native Promise settlement grants no publication or reuse permission. A completion holds physical controls independently of native pins until Rust accepts its final acknowledgement; physical release prunes idle metadata without a later host callback. Ordinary signal dequeue and direct host transfer publication cannot bypass this owner for grouped tasks.
 
 Rust preflights all destination words before writing a signal record or publishing a result. Consecutive words on the same virtual page reuse the private-frame translation for that synchronous operation. Publication validates the entire locked SDK wait queue, records the first matching waiter, then writes the result and wakes that waiter. An unlinked node stays allocated until its waiting task returns.
 
@@ -463,6 +465,21 @@ leads with the boundary and the tool that produces a variant
 library. Install a library stamped (`cargo xtask stamp-abi-contract`)
 before translating it: the translator records the stamped bytes' digest.
 Ordinary processes load the ordinary library unchanged.
+
+**Programs linked against shared libraries** run in a group too, once the
+program and each library are translated
+([programs that share libraries](sdk-guide.md#programs-that-share-libraries)).
+Each process has its own copy of a library's writable data, as in an ordinary
+process.
+
+Processes of all groups share one compiled copy of each translated library
+(`host/src/shared-libraries.ts`). The kernel worker has the kernel admit the
+variant with the same checks (`admit_installed_variant`), reads it, compares
+its SHA-256 with the admitted one and compiles it. It does this before it
+starts a program that was linked against the library, and after a program
+opened one with `dlopen`. A process that receives the module then neither
+reads nor scans the library again. Without it the process loads the variant
+as described above.
 
 The package build derives the variants: every `.so` runtime file of a
 program package with a grouped output (ScummVM's engine plugins), and every

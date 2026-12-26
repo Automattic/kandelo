@@ -24,7 +24,7 @@ mod tests;
 #[derive(Clone, Copy, Debug)]
 pub struct LegacyHandlerLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for LegacyHandlerLimits {
     fn default() -> Self {
@@ -105,7 +105,7 @@ impl LegacyHandlerPlan {
 
 struct Budget {
     metadata: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl Budget {
     fn metadata(&mut self, count: usize) -> Result<()> {
@@ -119,7 +119,7 @@ impl Budget {
     fn work(&mut self, count: usize) -> Result<()> {
         self.work = self
             .work
-            .checked_sub(count)
+            .checked_sub(crate::limits::units(count))
             .context("legacy handler plan exceeds work budget")?;
         Ok(())
     }

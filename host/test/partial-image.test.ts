@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
+import { isExternalLazyReference, normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
 import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
@@ -44,7 +44,7 @@ const PROBES: Record<string, string> = {
   fbdoom: "test -x /usr/bin/fbdoom && test -x /usr/bin/doom-launch && echo fbdoom-wrapper-ok",
   cargo: "cargo --version",
   rustc: "/usr/libexec/rustc --version",
-  "kandelo-rustc": '. /etc/profile.d/rust.sh; test "$RUST_LIBC_UNSTABLE_MUSL_V1_2_3" = 1; rustc --print sysroot',
+  "kandelo-rustc": "rustc --print sysroot",
   "dosbox-pure": "dosbox-pure --info; dos-play --list",
   php: "php -n -d extension=gd.so -r 'if (!extension_loaded(\"gd\")) exit(1); echo \"php-gd-ok\", PHP_EOL;'",
   // Reads the kernel's own message ring and writes to the system log. `-r`
@@ -63,7 +63,7 @@ const PROBES: Record<string, string> = {
   patch: "patch --version | head -n 1",
   // The LLVM binary tools under their binutils names; each name selects the
   // tool's mode, so `ranlib`, `strip` and `addr2line` print their own usage.
-  // No plain `readelf` (see LLVM_BINARY_TOOL_SPECS).
+  // No plain `readelf` (see docs/posix-status.md).
   clang: "for t in ar ranlib nm strip objcopy objdump llvm-readelf size strings c++filt addr2line; do " +
     "\"$t\" --version | grep -q 'LLVM version' && echo \"llvm-tool-ok $t\"; done; " +
     "readlink /usr/bin/strip; command -v readelf || echo no-readelf",
@@ -113,7 +113,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     fs.loadImage(imageBytes());
     const lazy = fs.lazyEntries();
     const uris = new Set([
-      ...lazy.files.filter(file => file.archiveId === 0).map(file => file.uri),
+      // A demo's sample data loads from its publisher's own address.
+      ...lazy.files.filter(file => file.archiveId === 0 && !isExternalLazyReference(file.uri)).map(file => file.uri),
       ...lazy.archives.map(archive => archive.uri),
     ]);
     for (const uri of uris) {
@@ -137,8 +138,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     }
     const script = [
       "set -eu",
-      'test "$OSTYPE" = kandelo',
-      'test "$MACHTYPE" = wasm32-unknown-kandelo',
+      'test "$OSTYPE" = kandelo-musl',
+      'test "$MACHTYPE" = wasm32-unknown-kandelo-musl',
       "echo partial-boot-ok",
       ...probes,
     ].join("\n");
@@ -264,8 +265,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toContain("count lines of code");
         expect(stdout).toContain("display file contents in hexadecimal");
       }
-      if (manifest!.packages.includes("cargo")) expect(stdout).toContain("cargo 1.97.0-nightly");
-      if (manifest!.packages.includes("rustc")) expect(stdout).toContain("rustc 1.97.0-nightly");
+      if (manifest!.packages.includes("cargo")) expect(stdout).toContain("cargo 1.102.0-nightly");
+      if (manifest!.packages.includes("rustc")) expect(stdout).toContain("rustc 1.102.0-nightly");
       if (manifest!.packages.includes("kandelo-rustc")) expect(stdout).toContain("/usr");
       if (manifest!.packages.includes("dosbox-pure")) {
         expect(stdout).toContain("CPU: x86 interpreter");

@@ -1,4 +1,3 @@
-import type { MouseInputPacket } from "./input/input-source.js";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
@@ -12,7 +11,7 @@ import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { VfsChangeEvent } from "./vfs/types";
 // Shared verbatim with the peer host protocol. See kernel-protocol-shared.ts
 // for which types are NOT shared and why.
-import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 export type {
@@ -24,6 +23,7 @@ export type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -54,6 +54,7 @@ export type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -73,6 +74,7 @@ import type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -103,6 +105,7 @@ import type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -121,11 +124,8 @@ import type {
  * lifecycle. The main thread is a thin UI proxy that sends messages here.
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
-import type { MountSpec } from "./vfs/default-mounts";
-import type { InputEvent } from "./input/input-source";
 import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
@@ -191,16 +191,13 @@ export interface InitMessage {
   vfsImage: Uint8Array;
   /** Positioned OPFS source in place of `vfsImage`; opened by the kernel worker. */
   opfsImage?: OpfsFileReference;
-  opfsImageIntegrity?: OpfsImageIntegrity;
-  rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
-  experimentalKifsV3Identity?: string;
-  experimentalFixedPersistenceName?: string;
+  opfsImageIntegrity?: ImageIntegrity;
+  /** A saved computer that needs no image: its own disk has everything. */
+  savedDisk?: import("./vfs/saved-computer").SavedDiskSource;
   experimentalResizablePersistenceName?: string;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
-  /** Exact image/scratch mount contract. Absent preserves the host default. */
-  rootfsMountSpec?: MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
   /** Base URL for relative lazy file/archive URLs stored in vfsImage. */
   lazyUrlBase?: string;
   /**
@@ -228,7 +225,11 @@ export interface InitMessage {
   lazyAssetDirectory?: string;
   /** Exhaustive exact-byte lazy transport for this image; no network fallback. */
   closedLazyAssets?: ClosedLazyAsset[];
-  workerEntryUrl: string;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: MessagePort;
   bridgePort?: MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */
@@ -257,6 +258,8 @@ export interface InitMessage {
     maxProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
+    /** Forwarded to KernelConfig.directSyscalls. */
+    directSyscalls?: boolean;
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */
@@ -330,6 +333,24 @@ export interface ReadVfsDirMessage {
 }
 
 
+/**
+ * Set the limits that the machine's image asks for, before the first process.
+ * They are in `init` when the page has read the image. A saved computer's page
+ * learns them from the disk, which the kernel worker mounts first.
+ */
+export interface SetProcessLimitsMessage {
+  type: "set_process_limits";
+  requestId: number;
+  limits: ProcessLimits;
+}
+
+export interface ProcessLimits {
+  maxWorkers: number;
+  maxMemoryPages: number;
+  /** See `InitMessage.config.maxProcessMemoryBytes`. */
+  maxProcessMemoryBytes: number;
+}
+
 /** Describe one path (following symlinks) through the worker-owned VFS. */
 export interface StatVfsPathMessage {
   type: "stat_vfs_path";
@@ -349,64 +370,10 @@ export interface IsStdinConsumedMessage {
   pid: number;
 }
 
-/** Single packet or ordered motion packets for `/dev/input/mice`. */
-export type MouseInjectMessage = { type: "mouse_inject" } & (
-  MouseInputPacket | { packets: readonly MouseInputPacket[] }
-);
-
-/**
- * Main-thread → kernel-worker evdev injection. The main thread's
- * `BrowserInputSource` translates DOM events to evdev records and
- * forwards them here; the worker calls
- * `CentralizedKernelWorker.injectInputEvent` which routes the record
- * through the kernel's fan-out (`kernel_input_event` → `push_event`)
- * to `/dev/input/event{0,1}` and wakes any blocked reader.
- */
-export interface InputEventInjectMessage {
-  type: "input_event_inject";
-  device: 0 | 1;
-  ev_type: number;
-  code: number;
-  value: number;
-}
-
-/**
- * Main-thread → kernel-worker batched evdev injection. One `SYN_REPORT`
- * frame's worth of records crosses in a single message so the worker runs
- * one kernel entry and one pending-reader wake scan for the whole frame
- * instead of one per record. `attachInputSource` produces these via
- * `batchBySynReport`; `injectInputEvent` remains for single-record paths.
- */
-export interface InputEventBatchInjectMessage {
-  type: "input_event_batch_inject";
-  records: InputEvent[];
-}
-
-/**
- * Main-thread → kernel-worker canvas-dims update. Tells the kernel
- * the current host canvas dimensions so EVIOCGABS on
- * `/dev/input/event1` reports the right `ABS_X.maximum` /
- * `ABS_Y.maximum`. Sent at boot once the canvas exists; resend on
- * canvas resize.
- */
-export interface SetInputCanvasDimsMessage {
-  type: "set_input_canvas_dims";
-  width: number;
-  height: number;
-}
-
-/**
- * Main-thread → kernel-worker audio drain request. The main thread's
- * AudioContext scheduler ticks every ~50 ms, asks the kernel ring for
- * up to `maxBytes` of PCM samples, and feeds them to a chained
- * `AudioBufferSourceNode`. The worker responds with the bytes plus the
- * configured (rate, channels) so the main thread can size its
- * AudioBuffer correctly.
- */
-export interface AudioDrainMessage {
-  type: "audio_drain";
-  requestId: number;
-  maxBytes: number;
+/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
+export interface InputReportMessage {
+  type: "input_report";
+  records: Uint8Array;
 }
 
 /**
@@ -492,7 +459,9 @@ export type MainToKernelMessage =
   | ReadVfsFileMessage
   | ReadVfsFileRangeMessage
   | ReadVfsDirMessage
+  | SetProcessLimitsMessage
   | StatVfsPathMessage
+  | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | UnlinkVfsFileMessage
   | ExportRootfsImageMessage
@@ -522,11 +491,8 @@ export type MainToKernelMessage =
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
-  | MouseInjectMessage
-  | InputEventInjectMessage
-  | InputEventBatchInjectMessage
-  | SetInputCanvasDimsMessage
-  | AudioDrainMessage
+  | GetDirectSyscallCountsRequestMessage
+  | InputReportMessage
   | { type: "pcm_output_failed" }
   | { type: "audio_snapshot"; requestId: number }
   | EnumProcsRequestMessage

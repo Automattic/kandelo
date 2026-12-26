@@ -25,6 +25,8 @@ export interface BenchmarkStaticArtifactSelection {
   path: string;
   suites: string[];
   hosts?: Array<"node" | "browser">;
+  /** The browser page loads it only for its own suites, not at module load. */
+  browserOnDemand?: boolean;
 }
 
 export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
@@ -35,6 +37,10 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
   {
     path: "benchmarks/wasm/stdin-throughput.wasm",
     suites: ["stdin-throughput"],
+  },
+  {
+    path: "benchmarks/wasm/input-delivery.wasm",
+    suites: ["input-delivery"],
   },
   {
     path: "benchmarks/wasm/hello.wasm",
@@ -57,13 +63,21 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
     path: "benchmarks/wasm/spawn-bench.wasm",
     suites: ["spawn-scratch"],
   },
+  {
+    // WHY on demand: it needs the Go toolchain, which the C suites do not.
+    path: "benchmarks/wasm/go-bench.wasm",
+    suites: ["go-runtime"],
+    browserOnDemand: true,
+  },
 ];
 
 export const RUNNABLE_BENCHMARK_SUITES = [
   "syscall-io",
   "stdin-throughput",
+  "input-delivery",
   "process-lifecycle",
   "spawn-scratch",
+  "go-runtime",
   "wordpress",
   "mariadb-aria",
   "mariadb-aria-64",
@@ -94,9 +108,9 @@ export function benchmarkStaticArtifactEvidenceFlags(options: {
   return benchmarkInputEvidenceFlags({
     host: options.host,
     suiteFilter: options.suiteFilter,
-    // The browser benchmark page imports every browser-compatible micro Wasm
-    // URL at module load, before a suite is selected. Node loads by suite.
-    suites: options.host === "browser"
+    // The browser benchmark page imports every other browser-compatible micro
+    // Wasm URL at module load, before a suite is selected. Node loads by suite.
+    suites: options.host === "browser" && !options.artifact.browserOnDemand
       ? RUNNABLE_BENCHMARK_SUITES
       : options.artifact.suites,
     hosts: options.artifact.hosts,

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { extractZipEntry, parseZipCentralDirectory } from "../../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { cargoProjectFiles, cargoProjectBinaryFiles } from "./cargo-project";
 import { resolveBinary, tryResolveBinary, tryResolveBinaries } from "../../src/binary-resolver";
 

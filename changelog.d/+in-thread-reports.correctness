@@ -1,0 +1,1 @@
+**Files and streams no longer get stuck behind an idle program.** When a program opened a streamed file dropped on the machine, or saved a file the page watches, and then waited, the host was not told until something else happened. A streamed drop could hang, and a file's last change could go unnoticed. Both are now reported at once.

@@ -15,6 +15,9 @@ pub mod redo_journal;
 pub(crate) mod stat_invalidation;
 mod record_cache;
 mod stream_cursor;
+pub(crate) mod image_copy;
+use image_copy::ImageEdits;
+pub(crate) use image_copy::Portable;
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
@@ -25,6 +28,7 @@ pub use crate::filesystem_tree::NamespaceKey as Key;
 mod namespace;
 #[cfg(test)]
 pub(crate) use namespace::NEXT_DIRENT_CALLS;
+pub(crate) use namespace::deferred;
 pub use namespace::{
     DEFERRED_FILE, IMAGE_METADATA, InodeRecord, KifsNamespace, ROOT_INODE, SYMLINK_TARGET,
     Timestamp,
@@ -39,17 +43,23 @@ const SUPERBLOCK_BYTES: usize = 168;
 const CHECKSUM_START: usize = 136;
 const MAGIC: &[u8; 4] = b"KIFS";
 pub(crate) const VERSION: u32 = 3;
+
+/// `f_type` of a mounted volume: "KIFS" in ASCII.
+///
+/// `host/src/statfs.ts` reports the same value, so a program sees one
+/// filesystem type whichever side answers `statfs`.
+pub const SUPER_MAGIC: u32 = 0x5346_494B;
 const LIVE_BLOCK_DIGEST: [u8; 32] = [0; 32];
 
 fn metadata_cache_budget() -> usize {
-    (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(crate::positioned_storage::READ_CACHE_MAX_BYTES)
+    (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(128 * 1024)
 }
 
 fn record_cache_budget() -> usize {
     (metadata_cache_budget() / 4).min(8 * 1024)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Usage {
     pub capacity_blocks: u64,
     pub data_blocks: u64,
@@ -57,9 +67,19 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub(crate) fn add_blocks(&mut self, count: u64) {
+        self.data_blocks += count;
+        self.metadata_bytes +=
+            count * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+    }
+
+    pub(crate) fn add_metadata(&mut self, key: Key<'_>, value: &[u8]) -> Result<(), Errno> {
+        self.metadata_bytes += record_bytes(EncodedKey::new(key)?.bytes(), value.len());
+        Ok(())
+    }
+
     fn with_buffered_blocks(mut self, count: usize) -> Self {
-        self.data_blocks += count as u64;
-        self.metadata_bytes += count as u64 * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+        self.add_blocks(count as u64);
         self
     }
 
@@ -92,6 +112,11 @@ struct Superblock {
     level: u8,
     identity: [u8; 32],
 }
+
+/// A committed tree another reader has already checked. An image keeps this
+/// between reads, so each one starts at the tree and not at the superblocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct KifsVolumeRoot(Superblock);
 
 impl Superblock {
     fn encode(self) -> [u8; SUPERBLOCK_BYTES] {
@@ -227,6 +252,21 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let mut volume = Self::from_committed(storage, committed, first_write_slot);
         volume.verify_root()?;
         Ok(volume)
+    }
+
+    pub(crate) fn root(&self) -> KifsVolumeRoot {
+        KifsVolumeRoot(self.live)
+    }
+
+    /// Read a tree whose root this storage already proved. Read-only: the
+    /// superblock slots are not consulted, so publication order is unknown.
+    pub(crate) fn at_root(storage: S, root: KifsVolumeRoot) -> Self {
+        Self::from_committed(storage, root.0, 0)
+    }
+
+    /// The bytes the committed volume occupies.
+    pub(crate) fn committed_bytes(&self) -> Result<u64, Errno> {
+        offset(self.live.end)
     }
 
     fn from_committed(storage: S, committed: Superblock, first_write_slot: u64) -> Self {
@@ -386,15 +426,55 @@ impl<S: PositionedStorage> KifsVolume<S> {
     }
 
     fn visit_export_range(
-        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>) -> Result<(), Errno>,
+        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let root = self.live;
         self.tree().visit(root.root, root.level, None, Bounds { after: Some(after), end: Some(end) },
-            &mut |_, _, key, _| {
-                visit(decode_key(key)?)?;
+            &mut |_, _, key, value| {
+                visit(decode_key(key)?, value)?;
                 Ok(true)
             })?;
         Ok(())
+    }
+
+    /// Allocated blocks of a file in `range`, in order, until `output` is full.
+    pub(crate) fn file_blocks(
+        &mut self,
+        inode: u64,
+        range: core::ops::Range<u64>,
+        output: &mut [u64],
+    ) -> Result<usize, Errno> {
+        if range.is_empty() || output.is_empty() {
+            return Ok(0);
+        }
+        let mut found = 0;
+        let (previous, prefix);
+        let after = if range.start == 0 {
+            prefix = key_prefix(3, inode);
+            &prefix[..]
+        } else {
+            previous = EncodedKey::new(Key::Block { inode, block: range.start - 1 })?;
+            previous.bytes()
+        };
+        let root = self.live;
+        self.tree().visit(
+            root.root,
+            root.level,
+            None,
+            Bounds { after: Some(after), end: Some(&prefix_end(3, inode)) },
+            &mut |_, _, key, _| match decode_key(key)? {
+                Key::Block { inode: actual, block } if actual == inode => {
+                    if block >= range.end {
+                        return Ok(false);
+                    }
+                    output[found] = block;
+                    found += 1;
+                    Ok(found < output.len())
+                }
+                _ => Err(Errno::EIO),
+            },
+        )?;
+        Ok(found)
     }
 
     pub fn next_in_directory(
@@ -438,9 +518,66 @@ impl<S: PositionedStorage> KifsVolume<S> {
     }
 
     pub(crate) fn verified_record_count(&mut self) -> Result<u64, Errno> {
+        let mut records = 0u64;
+        self.visit_verified(|_, _| {
+            records += 1;
+            Ok(())
+        })?;
+        Ok(records)
+    }
+
+    /// Check everything [`Self::verify`] does and hand over each record in key
+    /// order. A block's value is its location, not its content. A record is
+    /// visited before the checks that need the whole tree, so the caller must
+    /// discard what it built when this fails.
+    pub(crate) fn visit_verified(
+        &mut self,
+        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_records(Contents::Checked, visit)
+    }
+
+    /// [`Self::visit_verified`] without reading file contents. A damaged file
+    /// block is then found by the read that needs it, which checks it too.
+    pub(crate) fn visit_tree(
+        &mut self,
+        visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_records(Contents::Unread, visit)
+    }
+
+    /// Make this volume a disk of its own, with at least the space it has now.
+    /// `apply` runs in the same transaction. One published commit changes
+    /// everything: before its first copy is written the volume opens under its
+    /// old identity, and afterwards only under the new one.
+    pub(crate) fn adopt(
+        &mut self,
+        identity: [u8; 32],
+        capacity_blocks: u64,
+        apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.transaction(|transaction| {
+            apply(transaction)?;
+            transaction.next.identity = identity;
+            transaction.next.usage.capacity_blocks = capacity_blocks;
+            Ok(())
+        })?;
+        // As in `KifsVolumeBuilder::finish`: a new disk starts with both.
+        for slot in [0, 1] {
+            if read_superblock(&mut self.storage, slot)? != Some(self.live) {
+                return Err(Errno::EIO);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_records(
+        &mut self,
+        contents: Contents,
+        mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
         let root = self.live;
         let journal_tail_start = self.journal_tail_start;
-        let mut records = 0u64;
         let mut found = Usage {
             capacity_blocks: root.usage.capacity_blocks,
             data_blocks: 0,
@@ -462,21 +599,25 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     return Err(Errno::EIO);
                 }
                 last = Some(EncodedKey::from_bytes(key));
-                match decode_key(key)? {
+                let key_bytes = key;
+                let key = decode_key(key)?;
+                match key {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
                     Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
                         check_block_extent(location, leaf)?;
-                        if !payload_reads.can_append(location) {
-                            payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                        if contents == Contents::Checked {
+                            if !payload_reads.can_append(location) {
+                                payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                            }
+                            payload_reads.append(location);
                         }
-                        payload_reads.append(location);
                         found.data_blocks += 1;
                     }
                     _ => {}
                 }
-                records += 1;
-                found.metadata_bytes += record_bytes(key, value.len());
+                found.metadata_bytes += record_bytes(key_bytes, value.len());
+                visit(key, value)?;
                 Ok(true)
             },
         )?;
@@ -484,7 +625,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         if found != root.usage {
             return Err(Errno::EIO);
         }
-        Ok(records)
+        Ok(())
     }
 
     /// Stream reachable records into an empty target and verify the result
@@ -502,7 +643,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
         identity: [u8; 32],
     ) -> Result<KifsVolume<T>, Errno> {
         self.publish_pending()?;
-        self.build_checkpoint(target, identity, None)
+        let mut candidate = self.build_checkpoint(target, identity, None, None)?;
+        candidate.verify()?;
+        Ok(candidate)
     }
 
     fn build_checkpoint<T: PositionedStorage>(
@@ -510,6 +653,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         target: T,
         identity: [u8; 32],
         buffered: Option<&namespace::WriteBuffer>,
+        mut edits: Option<&mut ImageEdits<'_>>,
     ) -> Result<KifsVolume<T>, Errno> {
         if let Some(error) = self.publication_error {
             return Err(error);
@@ -517,8 +661,14 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let root = self.live;
         let journal_tail_start = self.journal_tail_start;
         let expected_usage = buffered.map_or(root.usage, |buffer| buffer.usage(root.usage));
-        let mut ranges = buffered.into_iter().flat_map(|buffer| buffer.ranges()).peekable();
-        let mut builder = KifsVolumeBuilder::new(target, root.usage.capacity_blocks, identity)?;
+        let orphans = edits.as_deref().map_or(&[][..], |edits| edits.orphans);
+        let mut ranges = buffered
+            .into_iter()
+            .flat_map(|buffer| buffer.ranges())
+            .filter(|range| orphans.binary_search(&range.location().0).is_err())
+            .peekable();
+        let capacity = edits.as_deref().map_or(root.usage.capacity_blocks, |edits| edits.capacity_blocks);
+        let mut builder = KifsVolumeBuilder::new(target, capacity, identity)?;
         if buffered.is_some() {
             // 2026-12-02: Checkpoint writes form one contiguous stream.
             // Group more blocks per positioned call while the target is
@@ -566,6 +716,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
             Bounds::ALL,
             &mut |storage, leaf, key, value| {
                 let key = decode_key(key)?;
+                if edits.is_some() && image_copy::belongs_to_orphan(orphans, key) {
+                    return Ok(true);
+                }
                 if let Key::Block { inode, block } = key {
                     let location = PageRef::decode(value, leaf)?;
                     check_block_extent(location, leaf)?;
@@ -590,18 +743,24 @@ impl<S: PositionedStorage> KifsVolume<S> {
                         return Ok(true);
                     }
                 }
-                builder.push_metadata(key, value)?;
+                match &mut edits {
+                    Some(edits) => edits.record(key, value, &mut |key, value| {
+                        builder.push_metadata(key, value)
+                    })?,
+                    None => builder.push_metadata(key, value)?,
+                }
                 Ok(true)
             },
         )?;
         emit_batch(scan.storage, &mut payload_reads, batch_start, &mut builder, true)?;
+        if let Some(edits) = &mut edits {
+            edits.finish(&mut |key, value| builder.push_metadata(key, value))?;
+        }
         drop(payload_reads);
-        if builder.usage != expected_usage {
+        if edits.is_none() && builder.usage != expected_usage {
             return Err(Errno::EIO);
         }
-        let mut candidate = builder.finish(root.next_inode)?;
-        candidate.verify()?;
-        Ok(candidate)
+        builder.finish(root.next_inode)
     }
 
     fn scan(&mut self) -> Result<Tree<'_, S>, Errno> {
@@ -745,6 +904,13 @@ impl<S: PositionedStorage> KifsVolume<S> {
         self.first_write_slot = (next.sequence % 2) ^ 1;
         Ok(())
     }
+}
+
+/// What a pass over the records does with the blocks of files.
+#[derive(Clone, Copy, PartialEq)]
+enum Contents {
+    Unread,
+    Checked,
 }
 
 fn record_bytes(key: &[u8], value_length: usize) -> u64 {

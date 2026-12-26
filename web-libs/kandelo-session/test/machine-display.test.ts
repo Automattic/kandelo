@@ -26,12 +26,14 @@ import {
   constructMachineKernel,
   KGPU_EXECUTOR_NOT_SERVED,
   launchesInMemoryGroup,
+  limitMemoryGroup,
   machineMemoryGroup,
   MEMORY_GROUP_UTILITY,
   memoryGroupShellCommand,
   memoryGroupShellPrefix,
   shellSingleQuote,
 } from "../src/machine-display";
+import { hostPointerRecord } from "../../../host/src/input/host-input";
 
 /** The memory group a display machine's profile declares. */
 const DISPLAY_GROUP = { name: "display", memory: "512M", gpu: true } as const;
@@ -395,8 +397,8 @@ describe("sink_attached_once_per_canvas", () => {
   // through the shown frame's geometry, not the stats slots, which the GPU
   // worker writes for the next frame before the sink shows it.
   it("maps the pointer through the shown frame's mode, not the newer stats", () => {
-    const batches: Array<Array<{ code: number; value: number; ev_type: number }>> = [];
-    const kernel = { ...kgpuKernel(), injectInputEventBatch: vi.fn((records: any[]) => { batches.push(records); }) };
+    const records: Uint8Array[] = [];
+    const kernel = { ...kgpuKernel(), reportInput: (record: Uint8Array) => { records.push(record); } };
     const channel = new MessageChannel();
     const host = new LiveKernelHost();
     let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
@@ -406,8 +408,9 @@ describe("sink_attached_once_per_canvas", () => {
     });
     // Before any frame is shown there is no coordinate space.
     expect(handle!.pointerGeometry()).toBeNull();
-    handle!.sendPointerAbs(10, 10, 0);
-    expect(batches).toHaveLength(0);
+    const move = { type: "pointermove", buttons: 0 };
+    handle!.sendPointer(move, 10, 10);
+    expect(records).toHaveLength(0);
     const onFrame = (sink.attach.mock.calls.at(-1)![2] as { onFrame: (frame: unknown) => void }).onFrame;
     // Shown: a 960x540 mode letterboxed in a 960x600 frame.
     onFrame({ sequence: 0, width: 960, height: 600, mode: [960, 540], viewport: [0, 30, 960, 540],
@@ -420,10 +423,8 @@ describe("sink_attached_once_per_canvas", () => {
     expect(handle!.pointerGeometry()).toEqual({
       frame: { width: 960, height: 600 }, mode: { width: 960, height: 540 }, viewport: { x: 0, y: 30, width: 960, height: 540 },
     });
-    // The shown mode's last pixel is the device's maximum, not three quarters of it.
-    handle!.sendPointerAbs(959, 539, 0);
-    const abs = batches.at(-1)!.filter(record => record.ev_type === 0x03).map(record => record.value);
-    expect(abs).toEqual([65535, 65535]);
+    handle!.sendPointer(move, 959, 539);
+    expect(records).toEqual([hostPointerRecord(move, { x: 959, y: 539, width: 960, height: 540 })]);
     host.detachKernel();
     channel.port1.close();
   });
@@ -569,6 +570,20 @@ describe("activities_have_no_machine_kind_refusal", () => {
     // Two different groups: a machine that declares neither has none.
     expect(machineMemoryGroup(two, "shell")).toBeUndefined();
     expect(machineMemoryGroup({ version: 1, profiles: { shell: {} } }, "shell")).toBeUndefined();
+  });
+});
+
+describe("limitMemoryGroup", () => {
+  const MiB = 1024 ** 2;
+  it("grants the image's size where the host has room, and the host's most where it does not", () => {
+    for (const memory of ["1G", "1024M", "1048576K", "1073741824"]) {
+      const group = { ...DISPLAY_GROUP, memory };
+      expect(limitMemoryGroup(group, 1024 * MiB)).toEqual(group);
+      const limited = limitMemoryGroup(group, 512 * MiB);
+      expect(limited).toEqual({ ...DISPLAY_GROUP, memory: "536870912" });
+      expect(memoryGroupShellPrefix(limited)).toBe("kandelo-memgroup --name display --create --memory 536870912 --gpu --");
+    }
+    expect(limitMemoryGroup({ name: "build", memory: "64M" }, 512 * MiB)).toEqual({ name: "build", memory: "64M" });
   });
 });
 
@@ -1079,12 +1094,6 @@ describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
     expect(notice?.action?.label).toBe("Restart");
     await notice!.action!.run();
     expect(restartGpu).toHaveBeenCalledTimes(1);
-  });
-
-  it("names a failed reset entry, not the restart limit (Task 5 review m3)", () => {
-    const notice = gpuDeviceNotice({ state: "down", resets: 0, resetFailed: "Error: kernel trapped" }, async () => {});
-    expect(notice?.text).toBe("GPU stopped: its reset failed (Error: kernel trapped)");
-    expect(notice?.action?.label).toBe("Restart");
   });
 
   it("shows no control while restarting, and nothing while up", () => {

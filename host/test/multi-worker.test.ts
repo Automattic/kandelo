@@ -1,6 +1,7 @@
 // host/test/multi-worker.test.ts
 //
 // Tests CentralizedKernelWorker process management and fork flow.
+import { layOutProgram, registerTestProcess } from "./support/test-process";
 import { describe, it, expect, vi } from "vitest";
 import {
   readFileSync,
@@ -19,17 +20,13 @@ import {
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
-import { WAIT_ASYNC_DELIVERY_BOUND_MS } from "../src/wait-async-delivery-bound";
-import { NodePlatformIO } from "../src/platform/node";
-import {
-  computeProcessMemoryLayout,
-  createProcessMemory as createLayoutMemory,
-  FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryRetirementBacklogError,
-  type ProcessMemoryLayout,
-} from "../src/process-memory";
+import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
+import { NodePlatformIO } from "../src/vfs/host-directories";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { ProcessMemoryRefusedError } from "../src/process-memories";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
+import { selectRootfsIoBytes } from "../src/runtime-memory-profile";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -50,11 +47,14 @@ import {
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
   emptyProcessTimerCleanup,
   initialProcessExecGeneration,
   installKernelWorkerTestScratch,
+  registeredMemory,
+  threadExports,
 } from "./kernel-worker-test-scratch";
 
 const MAX_PAGES = 1024; // 64 MiB: enough to prove initial < maximum.
@@ -88,21 +88,13 @@ function loadKernelWasm(): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
+/** Memory for a process that runs no program: the tests make its calls. */
 function createProcessMemory(): {
   memory: WebAssembly.Memory;
   channelOffset: number;
-  layout: ProcessMemoryLayout;
 } {
-  const layout = computeProcessMemoryLayout({
-    ptrWidth: 4,
-    heapBase: 0x00120000,
-    minPages: 18,
-    maxPages: MAX_PAGES,
-  });
-  const memory = createLayoutMemory(4, layout);
-  const channelOffset = layout.channelOffset;
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-  return { memory, channelOffset, layout };
+  const memory = new WebAssembly.Memory({ initial: 21, maximum: MAX_PAGES, shared: true });
+  return { memory, channelOffset: 19 * WASM_PAGE_SIZE };
 }
 
 function createRegistrationTestWorker(
@@ -143,25 +135,35 @@ function createGatedLifecycleHarness(options: {
   readonly callbacks?: CentralizedKernelCallbacks;
   readonly kernelExports?: Readonly<Record<string, unknown>>;
   readonly pointerWidth?: 4 | 8;
+  /** The id that the next `clone` of a process gives. */
+  readonly threadTid?: (pid: number) => number;
 } = {}): GatedLifecycleHarness {
   const kernelMemory = new WebAssembly.Memory({
     initial: 2,
     maximum: 2,
   });
+  const threadExit = options.kernelExports?.kernel_thread_exit as
+    | ((pid: number, tid: number, clearChildTid: number) => number | bigint) | undefined;
   const kernelExports: Record<string, unknown> = {
-    kernel_clear_fork_child: vi.fn(() => 0),
     kernel_drain_wakeup_events: vi.fn(() => 0),
     kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
-    kernel_mark_process_signaled: vi.fn(() => 0),
+    kernel_hold_if_stopped: () => 0n,
+    kernel_mark_process_failed: vi.fn(() => 0),
     kernel_remove_process: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
+    kernel_trace_syscall: () => undefined,
     kernel_set_max_addr: vi.fn(() => 0),
-    kernel_set_process_pointer_width: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    ...threadExports(
+      kernelMemory,
+      (pid) => registeredMemory(worker, pid),
+      options.threadTid ?? (() => { throw new Error("this test starts no thread"); }),
+      threadExit,
+    ),
     kernel_thread_exit: vi.fn(() => 0),
     kernel_validate_task: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
@@ -191,7 +193,6 @@ function registerLifecycleProcess(
 ): void {
   harness.worker.registerProcess(pid, memory, [channelOffset], {
     ptrWidth: pointerWidth,
-    maxAddr: memory.buffer.byteLength,
   });
 }
 
@@ -303,11 +304,7 @@ function attachProcess(
   pid: number,
   entry: ReturnType<typeof createProcessMemory>,
 ): void {
-  kw.registerProcess(pid, entry.memory, [entry.channelOffset], {
-    brkBase: entry.layout.brkBase,
-    mmapBase: entry.layout.mmapBase,
-    maxAddr: entry.layout.maxAddr,
-  });
+  kw.registerProcess(pid, entry.memory, [entry.channelOffset]);
 }
 
 function createAndRegisterProcess(
@@ -351,663 +348,21 @@ describe("CentralizedKernelWorker Process Management", () => {
     expect(shouldDeliverPosixTimerSignal(65)).toBe(false);
   });
 
-  it("uses the kernel-assigned fork PID without host-side retries", async () => {
-    const parentPid = 77;
-    const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const kernelForkProcess = vi.fn(() => 101);
-    const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
-    });
-    registerLifecycleProcess(
-      harness,
-      parentPid,
-      memory,
-      channelOffset,
-    );
-
-    writePendingSyscall(
-      memory,
-      channelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      [0],
-    );
-    await waitForMailboxCompletion(memory, channelOffset);
-
-    expect(kernelForkProcess).toHaveBeenCalledOnce();
-    expect(kernelForkProcess).toHaveBeenCalledWith(parentPid, parentPid, 0);
-    expect(onFork).toHaveBeenCalledWith({
-      parentPid,
-      childPid: 101,
-      mode: 0,
-      parentMemory: memory,
-      continuation: {
-        kind: "main",
-        forkBufAddr: TEST_FORK_CONTINUATION,
-      },
-    });
-    expect(readMailboxResult(memory, channelOffset)).toEqual({
-      value: 101,
-      errno: 0,
-    });
-  });
-
-  it("carries vfork mode through kernel allocation and child launch", async () => {
-    const parentPid = 77;
-    const childPid = 104;
-    const memory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const kernelForkProcess = vi.fn(() => childPid);
-    const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
-    });
-    registerLifecycleProcess(harness, parentPid, memory, channelOffset);
-
-    writePendingSyscall(
-      memory,
-      channelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_VFORK,
-      [128, WASM_PAGE_SIZE],
-    );
-    await waitForMailboxCompletion(memory, channelOffset);
-
-    expect(kernelForkProcess).toHaveBeenCalledWith(
-      parentPid,
-      parentPid,
-      PROCESS_FORK_MODE_VFORK,
-    );
-    expect(onFork).toHaveBeenCalledWith({
-      parentPid,
-      childPid,
-      mode: PROCESS_FORK_MODE_VFORK,
-      parentMemory: memory,
-      continuation: {
-        kind: "main",
-        forkBufAddr: TEST_FORK_CONTINUATION,
-      },
-      borrowedReplay: {
-        prefixBytes: 128,
-        scratchBytes: WASM_PAGE_SIZE,
-      },
-    });
-    expect(readMailboxResult(memory, channelOffset)).toEqual({
-      value: childPid,
-      errno: 0,
-    });
-  });
-
-  it("rejects an oversized vfork workspace before allocating a child", async () => {
-    const parentPid = 77;
-    const memory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const kernelForkProcess = vi.fn(() => 105);
-    const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
-    });
-    registerLifecycleProcess(harness, parentPid, memory, channelOffset);
-
-    writePendingSyscall(
-      memory,
-      channelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_VFORK,
-      [FORK_SAVE_BUFFER_SIZE + 1, 0],
-    );
-    await waitForMailboxCompletion(memory, channelOffset);
-
-    expect(kernelForkProcess).not.toHaveBeenCalled();
-    expect(onFork).not.toHaveBeenCalled();
-    expect(readMailboxResult(memory, channelOffset)).toEqual({
-      value: -1,
-      errno: 11,
-    });
-  });
-
-  it("carries the exact pthread continuation anchor into the fork launch", async () => {
-    const parentPid = 77;
-    const childPid = 102;
-    const threadTid = 911;
-    const fnPtr = 0x1234;
-    const argPtr = 0x5678;
-    const mainChannelOffset = WASM_PAGE_SIZE;
-    const threadChannelOffset = 3 * WASM_PAGE_SIZE;
-    const memory = new WebAssembly.Memory({
-      initial: 8,
-      maximum: 8,
-      shared: true,
-    });
-    writeForkContinuationAnchor(
-      memory,
-      threadChannelOffset - FORK_SAVE_BUFFER_SIZE,
-      4,
-      TEST_THREAD_FORK_CONTINUATION,
-    );
-    const onFork = vi.fn(() => Promise.resolve([threadChannelOffset]));
-    const slotStart =
-      threadChannelOffset
-      - PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE * WASM_PAGE_SIZE;
-    const slotLen =
-      PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE;
-    const reserveHostRegionAt = vi.fn(
-      (_pid: number, address: number) => address,
-    );
-    let harness!: GatedLifecycleHarness;
-    const onClone = vi.fn((attachment) => {
-      harness.worker.attachThreadChannel(
-        attachment,
-        threadChannelOffset,
-      );
-      return Promise.resolve();
-    });
-    const kernelHandleChannel = vi.fn((rawOffset: number | bigint) => {
-      const offset = Number(rawOffset);
-      const kernelView = new DataView(
-        harness.kernelMemory.buffer,
-        offset,
-        CH_TOTAL_SIZE,
-      );
-      kernelView.setBigInt64(CH_RETURN, BigInt(threadTid), true);
-      kernelView.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    harness = createGatedLifecycleHarness({
-      callbacks: { onClone, onFork },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => childPid),
-        kernel_handle_channel: kernelHandleChannel,
-        kernel_reserve_host_region_at: reserveHostRegionAt,
-      },
-    });
-    registerLifecycleProcess(
-      harness,
-      parentPid,
-      memory,
-      mainChannelOffset,
-    );
-    const mainView = new DataView(
-      memory.buffer,
-      mainChannelOffset,
-      CH_TOTAL_SIZE,
-    );
-    mainView.setUint32(CH_DATA, fnPtr, true);
-    mainView.setUint32(CH_DATA + 4, argPtr, true);
-    writePendingSyscall(
-      memory,
-      mainChannelOffset,
-      ABI_SYSCALLS.Clone,
-      [0, 5 * WASM_PAGE_SIZE, 0, 0, 0],
-    );
-    await waitForMailboxCompletion(memory, mainChannelOffset);
-
-    writePendingSyscall(
-      memory,
-      threadChannelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      [0],
-    );
-    await waitForMailboxCompletion(memory, threadChannelOffset);
-
-    expect(reserveHostRegionAt).toHaveBeenCalledWith(
-      childPid,
-      slotStart,
-      slotLen,
-    );
-    expect(onFork).toHaveBeenCalledWith({
-      parentPid,
-      childPid,
-      mode: 0,
-      parentMemory: memory,
-      continuation: {
-        kind: "thread",
-        fnPtr,
-        argPtr,
-        forkBufAddr: TEST_THREAD_FORK_CONTINUATION,
-        slot: { address: slotStart, byteLength: slotLen },
-      },
-    });
-    expect(readMailboxResult(memory, threadChannelOffset)).toEqual({
-      value: childPid,
-      errno: 0,
-    });
-  });
-
-  it("reads and carries an exact wasm64 continuation anchor with i64 representation", async () => {
-    const parentPid = 77;
-    const childPid = 103;
-    const channelOffset = WASM_PAGE_SIZE;
-    const memory = new WebAssembly.Memory({
-      initial: 8,
-      maximum: 8,
-      shared: true,
-    });
-    const continuationAddress =
-      5 * WASM_PAGE_SIZE + WASM64_CONTINUATION_HEADER_SIZE;
-    publishMainForkContinuation(
-      memory,
-      channelOffset,
-      8,
-      continuationAddress,
-    );
-    const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      pointerWidth: 8,
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => childPid),
-      },
-    });
-    registerLifecycleProcess(
-      harness,
-      parentPid,
-      memory,
-      channelOffset,
-      8,
-    );
-    const readBigUint64 = vi.spyOn(DataView.prototype, "getBigUint64");
-
-    try {
-      writePendingSyscall(
-        memory,
-        channelOffset,
-        HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0],
-      );
-      await waitForMailboxCompletion(memory, channelOffset);
-
-      expect(readBigUint64).toHaveBeenCalledWith(
-        channelOffset - FORK_SAVE_BUFFER_SIZE,
-        true,
-      );
-      expect(onFork).toHaveBeenCalledWith({
-        parentPid,
-        childPid,
-        mode: 0,
-        parentMemory: memory,
-        continuation: {
-          kind: "main",
-          forkBufAddr: continuationAddress,
-        },
-      });
-      expect(readMailboxResult(memory, channelOffset)).toEqual({
-        value: childPid,
-        errno: 0,
-      });
-    } finally {
-      readBigUint64.mockRestore();
-    }
-  });
-
-  it("rejects a missing continuation anchor before allocating a child", async () => {
-    const parentPid = 77;
-    const channelOffset = WASM_PAGE_SIZE;
-    const memory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    const kernelForkProcess = vi.fn(() => 101);
-    const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: { kernel_fork_process: kernelForkProcess },
-    });
-    registerLifecycleProcess(
-      harness,
-      parentPid,
-      memory,
-      channelOffset,
-    );
-    writePendingSyscall(
-      memory,
-      channelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      [0],
-    );
-    await waitForMailboxCompletion(memory, channelOffset);
-
-    expectUnexpectedMailboxEio(memory, channelOffset);
-    expect(kernelForkProcess).not.toHaveBeenCalled();
-    expect(onFork).not.toHaveBeenCalled();
-  });
-
   it.each([
-    {
-      label: "misaligned",
-      continuationAddress:
-        2 * WASM_PAGE_SIZE + WASM32_CONTINUATION_HEADER_SIZE + 1,
-    },
-    {
-      label: "out-of-range",
-      continuationAddress:
-        4 * WASM_PAGE_SIZE + WASM32_CONTINUATION_HEADER_SIZE,
-    },
-  ])(
-    "rejects a nonzero $label continuation anchor before allocating a child",
-    async ({ continuationAddress }) => {
-      const parentPid = 77;
-      const channelOffset = WASM_PAGE_SIZE;
-      const memory = new WebAssembly.Memory({
-        initial: 4,
-        maximum: 4,
-        shared: true,
-      });
-      publishMainForkContinuation(
-        memory,
-        channelOffset,
-        4,
-        continuationAddress,
-      );
-      const kernelForkProcess = vi.fn(() => 101);
-      const onFork = vi.fn(() => Promise.resolve([WASM_PAGE_SIZE]));
-      const harness = createGatedLifecycleHarness({
-        callbacks: { onFork },
-        kernelExports: { kernel_fork_process: kernelForkProcess },
-      });
-      registerLifecycleProcess(
-        harness,
-        parentPid,
-        memory,
-        channelOffset,
-      );
-      writePendingSyscall(
-        memory,
-        channelOffset,
-        HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0],
-      );
-      await waitForMailboxCompletion(memory, channelOffset);
-
-      expectUnexpectedMailboxEio(memory, channelOffset);
-      expect(kernelForkProcess).not.toHaveBeenCalled();
-      expect(onFork).not.toHaveBeenCalled();
-    },
-  );
-
-  it("inherits child fd mirrors when the parent channel becomes stale during fork", async () => {
-    const parentPid = 77;
-    const childPid = 100;
-    const listenerFd = 4;
-    const listenerPort = 8080;
-    const oldChannelOffset = WASM_PAGE_SIZE;
-    const replacementChannelOffset = 2 * WASM_PAGE_SIZE;
-    const childChannelOffset = WASM_PAGE_SIZE;
-    const parentMemory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    const childMemory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    publishMainForkContinuation(parentMemory, oldChannelOffset);
-    let selectedListenerPid = parentPid;
-    let finishFork!: (offsets: number[]) => void;
-    const forkLaunch = new Promise<number[]>((resolve) => {
-      finishFork = resolve;
-    });
-    const onFork = vi.fn(() => forkLaunch);
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => childPid),
-        kernel_get_fd_accept_wake_idx: (
-          _pid: number,
-          fd: number,
-        ) => fd === listenerFd ? 41 : -1,
-        kernel_pick_tcp_listener_target: (
-          _port: number,
-          _excludePid: number,
-          outPtr: number,
-          outCapacity: number,
-        ) => {
-          if (outCapacity !== 8) return -22;
-          const view = new DataView(
-            harness.kernelMemory.buffer,
-            outPtr,
-            outCapacity,
-          );
-          view.setUint32(0, selectedListenerPid, true);
-          view.setInt32(4, listenerFd, true);
-          return 1;
-        },
-      },
-    });
-    const [oldChannel] = harness.worker.testAuthority
-      .replaceProcessRegistrationForLifecycleTest({
-        pid: parentPid,
-        memory: parentMemory,
-        channelOffsets: [oldChannelOffset],
-        tcpListener: {
-          fd: listenerFd,
-          port: listenerPort,
-        },
-      });
-    if (oldChannel === undefined) {
-      throw new Error("fork lifecycle test did not install its parent channel");
-    }
-    expect(harness.worker.pickListenerTarget(listenerPort)).toEqual({
-      pid: parentPid,
-      fd: listenerFd,
-    });
-
-    writePendingSyscall(
-      parentMemory,
-      oldChannelOffset,
-      HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      [0],
-    );
-    harness.worker.testAuthority
-      .dispatchScratchBoundarySyscallForTest(oldChannel);
-    await waitForCondition(
-      () => onFork.mock.calls.length === 1,
-      "fork worker launch",
-    );
-    selectedListenerPid = childPid;
-
-    // The fork path must install child mirrors before the async worker launch.
-    // Replace the parent generation while that launch is pending, then remove
-    // only the replacement registration. The old channel is now stale, but
-    // the public listener lookup must still find the eagerly inherited child.
-    harness.worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
-      pid: parentPid,
-      memory: parentMemory,
-      channelOffsets: [replacementChannelOffset],
-    });
-    registerLifecycleProcess(
-      harness,
-      childPid,
-      childMemory,
-      childChannelOffset,
-    );
-    harness.worker.unregisterProcess(parentPid);
-    expect(harness.worker.pickListenerTarget(listenerPort)).toEqual({
-      pid: childPid,
-      fd: listenerFd,
-    });
-
-    finishFork([childChannelOffset]);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-    expect(
-      Atomics.load(
-        new Int32Array(parentMemory.buffer, oldChannelOffset),
-        CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-      ),
-    ).toBe(CHANNEL_STATUS_PENDING);
-    expect(harness.worker.pickListenerTarget(listenerPort)).toEqual({
-      pid: childPid,
-      fd: listenerFd,
-    });
-    harness.worker.unregisterProcess(childPid);
-  });
-
-  it("removes eager child registrations and mirrors when fork worker launch fails", async () => {
-    const parentPid = 77;
+    ["fork", HOST_INTERCEPTED_SYSCALLS.SYS_FORK, 0, [0, 0]],
+    ["vfork", HOST_INTERCEPTED_SYSCALLS.SYS_VFORK, PROCESS_FORK_MODE_VFORK, [128, WASM_PAGE_SIZE]],
+  ] as const)("hands a %s to the kernel, which can refuse it at once", async (_name, syscall, mode, args) => {
+    const pid = 77, channelOffset = WASM_PAGE_SIZE;
     const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const removeProcess = vi.fn(() => 0);
-    const launchErrno = vi.fn(() => ERRNO.ENOMEM);
-    const onFork = vi.fn(() => Promise.reject(new Error("launch failed")));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => 100),
-        kernel_fork_launch_errno: launchErrno,
-        kernel_remove_process: removeProcess,
-      },
-    });
-    registerLifecycleProcess(harness, parentPid, memory, channelOffset);
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const launch = vi.fn(() => BigInt(-ERRNO.EAGAIN));
+    const harness = createGatedLifecycleHarness({ kernelExports: { kernel_launch_fork: launch } });
+    registerLifecycleProcess(harness, pid, memory, channelOffset);
 
-    try {
-      writePendingSyscall(
-        memory,
-        channelOffset,
-        HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0],
-      );
-      await waitForMailboxCompletion(memory, channelOffset);
+    writePendingSyscall(memory, channelOffset, syscall, [...args]);
+    await waitForMailboxCompletion(memory, channelOffset);
 
-      expect(onFork).toHaveBeenCalledOnce();
-      expect(removeProcess).toHaveBeenCalledWith(100);
-      expect(launchErrno).toHaveBeenCalledExactlyOnceWith(0, 0);
-      expect(readMailboxResult(memory, channelOffset)).toEqual({
-        value: -1,
-        errno: ERRNO.ENOMEM,
-      });
-      expect(error).toHaveBeenCalledWith(
-        "[kernel-worker] fork worker launch failed: Error: launch failed",
-      );
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("reports retired-memory fork admission failure as EAGAIN", async () => {
-    const parentPid = 77;
-    const memory = new WebAssembly.Memory({
-      initial: 4,
-      maximum: 4,
-      shared: true,
-    });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const removeProcess = vi.fn(() => 0);
-    const launchErrno = vi.fn(() => ERRNO.EAGAIN);
-    const admissionError = new ProcessMemoryRetirementBacklogError(
-      "retired process-memory debt is saturated",
-      4 * WASM_PAGE_SIZE,
-      1,
-      4 * WASM_PAGE_SIZE,
-      1,
-      4 * WASM_PAGE_SIZE,
-    );
-    const onFork = vi.fn(() => Promise.reject(admissionError));
-    const harness = createGatedLifecycleHarness({
-      callbacks: { onFork },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => 100),
-        kernel_fork_launch_errno: launchErrno,
-        kernel_remove_process: removeProcess,
-      },
-    });
-    registerLifecycleProcess(harness, parentPid, memory, channelOffset);
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    try {
-      writePendingSyscall(
-        memory,
-        channelOffset,
-        HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0],
-      );
-      await waitForMailboxCompletion(memory, channelOffset);
-
-      expect(onFork).toHaveBeenCalledOnce();
-      expect(removeProcess).toHaveBeenCalledWith(100);
-      expect(launchErrno).toHaveBeenCalledExactlyOnceWith(1, 0);
-      expect(readMailboxResult(memory, channelOffset)).toEqual({
-        value: -1,
-        errno: ERRNO.EAGAIN,
-      });
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("terminates the parent when a failed fork launch cannot remove the child", async () => {
-    const parentPid = 77;
-    const childPid = 100;
-    const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
-    const channelOffset = WASM_PAGE_SIZE;
-    publishMainForkContinuation(memory, channelOffset);
-    const removeProcess = vi.fn(() => -5);
-    const markProcessSignaled = vi.fn(() => 0);
-    const onExit = vi.fn();
-    const harness = createGatedLifecycleHarness({
-      callbacks: {
-        onFork: vi.fn(() => Promise.reject(new Error("launch failed"))),
-        onExit,
-      },
-      kernelExports: {
-        kernel_fork_process: vi.fn(() => childPid),
-        kernel_mark_process_signaled: markProcessSignaled,
-        kernel_remove_process: removeProcess,
-      },
-    });
-    registerLifecycleProcess(harness, parentPid, memory, channelOffset);
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    try {
-      writePendingSyscall(
-        memory,
-        channelOffset,
-        HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0],
-      );
-      await waitForCondition(
-        () => onExit.mock.calls.length === 1,
-        "fatal fork rollback parent termination",
-      );
-
-      expect(removeProcess).toHaveBeenCalledWith(childPid);
-      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11, 0);
-      expect(onExit).toHaveBeenCalledWith(parentPid, 139);
-      // The dead process's Worker is woken with EINTR and a retirement marker
-      // so it can unwind; see handleExitedProcessChannel.
-      expect(
-        Atomics.load(
-          new Int32Array(memory.buffer, channelOffset),
-          CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-        ),
-      ).toBe(CHANNEL_STATUS_COMPLETE);
-      expect(new DataView(memory.buffer, channelOffset).getUint32(CH_ERRNO, true)).toBe(4);
-      expect(error).toHaveBeenCalledWith(
-        "[handleSyscall] FATAL could not roll back fork child 100: " +
-          "Kernel could not remove process 100: errno 5",
-      );
-    } finally {
-      error.mockRestore();
-    }
+    expect(launch).toHaveBeenCalledExactlyOnceWith(pid, pid, mode, BigInt(args[0]), BigInt(args[1]));
+    expect(readMailboxResult(memory, channelOffset)).toEqual({ value: -1, errno: ERRNO.EAGAIN });
   });
 
   it("completes pthread SYS_EXIT channels (clearing the exiting guest's atomic-wait waiter) even when the host terminates the worker", async () => {
@@ -1037,26 +392,14 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone, onThreadExit },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1109,26 +452,14 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1324,33 +655,17 @@ describe("CentralizedKernelWorker Process Management", () => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
     let cloneCount = 0;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(
-        CH_RETURN,
-        BigInt(cloneCount++ === 0 ? tid : replacementTid),
-        true,
-      );
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn()
       .mockReturnValueOnce(BigInt(ctidPtr))
       .mockReturnValueOnce(0n);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => cloneCount++ === 0 ? tid : replacementTid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1417,26 +732,14 @@ describe("CentralizedKernelWorker Process Management", () => {
         resolveClone = resolve;
       });
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => BigInt(ctidPtr));
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1507,23 +810,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
     let cloneDispatches = 0;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      cloneDispatches++;
-      view.setBigInt64(
-        CH_RETURN,
-        BigInt(cloneDispatches === 1 ? oldTid : tid),
-        true,
-      );
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     // Exec already removed the old image's unlaunched task (ESRCH); only the
     // replacement thread still owns clear-TID metadata.
     const threadExit = vi.fn(
@@ -1532,12 +819,11 @@ describe("CentralizedKernelWorker Process Management", () => {
     );
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => cloneDispatches++ === 0 ? oldTid : tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1599,7 +885,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     ).toBe(CHANNEL_STATUS_PENDING);
   });
 
-  it("does not lower compact process max_addr when adding dynamic pthread channels", async () => {
+  it("leaves a process's address space alone when a thread gets a channel", async () => {
     const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
     const tid = 322;
@@ -1624,31 +910,24 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_get_process_exit_signal: vi.fn(() => -1),
           kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
           kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
-          kernel_handle_channel: vi.fn((offset: number) => {
-            const kernelView = new DataView(kernelMemory.buffer, offset);
-            kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
-            kernelView.setUint32(CH_ERRNO, 0, true);
-            return 0;
-          }),
-          kernel_set_brk_base: vi.fn(() => 0),
+          ...threadExports(kernelMemory, (pid) => registeredMemory(kw, pid), () => tid),
           kernel_set_current_tid: vi.fn(() => 0),
+          kernel_trace_syscall: () => undefined,
           kernel_set_max_addr: setMaxAddr,
-          kernel_set_mmap_base: vi.fn(() => 0),
-          kernel_set_process_pointer_width: vi.fn(() => 0),
           kernel_set_main_channel_addr: vi.fn(() => 0),
           kernel_validate_task: vi.fn(() => 0),
         },
         kernelExportNames: [
+          "kernel_thread_create",
           "kernel_drain_wakeup_events",
           "kernel_get_process_exec_generation",
           "kernel_get_process_exit_signal",
           "kernel_get_process_state",
           "kernel_handle_channel",
-          "kernel_set_brk_base",
+          "kernel_hold_if_stopped",
           "kernel_set_current_tid",
+          "kernel_trace_syscall",
           "kernel_set_max_addr",
-          "kernel_set_mmap_base",
-          "kernel_set_process_pointer_width",
           "kernel_set_main_channel_addr",
           "kernel_validate_task",
         ],
@@ -1659,14 +938,9 @@ describe("CentralizedKernelWorker Process Management", () => {
       maximum: DEFAULT_MAX_PAGES,
       shared: true,
     });
-    const maxAddr = 0x20000000;
     const mainChannelOffset = 4 * WASM_PAGE_SIZE;
 
-    kw.registerProcess(321, memory, [mainChannelOffset], {
-      brkBase: 4 * WASM_PAGE_SIZE,
-      mmapBase: 4 * WASM_PAGE_SIZE,
-      maxAddr,
-    });
+    kw.registerProcess(321, memory, [mainChannelOffset]);
     writePendingSyscall(
       memory,
       mainChannelOffset,
@@ -1676,8 +950,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
     expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
-    expect(setMaxAddr).toHaveBeenCalledTimes(1);
-    expect(setMaxAddr).toHaveBeenCalledWith(321, maxAddr);
+    expect(setMaxAddr).not.toHaveBeenCalled();
   });
 
   it("rejects attaching host state to an unknown kernel process", () => {
@@ -1755,27 +1028,15 @@ describe("CentralizedKernelWorker Process Management", () => {
       }
       throw new Error("kernel-invalid TID was unexpectedly attached");
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((rawOffset: number | bigint) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     const threadExit = vi.fn(() => 0);
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
+      threadTid: () => tid,
       kernelExports: {
-        kernel_handle_channel: handleChannel,
         kernel_thread_exit: threadExit,
         kernel_validate_task: validateTask,
       },
     });
-    kernelMemory = harness.kernelMemory;
     registerLifecycleProcess(
       harness,
       pid,
@@ -1836,25 +1097,13 @@ describe("CentralizedKernelWorker Process Management", () => {
         }
         throw new Error("non-canonical TID was unexpectedly attached");
       });
-      let kernelMemory!: WebAssembly.Memory;
-      const handleChannel = vi.fn((rawOffset: number | bigint) => {
-        const view = new DataView(
-          kernelMemory.buffer,
-          Number(rawOffset),
-          CH_TOTAL_SIZE,
-        );
-        view.setBigInt64(CH_RETURN, BigInt(tid), true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      });
       harness = createGatedLifecycleHarness({
         callbacks: { onClone },
+        threadTid: () => tid,
         kernelExports: {
-          kernel_handle_channel: handleChannel,
           kernel_validate_task: validateTask,
         },
       });
-      kernelMemory = harness.kernelMemory;
       registerLifecycleProcess(
         harness,
         pid,
@@ -1899,26 +1148,10 @@ describe("CentralizedKernelWorker Process Management", () => {
       threadTids.set(attachment.pid, attachment.tid);
       return Promise.resolve();
     });
-    let kernelMemory!: WebAssembly.Memory;
-    const handleChannel = vi.fn((
-      rawOffset: number | bigint,
-      _capacity: number,
-      pid: number,
-    ) => {
-      const view = new DataView(
-        kernelMemory.buffer,
-        Number(rawOffset),
-        CH_TOTAL_SIZE,
-      );
-      view.setBigInt64(CH_RETURN, BigInt(pid + 1000), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
-      kernelExports: { kernel_handle_channel: handleChannel },
+      threadTid: (pid) => pid + 1000,
     });
-    kernelMemory = harness.kernelMemory;
     const kw = harness.worker;
 
     const proc1 = createProcessMemory();
@@ -1988,7 +1221,6 @@ describe("CentralizedKernelWorker Process Management", () => {
           .inspectThreadTransportStateForLifecycleTest(pid),
       ).toEqual({
         channelTidEntries: 1,
-        forkContextEntries: 1,
         activeThreadChannels: 1,
       });
     }
@@ -2000,7 +1232,6 @@ describe("CentralizedKernelWorker Process Management", () => {
         .inspectThreadTransportStateForLifecycleTest(firstPid),
     ).toEqual({
       channelTidEntries: 0,
-      forkContextEntries: 0,
       activeThreadChannels: 0,
     });
     expect(
@@ -2008,7 +1239,6 @@ describe("CentralizedKernelWorker Process Management", () => {
         .inspectThreadTransportStateForLifecycleTest(secondPid),
     ).toEqual({
       channelTidEntries: 1,
-      forkContextEntries: 1,
       activeThreadChannels: 1,
     });
     expect(kw.getProcessMemory(firstPid)).toBeUndefined();
@@ -2020,7 +1250,6 @@ describe("CentralizedKernelWorker Process Management", () => {
         .inspectThreadTransportStateForLifecycleTest(secondPid),
     ).toEqual({
       channelTidEntries: 0,
-      forkContextEntries: 0,
       activeThreadChannels: 0,
     });
     expect(kw.getProcessMemory(secondPid)).toBeUndefined();
@@ -2031,7 +1260,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("closes live host file handles when unregistering a process", async () => {
     const io = new NodePlatformIO();
-    const open = vi.spyOn(io, "open");
+    const open = vi.spyOn(io, "openat");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
       { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
@@ -2053,8 +1282,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     expect(opened.errno).toBe(0);
     expect(opened.value).toBeGreaterThanOrEqual(3);
-    expect(open).toHaveBeenCalledOnce();
-    const hostHandle = open.mock.results[0].value;
+    const hostHandle = open.mock.results.at(-1)!.value;
     expect(close).not.toHaveBeenCalledWith(hostHandle);
 
     kw.unregisterProcess(pid);
@@ -2070,7 +1298,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const filePath = join(tempDirectory, "mapped.bin");
     writeFileSync(filePath, new Uint8Array(4096).fill(0x41));
     const io = new NodePlatformIO();
-    const open = vi.spyOn(io, "open");
+    const open = vi.spyOn(io, "openat");
     const write = vi.spyOn(io, "write");
     const close = vi.spyOn(io, "close");
     const kw = new CentralizedKernelWorker(
@@ -2081,8 +1309,8 @@ describe("CentralizedKernelWorker Process Management", () => {
     try {
       await kw.init(loadKernelWasm());
 
-      const procMemory = createProcessMemory();
-      pid = createAndRegisterProcess(kw, procMemory);
+      pid = kw.createProcess(CAPTURED_STDIO);
+      const procMemory = registerTestProcess(kw, pid);
       const opened = await issueDirectKernelOpen(
         kw,
         pid,
@@ -2093,8 +1321,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       const guestFd = opened.value;
       expect(opened.errno).toBe(0);
       expect(guestFd).toBeGreaterThanOrEqual(3);
-      expect(open).toHaveBeenCalledOnce();
-      const hostHandle = open.mock.results[0]!.value;
+      const hostHandle = open.mock.results.at(-1)!.value;
 
       writePendingSyscall(
         procMemory.memory,
@@ -2163,51 +1390,52 @@ describe("CentralizedKernelWorker Process Management", () => {
     }
   });
 
-  it("bounds waitAsync delivery on WebKit while a process is registered", async () => {
+  it("bounds waitAsync delivery on WebKit while a channel listener is armed", async () => {
     // WebKit can strand a settled Atomics.waitAsync in an idle worker; the
     // kernel Worker's channel listeners depend on that delivery. See
     // tests/runtime-workarounds/WEBKIT-WORKER-WAITASYNC-LOST-WAKE.
-    const boundTimers = (spy: { mock: { calls: unknown[][]; results: { value: unknown }[] } }) =>
-      spy.mock.calls.flatMap((call, index) =>
-        call[1] === WAIT_ASYNC_DELIVERY_BOUND_MS ? [spy.mock.results[index]!.value] : []);
     vi.stubGlobal("navigator", {
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
         + "(KHTML, like Gecko) Version/27.0.1 Safari/605.1.15",
     });
-    const set = vi.spyOn(globalThis, "setInterval");
-    const clear = vi.spyOn(globalThis, "clearInterval");
+    // The kernel Worker's global scope in a browser; Node has no such method.
+    vi.stubGlobal("addEventListener", () => {});
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const turns = () => set.mock.calls
+      .map(call => call[1] as number)
+      .filter(delay => delay >= WAIT_ASYNC_DELIVERY_BOUND_MS && delay <= WAIT_ASYNC_DELIVERY_MAX_MS);
+    const realSleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
     try {
       const kw = new CentralizedKernelWorker(
         { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
         new NodePlatformIO(),
       );
       await kw.init(loadKernelWasm());
-      expect(boundTimers(set)).toHaveLength(0);
+      set.mockClear();
 
-      const first = createAndRegisterProcess(kw, createProcessMemory());
-      const second = createAndRegisterProcess(kw, createProcessMemory());
-      const timers = boundTimers(set);
-      expect(timers).toHaveLength(1);
+      // A registered process that runs: its channel is idle and listened to.
+      const pid = createAndRegisterProcess(kw, createProcessMemory());
+      expect(turns()).toEqual([WAIT_ASYNC_DELIVERY_BOUND_MS]);
+      await realSleep(400);
+      // It backs off and goes on. The last timer may be the 400 ms sleep's.
+      const quiet = turns().filter(delay => delay !== 400);
+      expect(quiet.slice(0, 5)).toEqual([10, 10, 20, 40, 80]);
 
-      kw.unregisterProcess(first);
-      expect(clear).not.toHaveBeenCalledWith(timers[0]);
-      kw.unregisterProcess(second);
-      expect(clear).toHaveBeenCalledWith(timers[0]);
-
-      // A later process needs the bound again.
-      const third = createAndRegisterProcess(kw, createProcessMemory());
-      expect(boundTimers(set)).toHaveLength(2);
-      kw.unregisterProcess(third);
-      expect(clear).toHaveBeenCalledWith(boundTimers(set)[1]);
+      // The host settles a process's listeners once its Worker has stopped.
+      kw.unregisterProcess(pid);
+      await kw.settleRetiredChannelListeners(pid);
+      await realSleep(600);
+      set.mockClear();
+      await realSleep(1200);
+      expect(turns()).toEqual([]);
     } finally {
       set.mockRestore();
-      clear.mockRestore();
       vi.unstubAllGlobals();
     }
   });
 
   it("adds no delivery timer on an engine without the WebKit defect", async () => {
-    const set = vi.spyOn(globalThis, "setInterval");
+    const set = vi.spyOn(globalThis, "setTimeout");
     try {
       const kw = new CentralizedKernelWorker(
         { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
@@ -2264,5 +1492,34 @@ describe("CentralizedKernelWorker Process Management", () => {
     expect(() => attachProcess(kw, 100, proc)).toThrow(
       "Kernel not initialized",
     );
+  });
+});
+
+describe("a machine without a root filesystem", () => {
+  it("has the same I/O budget as one with it, and starts large programs", async () => {
+    const io = new NodePlatformIO();
+    const worker = new CentralizedKernelWorker(
+      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
+      io,
+      {},
+    );
+    await worker.init(loadKernelWasm());
+    const { limit } = worker.rootfsIoMemory();
+    expect(limit).toBe(selectRootfsIoBytes());
+
+    // `(module (import "env" "memory" (memory 18 1024 shared)))` and an
+    // unnamed custom section. The budget charges two bytes for each byte
+    // kept, and starting a program must keep none.
+    const program = new Uint8Array(limit / 2 + 64);
+    program.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x02, 0x11, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79,
+      0x02, 0x03, 0x12, 0x80, 0x08, 0x00]);
+    const start = 28;
+    const size = program.length - start - 5;
+    for (let index = 0; index < 5; index++) {
+      program[start + index] = ((size >>> (7 * index)) & 0x7f) | (index < 4 ? 0x80 : 0);
+    }
+    const pid = worker.createProcess(CAPTURED_STDIO);
+    expect(layOutProgram(worker, pid, program).maximumPages).toBe(1024);
   });
 });

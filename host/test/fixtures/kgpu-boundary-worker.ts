@@ -9,17 +9,20 @@ import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import { NodePlatformIO } from '../../src/platform/node';
+import { NodePlatformIO } from '../../src/vfs/host-directories';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
-import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';
+import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
+import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
 import { NodeWorkerAdapter } from '../../src/worker-adapter';
 import {
   KGPU_COMPLETION_CONTEXT_LOST,
   KGPU_COMPLETION_RETIRED,
   KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
+  KGPU_HOST_CONTRACT,
   KGPU_SUBMISSION_HEADER_SIZE,
 } from '../../src/generated/abi';
 
@@ -51,21 +54,22 @@ async function execute() {
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
   const exited = new Promise<number>(resolve => { exitResolve = resolve; });
-  const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
+  const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024,
+    forkResumeServiceWorker: createNodeForkResumeServiceWorker }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
-    onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
+    onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     // The contract: record the kick, never re-enter the kernel from it.
     onKgpuKick: () => { kicks++; },
   });
   const image: Uint8Array = readFileSync(workerData.image);
-  const finishRootfs = configureRootfsOverlayFromImage(kernel, {
+  configureRootfsOverlayFromImage(kernel, {
     imageLength: image.byteLength, imageRead: imageReadFromContainer(image),
-    foreignPrefixes: [], nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
+    nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
   });
   note('init');
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
-  finishRootfs();
   kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
   session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
     (_pid, code) => exitResolve(code), (_pid, error) => diagnostics.push(error.message));
@@ -73,8 +77,9 @@ async function execute() {
   // The group the GPU serves.
   const { group, join } = await fixtureMemoryGroup(kernel,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
-  // R3: without a renderer, context creation is ENODEV.
-  await retry(() => kernel.setKgpuRenderer(true));
+  // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
+  // worker itself, the first one the kernel orders.
+  await retry(() => kernel.attachKgpu(KGPU_HOST_CONTRACT.attach.runs | KGPU_HOST_CONTRACT.attach.renders));
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   const lines = (prefix: string) => stdout.split('\n').filter(line => line.startsWith(prefix + ' '));
@@ -88,24 +93,20 @@ async function execute() {
   const drainAll = async () => {
     const out: Record[] = [];
     for (;;) {
-      const bytes = await retry(() => kernel.drainKgpu());
+      const bytes = await retry(() => kernel.drainKgpu(1));
       if (bytes.byteLength === 0) return out;
       out.push(...records(bytes));
     }
   };
-  const complete = (bytes: Uint8Array) => retry(() => kernel.completeKgpu(bytes));
+  const complete = (bytes: Uint8Array) => retry(() => kernel.completeKgpu(1, bytes));
 
   note('launch');
   const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
   await retry(() => kernel.installHostStdinPipe(pid));
   await join(pid);
-  const launched = await kernel.launchInitialPath(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)], [],
-    async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-      await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
-        kernel.takeCommittedExecSecureExec(pid), true);
-      return 0;
-    } }));
-  if (launched !== 0) throw Error('path commit ' + launched);
+  const found = await launches.first(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)]);
+  await session.launch(pid, found.memoryGroup!, found.targetBytes, found.targetModule, found.argv, found.envp,
+    { maximumPages: 2048, threads: 8 }, found.secureExec, true);
 
   // 1. Create, submit and wait: one kick, then both records in order, then
   //    a Retired completion answers the parked wait.

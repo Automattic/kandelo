@@ -6,14 +6,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
-import {
-  detectPtrWidth,
-  extractHeapBase,
-  WASM_PAGE_SIZE,
-} from "../../../host/src/constants";
-import { computeProcessMemoryLayout } from "../../../host/src/process-memory";
+import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import {
   RUBY_PRIVILEGED_FORK_MARKER,
   RUBY_PRIVILEGED_FORK_PROGRAM,
@@ -23,6 +18,11 @@ import {
   RUBY_VFORK_FAILED_EXEC_MARKER,
   RUBY_VFORK_FAILED_EXEC_PROGRAM,
 } from "../../../packages/registry/ruby/test/posix-spawn-contract";
+import {
+  FIBER_STACK_OVERFLOW_ENV,
+  FIBER_STACK_OVERFLOW_OUTPUT,
+  FIBER_STACK_OVERFLOW_PROGRAM,
+} from "../../../packages/registry/ruby/test/fiber-overflow-contract";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -34,23 +34,10 @@ const browserKernelModulePath = resolve(
   "host/src/browser-kernel-host.ts",
 );
 
-function initialAddressSpaceBytes(programPath: string): number {
-  const file = readFileSync(programPath);
-  const bytes = file.buffer.slice(
-    file.byteOffset,
-    file.byteOffset + file.byteLength,
-  );
-  const ptrWidth = detectPtrWidth(bytes);
-  return computeProcessMemoryLayout({
-    ptrWidth,
-    programBytes: bytes,
-    heapBase: extractHeapBase(bytes),
-  }).initialPages * WASM_PAGE_SIZE;
-}
-
 interface RubyBrowserCase {
   marker: string;
   program: string;
+  env?: string[];
   uid: number;
   gid: number;
   maxProcessMemoryBytes?: number;
@@ -159,7 +146,7 @@ async function runRubyCases(
             rubyBytes.slice(0),
             ["ruby", "--disable-gems", "-e", rubyCase.program],
             {
-              env: ["HOME=/tmp", "TMPDIR=/tmp"],
+              env: ["HOME=/tmp", "TMPDIR=/tmp", ...(rubyCase.env ?? [])],
               uid: rubyCase.uid,
               gid: rubyCase.gid,
               onStarted: (pid: number) => {
@@ -215,7 +202,7 @@ test("Ruby uid 1000 selects upstream vfork in every browser engine", async ({
     program: RUBY_VFORK_FAILED_EXEC_PROGRAM,
     uid: 1000,
     gid: 1000,
-    maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+    maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinaryPath),
   }]);
 
   expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
@@ -254,7 +241,7 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
       program: RUBY_PRIVILEGED_FORK_PROGRAM,
       uid: 0,
       gid: 0,
-      maxProcessMemoryBytes: initialAddressSpaceBytes(rubyBinaryPath),
+      maxProcessMemoryBytes: await initialAddressSpaceBytes(rubyBinaryPath),
     },
   ]);
 
@@ -275,9 +262,32 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
   expect(rootResult.forkCounts).toHaveLength(2);
   expect(rootResult.forkCounts.at(-1)).toBe("2");
 
-  const expectedCapacityErrors = runtimeErrors.filter((message) =>
-    /fork worker launch failed:.*(?:admission budget|exhausted)/i.test(message)
-  );
-  expect(expectedCapacityErrors).toHaveLength(2);
-  expect(runtimeErrors).toEqual(expectedCapacityErrors);
+  // The kernel refuses the root program's forks their memory. That is an
+  // ordinary ENOMEM for the program, not an error of the host.
+  expect(runtimeErrors).toEqual([]);
+});
+
+test("Ruby raises SystemStackError when a fiber overflows its stack", async ({
+  page,
+  baseURL,
+  browserName,
+}) => {
+  // WHY: WebKit's own call stack runs out within 60 levels of such recursion,
+  // on Ruby's main stack too, so a fiber's stack never runs out first.
+  test.skip(browserName === "webkit", "WebKit's call stack runs out first");
+  test.skip(!artifactsAvailable, "The Ruby package artifacts are unavailable");
+  test.setTimeout(600_000);
+  if (!baseURL) throw new Error("browser fixture unavailable");
+
+  const [result] = await runRubyCases(page, baseURL, [{
+    marker: "fiber stack overflow",
+    program: FIBER_STACK_OVERFLOW_PROGRAM,
+    env: FIBER_STACK_OVERFLOW_ENV,
+    uid: 1000,
+    gid: 1000,
+  }]);
+
+  expect(result.stdout, JSON.stringify(result, null, 2)).toBe(FIBER_STACK_OVERFLOW_OUTPUT);
+  expect(result.exitCode).toBe(0);
+  expect(result.diagnostics).toEqual([]);
 });

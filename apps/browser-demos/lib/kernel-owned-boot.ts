@@ -1,5 +1,5 @@
-// Shared helpers for booting BrowserKernel machines that OWN their VFS
-// (kernelOwnedFs), so the main thread never holds a live VFS.
+// Shared helpers for booting BrowserKernel machines whose kernel worker
+// holds the VFS, so the main thread never holds a live VFS.
 //
 // Why this exists: on WebKit, a SharedArrayBuffer the persistent main thread
 // holds is reclaimed only by a GC cycle that reserved WASM/SAB memory rarely
@@ -129,8 +129,8 @@ export function loadPositionedImageWriterModuleBytes(): Promise<Uint8Array> {
  * Restore an image for BUILDING on: mutate the tree, then re-export it.
  *
  * The result is the Rust image writer, the same producer that built the
- * image, so the deferred entries (lazy files and lazy archives, the image's
- * SDEF section) survive the round trip unchanged.
+ * image, so the deferred entries (lazy files and lazy archives) survive the
+ * round trip unchanged.
  *
  * It lives in the app rather than in `host/src` because the host package may
  * not import from `images/` (its `rootDir` enforces that at build time); the

@@ -4,9 +4,9 @@
  * `INITIAL_BRK` (16 MB) sat below mariadbd's `__heap_base` (~16.32 MB),
  * because malloc placed the heap inside the new program's stack region.
  *
- * The fix (`crates/kernel/src/wasm_api.rs::kernel_set_brk_base`) installs
- * `__heap_base` as the initial brk for every spawned/exec'd process, so
- * `brk(0)` returns a value above the data + stack region.
+ * The kernel therefore starts the heap of every program after its
+ * `__heap_base` (`crates/runtime-core/src/process_layout.rs`), so `brk(0)`
+ * returns a value above the data + stack region.
  *
  * The bug only surfaces when mariadbd is reached via an INTERMEDIATE
  * shell layer (dinit→sh→mariadbd or dash-exec→/bin/sh→mariadbd), because
@@ -16,7 +16,6 @@
  * Tests skip when:
  *   - dash + mariadbd binaries aren't built/cached
  *   - cached binaries' `__abi_version` doesn't match the running kernel
- *     (i.e. the binaries-abi-v7 release hasn't been cut + fetched yet)
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";

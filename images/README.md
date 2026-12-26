@@ -8,7 +8,7 @@ Filesystem image inputs and builders live here.
 - `ci-base/` builds the Kandelo CI base image; see
   [the CI base image](../docs/ci-base-image.md).
 
-The `tools/mkrootfs` CLI contains the reusable image builder implementation.
+`cargo xtask vfs-image` (`tools/xtask/src/vfs_image_build/`) is the image builder.
 Scripts in this directory should compose package outputs into runtime images.
 
 Kandelo-provided images follow the [filesystem layout](../docs/filesystem-layout.md).

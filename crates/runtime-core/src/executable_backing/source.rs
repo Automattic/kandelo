@@ -141,7 +141,7 @@ pub(crate) fn source_stat(handle: i64, host: &mut dyn HostIO) -> Result<WasmStat
 pub(crate) fn source_statfs(handle: i64, host: &mut dyn HostIO) -> Result<WasmStatfs, Errno> {
     let (source, _) = bound_source(handle)?;
     if crate::rootfs::is_rootfs_file_handle(source.handle) {
-        crate::rootfs::statfs_for_exec(b"/")
+        crate::rootfs::statfs(b"/")
     } else if crate::tmpfs::is_tmpfs_file_handle(source.handle) {
         crate::tmpfs::fstatfs(source.handle)
     } else {

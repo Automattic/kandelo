@@ -38,7 +38,11 @@ import {
   DEFAULT_MAX_PAGES,
   WASM_PAGE_SIZE,
 } from "./constants";
-import { MAX_KERNEL_IO_BUDGET_BYTES, MAX_REPORTABLE_TRANSFER_BYTES } from "./generated/abi";
+import {
+  MAX_KERNEL_IO_BUDGET_BYTES,
+  MAX_REPORTABLE_TRANSFER_BYTES,
+  WPK_FORK_RESUME_MODULE_MAX_PAGES,
+} from "./generated/abi";
 import { GPU_EXECUTOR_MAX_PAGES } from "./kgpu/protocol";
 import { isJavaScriptCoreUserAgent } from "./user-agent";
 
@@ -52,6 +56,14 @@ import { isJavaScriptCoreUserAgent } from "./user-agent";
  */
 export const GPU_EXECUTOR_RESERVATION_BYTES = GPU_EXECUTOR_MAX_PAGES * 65536;
 
+// The fork-resume generator's ceiling (`forkResumeGeneratorMaxPages`) is
+// defined beside the generator, whose Worker cannot load this module's
+// imports, and budgeted here.
+export {
+  FORK_RESUME_GENERATOR_BASE_BYTES,
+  forkResumeGeneratorMaxPages,
+} from "./fork-resume-budget.ts";
+
 export interface RuntimeMemoryProfile {
   /** Stable identifier, surfaced in diagnostics so the choice is visible. */
   readonly id: "desktop" | "constrained";
@@ -61,11 +73,13 @@ export interface RuntimeMemoryProfile {
    * Kernel wasm address-space ceiling, in 64 KiB pages.
    *
    * This is also the filesystem budget: the kernel owns `/` and the tmpfs
-   * scratch mounts, so every byte a guest writes, every lazy archive the host
-   * fetches (kept whole, with the members extracted from it, for the life of
-   * the machine) and the kernel's own heap share this one memory. The boot
+   * scratch mounts, so every byte a guest writes, the members it decodes from
+   * lazy archives (a quarter of this memory at most; see
+   * `decoded_member_limit` in runtime-core) and the kernel's own heap share
+   * this one memory. The boot
    * image's own file bodies are not copied in; the kernel reads them from the
-   * host through `host_image_read` until a guest modifies them.
+   * host through `host_image_read` until a guest modifies them, and keeps at
+   * most 32 MiB of recently read pages (`page_cache.rs` in runtime-core).
    */
   readonly kernelMaxPages: number;
   /**
@@ -88,6 +102,13 @@ export interface RuntimeMemoryProfile {
    * construction, so on WebKit this is real reservation once groups run.
    */
   readonly memoryGroupTotalBytes: number;
+  /**
+   * The largest budget the app asks for when it creates the group an image's
+   * display programs share. An image states the size its programs want; a
+   * host with a small reservation pool grants less (`limitMemoryGroup`,
+   * machine-display.ts in kandelo-session).
+   */
+  readonly memoryGroupMaximumBytes: number;
   /** Most memory groups a machine may have at once. */
   readonly memoryGroupMaximumGroups: number;
 }
@@ -108,10 +129,6 @@ export function selectRootfsMetadataBytes(requested: number | undefined, kernelM
     throw new RangeError(`rootfsMetadataBytes must be a positive integer no greater than ${ceiling}`);
   }
   return requested;
-}
-
-export function selectRootfsJournalStateBytes(kernelMaxPages?: number): number {
-  return Math.min(32 * 1024 * 1024, Math.floor(selectKernelMaxPages(kernelMaxPages) * WASM_PAGE_SIZE / 8));
 }
 
 export function selectRootfsIoBytes(kernelMaxPages?: number): number {
@@ -143,9 +160,14 @@ export const DESKTOP_MEMORY_PROFILE: RuntimeMemoryProfile = {
   processMaxPages: DEFAULT_MAX_PAGES,
   kernelMaxPages: DEFAULT_KERNEL_MAX_PAGES,
   preforkServiceProcesses: 6,
-  // Starting values, not measurements. One desktop group of 512 MiB (the
-  // budget the app passed by hand before the kernel owned groups) fits twice.
-  memoryGroupTotalBytes: 1024 * 1024 * 1024,
+  // Every program on the KMS display shares one group. Measured on Chromium
+  // 2026-12-24: Sway, a Freeciv game on its first turn and one ScummVM game
+  // held 338 MiB in a 3800x1972 display, so a group of 512 MiB filled up in
+  // ordinary use and the next program failed to start with ENOMEM. 1 GiB is
+  // the most one group's memory can hold (MEMORY_GROUP_MAXIMUM_PAGES). The
+  // total leaves as much again for groups a user creates.
+  memoryGroupTotalBytes: 2 * 1024 * 1024 * 1024,
+  memoryGroupMaximumBytes: 1024 * 1024 * 1024,
   memoryGroupMaximumGroups: 8,
 };
 
@@ -179,6 +201,7 @@ export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // groups. WebKit commits a group's whole budget at its first launch, so
   // this is charged against the same small pool.
   memoryGroupTotalBytes: 512 * 1024 * 1024,
+  memoryGroupMaximumBytes: 512 * 1024 * 1024,
   memoryGroupMaximumGroups: 2,
 };
 
@@ -194,14 +217,18 @@ export function runtimeMemoryProfileById(
 }
 
 /** Total address space one machine declares under `profile`, in bytes,
- * with `gpuWorkers` (0 or 1) kgpu GPU workers running and `memoryGroupBytes`
- * of memory-group budget in groups that have launched a program. The
- * machine's ceiling for that last term is `profile.memoryGroupTotalBytes`. */
+ * with `gpuWorkers` (0 or 1) kgpu GPU workers running, `memoryGroupBytes`
+ * of memory-group budget in groups that have launched a program, and
+ * `forkResumeGeneratorPages`, the ceiling of the kernel's one fork-resume
+ * generator (`forkResumeGeneratorMaxPages` of the maps it holds). The
+ * machine's ceiling for the memory-group term is
+ * `profile.memoryGroupTotalBytes`. */
 export function declaredMachineReservationBytes(
   profile: RuntimeMemoryProfile,
   liveProcesses: number,
   gpuWorkers = 0,
   memoryGroupBytes = 0,
+  forkResumeGeneratorPages = 0,
 ): number {
   if (!Number.isSafeInteger(liveProcesses) || liveProcesses < 0) {
     throw new Error(`invalid live process count: ${liveProcesses}`);
@@ -213,11 +240,16 @@ export function declaredMachineReservationBytes(
       || memoryGroupBytes > profile.memoryGroupTotalBytes) {
     throw new Error(`invalid memory-group reservation: ${memoryGroupBytes}`);
   }
+  if (!Number.isSafeInteger(forkResumeGeneratorPages) || forkResumeGeneratorPages < 0
+      || forkResumeGeneratorPages > WPK_FORK_RESUME_MODULE_MAX_PAGES) {
+    throw new Error(`invalid fork-resume generator reservation: ${forkResumeGeneratorPages}`);
+  }
   return (
     profile.kernelMaxPages * WASM_PAGE_SIZE +
     liveProcesses * profile.processMaxPages * WASM_PAGE_SIZE +
     gpuWorkers * GPU_EXECUTOR_RESERVATION_BYTES +
-    memoryGroupBytes
+    memoryGroupBytes +
+    forkResumeGeneratorPages * WASM_PAGE_SIZE
   );
 }
 

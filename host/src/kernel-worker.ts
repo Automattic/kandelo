@@ -1,14 +1,25 @@
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+import type { ProgramBytes } from "./program-bytes";
+import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
+import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import {
+  FORK_RESUME_RESPONSE_BYTES,
+  ForkResumeServiceHost,
+  type ForkResumeConnectMessage,
+} from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
+import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
-import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
-import type { ThreadAllocation } from './thread-allocator';
+import { readRecordFields } from "./kernel-record";
+import { decodeThreadLaunch, threadSlotAt, type KernelThreadLaunch, type KernelThreadSlot, type ThreadSlot } from './thread-slots';
+import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
 import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
@@ -19,13 +30,15 @@ import {
   encodeGroupMemoryLayout,
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
-import { MEMORY_GROUP_PROTOCOL } from "./generated/abi";
-import type { WasmIndirectCallTrap } from "./trap-signals";
+import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL } from "./generated/abi";
+import {
+  hostProcessFailureCode,
+  type HostProcessFailureCause,
+  type WasmIndirectCallTrap,
+} from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
-import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
-import { mergeChangedByteRuns } from "./shared-byte-runs";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -55,20 +68,20 @@ import type { VfsChangeEvent } from "./vfs/types";
  * The generated `CH_*` constants below are authoritative; this summary is
  * explanatory only and generated-file drift tests cover the live values.
  */
-import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
-import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
+import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
-import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
+import { isImageIntegrity, sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
+import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
+import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, stageRootfsImage, writeAndVerifyRootfsImage,
+  materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
-import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
-import { createOverlaySealCodec, type OverlaySealCodec } from "./vfs/overlay-seal-codec";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
 import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
@@ -78,6 +91,7 @@ import { LongTimeouts, MAX_ENGINE_TIMER_DELAY_MS } from "./long-timeout";
 import {
   getWasmPosixKernelRuntimeAccess,
   negErrno,
+  storageErrno,
   WasmPosixKernel,
   type KernelPointer,
   type KmsDisplayGrid,
@@ -85,10 +99,9 @@ import {
   type KmsDisplaySize,
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
-import { VblankClock } from "./dri/vblank-clock";
-import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
+  hasValidatedKernelEntryExport,
   invokeKernelEntrySerializedHostOperation,
   isKernelExportFailure,
   KernelEntryGate,
@@ -98,7 +111,6 @@ import {
   validateKernelEntryGateOwnership,
 } from "./kernel-entry-gate";
 import {
-  allocateOwnedHostByteDestination,
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
   checkedMemoryRange,
@@ -106,14 +118,12 @@ import {
   checkedWasmPointer,
   intrinsicUint8ArrayView,
   KernelScratchError,
-  ownedHostByteDestinationPrefix,
   reserveKernelScratchRegion,
   validateKernelScratchRegionOwnership,
   type KernelScratchExportName,
   type KernelScratchExportPointer,
   type KernelScratchLease,
   type KernelScratchRegion,
-  type OwnedHostByteDestination,
 } from "./kernel-scratch";
 import {
   canonicalGuestUnsignedScalar,
@@ -130,32 +140,29 @@ import {
   type HostOwnedProcessReapResult,
 } from "./host-owned-process-reap";
 import {
-  decodeExecTargetAdmission,
-  launchPreparedExecTarget,
+  awaitContent,
+  copyPreparedExecTarget,
+  prepareProgram,
+  type PreparedProgram,
   prepareSdkGroupImage,
   PreparedExecTargetError,
-  type ExecLaunchCallback,
   type PreparedExecKernel,
-  type ExecTargetAdmission,
+  type ExecRequestArguments,
   type GroupedExecReservation,
   type PreparedExecBackend,
   type PreparedExecLaunchRequest,
 } from "./exec-target";
+import { decodeProgramRecords, type ProgramRecord } from "./program-records";
 import {
-  DeferredFetchSignal,
   type ResolutionKernel,
   type RootfsResolution,
-  waitForDeferredFetch,
-} from "./vfs/rootfs-lazy-archives";
+} from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
   decodeNotifications,
   encodeEntryRecord,
   EXCHANGE_ID_BYTES,
   ExchangeSourceCache,
-  EXCHANGE_AGENT_ENV,
-  EXCHANGE_AGENT_PATH,
   runExchangeRequest,
   type ExchangeActivation,
   type ExchangeConsumerState,
@@ -165,6 +172,9 @@ import {
   type ExchangeWorkerRequest,
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
+import { RetirementChecksService } from "./retirement-checks-service";
+import { SharedLibraries } from "./shared-libraries";
+import { readNamespaceFileWithRetry } from "./process-lifecycle";
 import {
   BoundedHttpResponseChunks,
   buildRawHttpRequest,
@@ -175,14 +185,24 @@ import {
 } from "./networking/in-kernel-http";
 import { HttpRequestAdmission } from "./networking/http-request-admission";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
+import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
+  SYSCALL_TRACE_ARGS_OFFSET,
+  SYSCALL_TRACE_HEADER_BYTES,
+  SYSCALL_TRACE_NR_OFFSET,
+  SYSCALL_TRACE_PID_OFFSET,
+  SYSCALL_TRACE_TEXT_LEN_OFFSET,
+  SYSCALL_TRACE_T_NS_OFFSET,
   ABI_SYSCALLS,
   ENTROPY_READ_PENDING,
+  IMAGE_REQUEST_EXEC_RETIRED,
   AT_FLAGS,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
+  CHANNEL_STATUS_IDLE,
+  CHANNEL_STATUS_TEARDOWN,
   CH_ARG_SIZE,
   CH_ARGS,
   CH_ARGS_COUNT,
@@ -201,6 +221,10 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  RETIREMENT_IMAGE_REPLACED,
+  RETIREMENT_PROCESS_ENDED,
+  RETIREMENT_REASON_OFFSET,
+  RETIREMENT_WORD_OFFSET,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
@@ -211,7 +235,6 @@ import {
   HOST_RAW_SYSCALLS,
   OPEN_FLAGS,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
-  PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   POLL_EVENTS,
   KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
   KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
@@ -234,6 +257,26 @@ import {
   PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
+  PROCESS_METADATA_KIND_EXEC_NAME,
+  PROCESS_METADATA_KIND_EXEC_REFUSAL,
+  PROCESS_LAYOUT_RECORD_BYTES,
+  PROCESS_MEMORY_DEFAULT_MAX_PAGES,
+  PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
+  FORK_LAUNCH_RECORD_BYTES,
+  THREAD_SLOT_LAUNCH_RECORD_BYTES,
+  DISK_DONE_INSTALL_FAILED,
+  DISK_DONE_OLDER_FORMAT,
+  DISK_DONE_MOUNTED,
+  DISK_DONE_MOUNT_FAILED,
+  DISK_DONE_NO_GENERATION,
+  DISK_DONE_STOPPED,
+  DISK_DONE_UNCONFIRMED,
+  DISK_DONE_UNFINISHED,
+  DISK_OPEN_HAS_BASE,
+  DISK_OPEN_INSTALL,
+  DISK_OPEN_NOSUID,
+  DISK_OPEN_REQUIRE_EXISTING,
+  DISK_OPEN_WITHOUT_IMAGE,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -258,39 +301,42 @@ import {
   SELECT_RETRY_BITMAP_BUDGET_BYTES,
   SIGNAL_ACTION_RESTART,
   SIGNAL_MASK_BYTES,
-  SPAWN_WIRE_MAX_BYTES,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
   kernelRetryResultIsFinal,
   WASM_POLL_FD_EVENTS_OFFSET,
   WASM_POLL_FD_FD_OFFSET,
-  WASM_POLL_FD_REVENTS_OFFSET,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
+  WAKEUP_EVENT_RESERVED_INDICES,
   WAKEUP_EVENT_TYPES,
+  WAKEUP_SETTLED_STOPPED,
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
+  DEVICE_NOTICE_WIRE,
+  KGPU_EXTENT_SIZE,
+  KGPU_HOST_CONTRACT,
+  KGPU_RECORD_FIELDS,
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
   type SyscallArgDesc,
-  KANDELO_CLIPBOARD_ACK_PENDING,
   KANDELO_CLIPBOARD_MAX_TEXT_BYTES,
   RECORD_HEADER_BYTES,
   RECORD_INLINE_BUDGET,
   RECORD_LEN_OFFSET,
 } from "./generated/abi";
 import {
-  CLIPBOARD_ACK_POLL_MS,
-  CLIPBOARD_ACK_TIMEOUT_MS,
   clipboardAckFailure,
   clipboardOfferFailure,
-  GUEST_CLIPBOARD_TIMEOUT_MS,
   type ClipboardOfferResult,
   type GuestClipboardResult,
 } from "./clipboard";
-import { validateKernelHostAdapterManifest } from "./host-adapter-manifest";
+import {
+  readKernelEmbeddedModuleBytes,
+  validateKernelHostAdapterManifest,
+} from "./host-adapter-manifest";
 import {
   ABI_CONTRACT_SECTION,
   DEFAULT_KERNEL_MAX_PAGES,
@@ -301,16 +347,10 @@ import {
   type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
-  FORK_SAVE_BUFFER_SIZE,
-  ProcessMemoryRetirementBacklogError,
-  PROCESS_MMAP_BASE,
   type ProcessMemoryLayout,
   growMemoryToCover,
 } from "./process-memory";
-import { VforkAddressSpaceBusyError } from "./vfork-lifetime";
-import { readForkContinuationAnchor } from "./fork-continuation";
-import { ForkReplayWorkerStartupError } from "./fork-replay-gate";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "./worker-protocol";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE, type ForkResumeModuleMessage } from "./worker-protocol";
 import {
   PCM_CONTROL,
   PCM_CONTROL_BYTES,
@@ -319,10 +359,12 @@ import {
   readEffectiveConsumerPosition,
   readProducerPosition,
   validatePcmTransport,
+  type PcmStreamState,
   type PcmTransportDescriptor,
 } from "./audio/pcm-transport";
 
 import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDatagram } from "./types";
+import { hostFileKey } from "./types";
 
 // WHY: kernel exports can synchronously reach hostile host hooks. Capture the
 // mutable intrinsics used by the split scoped/detached entry protocol before
@@ -332,7 +374,6 @@ const kernelEntryIntrinsicApply = Reflect.apply;
 const kernelEntryIntrinsicArrayPush = Array.prototype.push;
 const KernelEntryIntrinsicDataView = DataView;
 const KernelEntryIntrinsicInt32Array = Int32Array;
-const KernelEntryIntrinsicUint8Array = Uint8Array;
 const KernelEntryIntrinsicBigInt = BigInt;
 const kernelEntryIntrinsicConsoleError = console.error;
 const kernelEntryIntrinsicError = Error;
@@ -353,24 +394,11 @@ const kernelEntryIntrinsicDataViewSetBigInt64 =
   KernelEntryIntrinsicDataView.prototype.setBigInt64;
 const kernelEntryIntrinsicDataViewSetUint32 =
   KernelEntryIntrinsicDataView.prototype.setUint32;
-const kernelEntryIntrinsicDataViewGetUint32 = KernelEntryIntrinsicDataView.prototype.getUint32;
-const kernelEntryIntrinsicDataViewGetBigInt64 = KernelEntryIntrinsicDataView.prototype.getBigInt64;
-const kernelEntryIntrinsicDataViewGetBigUint64 = KernelEntryIntrinsicDataView.prototype.getBigUint64;
 const kernelEntryIntrinsicAtomics = Atomics;
 const kernelEntryIntrinsicAtomicsLoad = Atomics.load;
 const kernelEntryIntrinsicAtomicsStore = Atomics.store;
 const kernelEntryIntrinsicAtomicsNotify = Atomics.notify;
 const KERNEL_ENTRY_I32_BYTES = 4;
-/**
- * Size of the VFSI container header (magic, version, flags, body length), and
- * therefore the container offset at which the KIFS filesystem body starts.
- * Mirrors `VFS_IMAGE_HEADER_SIZE` in `host/src/vfs/vfs-image-transport.ts` and
- * the Rust container reader — mirrored rather than imported because this
- * module is the host-agnostic runtime core and imports nothing from the VFS
- * layer.
- */
-const VFS_IMAGE_HEADER_SIZE = 16;
-
 
 // WHY: callers already hold the KernelEntryGate token for the exact process
 // memory they are materializing. Use the captured intrinsic getter so guest
@@ -412,29 +440,6 @@ function concatChunksLocal(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/**
- * Validate the exact signed-i32 transfer result before a host uses it as a
- * memory bound or advances a retained input. Negative values remain the
- * kernel ABI's errno sentinel; a non-negative byte count may never exceed the
- * buffer length supplied to the kernel.
- */
-function checkedKernelPipeTransferCount(
-  operation: "kernel_pipe_read" | "kernel_pipe_write",
-  returned: number,
-  requested: number,
-): number {
-  if (
-    !Number.isInteger(returned) || returned < -0x8000_0000 ||
-    returned > requested
-  ) {
-    throw new Error(
-      `${operation} returned an invalid byte count ${String(returned)} ` +
-        `for a ${requested}-byte buffer`,
-    );
-  }
-  return returned;
-}
-
 /** @internal Exact process-generation guard for async worker-entry continuations. */
 export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memory }>(
   registry: ReadonlyMap<number, T>,
@@ -450,6 +455,7 @@ export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memor
 
 /** Channel status values */
 const CH_PENDING = CHANNEL_STATUS_PENDING;
+const CH_IDLE = CHANNEL_STATUS_IDLE;
 const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 
 /** SIGEV_NONE crosses the host timer boundary as signal number zero. */
@@ -457,21 +463,9 @@ export function shouldDeliverPosixTimerSignal(signo: number): boolean {
   return Number.isInteger(signo) && signo > 0 && signo <= 64;
 }
 
-/**
- * Legacy fork-control span below each syscall channel.
- *
- * ABI 42 linked continuations allocate their frames through mmap; the first
- * pointer-sized word at `channelOffset - FORK_BUF_SIZE` is only the
- * authoritative anchor for that allocation. Keeping the anchor geometry here,
- * instead of asking each onFork consumer to reconstruct it, prevents a stale
- * fixed-buffer address from being mistaken for the linked continuation.
- */
-const FORK_BUF_SIZE = FORK_SAVE_BUFFER_SIZE;
-
 /** Errno values */
 const E2BIG = 7;
 const ESRCH = 3;
-const ECHILD = 10;
 const EAGAIN = 11;
 const EPIPE = 32;
 const ECONNRESET = 104;
@@ -480,13 +474,11 @@ const EBADF = 9;
 const EBUSY = 16;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
-const EEXIST = 17;
 const EFAULT = 14;
 const EIO = 5;
 const EINVAL = 22;
 const EMSGSIZE = 90;
 const EOVERFLOW = 75;
-const ENODEV = 19;
 const ENOMEM = 12;
 const ERANGE = 34;
 const ENAMETOOLONG = 36;
@@ -510,7 +502,6 @@ const MISSING_SHARED_MAPPING_EXPORT =
 const KERNEL_SHARED_MAPPING_SYNC_COMPLETION = 0;
 const KERNEL_SHARED_MAPPING_SYNC_FORCED = 1;
 const KERNEL_SHARED_MAPPING_SYNC_ENTRY = 3;
-const ETIMEDOUT = 110;
 const EHOSTUNREACH = 113;
 const EALREADY = 114;
 const EINPROGRESS = 115;
@@ -561,21 +552,6 @@ class KernelExitCommitProtocolError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "KernelExitCommitProtocolError";
-  }
-}
-
-/**
- * A failed shmat rollback leaves Rust attachment accounting and the process
- * address space with no provable common owner.
- *
- * Converting this to one syscall's errno would let the generation continue
- * after losing track of an attachment. The error must escape the entry scope
- * so the gate poisons the complete generation.
- */
-class KernelIpcShmatRollbackError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "KernelIpcShmatRollbackError";
   }
 }
 
@@ -939,17 +915,6 @@ function validateSocketAddressInputSize(size: number): void {
   }
 }
 
-function isValidMemoryRange(
-  memory: Uint8Array,
-  ptr: number,
-  size: number,
-): boolean {
-  return Number.isSafeInteger(ptr)
-    && ptr > 0
-    && Number.isSafeInteger(size)
-    && size >= 0
-    && ptr <= memory.length - size;
-}
 
 /**
  * Maximum combined exec argv + environment representation: UTF-8 strings,
@@ -957,16 +922,10 @@ function isValidMemoryRange(
  * each list's terminating null pointer. This matches the advertised 4 MiB
  * _SC_ARG_MAX boundary without imposing a separate argument-count ceiling.
  */
-/**
- * Budget for a spawn retrying EAGAIN while no deferred fetch is in flight. A
- * fetch in flight is bounded by the transport's own deadlines
- * (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), so waiting on one is not
- * charged here; a clock that was could fail a slow but healthy fetch.
- */
-const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
 /** `host_kernel_wake` and `kernel_background_step` bits. */
 const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
+const KERNEL_WAKE_QUIET = 4;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
 const SYS_POLL = ABI_SYSCALLS.Poll;
@@ -1002,7 +961,6 @@ const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 /** SIGCHLD */
 const SIGCHLD = 17;
 const SIGALRM = 14;
-const SIGSEGV = 11;
 /** SIGKILL — used as the host-owned "exit now" marker handed to the guest
  *  glue after Rust has already committed process death (see
  *  killAllBlockedForTeardown and borrowed-process completion below). It is never
@@ -1061,13 +1019,11 @@ const MSG_DONTWAIT = 0x0040;
 
 /** mmap flags */
 const MAP_SHARED = 0x01;
-const PROT_READ = 0x01;
 const PROT_WRITE = 0x02;
 const MAP_FIXED = 0x10;
 const MAP_ANONYMOUS = 0x20;
 const MREMAP_MAYMOVE = 0x01;
 const MREMAP_FIXED = 0x02;
-const O_RDONLY = OPEN_FLAGS.O_RDONLY;
 const O_WRONLY = OPEN_FLAGS.O_WRONLY;
 const O_RDWR = OPEN_FLAGS.O_RDWR;
 const O_ACCMODE = OPEN_FLAGS.O_ACCMODE;
@@ -1108,15 +1064,9 @@ const SYS_PWRITEV2 = ABI_SYSCALLS.Pwritev2;
 /** fcntl commands that take a struct flock pointer */
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
 
-/** SysV IPC syscall numbers with caller-width-dependent memory layouts. */
-const SYS_MSGRCV = ABI_SYSCALLS.Msgrcv;
-const SYS_MSGSND = ABI_SYSCALLS.Msgsnd;
-const SYS_MSGCTL = ABI_SYSCALLS.Msgctl;
 const SYS_SEMOP = ABI_SYSCALLS.Semop;
-const SYS_SEMCTL = ABI_SYSCALLS.Semctl;
 const SYS_SHMAT = ABI_SYSCALLS.Shmat;
 const SYS_SHMDT = ABI_SYSCALLS.Shmdt;
-const SYS_SHMCTL = ABI_SYSCALLS.Shmctl;
 const IPC_NOWAIT = 0x800;
 const SPLICE_F_NONBLOCK = 0x02;
 const RWF_NOWAIT = 0x08;
@@ -1129,9 +1079,6 @@ const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
 const SYS_CLOSE = ABI_SYSCALLS.Close;
 
-/** IPC constants (must match musl) */
-const IPC_64 = 0x100;
-const SHM_RDONLY = 0o10000;
 
 const F_GETLK = 5;
 const F_SETLK = 6;
@@ -1142,13 +1089,10 @@ const F_SETLKW64 = 14;
 const F_OFD_GETLK = 36;
 const F_OFD_SETLK = 37;
 const F_OFD_SETLKW = 38;
-const LOCK_NB = 4;
 
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
 
-/** Retry interval for EAGAIN polling (ms) */
-const EAGAIN_RETRY_MS = 1;
 
 /** Profiling: enabled via WASM_POSIX_PROFILE env var. Zero-cost when disabled. */
 const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PROFILE;
@@ -1156,10 +1100,7 @@ const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PR
 /**
  * In-kernel tmpfs: the scratch mounts (`/tmp`, `/run`,
  * `/dev/shm`) are served by the Rust kernel, not by a host
- * filesystem. This is the unconditional authority — the mount resolvers always
- * drop the host-side scratch backends for those prefixes
- * (`filterMountSpecForKernelTmpfs`), so the kernel enabling tmpfs and the host
- * withholding a backend never disagree.
+ * filesystem. This is the unconditional authority.
  */
 function enableKernelTmpfs(instance: WebAssembly.Instance): void {
   const fn = instance.exports.kernel_set_tmpfs_enabled as
@@ -1545,7 +1486,7 @@ function ownedPollRemainingMs(
  * Syscalls and any tooling that wants a live `strace`-equivalent.
  */
 export interface SyscallTraceEvent {
-  /** Monotonic time in milliseconds since the kernel-worker booted. */
+  /** The call's `CLOCK_MONOTONIC` time on the kernel's clock, in milliseconds. */
   t: number;
   pid: number;
   /** Linux syscall number from `shared::Syscall`. */
@@ -1561,6 +1502,42 @@ export interface SyscallTraceEvent {
   ];
   /** Human-readable syscall entry, including decoded pointer arguments when available. */
   decoded?: string;
+}
+
+/** Bytes leased per kernel syscall-trace drain and history read. */
+const SYSCALL_TRACE_DRAIN_BYTES = 32 * 1024;
+const SYSCALL_HISTORY_BYTES = 16 * 1024;
+
+/** Decode `count` `syscall_trace_wire` records from a kernel trace drain. */
+function parseSyscallTraceRecords(bytes: Uint8Array, count: number): SyscallTraceEvent[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const events: SyscallTraceEvent[] = [];
+  let at = 0;
+  for (let i = 0; i < count; i++) {
+    const textStart = at + SYSCALL_TRACE_HEADER_BYTES;
+    const end = textStart + (textStart <= bytes.byteLength
+      ? view.getUint32(at + SYSCALL_TRACE_TEXT_LEN_OFFSET, true)
+      : 0);
+    if (textStart > bytes.byteLength || end > bytes.byteLength) {
+      throw new Error(`kernel syscall trace record ${i} of ${count} overruns the drain buffer`);
+    }
+    const arg = (index: number): ChannelScalarValue => {
+      const value = view.getBigInt64(at + SYSCALL_TRACE_ARGS_OFFSET + index * 8, true);
+      return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(value)
+        : value;
+    };
+    events.push({
+      t: Number(view.getBigUint64(at + SYSCALL_TRACE_T_NS_OFFSET, true)) / 1e6,
+      pid: view.getUint32(at + SYSCALL_TRACE_PID_OFFSET, true),
+      nr: view.getUint32(at + SYSCALL_TRACE_NR_OFFSET, true),
+      args: [arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)],
+      decoded: decoder.decode(bytes.subarray(textStart, end)),
+    });
+    at = (end + 7) & ~7;
+  }
+  return events;
 }
 
 /**
@@ -1738,6 +1715,19 @@ interface ChannelInfo {
    * record only into the channel that still carries its generation.
    */
   kernelWaitGeneration?: number;
+  /**
+   * The result this thread does not know of yet, because its process was
+   * stopped when it was ready (`kernel_hold_if_stopped`).
+   */
+  heldResult?: PreparedChannelCompletion;
+  /**
+   * Exec generation of the image this channel served, set when exec replaces
+   * that image while the channel's thread is running guest code. The thread's
+   * next request still comes from the replaced image, so the host keeps
+   * delivering it to the kernel (`kernel_image_request`) until it is answered
+   * or the thread's Worker is fenced.
+   */
+  replacedImageGeneration?: bigint;
 }
 
 /**
@@ -1805,7 +1795,8 @@ export interface GroupedExecPlatformEffects {
   waitReady(): Promise<void>;
   deliverLaunch(): void;
   joinReplacement(): Promise<void>;
-  finishHandoff(): void | Promise<void>;
+  /** Runs before the kernel hears that the handoff is done. */
+  finishHandoff?(): Promise<void>;
   discardFuture(): void;
   publishTermination(signal: number, status: number): void;
 }
@@ -1813,7 +1804,6 @@ export interface GroupedExecPlatformEffects {
 /** Exact caller selected before asynchronous exec preparation yields. */
 interface GroupedExecPreparationState {
   readonly registration: ProcessRegistration;
-  readonly caller: ExecCallerIdentity;
   readonly target: number;
   readonly receipt: MemoryGroupTaskReceipt;
   readonly store: GroupMemoryTransport;
@@ -1824,15 +1814,10 @@ interface GroupedExecPreparationState {
   committedHandoff?: GroupExecControlEffect;
 }
 
-interface ExecCallerIdentity {
-  readonly registration: ProcessRegistration;
-  readonly channel: ChannelInfo;
-  readonly source: ProcessMemorySource;
-  readonly request: FrozenChannelRequest | undefined;
-  readonly tid: number;
+function decodePieces(pieces: readonly Uint8Array[]): string {
+  const decoder = new TextDecoder();
+  return pieces.map((piece) => decoder.decode(piece, { stream: true })).join("") + decoder.decode();
 }
-
-
 function isWakeableCancellationPoint<
   T extends FrozenCancellationPointIdentity,
 >(
@@ -1855,13 +1840,17 @@ interface ProcessRegistration {
     readonly receipt: MemoryGroupTaskReceipt;
   };
   memory: WebAssembly.Memory;
+  /** Whether the console already heard that it may have no more threads. */
+  reportedThreadLimit?: true;
+  /** None between the commit of an exec and the start of the new program. */
   channels: ChannelInfo[];
-  /** Crash diagnostics for the live process, carried across an exec. */
-  lastSyscalls?: string[];
+  /** Set once the process has ended: its exit status, or 128 and the signal
+   * that ended it. */
+  ended?: number;
+  /** The thread of a memory group's program that made it exit. */
+  exitingTid?: number;
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
-  /** The original pthread reservation if fork resumed this image on its TLS. */
-  inheritedThreadSlot?: ForkThreadSlot;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
   ptrWidth: 4 | 8;
   /**
@@ -1869,13 +1858,19 @@ interface ProcessRegistration {
    * explicit address-space ceiling. Legacy high-address thread channels lower
    * max_addr as channels are added; dynamic pthread control slots must not.
    */
-  explicitMaxAddr: boolean;
+  /**
+   * The host is ending this process and woke a thread of it that slept in an
+   * in-thread call. The thread makes the call again on its channel, where it
+   * is answered by ending the program (`#completeTerminalTeardownChannel`).
+   */
+  endingInThreadSleep?: boolean;
 }
 
 /**
- * Host metadata for a MAP_SHARED interval. File mappings retain the existing
- * fd-backed writeback path. Anonymous mappings additionally point at a
- * host-owned backing and keep a snapshot of the bytes this process last saw.
+ * Host metadata for a MAP_SHARED mapping of a file on a host-mounted
+ * directory. The kernel keeps every other shared mapping: anonymous regions,
+ * SysV segments and files it owns (`SharedMappingTable` in
+ * `crates/runtime-core/src/memory.rs`).
  */
 interface SharedMmapMapping {
   fd: number;
@@ -1884,7 +1879,7 @@ interface SharedMmapMapping {
   writable: boolean;
   /** Whether the original fd permits a later PROT_WRITE upgrade. */
   writeAllowed?: boolean;
-  backingKind?: "anonymous" | "file";
+  backingKind?: "file";
   backingKey?: string;
   snapshot?: Uint8Array;
   seenVersion?: number;
@@ -1966,20 +1961,11 @@ type FileSharedMmapPreparationResult =
   | { kind: "unsupported" }
   | { kind: "error"; errno: number };
 
-interface AnonymousSharedMmapBacking {
-  key: string;
-  bytes: Uint8Array;
-  refCount: number;
-  version: number;
-}
-
-
 interface PreparedInheritedSharedMapping {
   readonly mapAddr: number;
   readonly source: SharedMmapMapping;
   readonly inherited: SharedMmapMapping;
-  readonly backing: AnonymousSharedMmapBacking | SharedMmapBacking;
-  readonly backingKind: "anonymous" | "file";
+  readonly backing: SharedMmapBacking;
   readonly backingVersion: number;
   readonly latest: Uint8Array;
 }
@@ -1997,29 +1983,21 @@ interface PreparedSharedMappingInheritance {
 }
 
 interface RegisterProcessOptions {
-  /** An admitted host-supplied root module without a kernel exec target. */
-  directProgramModule?: WebAssembly.Module;
   argv?: ProcessMetadataEntry[];
   env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
-  /** Width of the exec caller's argv/envp pointer arrays for ARG_MAX accounting. */
-  metadataPtrWidth?: 4 | 8;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
-  /** Initial program break after any host-owned low control pages. */
+  /** Where the kernel put things in the image of a memory-group process. It
+   * keeps an ordinary one to itself. */
   brkBase?: number;
-  /** Lower bound for automatic mmap allocation. */
   mmapBase?: number;
-  /** mmap ceiling in process address space; defaults to legacy channel cap. */
   maxAddr?: number;
-  /** brk ceiling below host-owned control pages. */
   brkLimit?: number;
-  /** Exact low control slab, required for a fresh grouped image. */
   controlBase?: number;
   controlEnd?: number;
   /** The process is a vfork child borrowing another process's Memory. */
   borrowedAddressSpace?: boolean;
-  inheritedThreadSlot?: ForkThreadSlot;
 }
 
 type RegisterProcessStdioKind = "pipe" | "terminal";
@@ -2069,20 +2047,6 @@ interface PreparedChannelCompletion {
   /** Rust already exited; only the exact old transport may unwind, without
    * dispatching another syscall or granting any storage-retirement proof. */
   exitHandshake?: boolean | 'thread';
-  /**
-   * Exact clone state needed only if a stopped process's deferred Worker
-   * constructor fails before this parked success can be published.
-   */
-  deferredClone?: {
-    tid: number;
-    parentTidPointer?: number;
-  };
-}
-
-interface ParkedChannelCompletion {
-  prepared: PreparedChannelCompletion;
-  /** A raw-completion caller may request this after the completion was parked. */
-  relistenRequested: boolean;
 }
 
 /** Exact disposable platform bindings and opaque Rust call/observation IDs.
@@ -2100,77 +2064,25 @@ interface OwnedKernelWakeEvent {
   wakeType: number;
 }
 
-interface DeferredProcessWorkerStart {
-  readonly expectedMemory: WebAssembly.Memory;
-  readonly expectedRegistration: ProcessRegistration;
-  readonly expectedSource: ProcessMemorySource;
-  start: () => void;
-  cancel: () => void;
-  /** Return true when operation-specific rollback fully handled the failure. */
-  onStartError?: (error: unknown) => boolean;
-}
-
-export type ProcessWorkerStartDisposition =
-  "started" | "deferred" | "dead" | "stale";
-
 /**
- * Context describing a fork() initiated from a non-main thread.
- *
- * - `fnPtr` / `argPtr`: the pthread_create entry point + userdata that
- *   the kernel-worker stored when the thread was registered through
- *   `attachThreadChannel`. The child Worker uses these to enter the thread
- *   function directly (skipping `_start`).
- * - `forkBufAddr`: the dynamically allocated linked-continuation address read
- *   from the caller thread's channel anchor. In the child's memory copy this
- *   allocation holds the frames and globals saved by the parent thread.
- * - `slot`: the dynamic pthread control reservation that
- *   contains the caller's TLS, fork-save buffer, and channel. Fork children
- *   retain this one slot and discard all other parent pthread reservations.
+ * Where the child of a grouped fork goes on: at the stack its parent saved at
+ * `forkBufAddr`, which begins at a thread's start routine or at `_start`.
  */
-export interface ForkFromThreadContext {
-  fnPtr: number;
-  argPtr: number;
-  forkBufAddr: number;
-  slot: ForkThreadSlot;
-}
+type ForkContinuationContext = { readonly forkBufAddr: number } & (
+  | { readonly kind: "main" }
+  | { readonly kind: "thread"; readonly fnPtr: number; readonly argPtr: number }
+);
 
-interface ForkThreadSlot {
-  readonly address: number;
-  readonly byteLength: number;
-}
-
-/**
- * The exact continuation that a fork child must replay.
- *
- * WHY: the linked-frame address is runtime state, not a child-channel layout
- * calculation. Carry it in the kernel-owned fork request so every host and
- * test harness launches the child from the same authoritative anchor.
- */
-export type ForkContinuationContext =
-  | {
-      readonly kind: "main";
-      readonly forkBufAddr: number;
-      readonly slot?: ForkThreadSlot;
-    }
-  | ({
-      readonly kind: "thread";
-    } & Readonly<ForkFromThreadContext>);
-
-export interface ForkBorrowedReplayWorkspace {
-  /** Aligned bytes needed for every active activation's mutable prefix. */
-  readonly prefixBytes: number;
-  /** Page-rounded reference/exception codec scratch high-water. */
-  readonly scratchBytes: number;
-}
-
-export interface ForkLaunchRequest {
-  readonly parentPid: number;
-  readonly childPid: number;
-  readonly mode: ProcessForkMode;
-  readonly parentMemory: WebAssembly.Memory;
-  readonly continuation: ForkContinuationContext;
-  /** Present only for vfork, measured before the kernel child is allocated. */
-  readonly borrowedReplay?: ForkBorrowedReplayWorkspace;
+/** What the kernel says about a `fork` child (`fork_launch_contract`). */
+export interface ForkLaunch {
+  /** Where its parent saved the stack that it goes on with. */
+  readonly continuation: number;
+  /** The start routine of the thread that forked, and its argument, if that
+   * was not the main one. */
+  readonly root?: { readonly function: number; readonly argument: number };
+  /** Where a `vfork` child works in its parent's memory, and what its parent
+   * measured that it needs there. */
+  readonly slot?: { readonly address: number; readonly prefixBytes: number; readonly scratchBytes: number };
 }
 
 /** Disposable-kernel-realm launch only. The child already owns its private
@@ -2187,15 +2099,6 @@ export interface GroupedForkLaunchRequest {
   readonly childReplica: PreparedGroupReplica;
   readonly channelOffset: number;
   readonly continuation: ForkContinuationContext;
-}
-
-export interface ResolvedSpawnProgram {
-  programBytes: ArrayBuffer;
-  programModule: WebAssembly.Module;
-  argv: ProcessMetadataEntry[];
-  /** The memory group the kernel decided this child runs in, or undefined
-   * for an ordinary child. */
-  memoryGroup?: number;
 }
 
 const threadChannelAttachmentBrand: unique symbol = Symbol(
@@ -2220,10 +2123,12 @@ export interface ThreadChannelAttachment {
   readonly tlsPtr: number;
   readonly ctidPtr: number;
   readonly memory: WebAssembly.Memory;
+  /** The thread's own part of that memory. The host makes it ready. */
+  readonly slot: KernelThreadSlot;
 }
 
 /** Same one-shot Rust clone authority, with no ordinary Memory transport. */
-export interface GroupedThreadChannelAttachment extends Omit<ThreadChannelAttachment, 'memory' | 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'> {
+export interface GroupedThreadChannelAttachment extends Omit<ThreadChannelAttachment, 'memory' | 'slot' | 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'> {
   readonly memoryBackend: 'grouped';
 }
 type AnyThreadChannelAttachment = ThreadChannelAttachment | GroupedThreadChannelAttachment;
@@ -2231,7 +2136,7 @@ export interface GroupedThreadLaunch {
   readonly status: 'ready';
   readonly handle: PreparedGroupReplica;
   readonly launch: GroupReplicaLaunch;
-  readonly allocation: ThreadAllocation;
+  readonly allocation: ThreadSlot;
   readonly processChannelOffset: number;
   readonly entry: Pick<ThreadChannelAttachment, 'fnPtr' | 'argPtr' | 'stackPtr' | 'tlsPtr' | 'ctidPtr'>;
 }
@@ -2253,8 +2158,6 @@ interface PendingThreadChannelAttachment {
   readonly owner: CentralizedKernelWorker;
   readonly pid: number;
   readonly tid: number;
-  readonly fnPtr?: number;
-  readonly argPtr?: number;
   readonly memory: WebAssembly.Memory;
   readonly source: ProcessMemorySource;
   attachedChannelOffset?: number;
@@ -2265,29 +2168,16 @@ interface PendingThreadChannelAttachment {
   controlOwner?: { receipt: MemoryGroupTaskReceipt; rootHandle: PreparedGroupReplica; store: GroupMemoryTransport };
 }
 
-/** One Rust fork allocation owns cleanup independently of its caller mailbox. */
-interface ForkRollbackState {
-  readonly registration: ProcessRegistration | undefined;
-  readonly request: FrozenChannelRequest | undefined;
-  readonly memory: WebAssembly.Memory;
-  readonly source: ProcessMemorySource;
-  readonly origArgs: number[];
-  readonly childPid: number;
-  readonly childExecGeneration: bigint;
-  childOwned: boolean;
-  transferred: boolean;
-}
-
 interface CloneRollbackState {
+  readonly launch: KernelThreadLaunch;
   readonly registration: ProcessRegistration | undefined;
   readonly request: FrozenChannelRequest | undefined;
   readonly memory: WebAssembly.Memory;
   readonly source: WebAssembly.Memory;
   readonly origArgs: number[];
   transferred?: boolean;
-  parentTidWritten: boolean;
-  cloneAttachment?: AnyThreadChannelAttachment;
-  pendingAttachment?: PendingThreadChannelAttachment;
+  readonly cloneAttachment: AnyThreadChannelAttachment;
+  readonly pendingAttachment: PendingThreadChannelAttachment;
 }
 
 interface GroupThreadControlOwner {
@@ -2327,11 +2217,8 @@ function createThreadChannelAttachment(
   owner: CentralizedKernelWorker,
   pid: number,
   tid: number,
-  fnPtr: number,
-  argPtr: number,
-  stackPtr: number,
-  tlsPtr: number,
-  ctidPtr: number,
+  /** Missing for a grouped thread, whose launch plan has these. */
+  launch: KernelThreadLaunch | undefined,
   memory: WebAssembly.Memory,
   source: ProcessMemorySource,
   creatorChannel: ChannelInfo,
@@ -2340,12 +2227,15 @@ function createThreadChannelAttachment(
   attachment: AnyThreadChannelAttachment;
   pending: PendingThreadChannelAttachment;
 } {
-  const grouped = source instanceof GroupProcessAddressSpace;
-  const attachment = Object.freeze({ [threadChannelAttachmentBrand]: true as const, pid, tid,
-    ...(grouped ? { memoryBackend: 'grouped' as const } : { memory, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr }),
+  let start: object = { memoryBackend: 'grouped' };
+  if (launch) {
+    const { slot, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr } = launch;
+    start = { memory, slot, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr };
+  }
+  const attachment = Object.freeze({ [threadChannelAttachmentBrand]: true as const, pid, tid, ...start,
   }) as AnyThreadChannelAttachment;
   const pending: PendingThreadChannelAttachment = {
-    owner, pid, tid, ...(grouped ? {} : { fnPtr, argPtr }), memory, source, creatorChannel, creatorRequest,
+    owner, pid, tid, memory, source, creatorChannel, creatorRequest,
   };
   pendingThreadChannelAttachments.set(attachment, pending);
   return { attachment, pending };
@@ -2508,70 +2398,15 @@ export interface CentralizedKernelCallbacks {
    */
   onKernelFatal?: (error: Error) => void;
 
-  /**
-   * Called when a process forks. The kernel has already cloned the Process
-   * in its ProcessTable. The callback should spawn a child Worker with
-   * a copy of the parent's Memory and register it with the kernel.
-   * Resolve only after the child's started or job-control-deferred Worker,
-   * Memory and host owners are published. Success transfers that independent
-   * child lifetime before the parent's result is delivered. Rejection must
-   * first retire any partial host publication; the kernel still owns rollback
-   * of its allocated child Process and pre-publication fd mirrors.
-   * Returns the channel offsets allocated for the child.
-   *
-   * `request.continuation.kind` is `"thread"` when the parent issued the
-   * fork() syscall from a pthread-created thread (i.e. on a channel registered
-   * through a host-side `ThreadChannelAttachment` bound to the kernel's exact
-   * clone result, with tid > 0).
-   * The host must:
-   *   - use the thread's `forkBufAddr` (not the main channel's) for the
-   *     child's rewind so the saved frames + saved __tls_base /
-   *     __stack_pointer match what the parent thread populated, and
-   *   - have the child Worker enter the thread function (`fnPtr`/`argPtr`)
-   *     directly instead of `_start` — _start is not in the thread's
-   *     fork-path call chain and rewinding through it would never reach
-   *     the saved fork() call site.
-   *
-   * Main-thread and pthread forks both carry the authoritative linked
-   * continuation address in `request.continuation.forkBufAddr`.
-   */
-  onFork?: (request: ForkLaunchRequest) => Promise<number[]>;
   /** Explicit grouped backend. No fallback to the native Memory-copy path. */
   onGroupedFork?: (request: GroupedForkLaunchRequest) => Promise<void>;
 
-  /**
-   * Called when a process calls execve. The callback should resolve the
-   * program path, terminate the old Worker, create a new Worker with the
-   * new binary, and attach its channels to the existing kernel Process.
-   * Returns 0 on success, negative errno on error.
-   */
-  onExec?: ExecLaunchCallback;
-  /** Explicit disposable-Worker grouped embedding; ordinary launch is separate. */
-  onGroupedExec?: ExecLaunchCallback;
+  /** The kernel began to launch a program, for `posix_spawn` or by itself.
+   * It answers the host's next program report with what there is to do. */
+  onLaunch?: () => void;
 
   /**
-   * Launch a worker for the spawned child with bytes and module derived from
-   * its exact committed target. The kernel has constructed and
-   * committed the child Process under `childPid` by the time this is called.
-   * The callback instantiates a fresh Worker and attaches its channels to that
-   * existing Process.
-   *
-   * Returns 0 on success, negative errno on failure. On non-zero return
-   * the kernel descriptor is rolled back via `kernel_remove_process`.
-   *
-   * Distinct from `onExec` (which replaces the calling worker) and
-   * `onFork` (which clones the parent's Memory): `onSpawn` always
-   * creates a fresh Memory and runs the new program from `_start`.
-  */
-  onSpawn?: (
-    parentPid: number,
-    childPid: number,
-    program: ResolvedSpawnProgram,
-    envp: ProcessMetadataEntry[],
-  ) => Promise<number>;
-
-  /**
-   * A failed fork/spawn child has been removed from Rust's process table.
+   * A failed grouped fork child has been removed from Rust's process table.
    * Runs outside the kernel entry. Hosts may finish owned-job bookkeeping
    * once the child's Worker resources have also been detached.
    */
@@ -2651,7 +2486,6 @@ interface TcpListenerRegistrationPlan {
 
 interface ExecFdMirrorPrunePlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListenerRRIndex: Map<number, number>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
   readonly tcpVirtualListenerKeys: Map<number, string>;
   readonly virtualListenerKeysToClose: readonly string[];
@@ -2665,7 +2499,6 @@ interface UdpBindingCleanupPlan {
 
 interface TcpListenerCleanupPlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListenerRRIndex: Map<number, number>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
   readonly tcpVirtualListenerKeys: Map<number, string>;
   readonly virtualListenerKeysToClose: readonly string[];
@@ -2695,10 +2528,10 @@ interface ScratchBoundaryTestHooks {
     channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
     fd: number,
   ) => SharedMmapHostResult<SharedMmapFdStat>;
-  readonly getFdPathForSharedMapping?: (
-    channel: Pick<ChannelInfo, "pid">,
-    fd: number,
-  ) => SharedMmapHostResult<string>;
+  readonly getPathStatForSharedMapping?: (
+    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
+    path: Uint8Array,
+  ) => SharedMmapHostResult<SharedMmapFdStat>;
   readonly getFdAccessModeForSharedMapping?: (
     channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
     fd: number,
@@ -2718,7 +2551,6 @@ interface ScratchBoundaryTestHooks {
     syscallNr: number,
     origArgs: number[],
   ) => void;
-  readonly deferChannelWhileStopped?: (channel: ChannelInfo) => boolean;
   readonly getReadinessDeadline?: (
     channel: ChannelInfo,
     timeoutMs: number,
@@ -2812,7 +2644,6 @@ interface MqueueNotificationCapacityProbeTestOptions {
 
 interface ThreadTransportStateTestResult {
   readonly channelTidEntries: number;
-  readonly forkContextEntries: number;
   readonly activeThreadChannels: number;
 }
 
@@ -2842,18 +2673,9 @@ interface CentralizedKernelWorkerTestAuthority {
   dequeueSignalForDeliveryForTest(channel: ChannelInfo): number;
   drainWakeupEventsForTest(): void;
   dispatchRegisteredMainChannelForAdvisoryLockTest(pid: number): void;
-  forkKernelProcessForAdvisoryLockTest(
-    parentPid: number,
-    callerTid: number,
-  ): number;
   probeMqueueNotificationCapacityForTest(
     options: MqueueNotificationCapacityProbeTestOptions,
   ): KernelCapacityProbeResult;
-  readKernelOwnedPathForTest(
-    registrationWitness: ChannelInfo,
-    fd: number | null,
-    directoryOnly?: boolean,
-  ): SharedMmapHostResult<Uint8Array>;
   inspectThreadTransportStateForLifecycleTest(
     pid: number,
   ): ThreadTransportStateTestResult;
@@ -2893,13 +2715,6 @@ interface CentralizedKernelWorkerTestAuthority {
       readonly port: number;
     }>;
   }): readonly ChannelInfo[];
-  resumeStoppedProcessForTest(pid: number): boolean;
-  discardStoppedProcessStateForTest(pid: number): void;
-  installParkedCloneCompletionForTest(options: {
-    readonly channel: ChannelInfo;
-    readonly tid: number;
-    readonly parentTidPointer: number;
-  }): void;
   replaceKernelForScratchBoundaryTest(kernel: WasmPosixKernel): void;
   replaceTcpScratchForScratchBoundaryTest(
     scratch: KernelScratchRegion,
@@ -2991,14 +2806,15 @@ export function createCentralizedKernelWorkerTestDouble(
   ) as CentralizedKernelWorkerTestDouble;
 }
 
-function preservePersistentOverlayQuotaCode(error: Error, cause: unknown): Error {
-  if (typeof cause === "number" && cause < 0) Object.assign(error, { errno: -cause });
-  if (cause === -ERRNO.ENOSPC || (typeof cause === "object" && cause !== null
-    && "code" in cause && cause.code === "ENOSPC")) {
-    Object.assign(error, { code: "ENOSPC" });
-  }
-  return error;
+function refusedVolume(errno: number): Error {
+  const reason = errno === ERRNO.EOPNOTSUPP
+    ? "the volume uses the retired SHA-256 format from a development build"
+    : errno === ERRNO.EPROTO ? OTHER_ABI_IMAGE
+    : `errno ${errno}`;
+  return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno });
 }
+
+const OTHER_ABI_IMAGE = `the image was built for a different kernel ABI than this build runs (ABI ${ABI_VERSION}); rebuild the image`;
 
 export class CentralizedKernelWorker {
   #rootfsCompactionHandler: (() => Promise<void>) | null = null;
@@ -3023,7 +2839,7 @@ export class CentralizedKernelWorker {
       this.#rootfsCompactionWait = wait;
       const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
       void Promise.resolve().then(() => {
-        if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
+        if (this.#rootfsCompactionHandler === null) throw new Error("The saved computer has no compactor");
         return this.#rootfsCompactionHandler();
       }).then(() => finish(0), error => {
         const errno = typeof error === "object" && error !== null
@@ -3055,22 +2871,15 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  /**
-   * Prepare an exec or spawn target, waiting for a requested persistent
-   * checkpoint when the target's mapped-file fence met a full journal.
-   */
-  #prepareTargetAfterCompaction(prepare: () => number): number | Promise<number> {
-    const result = prepare();
-    if (result !== -EAGAIN) return result;
+  /** The compaction an exec target waits for, when its mapped-file fence or
+   * its read met a full persistent journal. */
+  storageCompaction(): Promise<number> | null {
     let requested = false;
     this.#runImmediateKernelEntry("take KIFS compaction request", entry => {
       requested = this.#takeRootfsCompactionRequest(entry);
       return undefined;
     });
-    if (!requested) return result;
-    return this.#awaitRootfsCompaction().then(async errno => errno === 0
-      ? await retryKernelEntryResult(() => this.#prepareTargetAfterCompaction(prepare))
-      : -errno);
+    return requested ? this.#awaitRootfsCompaction() : null;
   }
 
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
@@ -3089,7 +2898,7 @@ export class CentralizedKernelWorker {
           if (!this.isRegisteredChannel(channel) || this.#kernelFatalError !== null) return;
           if (errno === 0) this.retrySyscall(channel);
           else this.#runOrDeferChannelKernelEntry(channel, "persistent compaction failure", failureEntry => {
-            this.completeChannel(channel, syscallNr, origArgs, SYSCALL_ARGS[syscallNr], -1, errno, [], undefined, failureEntry);
+            this.completeChannel(channel, syscallNr, origArgs, SYSCALL_ARGS[syscallNr], -1, errno, [], failureEntry);
           });
         });
       });
@@ -3122,6 +2931,10 @@ export class CentralizedKernelWorker {
   ): StatLeaseBinding | undefined {
     if (!this.#statLeaseSupported || ptrWidth !== 4 || !module || !importsStatCache(module)
         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
+    // In-thread kernel: direct syscalls change files without this Worker
+    // seeing them, so it cannot close a published lease in time.
+    if (this.#directSyscallsEnabled
+        && getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() !== null) return;
     if (!this.#statLeasePublisher) {
       try {
         this.#statLeasePublisher = new StatLeasePublisher();
@@ -3165,6 +2978,25 @@ export class CentralizedKernelWorker {
   }
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
+  /** The kernel's syscall submit modules, compiled at initialization. */
+  #syscallSubmitModules: SyscallSubmitModules | null = null;
+  #forkResumeModule: WebAssembly.Module | null = null;
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
+   * engine needs retirement checks (retirement-checks.ts). */
+  #retirementChecks: {
+    readonly module: WebAssembly.Module;
+    readonly service: RetirementChecksService;
+  } | undefined;
+  /** The kernel's fork resume generator Worker, started at the first connection. */
+  readonly #forkResumeService: ForkResumeServiceHost;
+  /**
+   * Compiled fork-resume modules by program (its compiled program module,
+   * which fork children inherit) and stack shape. Process Workers report
+   * what they compile, and each launch of the program starts with them, so
+   * a fork child resuming its parent's stack need not generate. The weak key
+   * drops a program's modules with the program.
+   */
+  readonly #forkResumeModules = new WeakMap<WebAssembly.Module, ForkResumeModuleCache>();
   /**
    * Deferred-resource resolution: the host half of what the `/` image does not
    * carry, addressed by the URI the image recorded, and the scratch store the
@@ -3175,30 +3007,15 @@ export class CentralizedKernelWorker {
    */
   #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
   /**
-   * Whether the same resolution has transfers in flight, for a host-side
-   * reader that got `EAGAIN` from a deferred file and must decide whether to
-   * wait. Null until configured.
+   * Whether a deferred file or its check is under way, as the kernel last
+   * said: work or an alarm begins it, and `KERNEL_WAKE_QUIET` ends it. What
+   * the work is and how big a step is are the kernel's.
    */
-  #rootfsTransfersInFlight: (() => boolean) | null = null;
-  /**
-   * Kernel background work is pending (`host_kernel_wake` bit 1): steps run
-   * on this Worker's immediate queue, one per task, until a step reports no
-   * more. What the work is and how big a step is are the kernel's.
-   */
-  #backgroundPending = false;
+  #deferredPending = false;
   #backgroundStepScheduled = false;
-  /** Completed when something a parked reader waits on settles. */
-  #deferredSettlement: DeferredFetchSignal | null = null;
-  /**
-   * Canonical mount points of the host filesystems still mounted under the
-   * kernel-owned `/` (for example session-seed host mounts and extra
-   * `HostFileSystem` mounts on Node). Handed in via
-   * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
-   * registers them so the in-kernel rootfs does NOT claim these paths and they
-   * keep resolving through their host mount. Empty when nothing else is
-   * mounted.
-   */
-  #rootfsForeignPrefixes: string[] = [];
+  #kernelAlarm: ReturnType<typeof setTimeout> | undefined;
+  /** Called when something a parked reader waits on settles. */
+  readonly #deferredWaiters = new Set<() => void>();
   /**
    * Whether the overlay's `/` mount was configured `nosuid`. Handed in via
    * {@link configureRootfsOverlay}; `#maybeLoadKernelRootfs` publishes it to the
@@ -3214,42 +3031,43 @@ export class CentralizedKernelWorker {
    * `#maybeLoadKernelRootfs` installs the positioned byte reader and
    * asks the kernel to parse the image itself (`kernel_rootfs_load_image`). The
    * host resolves no names: the kernel mounts the image's own filesystem, walks
-   * it, and reads the image's own deferred-file section (`SDEF`; an image
-   * still carrying the retired `KLZY` section is refused). What the host still supplies is bytes the image does not carry — a URL-backed lazy file's
-   * and a lazy archive's — through `#rootfsResolution`.
-   *
-   * An image that declares no `SDEF` section is refused by the kernel, which
-   * cannot tell "no lazy files" from "lazy files recorded only in the host-side
-   * JSON I cannot read". That failure is loud and the fix is to rebuild the
-   * image; there is no host-walked fallback to absorb it.
+   * it, and reads where the image's deferred files are. What the host still
+   * supplies is bytes the image does not carry — a URL-backed lazy file's and a
+   * lazy archive's — through `#rootfsResolution`. The kernel refuses an image
+   * from before KIFS v3; the fix is to rebuild the image.
    *
    * Zero when the entry supplied no image, which is the no-`/` boot. The
    * reader remains available after load for image-backed file content.
    */
   #rootfsImageLength = 0;
   #rootfsFormatVersion: number | undefined;
-  #rootfsChecksum: "crc32c" | undefined;
-  #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
+  /** What the image must be. The kernel checks it before it loads the image. */
+  #rootfsImageIntegrity: ImageIntegrity | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
   /**
-   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Runs while a
-   * process is registered. Every channel listener is an unbounded
-   * `Atomics.waitAsync`, and WebKit can strand its result in an idle worker
-   * until an unrelated event runs there; this timer is that event.
+   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
+   * listener is an unbounded `Atomics.waitAsync`, and WebKit can strand its
+   * result in an idle worker until an unrelated event runs there; this timer
+   * is that event.
+   *
+   * It runs while a channel listener is armed. That also covers the direct
+   * syscall doorbell: only a thread that runs guest or kernel code rings it,
+   * and such a thread's channel is idle, so its listener is armed. The PCM
+   * wake observer needs no bound: in a browser its notify comes from this
+   * same Worker (`BrowserPcmMirror`).
    */
   readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
-    setInterval: (callback, delayMs) => this.#registerInterval(callback, delayMs),
-    clearInterval: (timer) => {
-      this.#cancelRegisteredInterval(timer as ReturnType<typeof setInterval>);
+    setTimeout: (callback, delayMs) => this.#registerTimeout(callback, delayMs),
+    clearTimeout: (timer) => {
+      this.#cancelRegisteredTimeout(timer as ReturnType<typeof setTimeout>);
     },
+  }, {
+    hasWaiters: () => this.pendingChannelListenerCounts.size > 0,
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] The timer kept
+    // this Worker's event loop turning; syscalls are no messages, so nothing
+    // else has counted them as activity.
+    onQuiet: () => { workerEventLoopTurns().noteActivity(); },
   });
-  #positionedRootfs: {
-    storage: PersistentOverlayStorage;
-    identity: readonly number[];
-    snapshot: "positioned" | "container";
-    writebackIntervalMs: number;
-    journal?: { storage: PersistentOverlayStorage; initialize: boolean };
-  } | null = null;
   /**
    * A positioned reader over the `/` image, in container coordinates. The
    * worker entry backs it with memory or a positioned storage handle.
@@ -3310,9 +3128,6 @@ export class CentralizedKernelWorker {
     ChannelInfo,
     { promise: Promise<void>; resolve: () => void; notified: boolean }
   >();
-  /** Pids whose old image committed exec but whose replacement has no channel yet. */
-  private execHandoffPids = new Set<number>();
-  private execHandoffExitSignals = new Map<number, number>();
   /** Complete old-image transition captured by the successful exec entry. */
   private committedExecTransitions = new Map<number, {
     readonly secureExec: boolean;
@@ -3321,14 +3136,21 @@ export class CentralizedKernelWorker {
     readonly retiredChannelOffsets: Set<number>;
     readonly addressSpaceResult: number;
   }>();
-  /** Secure-exec state for a newly-created spawn child with no old image. */
-  private committedExecSecureExec = new Map<number, boolean>();
   /**
    * The one compiler for program and thread modules on this host. Spawn and
    * exec use it here; the host entry uses it for top-level launches and
    * thread modules, and fork children inherit their parent's module.
    */
-  readonly wasmModules = new WasmModuleCache();
+  readonly wasmModules = new WasmModuleCache({
+    rewrite: async (image) => await this.#retirementChecks?.service.rewrite(image),
+  });
+  /** Compiled shared libraries, one per file version. */
+  readonly sharedLibraries = new SharedLibraries({
+    version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
+    read: (path) => readNamespaceFileWithRetry(this, path),
+    admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
+  }, async (library) => await this.#retirementChecks?.service
+    .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
@@ -3370,11 +3192,12 @@ export class CentralizedKernelWorker {
   #committedGroupExecs = new Map<number, GroupedExecPreparationState>();
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
   #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
-  async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number): Promise<Uint8Array<ArrayBuffer> | null> {
+  async #prepareMemoryGroupProgram(ownerPid: number, request: number, target: number,
+    bytes: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null> {
     const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
     const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
-    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, path, prepareImageTarget, image => {
+    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid,
+      () => this.#execRequestResolveImage(ownerPid, request, path), image => {
       let status = -EIO;
       this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
         const previousPid = this.currentHandlePid;
@@ -3416,17 +3239,9 @@ export class CentralizedKernelWorker {
    * `attachThreadChannel` enforces that one-to-one transport mapping from a
    * host-side, one-shot proof of the kernel's exact clone result.
    */
+  /** What this host allows a process. */
+  processLimits: Readonly<ProcessMemoryLimits>;
   private channelTids = new Map<string, number>();
-  /**
-   * Per-thread-channel fork context: the pthread_create entry point and
-   * userdata that were stored when the channel was registered through
-   * `attachThreadChannel`. `handleFork` reads this when it detects a fork()
-   * arriving on a thread channel so it can route the child's rewind
-   * back through the thread function instead of `_start`. Keyed by
-   * `pid:channelOffset` like `channelTids`; entries are cleared by
-   * `removeChannel` and the thread-exit path.
-   */
-  private threadForkContexts = new Map<string, { fnPtr: number; argPtr: number; slot: ForkThreadSlot }>();
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
   /**
@@ -3541,7 +3356,6 @@ export class CentralizedKernelWorker {
    *  When multiple processes share a listening socket (e.g., nginx master forks
    *  workers), incoming connections are distributed among them. */
   private tcpListenerTargets = new Map<number, TcpListenerTarget[]>();
-  private tcpListenerRRIndex = new Map<number, number>();
   /** Virtual-network listener registration key for each shared TCP port. */
   private tcpVirtualListenerKeys = new Map<number, string>();
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
@@ -3568,36 +3382,6 @@ export class CentralizedKernelWorker {
     FrozenChannelRequest
   >();
   readonly #groupChannelBindings = new Map<ChannelInfo, GroupChannelPlatformBinding>();
-  /** Pids whose authoritative kernel state is Stopped. Updated only from the
-   * kernel wake-event stream, so ordinary syscall completion does not need an
-   * extra Wasm state query. */
-  private stoppedPids = new Set<number>();
-  /**
-   * CONTINUED transitions observed while fork/spawn/exec has a live kernel
-   * Process but has not registered its replacement memory/channels yet. The
-   * first Worker launch must pass through resume preflight before executing.
-   */
-  private pendingResumePids = new Set<number>();
-  /** Materialized completions held for SIGCONT or a contended group queue. */
-  private parkedChannelCompletions = new Map<
-    ChannelInfo,
-    ParkedChannelCompletion
-  >();
-  /**
-   * Caught signals dequeued during a stopped-process resume preflight. Keep
-   * their already-copied channel payload intact until that exact mailbox is
-   * actually published; retries before publication must not clear or replace
-   * the handler record.
-   */
-  private resumePreparedSignals = new WeakSet<ChannelInfo>();
-  /** Pending/retry dispatches observed while their process is stopped. */
-  private deferredStoppedChannels = new Map<ChannelInfo, true>();
-  /** Worker constructors held while the authoritative Process is stopped.
-   * Multiple entries are possible because pthread clones share one pid. */
-  private deferredProcessWorkerStarts = new Map<
-    number,
-    Set<DeferredProcessWorkerStart>
-  >();
   /** Cached kernel memory typed array view (invalidated on memory.grow) */
   /** Pending poll/ppoll retries keyed by exact channel generation. */
   private pendingPollRetries = new Map<ChannelInfo, {
@@ -3716,14 +3500,8 @@ export class CentralizedKernelWorker {
       schedulePump: () => void;
     }>
   >();
-  /** Per-process MAP_SHARED mappings: pid → Map<addr, info>. */
+  /** Per-process MAP_SHARED mappings of host-mounted files: pid → Map<addr, info>. */
   private sharedMappings = new Map<number, Map<number, SharedMmapMapping>>();
-  /** Host-owned byte stores for anonymous MAP_SHARED mappings. */
-  private anonymousSharedBackings = new Map<
-    string,
-    AnonymousSharedMmapBacking
-  >();
-  private nextAnonymousSharedBackingId = 1;
   /** Stable host handles and page caches for file/POSIX MAP_SHARED objects. */
   private sharedMmapBackings = new Map<string, SharedMmapBacking>();
   /** Prevent nested signal cleanup from releasing the same address space twice. */
@@ -3825,8 +3603,6 @@ export class CentralizedKernelWorker {
   readonly #cancelTimeout: typeof clearTimeout;
   readonly #scheduleInterval: typeof setInterval;
   readonly #cancelInterval: typeof clearInterval;
-  readonly #performanceReceiver: Performance;
-  readonly #performanceNow: () => number;
   readonly #promiseReceiver: PromiseConstructor;
   readonly #promiseResolve: typeof Promise.resolve;
   readonly #promiseThen: typeof Promise.prototype.then;
@@ -3836,26 +3612,31 @@ export class CentralizedKernelWorker {
     private io: PlatformIO,
     private callbacks: CentralizedKernelCallbacks = {},
   ) {
+    this.processLimits = {
+      maximumPages: config.maxProcessPages ?? PROCESS_MEMORY_DEFAULT_MAX_PAGES,
+      threads: config.defaultThreadSlots ?? PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
+    };
     if (new.target !== CentralizedKernelWorker) {
       throw new TypeError(
         "CentralizedKernelWorker does not permit subclass dispatch overrides",
       );
     }
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
+    this.#forkResumeService = new ForkResumeServiceHost(
+      config.forkResumeServiceWorker,
+      () => this.forkResumeModule(),
+      () => this.retirementChecksModule(),
+    );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
-      groupMemory: () => this.#gpuGroupMemory(),
       kernel: {
-        drain: () => this.drainKgpu(),
-        complete: records => this.completeKgpu(records),
-        reset: () => this.resetKgpu(),
-        watchdog: () => this.watchdogKgpu(),
-        setRenderer: available => this.setKgpuRenderer(available),
-        executorReady: () => this.kgpuExecutorReady(),
+        drain: generation => this.drainKgpu(generation),
+        complete: (generation, records) => this.completeKgpu(generation, records),
+        readback: (generation, readback) => this.#kgpuReadback(generation, readback),
+        workerEvent: (generation, event) => this.#kgpuWorkerEvent(generation, event),
+        restart: () => this.#restartKgpuDevice(),
       },
       onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
-      onDown: () => this.#startKgpuDownVblanks(),
-      onUp: () => this.#stopKgpuDownVblanks(),
       onFrame: frame => this.#kgpuFrameStats(frame),
       onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
     });
@@ -3867,8 +3648,6 @@ export class CentralizedKernelWorker {
     this.#cancelTimeout = clearTimeout;
     this.#scheduleInterval = setInterval;
     this.#cancelInterval = clearInterval;
-    this.#performanceReceiver = performance;
-    this.#performanceNow = performance.now;
     this.#promiseReceiver = Promise;
     this.#promiseResolve = Promise.resolve;
     this.#promiseThen = Promise.prototype.then;
@@ -3890,6 +3669,7 @@ export class CentralizedKernelWorker {
         const source = this.processes.get(pid)?.source;
         if (source) this.#noteGuestMayRun(source);
       },
+      growProcessMemory: (pid: number, end: number): number => this.#growProcessMemory(pid, end),
       onProcessMemoryTarget: (
         memory: WebAssembly.Memory,
         target: object,
@@ -4088,7 +3868,7 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
-    this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
+    this.#kernel.setKernelWake((events) => this.#onKernelWake(events), (ms) => this.#onKernelAlarm(ms));
     this.#kernel.setTaskCpuTime((pid, tid) => this.#taskCpuTime(pid, tid));
     // A display machine writes the panes' master slot (8) after each
     // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
@@ -4107,6 +3887,7 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.setFatalHandler((error) => {
       this.#failKernelInstance(error);
     });
+    runtimeAccess.setDirectLockHolderName((owner) => this.#directOwnerName(owner));
     runtimeAccess.onGroupMemoryDropped(resource => this.#forgetDroppedMemoryGroupStore(resource));
 
     if (arguments[3] === centralizedKernelWorkerTestCapability) {
@@ -4185,9 +3966,9 @@ export class CentralizedKernelWorker {
           getFdStatForSharedMapping:
             options.getFdStatForSharedMapping
               ?? previous?.getFdStatForSharedMapping,
-          getFdPathForSharedMapping:
-            options.getFdPathForSharedMapping
-              ?? previous?.getFdPathForSharedMapping,
+          getPathStatForSharedMapping:
+            options.getPathStatForSharedMapping
+              ?? previous?.getPathStatForSharedMapping,
           getFdAccessModeForSharedMapping:
             options.getFdAccessModeForSharedMapping
               ?? previous?.getFdAccessModeForSharedMapping,
@@ -4203,9 +3984,6 @@ export class CentralizedKernelWorker {
               ?? previous?.afterProcessMemorySnapshot,
           handleBlockingRetry:
             options.handleBlockingRetry ?? previous?.handleBlockingRetry,
-          deferChannelWhileStopped:
-            options.deferChannelWhileStopped
-              ?? previous?.deferChannelWhileStopped,
           getReadinessDeadline:
             options.getReadinessDeadline ?? previous?.getReadinessDeadline,
           isRegisteredChannel:
@@ -4314,7 +4092,6 @@ export class CentralizedKernelWorker {
                 returnValue,
                 0,
                 outputWrites,
-                undefined,
                 entry,
               );
               return undefined;
@@ -4391,7 +4168,6 @@ export class CentralizedKernelWorker {
                 ptr: destinationRange.pointer,
                 bytes: outputBytes,
               }],
-              undefined,
               entry,
             );
             return undefined;
@@ -4594,63 +4370,6 @@ export class CentralizedKernelWorker {
           },
         );
       },
-      forkKernelProcessForAdvisoryLockTest: (
-        parentPid,
-        callerTid,
-      ): number => {
-        if (
-          !Number.isSafeInteger(parentPid)
-          || parentPid <= 0
-          || parentPid > MAX_KERNEL_TASK_ID
-          || !Number.isSafeInteger(callerTid)
-          || callerTid <= 0
-          || callerTid > MAX_KERNEL_TASK_ID
-        ) {
-          throw new TypeError(
-            "advisory-lock fork test task identity is invalid",
-          );
-        }
-        let childPid: number | undefined;
-        // WHY: this fixed-export seam tests Rust lock inheritance without
-        // pretending to launch a host Worker. It returns only a validated task
-        // ID and never lends the export, its namespace, or entry authority.
-        this.#runImmediateKernelEntry(
-          "advisory-lock kernel fork test",
-          (entry) => {
-            const forkProcess = this.#kernelInstanceForEntry(entry).exports
-              .kernel_fork_process as
-              | ((parent: number, caller: number, mode: number) => number)
-              | undefined;
-            if (forkProcess === undefined) {
-              throw new Error(
-                "kernel missing advisory-lock fork test export",
-              );
-            }
-            const result = forkProcess(
-              parentPid,
-              callerTid,
-              PROCESS_FORK_MODE_FORK,
-            );
-            if (
-              !Number.isSafeInteger(result)
-              || result <= 0
-              || result > MAX_KERNEL_TASK_ID
-            ) {
-              throw new Error(
-                "kernel returned an invalid advisory-lock fork child",
-              );
-            }
-            childPid = result;
-            return undefined;
-          },
-        );
-        if (childPid === undefined) {
-          throw new Error(
-            "advisory-lock fork test did not return a child",
-          );
-        }
-        return childPid;
-      },
       probeMqueueNotificationCapacityForTest: (options) => {
         const outcome: {
           inputError?: TypeError;
@@ -4839,54 +4558,6 @@ export class CentralizedKernelWorker {
         }
         return outcome.value;
       },
-      readKernelOwnedPathForTest: (
-        registrationWitness,
-        fd,
-        directoryOnly = false,
-      ): SharedMmapHostResult<Uint8Array> => {
-        const outcome: {
-          inputError?: TypeError;
-          value?: SharedMmapHostResult<Uint8Array>;
-        } = {};
-        this.#runImmediateKernelEntry(
-          "kernel-owned path transfer test",
-          (entry) => {
-            const registration = this.processes.get(
-              registrationWitness.pid,
-            );
-            if (
-              registration === undefined
-              || registration.memory !== registrationWitness.memory
-              || !registration.channels.includes(registrationWitness)
-              || (
-                fd !== null
-                && (
-                  !Number.isSafeInteger(fd)
-                  || fd < -0x8000_0000
-                  || fd > 0x7fff_ffff
-                )
-              )
-            ) {
-              outcome.inputError = new TypeError(
-                "kernel-owned path test identity is invalid",
-              );
-              return undefined;
-            }
-            outcome.value = this.#readKernelOwnedPath(
-              registration.pid,
-              fd,
-              entry,
-              directoryOnly,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-        if (outcome.value === undefined) {
-          throw new Error("kernel-owned path transfer returned no result");
-        }
-        return outcome.value;
-      },
       inspectThreadTransportStateForLifecycleTest: (pid) => {
         const outcome: {
           inputError?: TypeError;
@@ -4912,15 +4583,11 @@ export class CentralizedKernelWorker {
             }
             const prefix = `${pid}:`;
             let channelTidEntries = 0;
-            let forkContextEntries = 0;
             let activeThreadChannels = 0;
             for (const [key, tid] of this.channelTids) {
               if (key.startsWith(prefix) && tid !== pid) {
                 channelTidEntries++;
               }
-            }
-            for (const key of this.threadForkContexts.keys()) {
-              if (key.startsWith(prefix)) forkContextEntries++;
             }
             for (const channel of this.activeChannels) {
               if (channel.pid !== pid) continue;
@@ -4933,7 +4600,6 @@ export class CentralizedKernelWorker {
             }
             outcome.value = kernelEntryIntrinsicObjectFreeze({
               channelTidEntries,
-              forkContextEntries,
               activeThreadChannels,
             });
             return undefined;
@@ -4975,6 +4641,7 @@ export class CentralizedKernelWorker {
             }
             this.handleFork(
               channelSnapshot.channel,
+              SYS_FORK,
               argsSnapshot.args,
               PROCESS_FORK_MODE_FORK,
               entry,
@@ -5010,8 +4677,9 @@ export class CentralizedKernelWorker {
               outcome.inputError = argsSnapshot.inputError;
               return undefined;
             }
-            this.handleExec(
+            this.#handleExec(
               channelSnapshot.channel,
+              SYS_EXECVE,
               argsSnapshot.args,
               entry,
             );
@@ -5046,8 +4714,9 @@ export class CentralizedKernelWorker {
               outcome.inputError = argsSnapshot.inputError;
               return undefined;
             }
-            this.handleExecveat(
+            this.#handleExec(
               channelSnapshot.channel,
+              SYS_EXECVEAT,
               argsSnapshot.args,
               entry,
             );
@@ -5237,7 +4906,7 @@ export class CentralizedKernelWorker {
             const registration: ProcessRegistration = {
               pid: staged.pid, memory: staged.memory, source: staged.memory, channels: staged.channels,
               execGeneration, borrowedAddressSpace: false,
-              ptrWidth: staged.pointerWidth, explicitMaxAddr: false,
+              ptrWidth: staged.pointerWidth,
             };
             kernelEntryIntrinsicObjectDefineProperty(registration, "execGeneration", {
               value: execGeneration,
@@ -5287,92 +4956,6 @@ export class CentralizedKernelWorker {
           );
         }
         return channels;
-      },
-      resumeStoppedProcessForTest: (pid): boolean => {
-        if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-        let resumed: boolean | undefined;
-        this.#runImmediateKernelEntry(
-          "stopped-process resume test",
-          (entry) => {
-            resumed = this.resumeStoppedProcess(pid, entry);
-            return undefined;
-          },
-        );
-        if (resumed === undefined) {
-          throw new Error(
-            "stopped-process resume test did not return a result",
-          );
-        }
-        return resumed;
-      },
-      discardStoppedProcessStateForTest: (pid): void => {
-        this.#kernelEntryGate.runSerializedHostOperation(
-          "stopped-process discard test",
-          () => {
-            this.discardStoppedChannelStateForProcess(pid);
-          },
-        );
-      },
-      installParkedCloneCompletionForTest: (options): void => {
-        this.#kernelEntryGate.runSerializedHostOperation(
-          "parked clone completion installation test",
-          () => {
-            const channel = options.channel;
-            const tid = options.tid;
-            const parentTidPointer = options.parentTidPointer;
-            const registration = this.processes.get(channel.pid);
-            // Do not consult the overridable scratch-boundary registration
-            // hook here. This lifecycle capability is valid only for the
-            // exact channel object and process-Memory generation installed in
-            // the authoritative process table.
-            if (
-              registration === undefined
-              || registration.memory !== channel.memory
-              || !registration.channels.includes(channel)
-            ) {
-              throw new TypeError(
-                "parked clone test channel is not the exact registration",
-              );
-            }
-            const processBytes = new Uint8Array(
-              kernelEntryMemoryBuffer(registration.memory),
-            );
-            if (
-              !Number.isSafeInteger(tid)
-              || tid <= 0
-              || !isValidMemoryRange(
-                processBytes,
-                parentTidPointer,
-                KERNEL_ENTRY_I32_BYTES,
-              )
-            ) {
-              throw new TypeError(
-                "parked clone test identity is invalid",
-              );
-            }
-            if (this.parkedChannelCompletions.has(channel)) {
-              throw new Error(
-                "parked clone test completion is already installed",
-              );
-            }
-            this.stoppedPids.add(channel.pid);
-            this.parkedChannelCompletions.set(channel, {
-              prepared: {
-                kind: "marshalled",
-                outputWrites: [],
-                retVal: tid,
-                errVal: 0,
-                materialized: true,
-                relistenRequested: true,
-                deferredClone: {
-                  tid,
-                  parentTidPointer,
-                },
-              },
-              relistenRequested: true,
-            });
-          },
-        );
       },
       replaceKernelForScratchBoundaryTest: (kernel): void => {
         if (!(kernel instanceof WasmPosixKernel)) {
@@ -5438,10 +5021,13 @@ export class CentralizedKernelWorker {
     this.#httpAdmission.close(error);
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
+    for (const { reject } of this.#diskWaiters.splice(0)) reject(error);
     for (const store of this.#memoryGroupStores.values()) store.close();
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
     void this.#kgpuHost?.terminate().catch(() => {});
+    this.#forkResumeService.terminate();
+    this.#retirementChecks?.service.terminate();
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
@@ -5484,42 +5070,39 @@ export class CentralizedKernelWorker {
   configureRootfsOverlay(
     resolution: RootfsResolution,
     store: ResolvedStore,
-    foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     imageLength: number,
     /** Read at a CONTAINER offset; `0` at or past the end. Positioned rather
      *  than a whole-body callback, so a backend need not hold the body as one
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
-    /** Whether the resolution has transfers in flight; see {@link deferredFetchSettled}. */
-    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
-    persistentImageBinding?: PersistentImageReadBinding,
+    integrity?: ImageIntegrity,
   ): void {
-    const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, transfersInFlight,
-      deferredDispose);
+    if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
+    this.configureRootfsTransport(resolution, store, rootNosuid, deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
     }
     this.#rootfsImageLength = imageLength;
     this.#rootfsImageRead = imageRead;
-    this.#rootfsPersistentImageBinding = binding;
+    this.#rootfsImageIntegrity = integrity ?? null;
+  }
+
+  /** Whether the kernel serves `/`, rather than a directory of the host. */
+  get servesRoot(): boolean {
+    return this.#rootfsResolution !== null;
   }
 
   configureRootfsTransport(
     resolution: RootfsResolution,
     store: ResolvedStore,
-    foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
-    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
   ): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = deferredDispose;
     this.#rootfsResolution = { resolution, store };
-    this.#rootfsTransfersInFlight = transfersInFlight ?? null;
-    this.#rootfsForeignPrefixes = foreignMountPrefixes ?? [];
     this.#rootfsNosuid = rootNosuid === true;
   }
 
@@ -5544,31 +5127,21 @@ export class CentralizedKernelWorker {
       resolveData: (request, bytes) => this.#resolutionEntry(
         "deferred resolution data",
         (entry) => {
-          if (bytes.byteLength === 0) return 0;
           return this.#requireMainScratchRegion().withLease((lease) => {
             lease.copyFrom(bytes, 0, 0, bytes.byteLength);
             return this.#invokeEntryScratchExport(entry, lease, "kernel_resolve_data", [
-              request,
-              lease.exportPointer(0, bytes.byteLength),
-              bytes.byteLength,
+              request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength,
             ]);
           });
         },
       ),
-      resolveRestart: (request) => this.#resolutionEntry(
-        "deferred resolution restart",
-        (entry) => {
-          const restart = this.#kernelInstanceForEntry(entry).exports
-            .kernel_resolve_restart as (request: number) => number;
-          return restart(request);
-        },
-      ),
-      resolveEnd: (request, status) => this.#resolutionEntry(
+      resolveEnd: (request, status, retryAfterMs) => this.#resolutionEntry(
         "deferred resolution end",
         (entry) => {
           const end = this.#kernelInstanceForEntry(entry).exports
-            .kernel_resolve_end as (request: number, status: number) => number;
-          return end(request, status);
+            .kernel_resolve_end as (request: number, status: number, retryAfterMs: number) => number;
+          const retryAfter = retryAfterMs ?? 0xffff_ffff;
+          return end(request, status, retryAfter);
         },
       ),
     };
@@ -5603,11 +5176,20 @@ export class CentralizedKernelWorker {
    * the events and schedules; steps run later, on their own tasks.
    */
   #onKernelWake(events: number): void {
-    if ((events & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
     if ((events & KERNEL_WAKE_BACKGROUND) !== 0) {
-      this.#backgroundPending = true;
+      this.#deferredPending = true;
       this.#scheduleBackgroundStep();
     }
+    if ((events & KERNEL_WAKE_QUIET) !== 0) this.#deferredPending = false;
+    if ((events & (KERNEL_WAKE_SETTLED | KERNEL_WAKE_QUIET)) !== 0) this.#settleDeferredWaiters();
+  }
+
+  /** `host_kernel_alarm`, under the same limits as {@link #onKernelWake}. */
+  #onKernelAlarm(milliseconds: number): void {
+    this.#deferredPending = true;
+    this.#cancelRegisteredTimeout(this.#kernelAlarm);
+    this.#kernelAlarm = this.#registerTimeout(
+      () => this.#scheduleBackgroundStep(), Math.min(milliseconds, 0x7fff_ffff));
   }
 
   /**
@@ -5622,24 +5204,14 @@ export class CentralizedKernelWorker {
     this.#registerImmediate(() => {
       this.#runOrDeferKernelEntry("kernel background step", (entry) => {
         this.#backgroundStepScheduled = false;
-        let flags: number;
         try {
           const step = this.#kernelInstanceForEntry(entry).exports
             .kernel_background_step as () => number;
-          flags = step();
+          this.#onKernelWake(step());
         } catch (error) {
           this.#rethrowKernelEntryFatal(error);
-          this.#backgroundPending = false;
-          this.#settleDeferredWaiters();
+          this.#onKernelWake(KERNEL_WAKE_QUIET);
           console.error("Kernel background step failed", error);
-          return undefined;
-        }
-        if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
-        if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
-          this.#scheduleBackgroundStep();
-        } else {
-          this.#backgroundPending = false;
-          this.#settleDeferredWaiters();
         }
         return undefined;
       });
@@ -5647,66 +5219,167 @@ export class CentralizedKernelWorker {
   }
 
   #settleDeferredWaiters(): void {
-    const settlement = this.#deferredSettlement;
-    this.#deferredSettlement = null;
-    settlement?.complete();
+    for (const settle of [...this.#deferredWaiters]) settle();
   }
 
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
     return this.#rootfsTransportMetadata;
   }
 
-  bootComputerPersistence(
-    files: OverlayGenerationFiles, resizable: boolean, requireExisting: boolean | undefined,
-    report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
-    journalEnabled = false,
-  ) {
-    if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount, journalEnabled);
-    if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
-    return bootOverlayPersistence(this, files, false, requireExisting, report);
+  /** Whether the kernel keeps `/` in the files of a saved computer. */
+  get hasSavedDisk(): boolean {
+    return this.#savedDisk !== null;
   }
 
-  loadConfiguredRootfs(): "crc32c" | undefined {
+  #savedDisk: { journaled: boolean } | null = null;
+  #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
+
+  /** Open the saved computer in `directory`, or make one. */
+  async openSavedComputer(directory: DiskDirectory, options: SavedComputerOptions): Promise<void> {
+    const { disk, report } = options;
+    const files = new DiskFiles(this.#kernel.openFiles, directory, {
+      name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
+        const bytes = new TextEncoder().encode(name);
+        return this.#requireMainScratchRegion().withLease((lease) => {
+          lease.copyFrom(bytes, 0, 0, bytes.byteLength);
+          return this.#invokeEntryScratchExport(entry, lease, "kernel_disk_name",
+            [request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength]);
+        });
+      }),
+      reply: (request, answer) => this.#resolutionEntry("disk file answer", (entry) => {
+        const reply = this.#kernelInstanceForEntry(entry).exports.kernel_disk_reply as
+          (request: number, answer: number) => number;
+        return reply(request, answer);
+      }),
+    }, storageErrno);
+    let failure: Error | undefined;
+    this.#kernel.setDisk({
+      files,
+      loadImage: () => {
+        try {
+          this.loadConfiguredRootfs();
+          options.imageLoaded?.();
+        } catch (error) { failure = error as Error; throw error; }
+      },
+      note: report,
+      done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
+    });
+    const digest = disk?.installImageSha256;
+    const flags = (disk?.installImageSha256 !== undefined ? DISK_OPEN_INSTALL : disk !== undefined ? DISK_OPEN_WITHOUT_IMAGE : 0)
+      | (options.requireExisting ? DISK_OPEN_REQUIRE_EXISTING : 0)
+      | (digest !== undefined ? DISK_OPEN_HAS_BASE : 0)
+      | (this.#rootfsNosuid ? DISK_OPEN_NOSUID : 0);
+    const base = sha256Words(digest ?? "0".repeat(64));
+    await this.#diskOperation("open the saved computer", () => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry("open the saved computer", (entry) => {
+        const instance = this.#kernelInstanceForEntry(entry);
+        failure = this.#configureRootfs(instance);
+        if (failure !== undefined) return;
+        const open = instance.exports.kernel_disk_open as (...args: number[]) => number;
+        status = open(flags, ...base);
+      });
+      return status;
+    }).catch((error: unknown) => { throw failure ?? error; });
+    this.setRootfsCompactionHandler(() => this.compactSavedDisk());
+  }
+
+  /** Compact the disk now, or wait for the compaction under way. */
+  compactSavedDisk(): Promise<void> {
+    return this.#diskOperation("compact the saved computer", () => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry("compact the saved computer", (entry) => {
+        const compact = this.#kernelInstanceForEntry(entry).exports.kernel_disk_compact as () => number;
+        status = compact();
+      });
+      return status;
+    });
+  }
+
+  /** Start no compaction any more, and wait for the one under way. */
+  async stopSavedDisk(): Promise<void> {
+    if (this.#savedDisk === null || this.#kernelFatalError !== null) return;
+    let running = 0;
+    this.#runImmediateKernelEntry("stop compacting", (entry) => {
+      const stop = this.#kernelInstanceForEntry(entry).exports.kernel_disk_stop as () => number;
+      running = stop();
+    });
+    // Its end was reported already.
+    if (running === 1) await this.#diskDone().catch(() => {});
+  }
+
+  #diskDone(): Promise<void> {
+    return new Promise((resolve, reject) => { this.#diskWaiters.push({ resolve, reject }); });
+  }
+
+  /** `start` gives 0 or a negated errno. */
+  #diskOperation(label: string, start: () => number): Promise<void> {
+    // It can end before the call that starts it returns.
+    const done = this.#diskDone();
+    const waiter = this.#diskWaiters[this.#diskWaiters.length - 1]!;
+    let status = -EIO;
+    try {
+      status = start();
+      if (status !== 0) waiter.reject(new KernelScratchError(`Could not ${label} (errno ${-status})`, -status));
+    } catch (error) {
+      waiter.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (status !== 0) this.#diskWaiters = this.#diskWaiters.filter((other) => other !== waiter);
+    return done;
+  }
+
+  /** `host_disk_done`. This runs inside a kernel call, so everything that follows waits for a later turn. */
+  #onDiskDone(operation: number, how: number, detail: number): void {
+    const waiters = this.#diskWaiters;
+    this.#diskWaiters = [];
+    const opening = operation === 0;
+    const ended = how === DISK_DONE_MOUNTED;
+    if (ended) this.#savedDisk = { journaled: detail === 1 };
+    const failure = ended ? null : this.#diskFailure(how, detail);
+    void Promise.resolve().then(() => {
+      if (failure instanceof UnconfirmedDiskError) this.failPersistenceWriter(failure);
+      if (opening && ended) {
+        this.#runImmediateKernelEntry("adopt the mounted filesystem", (entry) => {
+          this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
+        });
+      }
+      if (!opening && failure !== null && how !== DISK_DONE_STOPPED) {
+        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `The disk could not be compacted: ${failure}` });
+      }
+      for (const { resolve, reject } of waiters) failure === null ? resolve() : reject(failure);
+    });
+  }
+
+  #diskFailure(how: number, errno: number): Error {
+    const cause = this.#kernel.openFiles.failure;
+    if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
+    if (how === DISK_DONE_OLDER_FORMAT) return new OlderComputerError();
+    if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
+    if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedDiskError(cause ?? new Error(`errno ${errno}`));
+    if (how === DISK_DONE_MOUNT_FAILED) return refusedVolume(errno);
+    const what = how === DISK_DONE_STOPPED ? "The computer stopped before its disk was compacted"
+      : how === DISK_DONE_INSTALL_FAILED ? `Filesystem installation failed (errno ${errno})`
+      : errno === ERRNO.ENOMEM ? `The kernel has too little memory for this computer's disk (errno ${errno})`
+      : `The computer's disk could not be read or written (errno ${errno})`;
+    const error = new KernelScratchError(what, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
+    return Object.assign(error, cause === undefined ? {} : { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
+  }
+
+  loadConfiguredRootfs(): void {
     let failure: Error | undefined;
     this.#runImmediateKernelEntry("mount selected boot filesystem", entry => {
       failure = this.#maybeLoadKernelRootfs(this.#kernelInstanceForEntry(entry));
     });
     if (failure !== undefined) throw failure;
-    return this.#rootfsChecksum;
   }
 
-  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string, checksum?: "crc32c",
-    redo?: PersistentOverlayStorage): void {
-    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid,
-      redo === undefined ? undefined : { storage: redo, initialize: false });
-    if (this.loadConfiguredRootfs() !== checksum) {
-      throw new Error("The saved KIFS volume and activation record use different checksum formats");
-    }
-    this.#kernel.setPersistentOverlayTargetStorage(null);
-    if (redo === undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
-    this.#persistentOverlayActiveStorage = null;
-    this.#persistentOverlayIndexSlot = null;
-  }
-
-  configureKifsV3Root(
-    storage: PersistentOverlayStorage,
-    identity: string,
-    nosuid: boolean,
-    journal?: { storage: PersistentOverlayStorage; initialize: boolean },
-  ): void {
-    this.#positionedRootfs = {
-      storage,
-      identity: persistentImageIdentityWords(identity),
-      snapshot: "positioned",
-      writebackIntervalMs: 2000,
-      journal,
-    };
-    this.#rootfsNosuid = nosuid;
+  /** `/` is a KIFS volume that the kernel writes changes to. */
+  get #volumeMounted(): boolean {
+    return this.#savedDisk !== null;
   }
 
   hasRootfs(): boolean {
-    return this.#rootfsImageLength !== 0 || this.#positionedRootfs !== null;
+    return this.#rootfsImageLength !== 0 || this.#volumeMounted;
   }
 
   getRootfsFormatVersion(): number | undefined {
@@ -5714,18 +5387,23 @@ export class CentralizedKernelWorker {
   }
 
   getRootfsJournalEnabled(): boolean {
-    return this.#positionedRootfs?.journal !== undefined;
+    return this.#savedDisk?.journaled === true;
   }
 
   startRootfsWriteback(): void {
-    const interval = this.#positionedRootfs?.writebackIntervalMs;
-    if (interval === undefined || this.#rootfsWritebackTimer !== undefined) return;
+    if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
     this.#rootfsWritebackTimer = this.#registerInterval(() => {
-      try { this.syncRootfsPersistence(); }
-      catch (error) {
+      let status = 0;
+      try {
+        this.#runImmediateKernelEntry("write the disk's changes back", (entry) => {
+          const maintain = this.#kernelInstanceForEntry(entry).exports.kernel_disk_maintain as () => number;
+          status = maintain();
+        });
+        if (status !== 0) throw new Error(`errno ${-status}`);
+      } catch (error) {
         this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `rootfs writeback failed: ${error}` });
       }
-    }, interval);
+    }, 2_000);
   }
 
   stopRootfsWriteback(): void {
@@ -5736,483 +5414,9 @@ export class CentralizedKernelWorker {
   disposeRootfsDeferredTransport(): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = undefined;
-  }
-
-  overlayActivationCodec(): OverlayActivationCodec {
-    return createOverlayActivationCodec((operation, input) => this.#overlayControlCodecCall(operation, input));
-  }
-
-  overlaySealCodec(): OverlaySealCodec {
-    return createOverlaySealCodec((operation, input) => this.#overlayControlCodecCall(operation, input));
-  }
-
-  #overlayControlCodecCall(operation: number, input: Uint8Array): Uint8Array | number {
-      if (input.length > 61552) throw new RangeError("Overlay control codec input exceeds its transport bound");
-      const outputCapacity = operation <= 3 ? 128 : 144;
-      const outputOffset = Math.max(256, Math.ceil(input.length / 16) * 16);
-      let result: Uint8Array | number = -ENOSYS;
-      let protocolFailure: Error | undefined;
-      this.#runImmediateKernelEntry("kernel overlay activation policy", entry => {
-        if (typeof entry.instance.exports.kernel_overlay_activation_codec !== "function") return;
-        const region = this.#requireMainScratchRegion();
-        if (region.capacity < outputOffset + outputCapacity) { result = -ENOMEM; return; }
-        region.withLease(lease => {
-          lease.copyFrom(input, 0, 0, input.length);
-          const count = this.#invokeEntryScratchExport(entry, lease, "kernel_overlay_activation_codec", [
-            operation, lease.exportPointer(0, input.length), input.length,
-            lease.exportPointer(outputOffset, outputCapacity), outputCapacity,
-          ]);
-          if (Number.isInteger(count) && count < 0) { result = count; return; }
-          if (!Number.isInteger(count) || count > outputCapacity) { protocolFailure = new Error("Native overlay codec returned an invalid byte count"); return; }
-          try { result = lease.copyOut(outputOffset, count); }
-          catch (error) { if (error instanceof RangeError) result = -ENOMEM; else throw error; }
-        });
-      });
-      if (protocolFailure !== undefined) throw protocolFailure;
-      return result;
-  }
-
-  enableFixedRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index?: PersistentOverlayStorage,
-    checkpointEnd?: number,
-  ): void {
-    this.#enableRootfsPersistence(storage, index, checkpointEnd, false);
-  }
-
-  enableResizableRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index?: PersistentOverlayStorage,
-    checkpointEnd?: number,
-  ): void {
-    this.#enableRootfsPersistence(storage, index, checkpointEnd, true);
-  }
-
-  #enableRootfsPersistence(
-    storage: PersistentOverlayStorage,
-    index: PersistentOverlayStorage | undefined,
-    checkpointEnd: number | undefined,
-    resizable: boolean,
-  ): void {
-    if (this.#rootfsImageLength === 0) throw new Error("persistent rootfs requires a loaded image");
-    if (index !== undefined && (!Number.isSafeInteger(checkpointEnd) || checkpointEnd! < 72)) {
-      throw new Error("indexed rootfs persistence requires a valid checkpoint boundary");
-    }
-    const observed = { failure: null as { cause: unknown } | null };
-    const monitor = (backing: PersistentOverlayStorage) => this.#monitorPersistentOverlayStorage(backing, observed);
-    this.#kernel.setPersistentOverlayStorage(monitor(storage));
-    this.#kernel.setPersistentOverlayTargetStorage(index === undefined ? null : monitor(index));
-    this.#kernel.setPersistentOverlayCompactionStorage(null);
-    let status: number | undefined;
-    let pristineRecovery = false;
-    try {
-      this.#runImmediateKernelEntry("enable rootfs persistence", (entry) => {
-        const exports = this.#kernelInstanceForEntry(entry).exports;
-        const name = resizable
-          ? (index === undefined
-            ? "kernel_rootfs_enable_resizable_persistence"
-            : "kernel_rootfs_enable_resizable_persistence_indexed")
-          : (index === undefined
-            ? "kernel_rootfs_enable_fixed_persistence"
-            : "kernel_rootfs_enable_fixed_persistence_indexed");
-        const enable = exports[name] as
-          | ((...args: number[]) => number)
-          | undefined;
-        if (typeof enable !== "function") throw new Error(`kernel lacks ${name} export`);
-        const lengthLo = this.#rootfsImageLength >>> 0;
-        const lengthHi = Math.floor(this.#rootfsImageLength / 0x1_0000_0000);
-        status = index === undefined
-          ? enable(lengthLo, lengthHi)
-          : enable(lengthLo, lengthHi, checkpointEnd! >>> 0, Math.floor(checkpointEnd! / 0x1_0000_0000));
-        if (status === -ERRNO.ENOMEM) {
-          const pristine = exports.kernel_rootfs_persistence_recovery_is_pristine as (() => number) | undefined;
-          if (typeof pristine !== "function") throw new Error("kernel lacks persistence recovery-state export");
-          pristineRecovery = pristine() === 1;
-        }
-        return undefined;
-      });
-      if (observed.failure !== null) {
-        throw preservePersistentOverlayQuotaCode(new Error(
-          `persistent overlay host storage failed during kernel initialization: ${String(observed.failure.cause)}`,
-          observed.failure,
-        ), observed.failure.cause);
-      }
-      if (status === undefined) throw new Error("kernel did not report rootfs persistence status");
-      if (status !== 0) throw new RejectedOverlayGenerationError(resizable ? "resizable" : "fixed", -status, pristineRecovery);
-      this.#kernel.setPersistentOverlayStorage(storage);
-      this.#kernel.setPersistentOverlayTargetStorage(index ?? null);
-      this.#persistentOverlayImportSlot = 0;
-      this.#persistentOverlayIndexSlot = index === undefined ? null : 1;
-      this.#persistentOverlayActiveStorage = storage;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#kernel.setPersistentOverlayStorage(null);
-      this.#kernel.setPersistentOverlayTargetStorage(null);
-      throw error;
-    }
-  }
-
-  #persistentOverlayImportSlot: 0 | 1 | 2 = 0;
-  #persistentOverlayIndexSlot: 0 | 1 | 2 | null = null;
-  #preparedOverlayImportSlot: 0 | 1 | 2 | null = null;
-  #persistentOverlayActiveStorage: PersistentOverlayStorage | null = null;
-  #preparedOverlayStorage: PersistentOverlayStorage | null = null;
-  #preparedOverlayIndexStorage: PersistentOverlayStorage | null = null;
-
-  #monitorPersistentOverlayStorage(
-    backing: PersistentOverlayStorage,
-    observed: { failure: { cause: unknown } | null },
-  ): PersistentOverlayStorage {
-    const call = <Result>(operation: () => Result): Result => {
-      try {
-        return operation();
-      } catch (error) {
-        if (!(error instanceof OverlayStorageUnexpectedEofError)) {
-          observed.failure ??= { cause: error };
-        }
-        throw error;
-      }
-    };
-    return {
-      len: () => call(() => backing.len()),
-      readExactAt: (offset, destination) => call(() => backing.readExactAt(offset, destination)),
-      writeAllAt: (offset, source) => call(() => backing.writeAllAt(offset, source)),
-      flush: () => call(() => backing.flush()),
-      truncate: (length) => call(() => backing.truncate(length)),
-      close: () => backing.close(),
-    };
-  }
-
-  convertUnindexedRootfsPersistence(
-    source: PersistentOverlayStorage,
-    target: PersistentOverlayStorage,
-    index: PersistentOverlayStorage,
-    resizable: boolean,
-  ): void {
-    if (this.#persistentOverlayActiveStorage !== null) {
-      throw new Error("legacy rootfs conversion requires an unmounted journal");
-    }
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number | undefined;
-    try {
-      this.#setPersistentOverlaySlot(0, this.#monitorPersistentOverlayStorage(source, observed));
-      this.#setPersistentOverlaySlot(1, this.#monitorPersistentOverlayStorage(target, observed));
-      this.#setPersistentOverlaySlot(2, this.#monitorPersistentOverlayStorage(index, observed));
-      this.#runImmediateKernelEntry("convert unindexed rootfs persistence", (entry) => {
-        const convert = this.#kernelInstanceForEntry(entry).exports
-          [resizable
-            ? "kernel_rootfs_convert_unindexed_resizable_persistence"
-            : "kernel_rootfs_convert_unindexed_fixed_persistence"] as (() => number) | undefined;
-        if (typeof convert !== "function") throw new Error("kernel lacks unindexed rootfs persistence conversion export");
-        status = convert();
-        return undefined;
-      });
-      if (observed.failure !== null) {
-        throw preservePersistentOverlayQuotaCode(new Error(
-          `persistent overlay host storage failed during legacy conversion: ${String(observed.failure.cause)}`,
-          observed.failure,
-        ), observed.failure.cause);
-      }
-      if (status !== 0) throw new RejectedOverlayGenerationError(resizable ? "resizable" : "fixed", -(status ?? 5));
-    } finally {
-      this.#setPersistentOverlaySlot(0, null);
-      this.#setPersistentOverlaySlot(1, null);
-      this.#setPersistentOverlaySlot(2, null);
-    }
-  }
-
-  #setPersistentOverlaySlot(slot: 0 | 1 | 2, storage: PersistentOverlayStorage | null): void {
-    if (slot === 0) this.#kernel.setPersistentOverlayStorage(storage);
-    else if (slot === 1) this.#kernel.setPersistentOverlayTargetStorage(storage);
-    else this.#kernel.setPersistentOverlayCompactionStorage(storage);
-  }
-
-  #freePersistentOverlaySlot(): 0 | 1 | 2 {
-    const slot = ([0, 1, 2] as const).find((candidate) =>
-      candidate !== this.#persistentOverlayImportSlot && candidate !== this.#persistentOverlayIndexSlot,
-    );
-    if (slot === undefined) throw new Error("no persistent overlay storage slot is available");
-    return slot;
-  }
-
-  stageSavedKifsV3(target: PersistentOverlayStorage, identity: string, developmentVolume: boolean): void {
-    if (this.#persistentOverlayActiveStorage === null || this.#preparedOverlayImportSlot !== null) {
-      throw new Error("KIFS upgrade requires a mounted journal without a pending handoff");
-    }
-    const targetSlot = this.#freePersistentOverlaySlot();
-    const words = persistentImageIdentityWords(identity);
-    const profile = developmentVolume ? 1 : 0;
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number | undefined;
-    this.#setPersistentOverlaySlot(targetSlot, this.#monitorPersistentOverlayStorage(target, observed));
-    try {
-      this.#runImmediateKernelEntry("stage and trial saved KIFS volume", entry => {
-        const stage = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_stage_saved_kifs_v3;
-        if (typeof stage !== "function") throw new Error("kernel lacks saved KIFS upgrade support");
-        status = stage(targetSlot, profile, ...words);
-      });
-    } finally { this.#setPersistentOverlaySlot(targetSlot, null); }
-    if (observed.failure !== null) throw observed.failure.cause;
-    if (status !== 0) {
-      const errno = -(status ?? -ERRNO.EIO);
-      throw new KernelScratchError(`KIFS upgrade staging failed (errno ${errno})`, errno);
-    }
-  }
-
-  initializeSavedKifsJournal(checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage,
-    identity: string): void {
-    const words = persistentImageIdentityWords(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number = -ERRNO.EIO;
-    this.#runImmediateKernelEntry("initialize staged KIFS journal", entry => {
-      const initialize = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_initialize_saved_kifs_journal;
-      if (typeof initialize !== "function") throw new Error("kernel lacks saved KIFS journal initialization");
-      status = this.#kernel.withInactiveKifsPair(
-        this.#monitorPersistentOverlayStorage(checkpoint, observed),
-        this.#monitorPersistentOverlayStorage(redo, observed),
-        () => initialize(...words),
-      );
-    });
-    if (observed.failure !== null) throw observed.failure.cause;
-    if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
-  }
-
-  createLiveKifsCompactor(
-    active: SavedKifsGeneration, files: OverlayGenerationFiles,
-    onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
-    onError: (error: unknown) => void,
-  ) {
-    return liveKifsCompactor(active, files, this, onGeneration, onError);
-  }
-
-  kifsCompactionNeeded(): boolean {
-    let result = false;
-    this.#runImmediateKernelEntry("check KIFS compaction", entry => {
-      const needed = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_kifs_compaction_needed;
-      if (typeof needed !== "function") throw new Error("kernel lacks KIFS compaction support");
-      const status = needed();
-      if (status < 0) throw new KernelScratchError("KIFS compaction check failed", -status);
-      result = status === 1;
-    });
-    return result;
-  }
-
-  prepareKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
-    const words = persistentImageIdentityWords(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(target, observed));
-    try {
-      let status: number = -ERRNO.EIO;
-      this.#runImmediateKernelEntry("prepare KIFS handoff", entry => {
-        const prepare = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_prepare_kifs_handoff;
-        if (typeof prepare !== "function") throw new Error("kernel lacks KIFS generation handoff");
-        status = prepare(...words);
-      });
-      if (observed.failure !== null) throw observed.failure.cause;
-      if (status !== 0) throw new KernelScratchError("KIFS compaction preparation failed", -status);
-    } finally { this.#kernel.setPersistentOverlayTargetStorage(null); }
-  }
-
-  cancelKifsHandoff(): void {
-    this.#runImmediateKernelEntry("cancel KIFS handoff", entry => {
-      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_cancel_kifs_handoff;
-      if (typeof cancel !== "function") throw new Error("kernel lacks KIFS generation handoff");
-      const status = cancel();
-      if (status !== 0) throw new KernelScratchError("KIFS handoff cancellation failed", -status);
-    });
-  }
-
-  activateKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
-    const volume = this.#positionedRootfs;
-    if (volume === null) throw new Error("KIFS generation handoff requires a mounted volume");
-    const words = persistentImageIdentityWords(identity);
-    this.#runImmediateKernelEntry("activate KIFS handoff", entry => {
-      const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_handoff;
-      if (typeof activate !== "function") throw new Error("kernel lacks KIFS generation handoff");
-      this.#kernel.setPersistentOverlayStorage(target);
-      const status = activate();
-      if (status !== 0) throw new KernelScratchError("KIFS handoff activation failed", -status);
-      this.#positionedRootfs = { ...volume, storage: target, identity: words };
-    });
-  }
-
-  /** The generation owner publishes and confirms authority synchronously.
-   * It retains both pairs on an uncertain publication and retires the old
-   * pair only after this call succeeds. */
-  rotateKifsJournal(
-    checkpoint: PersistentOverlayStorage, journal: PersistentOverlayStorage,
-    identity: string, publish: () => true,
-  ): void {
-    const volume = this.#positionedRootfs;
-    if (!volume?.journal) throw new Error("KIFS journal handoff requires a journaled mount");
-    const identityWords = persistentImageIdentityWords(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    const check = (status: number, operation: string): void => {
-      if (observed.failure !== null) throw observed.failure.cause;
-      if (status !== 0) throw new KernelScratchError(`${operation} (errno ${-status})`, -status);
-    };
-    let publishing = false;
-    let prepared = false;
-    try {
-      let preparation: number = -ENOSYS;
-      this.#runImmediateKernelEntry("prepare KIFS journal handoff", entry => {
-        const exports = this.#kernelInstanceForEntry(entry).exports;
-        const prepareCheckpoint = exports.kernel_rootfs_prepare_kifs_journal_checkpoint;
-        const prepareLog = exports.kernel_rootfs_prepare_kifs_journal_log;
-        const cancel = exports.kernel_rootfs_cancel_kifs_journal_handoff;
-        const activate = exports.kernel_rootfs_activate_kifs_journal_handoff;
-        if (typeof prepareCheckpoint !== "function" || typeof prepareLog !== "function"
-          || typeof cancel !== "function" || typeof activate !== "function") {
-          return;
-        }
-        try {
-          // 2026-11-30: Keep both active handles available for recovery.
-          // The spare slot serves each inert successor file in turn.
-          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(checkpoint, observed));
-          preparation = prepareCheckpoint(...identityWords);
-          prepared = preparation === 0;
-          if (!prepared || observed.failure !== null) return;
-          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(journal, observed));
-          preparation = prepareLog();
-        } finally {
-          this.#kernel.setPersistentOverlayTargetStorage(null);
-        }
-      });
-      check(preparation, "KIFS journal handoff preparation failed");
-      // 2026-11-30: Publication can use the kernel's activation codec in
-      // its own entry. Keep the whole sequence in this synchronous turn.
-      publishing = true;
-      if (publish() !== true) throw new Error("KIFS journal authority was not acknowledged");
-      let activation: number = -ENOSYS;
-      this.#runImmediateKernelEntry("activate KIFS journal handoff", entry => {
-        const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_journal_handoff;
-        if (typeof activate !== "function") return;
-        this.#kernel.setPersistentOverlayStorage(checkpoint);
-        this.#kernel.setPersistentOverlayCompactionStorage(journal);
-        activation = activate();
-      });
-      check(activation, "KIFS journal activation failed");
-      this.#positionedRootfs = {
-        ...volume, storage: checkpoint, identity: identityWords,
-        journal: { storage: journal, initialize: false },
-      };
-    } catch (error) {
-      if (!publishing && prepared) {
-        try {
-          let status: number = -ENOSYS;
-          this.#runImmediateKernelEntry("cancel KIFS journal handoff", entry => {
-            const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_cancel_kifs_journal_handoff;
-            if (typeof cancel === "function") status = cancel();
-          });
-          if (status !== 0) throw new KernelScratchError("KIFS journal cancellation failed", -status);
-        } catch (cancelError) {
-          const failed = new AggregateError([error, cancelError], "KIFS journal cancellation failed");
-          this.failPersistenceWriter(failed);
-          throw failed;
-        }
-      }
-      if (publishing) this.failPersistenceWriter(new Error("KIFS journal publication is unconfirmed", { cause: error }));
-      throw error;
-    }
-  }
-
-  prepareRootfsPersistenceCompaction(target: PersistentOverlayStorage): void {
-    if (this.#preparedOverlayImportSlot !== null) throw new Error("rootfs persistence compaction is already prepared");
-    const targetSlot = this.#freePersistentOverlaySlot();
-    this.#setPersistentOverlaySlot(targetSlot, target);
-    let status: number | undefined;
-    try {
-      this.#runImmediateKernelEntry("prepare rootfs persistence compaction", (entry) => {
-        const prepare = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_prepare_persistence_compaction as ((targetSlot: number) => number) | undefined;
-        if (typeof prepare !== "function") throw new Error("kernel lacks rootfs persistence compaction preparation export");
-        status = prepare(targetSlot);
-        return undefined;
-      });
-      if (status !== 0) throw preservePersistentOverlayQuotaCode(
-        new Error(`rootfs persistence compaction preparation failed (errno ${-(status ?? 5)})`), status,
-      );
-      this.#preparedOverlayImportSlot = targetSlot;
-      this.#preparedOverlayStorage = target;
-    } catch (error) {
-      this.#setPersistentOverlaySlot(targetSlot, null);
-      throw error;
-    }
-  }
-
-  checkpointPreparedRootfsPersistence(index: PersistentOverlayStorage): void {
-    if (this.#preparedOverlayImportSlot === null || this.#preparedOverlayStorage === null) {
-      throw new Error("rootfs persistence compaction is not prepared");
-    }
-    if (this.#preparedOverlayIndexStorage !== null) throw new Error("rootfs persistence checkpoint is already prepared");
-    const source = this.#persistentOverlayActiveStorage;
-    if (source === null) throw new Error("rootfs persistence has no active journal");
-    const indexSlot = this.#persistentOverlayImportSlot;
-    this.#setPersistentOverlaySlot(indexSlot, index);
-    let status: number | undefined;
-    try {
-      this.#runImmediateKernelEntry("checkpoint prepared rootfs persistence", (entry) => {
-        const checkpoint = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_checkpoint_prepared_persistence as ((indexSlot: number) => number) | undefined;
-        if (typeof checkpoint !== "function") throw new Error("kernel lacks prepared rootfs persistence checkpoint export");
-        status = checkpoint(indexSlot);
-        return undefined;
-      });
-      if (status !== 0) throw preservePersistentOverlayQuotaCode(
-        new Error(`prepared rootfs persistence checkpoint failed (errno ${-(status ?? 5)})`), status,
-      );
-      this.#preparedOverlayIndexStorage = index;
-    } catch (error) {
-      this.#setPersistentOverlaySlot(indexSlot, source);
-      throw error;
-    }
-  }
-
-  activateRootfsPersistenceCompaction(): void {
-    const targetSlot = this.#preparedOverlayImportSlot;
-    if (targetSlot === null) throw new Error("rootfs persistence compaction is not prepared");
-    let status: number | undefined;
-    this.#runImmediateKernelEntry("activate rootfs persistence compaction", (entry) => {
-      const activate = this.#kernelInstanceForEntry(entry).exports
-        .kernel_rootfs_activate_persistence_compaction as (() => number) | undefined;
-      if (typeof activate !== "function") throw new Error("kernel lacks rootfs persistence compaction activation export");
-      status = activate();
-      return undefined;
-    });
-    if (status !== 0) throw new Error(`rootfs persistence compaction activation failed (errno ${-(status ?? 5)})`);
-    if (this.#preparedOverlayIndexStorage === null) {
-      this.#setPersistentOverlaySlot(this.#persistentOverlayImportSlot, null);
-    }
-    if (this.#persistentOverlayIndexSlot !== null) this.#setPersistentOverlaySlot(this.#persistentOverlayIndexSlot, null);
-    const newIndexSlot = this.#preparedOverlayIndexStorage === null ? null : this.#persistentOverlayImportSlot;
-    this.#persistentOverlayImportSlot = targetSlot;
-    this.#persistentOverlayIndexSlot = newIndexSlot;
-    this.#persistentOverlayActiveStorage = this.#preparedOverlayStorage;
-    this.#preparedOverlayImportSlot = null;
-    this.#preparedOverlayStorage = null;
-    this.#preparedOverlayIndexStorage = null;
-  }
-
-  cancelRootfsPersistenceCompaction(): void {
-    const targetSlot = this.#preparedOverlayImportSlot;
-    if (targetSlot === null) return;
-    try {
-      this.#runImmediateKernelEntry("cancel rootfs persistence compaction", (entry) => {
-        const cancel = this.#kernelInstanceForEntry(entry).exports
-          .kernel_rootfs_cancel_persistence_compaction as (() => void) | undefined;
-        if (typeof cancel !== "function") throw new Error("kernel lacks rootfs persistence compaction cancellation export");
-        cancel();
-        return undefined;
-      });
-    } finally {
-      if (this.#preparedOverlayIndexStorage !== null) {
-        this.#setPersistentOverlaySlot(this.#persistentOverlayImportSlot, this.#persistentOverlayActiveStorage);
-      }
-      this.#setPersistentOverlaySlot(targetSlot, null);
-      this.#preparedOverlayImportSlot = null;
-      this.#preparedOverlayStorage = null;
-      this.#preparedOverlayIndexStorage = null;
-    }
+    this.#cancelRegisteredTimeout(this.#kernelAlarm);
+    // What waits for its next try gets its error now.
+    if (this.#deferredPending) this.#scheduleBackgroundStep();
   }
 
   syncRootfsPersistence(): void {
@@ -6226,22 +5430,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     if (status !== 0) throw new Error(`rootfs persistence sync failed (errno ${-(status ?? 5)})`);
-  }
-
-  rootfsJournalStateMemory(): { used: number; pressure: boolean } {
-    let result: { used: number; pressure: boolean } | undefined;
-    this.#runImmediateKernelEntry("read rootfs journal memory", (entry) => {
-      const exports = this.#kernelInstanceForEntry(entry).exports;
-      const used = exports.kernel_rootfs_journal_state_used_bytes as (() => number) | undefined;
-      const pressure = exports.kernel_rootfs_journal_state_memory_pressure as (() => number) | undefined;
-      if (typeof used !== "function" || typeof pressure !== "function") {
-        throw new Error("kernel lacks journal-state memory exports");
-      }
-      result = { used: used(), pressure: pressure() === 1 };
-      return undefined;
-    });
-    if (result === undefined) throw new Error("kernel did not report journal-state memory");
-    return result;
   }
 
   rootfsIoMemory(): { used: number; limit: number } {
@@ -6261,6 +5449,21 @@ export class CentralizedKernelWorker {
   }
 
   /**
+   * Tell the kernel how much it may keep for pipes, sockets, shared mappings
+   * and file caches. This is a limit of the machine, whether or not it has a
+   * `/` image.
+   */
+  #setKernelIoBudget(instance: WebAssembly.Instance): void {
+    const setIoBudget = instance.exports.kernel_rootfs_set_io_budget_bytes as ((limit: number) => number) | undefined;
+    if (typeof setIoBudget !== "function") throw new Error("kernel lacks I/O budget export");
+    const ioBudgetBytes = selectRootfsIoBytes(this.config.kernelMaxPages);
+    const ioBudgetStatus = setIoBudget(ioBudgetBytes);
+    if (ioBudgetStatus !== 0) {
+      throw Object.assign(new Error(`kernel refused I/O budget ${ioBudgetBytes} bytes (errno ${-ioBudgetStatus})`), { errno: -ioBudgetStatus });
+    }
+  }
+
+  /**
    * If a rootfs overlay image was configured, have the kernel parse it and
    * install the byte provider before any guest filesystem op runs: publish the
    * wall clock (so base entries are not epoch-stamped), install the image byte
@@ -6274,169 +5477,57 @@ export class CentralizedKernelWorker {
   #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
-    this.#rootfsChecksum = undefined;
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     const resolution = this.#rootfsResolution;
-    const volume = this.#positionedRootfs;
-    if (volume === null && (imageLength === 0 || resolution === null)) return;
-    if (volume === null && imageRead === null) throw new Error("rootfs image has no byte reader");
+    if (imageLength === 0 || resolution === null) return;
+    if (imageRead === null) throw new Error("rootfs image has no byte reader");
     const memory = this.#kernelMemory;
     if (memory === null) return;
 
-    const setNow = instance.exports.kernel_set_rootfs_now as
-      | ((secLo: number, secHi: number, nsec: number) => number)
-      | undefined;
-    const alloc = instance.exports.kernel_alloc_scratch as
-      | ((size: number) => KernelPointer)
-      | undefined;
     const enable = instance.exports.kernel_set_rootfs_enabled as
       | ((enabled: number) => number)
       | undefined;
     const loadImage = instance.exports.kernel_rootfs_load_image as
       | ((lenLo: number, lenHi: number) => number)
       | undefined;
-    const setMetadataBudget = instance.exports.kernel_rootfs_set_metadata_budget_bytes as
-      | ((limit: number) => number)
-      | undefined;
-    if (
-      typeof setNow !== "function" ||
-      typeof alloc !== "function" ||
-      typeof enable !== "function" ||
-      typeof setMetadataBudget !== "function" ||
-      typeof loadImage !== "function"
-    ) {
-      throw new Error(
-        "kernel wasm is missing the rootfs overlay exports required to own `/`",
-      );
+    if (typeof enable !== "function" || typeof loadImage !== "function") {
+      throw new Error("kernel wasm is missing the rootfs overlay exports required to own `/`");
     }
-
-    const metadataBudgetBytes = selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages);
-    const budgetStatus = setMetadataBudget(metadataBudgetBytes);
-    if (budgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused rootfs metadata budget ${metadataBudgetBytes} bytes (errno ${-budgetStatus})`), { errno: -budgetStatus });
-    }
-    const setJournalBudget = instance.exports.kernel_rootfs_set_journal_state_budget_bytes as ((limit: number) => number) | undefined;
-    if (typeof setJournalBudget !== "function") throw new Error("kernel lacks journal-state budget export");
-    const journalBudgetBytes = selectRootfsJournalStateBytes(this.config.kernelMaxPages);
-    const journalBudgetStatus = setJournalBudget(journalBudgetBytes);
-    if (journalBudgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused journal-state budget ${journalBudgetBytes} bytes (errno ${-journalBudgetStatus})`), { errno: -journalBudgetStatus });
-    }
-    const setIoBudget = instance.exports.kernel_rootfs_set_io_budget_bytes as ((limit: number) => number) | undefined;
-    if (typeof setIoBudget !== "function") throw new Error("kernel lacks I/O budget export");
-    const ioBudgetBytes = selectRootfsIoBytes(this.config.kernelMaxPages);
-    const ioBudgetStatus = setIoBudget(ioBudgetBytes);
-    if (ioBudgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused I/O budget ${ioBudgetBytes} bytes (errno ${-ioBudgetStatus})`), { errno: -ioBudgetStatus });
-    }
-
-    const nowMs = Date.now();
-    const nowSec = Math.floor(nowMs / 1000);
-    // Hoist the clock control scalars so the kernel-export call site carries
-    // only reviewed scalar identifiers (no arithmetic operators), matching the
-    // scratch-contract audit's exact-key convention for kernel_* export calls.
-    const rootfsNowSecLo = nowSec >>> 0;
-    const rootfsNowSecHi = Math.floor(nowSec / 0x1_0000_0000);
-    const rootfsNowNsec = (nowMs % 1000) * 1_000_000;
-    setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec);
+    const refused = this.#configureRootfs(instance);
+    if (refused !== undefined) return refused;
 
     // The image byte window is installed FIRST, because
     // `kernel_rootfs_load_image` calls straight back out through it.
-    if (imageRead !== null) {
-      this.#kernel.setRootfsImageProvider((offset, dest) => {
-        const start = Number(offset);
-        if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
-        if (start >= imageLength) return 0; // end of image
-        return imageRead(start, dest);
-      });
-    }
+    this.#kernel.setRootfsImageProvider((offset, dest) => {
+      const start = Number(offset);
+      if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
+      if (start >= imageLength) return 0; // end of image
+      return imageRead(start, dest);
+    });
     const imageLenLo = imageLength >>> 0;
     const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
-    let loaded: number;
-    const binding = this.#rootfsPersistentImageBinding;
-    if (volume !== null) {
-      this.#kernel.setPersistentOverlayStorage(volume.storage);
-      if (volume.journal !== undefined) {
-        const mountJournal = instance.exports.kernel_rootfs_mount_kifs_v3_journaled;
-        if (typeof mountJournal !== "function") return new Error("kernel lacks KIFS v3 journal support");
-        const initialize = volume.journal.initialize ? 1 : 0;
-        const words = volume.identity;
-        // 2026-11-30: The two handles use existing positioned callbacks so
-        // the kernel owns order, admission, checksums and replay on every host.
-        this.#kernel.setPersistentOverlayCompactionStorage(volume.journal.storage);
-        loaded = mountJournal(initialize, ...words);
-      } else {
-        const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
-          ((...identity: number[]) => number) | undefined;
-        if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
-        loaded = mountVolume(...volume.identity);
-      }
-      if (loaded < 0) {
-        this.#kernel.setPersistentOverlayStorage(null);
-        if (volume.journal !== undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
-        const reason = -loaded === ERRNO.EOPNOTSUPP
-          ? "the volume uses the retired SHA-256 format from a development build"
-          : `errno ${-loaded}`;
-        return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno: -loaded });
-      }
-      // 2026-12-01: Carry the admitted disk policy from Rust to the owner
-      // so generation publication needs no separate read of the volume.
-      // Every admitted KIFS v3 volume is CRC32C (1).
-      this.#rootfsChecksum = loaded === 1 ? "crc32c" : undefined;
-    } else if (binding === null) {
-      loaded = loadImage(imageLenLo, imageLenHi);
-    } else {
-      const loadPersistentImage = instance.exports.kernel_rootfs_load_persistent_image as
+    const integrity = this.#rootfsImageIntegrity;
+    if (integrity !== null) {
+      const checkImage = instance.exports.kernel_rootfs_check_image as
         ((...args: number[]) => number) | undefined;
-      if (typeof loadPersistentImage !== "function") {
-        return new Error("kernel lacks demand-verified persistent image support");
-      }
+      if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
       const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-        persistentImageIdentityWords(binding.identitySha256);
-      const dataCachePages = binding.dataCachePages;
-      const indexCachePages = binding.indexCachePages;
-      loaded = loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages);
+        sha256Words(integrity.imageSha256);
+      const intact = integrity.length !== imageLength ? 0
+        : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
+      if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
+      if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
+    const loaded = loadImage(imageLenLo, imageLenHi);
     if (loaded < 0) {
-      // `-EINVAL` here is most often a stale image: one whose body declares no
-      // `SDEF` deferred-file section, which the kernel refuses rather than
-      // reading best-effort into a tree where every deferred file reports
-      // size 0, or one that still carries the retired `KLZY` section. Say
-      // so, because "rebuild the image" is the fix and a bare errno is not a
-      // hint. Every other code is a real image or transport defect.
+      // An image that must be built again gets a hint: a bare errno is none.
       const hint = loaded === -ERRNO.ENOMEM
-        ? `; rootfs metadata budget is ${metadataBudgetBytes} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
-        : loaded === -ERRNO.EINVAL
-          ? binding === null
-            ? "; an image without SDEF, or with the retired KLZY section, must be rebuilt"
-            : "; persistent base format, geometry or verified metadata is invalid"
-          : "";
+        ? `; rootfs metadata budget is ${selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages)} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
+        : loaded === -ERRNO.EOPNOTSUPP ? "; it is in a format from before KIFS v3 and must be rebuilt"
+        : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
+        : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
-    }
-    if (resolution !== null) {
-      this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
-    }
-    // Tell the overlay which sibling mounts still live under `/` so it does not
-    // greedily claim their paths (which would shadow session-seed host mounts
-    // and extra HostFileSystem mounts, since the overlay is the sole `/`
-    // authority). Must run before
-    // enable(1). A kernel that predates the export simply keeps the old greedy
-    // behavior — visible as the real regression it is, not silently patched.
-    const setForeign = instance.exports.kernel_rootfs_set_foreign_prefixes as
-      | ((ptr: KernelPointer, len: number) => number)
-      | undefined;
-    if (typeof setForeign === "function" && this.#rootfsForeignPrefixes.length > 0) {
-      // NUL-separated canonical mount points; the kernel trims and de-dupes.
-      const encoded = new TextEncoder().encode(
-        this.#rootfsForeignPrefixes.join("\0"),
-      );
-      const fptr = alloc(encoded.byteLength);
-      const fptrValue = Number(fptr);
-      if (fptrValue !== 0) {
-        new Uint8Array(memory.buffer, fptrValue, encoded.byteLength).set(encoded);
-        setForeign(fptr, encoded.byteLength);
-      }
     }
     // Publish the `/` mount's set-ID policy before enabling authority. A kernel
     // that predates the export keeps its built-in default (set-ID honoring),
@@ -6449,33 +5540,79 @@ export class CentralizedKernelWorker {
       setNosuid(this.#rootfsNosuid ? 1 : 0);
     }
     enable(1);
-    const rootfsFormatVersion = instance.exports.kernel_rootfs_format_version;
+    this.#adoptRootfs(instance);
+
+    // The positioned reader remains installed for image-backed files.
+  }
+
+  /** What the kernel needs before it mounts any `/`. */
+  #configureRootfs(instance: WebAssembly.Instance): Error | undefined {
+    const setNow = instance.exports.kernel_set_rootfs_now as
+      | ((secLo: number, secHi: number, nsec: number) => number)
+      | undefined;
+    const setMetadataBudget = instance.exports.kernel_rootfs_set_metadata_budget_bytes as
+      | ((limit: number) => number)
+      | undefined;
+    if (
+      typeof setNow !== "function" ||
+      typeof setMetadataBudget !== "function"
+    ) {
+      throw new Error(
+        "kernel wasm is missing the rootfs overlay exports required to own `/`",
+      );
+    }
+
+    const metadataBudgetBytes = selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages);
+    const budgetStatus = setMetadataBudget(metadataBudgetBytes);
+    if (budgetStatus !== 0) {
+      return Object.assign(new Error(`kernel refused rootfs metadata budget ${metadataBudgetBytes} bytes (errno ${-budgetStatus})`), { errno: -budgetStatus });
+    }
+
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    // Hoist the clock control scalars so the kernel-export call site carries
+    // only reviewed scalar identifiers (no arithmetic operators), matching the
+    // scratch-contract audit's exact-key convention for kernel_* export calls.
+    const rootfsNowSecLo = nowSec >>> 0;
+    const rootfsNowSecHi = Math.floor(nowSec / 0x1_0000_0000);
+    const rootfsNowNsec = (nowMs % 1000) * 1_000_000;
+    setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec);
+    const resolution = this.#rootfsResolution;
+    if (resolution !== null) this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
+  }
+
+  /** Ask what the kernel mounted. */
+  #adoptRootfs({ exports }: WebAssembly.Instance): void {
+    const rootfsFormatVersion = exports.kernel_rootfs_format_version;
     if (typeof rootfsFormatVersion === "function") {
       this.#rootfsFormatVersion = rootfsFormatVersion() >>> 0 || undefined;
     }
-    const supportsStatLease = instance.exports.kernel_rootfs_supports_stat_lease;
+    const supportsStatLease = exports.kernel_rootfs_supports_stat_lease;
     this.#statLeaseSupported = typeof supportsStatLease === "function"
-      && typeof instance.exports.kernel_rootfs_stat_lease === "function"
+      && typeof exports.kernel_rootfs_stat_lease === "function"
       && supportsStatLease() === 1;
-
-    // The positioned reader remains installed for image-backed files and
-    // the fixed-persistence digest of the complete container.
   }
 
   /**
-   * The next settlement of a deferred `/` resource, or `null` when nothing is
-   * in flight: no transfer and no pending kernel background work (checking
-   * runs there). A host-side reader that got `EAGAIN` from
+   * The next settlement of a deferred `/` resource, or `null` when the kernel
+   * has nothing under way. A host-side reader that got `EAGAIN` from
    * {@link rootfsReadFile} or an exec-target read awaits this instead of
-   * polling a timer. The kernel signals each settlement (`host_kernel_wake`
-   * bit 2), and the wait needs no deadline of its own: the transport bounds
-   * every transfer (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), and
-   * checking runs in bounded steps.
+   * polling a timer. The wait ends by itself: the kernel gives up on a silent
+   * source, and checking runs in bounded steps. `withinMs` ends it earlier,
+   * for a caller that has something else to look after.
    */
-  deferredFetchSettled(): Promise<void> | null {
-    if (!this.#backgroundPending && !(this.#rootfsTransfersInFlight?.() ?? false)) return null;
-    this.#deferredSettlement ??= new DeferredFetchSignal(this.#rootfsTransportMetadata);
-    return this.#deferredSettlement.promise;
+  deferredFetchSettled(withinMs?: number): Promise<void> | null {
+    if (!this.#deferredPending) return null;
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = () => {
+        this.#deferredWaiters.delete(settle);
+        this.#cancelRegisteredTimeout(timer);
+        resolve();
+      };
+      this.#deferredWaiters.add(settle);
+      if (withinMs !== undefined) timer = this.#registerTimeout(settle, withinMs);
+    });
   }
 
   /**
@@ -6642,193 +5779,81 @@ export class CentralizedKernelWorker {
     return output;
   }
 
+  /** The image as bytes. Nothing may run meanwhile. */
   async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
-    if (this.#positionedRootfs?.snapshot === "positioned") {
-      return materializeTemporaryImage(await openTemporary(), storage => this.writeRootfsImageTo(storage));
-    }
-    return this.rootfsExportContainerRead();
+    // An unsaved computer may have no place for files.
+    const file = !this.#volumeMounted ? memoryImageStorage() : await openTemporary();
+    return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage).length);
+  }
+
+  /** Write an image that starts on another deployment. Programs may stay alive. */
+  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void): number {
+    return this.#writeRootfsImage(storage, { portable: true, onProgress }).length;
+  }
+
+  /** Write an image for this deployment. Nothing may run meanwhile. */
+  writeRootfsImageTo(
+    storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): ImageIntegrity {
+    return this.#writeRootfsImage(storage, { digest: true, onProgress });
   }
 
   /**
-   * Stream the FINISHED `/` image the overlay would export.
-   *
-   * The host does not rebuild that image itself. Cloning the frozen base into a
-   * writable filesystem and replaying the overlay onto it -- deletions,
-   * copy-on-writes, creates, owners, modes, times -- would be a second
-   * implementation of a reconciliation the kernel performs from the side that
-   * owns the tree. `kernel_rootfs_export_container_read` hands over the
-   * kernel's result instead.
-   *
-   * **The end condition is a ZERO read, not a short one.**
-   * `export_container_read` serves `min(request, remaining)` from a plan built
-   * at offset 0 and answers 0 when the image is spent; a chunk shorter than the
-   * buffer is ordinary mid-stream progress. Breaking on a short read -- which
-   * is what a metadata reader whose buffer is its whole answer may do -- would
-   * truncate an image at the first boundary that did not divide evenly, and a
-   * truncated `lamp.vfs` is 249 MiB of plausible-looking bytes that do not
-   * mount.
+   * Have the kernel write its live `/` as an image. It writes a volume at
+   * positions of its own and reads parts back, so this needs storage and not a
+   * stream. With `digest`, the kernel then reads the whole image once more, and
+   * the result names its bytes.
    */
-  rootfsExportContainerRead(): Uint8Array {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    this.rootfsExportContainerVisit((_offset, bytes) => {
-      chunks.push(bytes);
-      total += bytes.byteLength;
-    });
-    const output = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-      output.set(chunk, at);
-      at += chunk.byteLength;
-    }
-    return output;
-  }
-
-  rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void): number {
-    return this.#rootfsExportContainerVisit(visit, false);
-  }
-
-  rootfsExportContainerVisitBorrowed(visit: (offset: number, bytes: Uint8Array) => void): number {
-    return this.#rootfsExportContainerVisit(visit, true);
-  }
-
-  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
-    return stageRootfsImage(visit => this.#rootfsExportContainerVisit(visit, true, true), storage, onProgress);
-  }
-
-  writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
-    if (this.#positionedRootfs?.snapshot !== "positioned") {
-      return writeAndVerifyRootfsImage(visit => this.rootfsExportContainerVisitBorrowed(visit), storage, onProgress);
-    }
-    if (storage.getSize() !== 0) throw new Error("rootfs snapshot requires an empty staging file");
-    onProgress?.({ phase: "writing", completed: 0 });
-    const observed = { failure: null as { cause: unknown } | null };
-    this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage({
+  #writeRootfsImage(
+    destination: StagedRootfsImageStorage,
+    { portable = false, digest = false, onProgress }: {
+      portable?: boolean; digest?: boolean; onProgress?: (progress: StagedRootfsImageProgress) => void;
+    } = {},
+  ): ImageIntegrity {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    if (destination.getSize() !== 0) throw new Error("rootfs export requires an empty staging file");
+    let storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
+    let imageSha256 = "";
+    let status: number = -EIO;
+    const { openFiles } = this.#kernel;
+    openFiles.failure = undefined;
+    const handle = openFiles.add({
       len: () => storage.getSize(),
       readExactAt: (offset, bytes) => storage.readExactAt(hostFilePositionToSafeNumber(offset), bytes),
       writeAllAt: (offset, bytes) => storage.writeAllAt(hostFilePositionToSafeNumber(offset), bytes),
       truncate: length => storage.setSize(hostFilePositionToSafeNumber(length)),
       flush: () => storage.flush(),
-      close() {}, // The host owns the staging file for the full snapshot.
-    }, observed));
-    let status: number | undefined;
+      close() {}, // The caller owns the staging file.
+    });
     try {
-      this.#runImmediateKernelEntry("write positioned rootfs snapshot", entry => {
-        const compact = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_compact_kifs_v3;
-        if (typeof compact !== "function") throw new Error("kernel lacks positioned rootfs snapshot support");
-        status = compact();
+      this.#runImmediateKernelEntry("write rootfs image", entry => {
+        const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image;
+        if (typeof write !== "function") throw new Error("kernel lacks rootfs image export");
+        status = write(handle, portable ? 1 : 0);
+        if (status !== 0 || !digest) return;
+        if (onProgress !== undefined) {
+          const total = destination.getSize();
+          onProgress({ phase: "writing", completed: total, total });
+          storage = reportImageHashing(destination, onProgress);
+        }
+        this.#requireMainScratchRegion().withLease(lease => {
+          status = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_storage_digest",
+            [handle, lease.exportPointer(0, 32), 32]);
+          imageSha256 = bytesToHex(lease.copyOut(0, 32));
+        });
       });
     } finally {
-      this.#kernel.setPersistentOverlayTargetStorage(null);
+      openFiles.release(handle);
     }
-    if (observed.failure !== null) throw observed.failure.cause;
+    if (openFiles.failure !== undefined) throw openFiles.failure;
     if (status !== 0) {
-      const errno = -(status ?? -ERRNO.EIO);
-      throw new KernelScratchError(`rootfs snapshot failed (errno ${errno})`, errno);
+      throw new KernelScratchError(portable && status === -ENOTSUP
+        ? "A file is not in the image and has no HTTP or HTTPS address that works elsewhere"
+        : `rootfs export failed (errno ${-status})`, -status);
     }
-    const length = storage.getSize();
-    onProgress?.({ phase: "writing", completed: length, total: length });
-    return hashStagedRootfsImage(storage, length, onProgress);
-  }
-
-  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean, portable = false): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let failErrno = 0;
-    let sinkError: unknown;
-    let sinkFailed = false;
-    let offset = 0;
-    this.#runImmediateKernelEntry("kernel rootfs export image", (entry) => {
-      const read = portable ? "kernel_rootfs_export_portable_read" : "kernel_rootfs_export_container_read";
-      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_container_cancel as (() => void) | undefined;
-      if (typeof entry.instance.exports[read] !== "function" || typeof cancel !== "function") {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      const chunkCap = region.capacity;
-      if (chunkCap <= 0) {
-        failErrno = EIO;
-        return undefined;
-      }
-      let staging: OwnedHostByteDestination | undefined;
-      if (borrowed) {
-        try {
-          staging = allocateOwnedHostByteDestination(chunkCap);
-        } catch (error) {
-          if (!(error instanceof RangeError)) throw error;
-          failErrno = ENOMEM;
-          return undefined;
-        }
-      }
-      let completed = false;
-      let nativeFailure = false;
-      try {
-        for (;;) {
-          const res: { errno: number; bytes: Uint8Array | null } =
-            region.withLease((lease) => {
-              const bufPtr = lease.exportPointer(0, chunkCap);
-              const result = this.#invokeEntryScratchExport(
-                entry,
-                lease,
-                read,
-                [
-                  offset >>> 0,
-                  Math.floor(offset / 0x1_0000_0000),
-                  bufPtr,
-                  chunkCap,
-                ],
-              );
-              if (!Number.isSafeInteger(result)) return { errno: EIO, bytes: null };
-              if (result < 0) return { errno: -result, bytes: null };
-              if (staging !== undefined && result > 0) {
-                lease.copyToOwnedHostDestination(staging, 0, result);
-                return { errno: 0, bytes: ownedHostByteDestinationPrefix(staging, result) };
-              }
-              return {
-                errno: 0,
-                bytes: result === 0 ? null : lease.copyOut(0, result),
-              };
-            });
-          if (res.errno !== 0) {
-            failErrno = res.errno;
-            break;
-          }
-          // Zero is the end of the image. A short chunk is not.
-          if (res.bytes === null) { completed = true; break; }
-          const chunkBytes = res.bytes.byteLength;
-          if (!Number.isSafeInteger(offset + chunkBytes)) {
-            failErrno = EIO;
-            break;
-          }
-          try {
-            const sinkResult = visit(offset, res.bytes);
-            if (borrowed && sinkResult !== undefined) {
-              throw new KernelScratchError("borrowed rootfs export sink must complete synchronously without a return value", EINVAL);
-            }
-            if (staging !== undefined) ownedHostByteDestinationPrefix(staging, 0);
-          } catch (error) {
-            sinkError = error;
-            sinkFailed = true;
-            break;
-          }
-          offset += chunkBytes;
-        }
-      } catch (error) {
-        if (isKernelExportFailure(error)) nativeFailure = true;
-        throw error;
-      } finally {
-        if (!completed && !nativeFailure) cancel();
-      }
-      return undefined;
-    });
-    if (sinkFailed) throw sinkError;
-    if (failErrno !== 0) {
-      if (portable && failErrno === 95) {
-        throw new KernelScratchError("A deferred resource has no portable HTTP or HTTPS address on the source image", failErrno);
-      }
-      throw new KernelScratchError(`rootfs export image failed at byte ${offset} (errno ${failErrno})`, failErrno);
-    }
-    return offset;
+    const length = destination.getSize();
+    if (!digest) onProgress?.({ phase: "writing", completed: length, total: length });
+    return { length, imageSha256 };
   }
 
   /**
@@ -6850,8 +5875,8 @@ export class CentralizedKernelWorker {
 
   /**
    * {@link rootfsWriteFile} for a host request that can wait, such as an
-   * Activity installing its assets (`write_vfs_file`). A persistent overlay
-   * whose journal tail is at its bound refuses the next chunk with `EAGAIN`
+   * Activity installing its assets (`write_vfs_file`). A saved computer's
+   * disk whose redo journal is full refuses the next chunk with `EAGAIN`
    * and asks for compaction, having accepted none of that chunk. A guest
    * syscall waits for the compactor and retries
    * (`#waitForRootfsCompaction`); this does the same for the host's write,
@@ -6963,68 +5988,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Create the missing ancestor directories of `path` in the kernel-owned
-   * rootfs, so a following {@link rootfsWriteFile} can create `path` itself.
-   * `path`'s final component is never created.
-   *
-   * The host needs this because it places genuine per-session runtime data into
-   * `/` — the browser's TLS-MITM CA certificate at
-   * `/etc/ssl/certs/ca-certificates.crt` — and cannot assume the boot image
-   * carries the directories leading to it. `kernel_rootfs_write_file` opens
-   * with `O_CREAT`, which is `ENOENT` on a missing parent exactly as POSIX
-   * requires, so the directory half is a separate, explicit act rather than an
-   * implicit `mkdir -p` bolted onto every `write_vfs_file`.
-   *
-   * Returns the number of directories created. Throws `KernelScratchError`
-   * (POSIX errno) if the kernel predates the export, or
-   * `KernelReentrantEntryError` if a kernel entry is already active.
-   */
-  rootfsMkdirParents(path: string, mode = 0o755): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    const pathLen = encodedPath.byteLength;
-    if (pathLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs mkdir path too long", ENAMETOOLONG);
-    }
-    let created = 0;
-    let failErrno = 0;
-    this.#runImmediateKernelEntry("kernel rootfs mkdir parents", (entry) => {
-      if (
-        typeof entry.instance.exports.kernel_rootfs_mkdir_parents !== "function"
-      ) {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      if (pathLen > region.capacity) {
-        failErrno = ENAMETOOLONG;
-        return undefined;
-      }
-      const mkdirMode = mode & 0o7777;
-      const result = region.withLease((lease) => {
-        lease.copyFrom(encodedPath, 0, 0, pathLen);
-        const pathPtr = lease.exportPointer(0, pathLen);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_rootfs_mkdir_parents",
-          [pathPtr, pathLen, mkdirMode],
-        );
-      });
-      if (!Number.isSafeInteger(result) || result < 0) {
-        failErrno = Number.isSafeInteger(result) && result < 0 ? -result : EIO;
-      } else {
-        created = result;
-      }
-      return undefined;
-    });
-    if (failErrno !== 0) {
-      throw new KernelScratchError("rootfs mkdir failed", failErrno);
-    }
-    return created;
-  }
-
-  /**
    * Remove the non-directory rootfs entry at `path` through the kernel, for a
    * host that staged it there (the browser's `unlinkFileFromVfs`). Returns
    * false when nothing was at `path`; any other failure throws
@@ -7076,6 +6039,36 @@ export class CentralizedKernelWorker {
       throw new KernelScratchError("rootfs unlink failed", failErrno);
     }
     return removed;
+  }
+
+  /**
+   * Give the rootfs directory at `path` an owner and a mode, making it and the
+   * directories above it if they are missing. Throws `KernelScratchError` with
+   * the POSIX errno.
+   */
+  rootfsPrepareDirectory(path: string, mode: number, uid: number, gid: number): void {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    const encodedPath = new TextEncoder().encode(path);
+    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) {
+      throw new KernelScratchError("rootfs directory path too long", ENAMETOOLONG);
+    }
+    let status = -EIO;
+    this.#runImmediateKernelEntry("kernel rootfs prepare directory", (entry) => {
+      if (typeof entry.instance.exports.kernel_rootfs_prepare_directory !== "function") {
+        status = -ENOSYS;
+        return undefined;
+      }
+      const result = this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(encodedPath, 0, 0, encodedPath.byteLength);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_prepare_directory",
+          [lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength, mode & 0o7777, uid, gid]);
+      });
+      if (Number.isSafeInteger(result)) status = result;
+      return undefined;
+    });
+    if (status !== 0) {
+      throw new KernelScratchError(`rootfs directory failed: ${path} (errno ${-status})`, -status);
+    }
   }
 
   /**
@@ -7176,6 +6169,43 @@ export class CentralizedKernelWorker {
       throw new KernelScratchError("rootfs stat failed", failErrno);
     }
     return mode;
+  }
+
+  /** The kernel's version of a file everyone may read, or 0 when it has none. */
+  rootfsFileVersion(path: string): number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    const encoded = new TextEncoder().encode(path);
+    let version = 0;
+    this.#runImmediateKernelEntry("inspect file version", (entry) => {
+      const region = this.#requireMainScratchRegion();
+      if (encoded.length > region.capacity) return undefined;
+      version = region.withLease((lease) => {
+        lease.copyFrom(encoded, 0, 0, encoded.length);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_file_version", [
+          lease.exportPointer(0, encoded.length), encoded.length,
+        ]);
+      });
+      return undefined;
+    });
+    return Math.max(0, version);
+  }
+
+  /** The SHA-256 of the installed translation of the library that has
+   * `digest`, once the kernel admitted it, or undefined. */
+  admitLibraryTranslation(digest: Uint8Array): Uint8Array | undefined {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let admitted: Uint8Array | undefined;
+    this.#runImmediateKernelEntry("admit library translation", (entry) => {
+      this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(digest, 0, 0, digest.length);
+        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_library_variant_admit", [
+          lease.exportPointer(0, digest.length), digest.length,
+        ]);
+        if (result === 0) admitted = lease.copyOut(0, digest.length);
+      });
+      return undefined;
+    });
+    return admitted;
   }
 
   /** Inspect the authoritative namespace, including kernel scratch mounts. */
@@ -7383,16 +6413,31 @@ export class CentralizedKernelWorker {
           kernelWasmBytes.byteOffset + kernelWasmBytes.byteLength,
         )
       : kernelWasmBytes.slice(0);
+    // WHY a copy: every launch posts the digest to its Worker, and posting a
+    // view copies the whole buffer behind it, here the kernel's file.
     this.kernelAbiContractDigest = readWasmCustomSectionPayload(
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
-    );
+    )?.slice() ?? null;
     await this.#kernel.init(kernelWasmBytes);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelInstance = runtimeAccess.instance();
     this.#kernelMemory = runtimeAccess.memory();
+    // In-thread kernels: direct syscalls ring this Worker only while it
+    // holds requests their wake records could settle.
+    // Interest covers parked channel requests and host stdin pipes the
+    // pump still has bytes (or a pending close) for: the pump resumes only
+    // on a pipe-writable record, so a direct read that drains such a pipe
+    // must not have that record discarded.
+    runtimeAccess.setDirectHostInterest(() => {
+      if (this.activeChannelRequests.size > 0) return true;
+      for (const state of this.#hostStdinPipes.values()) {
+        if (state.pending.length > 0 || state.closeWhenDrained) return true;
+      }
+      return false;
+    });
     if (this.#kernelInstance === null || this.#kernelMemory === null) {
       throw new Error("kernel initialization did not publish its runtime");
     }
@@ -7407,7 +6452,7 @@ export class CentralizedKernelWorker {
       readonly mainScratch: KernelScratchRegion;
       readonly tcpScratch: KernelScratchRegion;
     } | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel initialization completion",
       (entry) => {
         const instance = this.#kernelInstanceForEntry(entry);
@@ -7426,6 +6471,29 @@ export class CentralizedKernelWorker {
         }
         const abiVersion = abiVersionFn();
         validateKernelHostAdapterManifest(instance, this.#kernelMemory!);
+        // The kernel carries the submit modules programs call to reach it
+        // (docs/program-extensions.md); compile each once for every Worker.
+        this.#syscallSubmitModules = compileSyscallSubmitModules(
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit32"),
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit64"),
+        );
+        // It also carries the generator that resumes on-demand fork programs
+        // (crates/fork-resume), which the generator Worker instantiates.
+        this.#forkResumeModule = new WebAssembly.Module(
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
+        );
+        // And the rewriter that adds retirement checks to the programs a
+        // JavaScriptCore host loads (crates/retirement-checks). Its Worker
+        // starts now, so the first launch does not wait for that too.
+        if (this.config.retirementChecksWorker !== undefined) {
+          const module = new WebAssembly.Module(
+            readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "retirementChecks"),
+          );
+          this.#retirementChecks = {
+            module,
+            service: new RetirementChecksService(this.config.retirementChecksWorker, module),
+          };
+        }
 
         // Before anything else touches the kernel: an image builder's kernel
         // answers the wall clock and entropy from the build's seed and epoch
@@ -7462,6 +6530,8 @@ export class CentralizedKernelWorker {
 
         // Report the host's memory and load before any guest can ask.
         this.#reportMachineUsage(instance);
+
+        this.#setKernelIoBudget(instance);
 
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
@@ -7534,14 +6604,12 @@ export class CentralizedKernelWorker {
     }
 
     this.#initialized = true;
-    this.setInputCanvasDims(ABSOLUTE_POINTER_EXTENT, ABSOLUTE_POINTER_EXTENT);
-    // A renderer exists only where the embedder configured a WebGL 2 GPU
-    // worker and its executor; the worker itself starts on the first kick.
     // Every machine with a kgpu host is a kgpu display machine (the Rust
     // GPU switch), set once, before any process can make a GPU buffer or a
     // GL context.
-    if (this.config.kgpu !== undefined) this.setKgpuDisplay();
-    if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
+    if (this.#kgpuHost) this.attachKgpu(this.#kgpuHost.attachFlags);
+    // In-thread kernels: have descriptors ready for the first process.
+    if (this.#directSyscallsEnabled) this.#armDirectDoorbellAtInit();
   }
 
   #requireMainScratchRegion(): KernelScratchRegion {
@@ -7578,193 +6646,6 @@ export class CentralizedKernelWorker {
       );
     }
     return result;
-  }
-
-  /**
-   * Read one complete kernel-owned canonical path through capacity-carrying
-   * scratch. Canonical CWD/OFD paths may exceed PATH_MAX after resolving a
-   * short relative name against an already-deep directory.
-   */
-  #readKernelOwnedPath(
-    pid: number,
-    fd: number | null,
-    entry: KernelWorkerEntryContext,
-    directoryOnly = false,
-  ): SharedMmapHostResult<Uint8Array> {
-    if (fd === null && directoryOnly) {
-      return { kind: "error", errno: EINVAL };
-    }
-    const exportName = fd === null
-      ? "kernel_get_cwd"
-      : directoryOnly
-        ? "kernel_get_dirfd_path"
-        : "kernel_get_fd_path";
-    if (typeof entry.instance.exports[exportName] !== "function") {
-      return { kind: "error", errno: ENOSYS };
-    }
-    const errnoForResult = (result: number): number => {
-      if (!Number.isSafeInteger(result) || result >= 0) return EIO;
-      const errno = -result;
-      return errno > 0 && errno <= MAX_KERNEL_TASK_ID ? errno : EIO;
-    };
-
-    const mainRegion = this.#requireMainScratchRegion();
-    let initial: { result: number; bytes: Uint8Array };
-    try {
-      initial = mainRegion.withLease((lease) => {
-        const pointer = lease.exportPointer(0, mainRegion.capacity);
-        const result = this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          exportName,
-          fd === null
-            ? [pid, pointer, mainRegion.capacity]
-            : [pid, fd, pointer, mainRegion.capacity],
-        );
-        if (!Number.isSafeInteger(result)) {
-          throw new KernelScratchError(
-            `${exportName} returned a non-integer byte count`,
-            EIO,
-          );
-        }
-        return {
-          result,
-          bytes: result > 0 && result <= mainRegion.capacity
-            ? lease.copyOut(0, result)
-            : new Uint8Array(0),
-        };
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    }
-    if (initial.result >= 0) {
-      if (initial.result > mainRegion.capacity) {
-        return { kind: "error", errno: EIO };
-      }
-      return { kind: "ok", value: initial.bytes };
-    }
-    if (initial.result !== -ERANGE) {
-      return { kind: "error", errno: errnoForResult(initial.result) };
-    }
-
-    let required: number;
-    try {
-      // WHY: the attempt, size query, reservation, and exact retry all remain
-      // inside this one synchronous kernel entry. Neither getter calls a host
-      // import, so process path state cannot change between these observations.
-      required = mainRegion.withLease((lease) => {
-        const pointer = lease.exportPointer(0, 0);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          exportName,
-          fd === null ? [pid, pointer, 0] : [pid, fd, pointer, 0],
-        );
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    }
-    if (
-      !Number.isSafeInteger(required)
-      || required <= mainRegion.capacity
-      || required > MAX_REPORTABLE_TRANSFER_BYTES
-    ) {
-      return {
-        kind: "error",
-        errno: required > MAX_REPORTABLE_TRANSFER_BYTES ? EOVERFLOW : EIO,
-      };
-    }
-    if (this.#largeTransferScratchInUse) {
-      throw new KernelReentrantEntryError(
-        `${exportName} transfer reservation`,
-      );
-    }
-    this.#largeTransferScratchInUse = true;
-
-    let reservation: ReservedTransferScratch | null = null;
-    let output: Uint8Array | null = null;
-    let errno = EIO;
-    let fatalError: KernelTransferExecuteTrapError | null = null;
-    try {
-      const begun = this.#beginLargeTransferScratch(required, entry);
-      reservation = begun.reservation;
-      errno = begun.errno;
-      if (reservation?.region) {
-        output = reservation.region.withLease((lease) => {
-          // WHY: the Rust-owned Vec remains in its exclusive Reserved state,
-          // so its allocation cannot move or be dropped. This synchronous
-          // getter receives only this lease's exact pointer/capacity pair;
-          // detach every byte before revocation and token cancellation.
-          const pointer = lease.exportPointer(0, required);
-          const result = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            exportName,
-            fd === null
-              ? [pid, pointer, required]
-              : [pid, fd, pointer, required],
-          );
-          if (result !== required) {
-            errno = result < 0 ? errnoForResult(result) : EIO;
-            return null;
-          }
-          return lease.copyOut(0, required);
-        });
-        if (output !== null) errno = 0;
-      }
-    } catch (error) {
-      if (isKernelExportFailure(error)) {
-        // WHY: Rust may have trapped after consuming the reservation. Record
-        // the branded failure before finally decides that cancellation is no
-        // longer safe; the exact static allowance reviews this settlement.
-        fatalError = new KernelTransferExecuteTrapError(
-          `${exportName} transfer reservation trapped`,
-          error,
-        );
-      } else if (
-        error instanceof KernelTransferExecuteTrapError
-        || this.#kernelFatalError !== null
-      ) {
-        fatalError = error instanceof KernelTransferExecuteTrapError
-          ? error
-          : new KernelTransferExecuteTrapError(
-            `${exportName} transfer reservation trapped`,
-            error,
-          );
-      } else {
-        errno = error instanceof KernelScratchError ? error.errno : EIO;
-      }
-    } finally {
-      if (reservation?.region) {
-        try {
-          reservation.region.revoke();
-        } catch (error) {
-          fatalError ??= new KernelTransferExecuteTrapError(
-            `${exportName} transfer lease could not be revoked`,
-            error,
-          );
-        }
-      }
-      if (reservation && fatalError === null) {
-        try {
-          this.#cancelLargeTransferScratch(reservation.token, entry);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          fatalError = new KernelTransferExecuteTrapError(
-            `${exportName} transfer reservation could not be cancelled`,
-            error,
-          );
-        }
-      }
-      if (fatalError === null) this.#largeTransferScratchInUse = false;
-    }
-
-    if (fatalError !== null) throw fatalError;
-    return output === null
-      ? { kind: "error", errno }
-      : { kind: "ok", value: output };
   }
 
   private checkedProcessRange(
@@ -7841,18 +6722,46 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private checkHandwrittenProcessAddressArguments(
-    channel: ChannelInfo,
-    syscallNr: number,
+  // WHY: methods rather than per-call closures: this check runs for every
+  // syscall, and closures over the argument arrays were allocated even for
+  // syscalls (the common case) that carry no process address.
+  #checkProcessPointerArgument(
     args: number[],
     stagedArgs: ChannelScalarValue[],
     rawArgs: readonly bigint[],
+    pointerWidth: 4 | 8,
+    index: number,
+    field: string,
   ): void {
-    const pointerWidth = this.getPtrWidth(channel.pid);
-    const pointer = (index: number, field: string): void => {
-      const raw = rawArgs[index] ?? 0n;
-      const physical = canonicalGuestUnsignedScalar(
-        raw,
+    const raw = rawArgs[index] ?? 0n;
+    const physical = canonicalGuestUnsignedScalar(
+      raw,
+      pointerWidth,
+      field,
+    );
+    args[index] = checkedWasmPointer(
+      physical,
+      pointerWidth,
+      field,
+    );
+    // WHY: args is only the JavaScript host-control projection. The kernel
+    // reads stagedArgs, so publish the same already-validated physical bits
+    // there or a wasm64 address above 4 GiB would still alias its low i32.
+    stagedArgs[index] = physical;
+  }
+
+  #checkProcessSizeArgument(
+    args: number[],
+    stagedArgs: ChannelScalarValue[],
+    rawArgs: readonly bigint[],
+    pointerWidth: 4 | 8,
+    index: number,
+    field: string,
+  ): void {
+    let physical: bigint;
+    try {
+      physical = canonicalGuestUnsignedScalar(
+        rawArgs[index] ?? 0n,
         pointerWidth,
         field,
       );
@@ -7861,69 +6770,61 @@ export class CentralizedKernelWorker {
         pointerWidth,
         field,
       );
-      // WHY: args is only the JavaScript host-control projection. The kernel
-      // reads stagedArgs, so publish the same already-validated physical bits
-      // there or a wasm64 address above 4 GiB would still alias its low i32.
-      stagedArgs[index] = physical;
-    };
-    const size = (index: number, field: string): void => {
-      let physical: bigint;
-      try {
-        physical = canonicalGuestUnsignedScalar(
-          rawArgs[index] ?? 0n,
-          pointerWidth,
-          field,
-        );
-        args[index] = checkedWasmPointer(
-          physical,
-          pointerWidth,
-          field,
-        );
-      } catch (error) {
-        throw new KernelScratchError(
-          error instanceof Error ? error.message : `${field} is invalid`,
-          EINVAL,
-        );
-      }
-      stagedArgs[index] = physical;
-    };
-    const rangeEnd = (
-      pointerIndex: number,
-      lengthIndex: number,
-      field: string,
-    ): void => {
-      const end = args[pointerIndex] + args[lengthIndex];
-      if (
-        !Number.isSafeInteger(end)
-        || end < args[pointerIndex]
-      ) {
-        throw new KernelScratchError(`${field} overflows`, EINVAL);
-      }
-      const alignedLength =
-        Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-      if (!Number.isSafeInteger(alignedLength)) {
-        throw new KernelScratchError(
-          `${field} page alignment overflows`,
-          EINVAL,
-        );
-      }
-      const alignedEnd = args[pointerIndex] + alignedLength;
-      if (
-        !Number.isSafeInteger(alignedEnd)
-        || alignedEnd < args[pointerIndex]
-      ) {
-        throw new KernelScratchError(
-          `${field} page-aligned end overflows`,
-          EINVAL,
-        );
-      }
-    };
+    } catch (error) {
+      throw new KernelScratchError(
+        error instanceof Error ? error.message : `${field} is invalid`,
+        EINVAL,
+      );
+    }
+    stagedArgs[index] = physical;
+  }
 
+  #checkProcessRangeEnd(
+    args: number[],
+    pointerIndex: number,
+    lengthIndex: number,
+    field: string,
+  ): void {
+    const end = args[pointerIndex] + args[lengthIndex];
+    if (
+      !Number.isSafeInteger(end)
+      || end < args[pointerIndex]
+    ) {
+      throw new KernelScratchError(`${field} overflows`, EINVAL);
+    }
+    const alignedLength =
+      Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
+    if (!Number.isSafeInteger(alignedLength)) {
+      throw new KernelScratchError(
+        `${field} page alignment overflows`,
+        EINVAL,
+      );
+    }
+    const alignedEnd = args[pointerIndex] + alignedLength;
+    if (
+      !Number.isSafeInteger(alignedEnd)
+      || alignedEnd < args[pointerIndex]
+    ) {
+      throw new KernelScratchError(
+        `${field} page-aligned end overflows`,
+        EINVAL,
+      );
+    }
+  }
+
+  private checkHandwrittenProcessAddressArguments(
+    channel: ChannelInfo,
+    syscallNr: number,
+    args: number[],
+    stagedArgs: ChannelScalarValue[],
+    rawArgs: readonly bigint[],
+  ): void {
+    const pointerWidth = this.getPtrWidth(channel.pid);
     switch (syscallNr) {
       case SYS_MMAP:
-        pointer(0, "mmap address");
-        size(1, "mmap length");
-        rangeEnd(0, 1, "mmap range");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mmap address");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mmap length");
+        this.#checkProcessRangeEnd(args, 0, 1, "mmap range");
         return;
       case SYS_MUNMAP:
       case SYS_MPROTECT:
@@ -7932,81 +6833,81 @@ export class CentralizedKernelWorker {
       case SYS_MLOCK:
       case SYS_MLOCK2:
       case SYS_MUNLOCK:
-        pointer(0, `syscall ${syscallNr} address`);
-        size(1, `syscall ${syscallNr} length`);
-        rangeEnd(0, 1, `syscall ${syscallNr} range`);
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, `syscall ${syscallNr} address`);
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, `syscall ${syscallNr} length`);
+        this.#checkProcessRangeEnd(args, 0, 1, `syscall ${syscallNr} range`);
         return;
       case SYS_MREMAP: {
-        pointer(0, "mremap old address");
-        size(1, "mremap old length");
-        size(2, "mremap new length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mremap old address");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mremap old length");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "mremap new length");
         const flags = Number(BigInt.asUintN(32, rawArgs[3] ?? 0n));
         args[3] = flags;
         if ((flags & MREMAP_FIXED) !== 0) {
-          pointer(4, "mremap fixed address");
-          rangeEnd(4, 2, "mremap fixed range");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "mremap fixed address");
+          this.#checkProcessRangeEnd(args, 4, 2, "mremap fixed range");
         }
-        rangeEnd(0, 1, "mremap old range");
+        this.#checkProcessRangeEnd(args, 0, 1, "mremap old range");
         return;
       }
       case SYS_BRK:
-        pointer(0, "brk address");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "brk address");
         return;
       case SYS_SPAWN:
-        pointer(0, "spawn path pointer");
-        size(1, "spawn path length");
-        pointer(2, "spawn blob pointer");
-        size(3, "spawn blob length");
-        pointer(4, "spawn pid output pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "spawn path pointer");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "spawn path length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "spawn blob pointer");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "spawn blob length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "spawn pid output pointer");
         return;
       case SYS_EXECVE:
-        pointer(0, "execve path pointer");
-        pointer(1, "execve argv pointer");
-        pointer(2, "execve environment pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "execve path pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execve argv pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execve environment pointer");
         return;
       case SYS_EXECVEAT:
-        pointer(1, "execveat path pointer");
-        pointer(2, "execveat argv pointer");
-        pointer(3, "execveat environment pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execveat path pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execveat argv pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "execveat environment pointer");
         return;
       case SYS_CLONE: {
         const flags = Number(BigInt.asUintN(32, rawArgs[0] ?? 0n));
         args[0] = flags;
-        pointer(1, "clone stack pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "clone stack pointer");
         // The attachment handed to the new Worker carries this slot even
         // when a future clone variant omits CLONE_SETTLS.
-        pointer(3, "clone TLS pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "clone TLS pointer");
         if ((flags & CLONE_PARENT_SETTID) !== 0) {
-          pointer(2, "clone parent tid pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "clone parent tid pointer");
         }
         if ((flags & (CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID)) !== 0) {
-          pointer(4, "clone child tid pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "clone child tid pointer");
         }
         return;
       }
       case SYS_WAIT4:
-        pointer(1, "wait4 status pointer");
-        pointer(3, "wait4 rusage pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "wait4 status pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "wait4 rusage pointer");
         return;
       case SYS_WAITID:
-        pointer(2, "waitid siginfo pointer");
-        pointer(4, "waitid rusage pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "waitid siginfo pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "waitid rusage pointer");
         return;
       case SYS_FUTEX: {
-        pointer(0, "futex uaddr");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "futex uaddr");
         const op = Number(BigInt.asUintN(32, rawArgs[1] ?? 0n));
         args[1] = op;
         const command =
           op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
         if (command === FUTEX_WAIT || command === FUTEX_WAIT_BITSET) {
-          pointer(3, "futex timeout pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "futex timeout pointer");
         }
         if (
           command === FUTEX_REQUEUE
           || command === FUTEX_CMP_REQUEUE
           || command === FUTEX_WAKE_OP
         ) {
-          pointer(4, "futex uaddr2");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "futex uaddr2");
         }
         return;
       }
@@ -8016,20 +6917,20 @@ export class CentralizedKernelWorker {
       // to bound because it owns the table walk.
       case SYS_SENDMSG:
       case SYS_RECVMSG:
-        pointer(1, "message header pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "message header pointer");
         return;
       case SYS_PSELECT6:
-        pointer(1, "pselect6 read fd_set pointer");
-        pointer(2, "pselect6 write fd_set pointer");
-        pointer(3, "pselect6 except fd_set pointer");
-        pointer(4, "pselect6 timeout pointer");
-        pointer(5, "pselect6 mask descriptor pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "pselect6 read fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "pselect6 write fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "pselect6 except fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "pselect6 timeout pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 5, "pselect6 mask descriptor pointer");
         return;
       case SYS_SELECT:
-        pointer(1, "select read fd_set pointer");
-        pointer(2, "select write fd_set pointer");
-        pointer(3, "select except fd_set pointer");
-        pointer(4, "select timeout pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "select read fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "select write fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "select except fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "select timeout pointer");
         return;
       case SYS_FCNTL: {
         const command = args[1];
@@ -8044,7 +6945,7 @@ export class CentralizedKernelWorker {
           || command === F_OFD_SETLK
           || command === F_OFD_SETLKW
         ) {
-          pointer(2, "fcntl flock pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "fcntl flock pointer");
         }
         return;
       }
@@ -8053,8 +6954,8 @@ export class CentralizedKernelWorker {
       case SYS_READ:
       case SYS_PREAD:
         if ((rawArgs[2] ?? 0n) > BigInt(CH_DATA_SIZE)) {
-          pointer(1, "large I/O buffer pointer");
-          size(2, "large I/O byte count");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "large I/O buffer pointer");
+          this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "large I/O byte count");
         }
         return;
     }
@@ -8567,17 +7468,15 @@ export class CentralizedKernelWorker {
       );
       const args = [address, length, packet.getUint32(88, true), packet.getUint32(92, true)];
       // WHY: Rust has reserved the exact interval but has not replaced old
-      // mappings. Capacity and writeback failure can still roll back safely,
-      // including MAP_FIXED; zeroing here would destroy the old writer.
-      let errno = this.ensureFixedMmapProcessMemoryCapacity(channel, args, entry)
-        ? 0 : ENOMEM;
-      if (errno === 0 && (args[3]! & MAP_FIXED) !== 0) {
+      // mappings, so a writeback failure can still roll back.
+      let errno = 0;
+      if ((args[3]! & MAP_FIXED) !== 0) {
         const flushStatus = this.flushSharedMappings(
           channel, [address, alignWasmPageLength(length)], entry,
         );
         if (flushStatus < 0) errno = -flushStatus;
       }
-      if (this.hostReaped.has(channel.pid)) return result;
+      if (this.#hasEnded(channel.pid)) return result;
       const finish = this.#kernelInstanceForEntry(entry).exports
         .kernel_owned_mapping_finish as
         ((pid: number, tid: number, token: number, transaction: bigint, errno: number) => number)
@@ -8637,7 +7536,9 @@ export class CentralizedKernelWorker {
       if ((args[3]! & MAP_FIXED) !== 0) {
         this.cleanupSharedMappings(channel.pid, address, alignWasmPageLength(length), entry);
       }
-      this.ensureProcessMemoryCovers(channel.pid, channel.memory, channel.source, SYS_MMAP, address, args, entry);
+      if (channel.source instanceof GroupProcessAddressSpace) {
+        fillProcessBytes(channel.source, address, alignWasmPageLength(length), 0);
+      }
       // WHY: finishing and zeroing stay in this one serialized entry.
       // A lost guest reply can only recover a sealed receipt; it never repeats
       // these memory effects over later writes or a replacement at this address.
@@ -8648,26 +7549,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private checkedAlignUp(
-    value: number,
-    alignment: number,
-    context: string,
-  ): number {
-    if (
-      !Number.isSafeInteger(value) ||
-      value < 0 ||
-      !Number.isSafeInteger(alignment) ||
-      alignment <= 0
-    ) {
-      throw new KernelScratchError(`${context} is not representable`, EINVAL);
-    }
-    const remainder = value % alignment;
-    const aligned = remainder === 0 ? value : value + alignment - remainder;
-    if (!Number.isSafeInteger(aligned)) {
-      throw new KernelScratchError(`${context} overflows`, EINVAL);
-    }
-    return aligned;
-  }
 
   #rejectScratchTransfer(
     channel: ChannelInfo,
@@ -8676,20 +7557,6 @@ export class CentralizedKernelWorker {
   ): void {
     const errno = error instanceof KernelScratchError ? error.errno : EFAULT;
     this.completeChannelRawAndRelisten(channel, -1, errno, entry);
-  }
-
-  private checkedKernelWirePointer(pointer: number): number {
-    if (
-      !Number.isSafeInteger(pointer) ||
-      pointer < 0 ||
-      pointer > 0xffff_ffff
-    ) {
-      throw new KernelScratchError(
-        "kernel wire pointer does not fit its u32 field",
-        EIO,
-      );
-    }
-    return pointer;
   }
 
   /**
@@ -8711,7 +7578,7 @@ export class CentralizedKernelWorker {
     }
     let createdPid: number | undefined;
     let creationError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel process creation",
       (entry) => {
         const createProcess = this.#kernelInstanceForEntry(entry).exports
@@ -8782,24 +7649,6 @@ export class CentralizedKernelWorker {
     const group = Number(value & 0xffff_ffffn);
     if (group === 0 || group > 0x7fff_ffff || (value >> 33n) !== 0n) this.#memoryGroupProtocolError("Invalid memory-group launch target");
     return { group, requested: ((value >> 32n) & 1n) === 1n };
-  }
-
-  /** Which backend the kernel selects for a retained target: 0 for ordinary,
-   * a group id, or a negated errno. The commit decides again. */
-  execTargetBackend(ownerPid: number, target: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result = -EIO;
-    this.#runImmediateKernelEntry(`kernel exec target backend pid=${ownerPid} target=${target}`, entry => {
-      const decide = this.#kernelInstanceForEntry(entry).exports.kernel_exec_target_backend;
-      if (typeof decide !== "function") this.#memoryGroupProtocolError("Missing exec target backend export");
-      const previousPid = this.currentHandlePid;
-      this.currentHandlePid = ownerPid;
-      try { result = (decide as CallableFunction)(ownerPid, target) as number; }
-      finally { this.currentHandlePid = previousPid; }
-      return undefined;
-    });
-    if (!Number.isSafeInteger(result) || result > 0x7fff_ffff || result < -4095) this.#memoryGroupProtocolError("Invalid exec target backend");
-    return result;
   }
 
   /** Relay a host-launched root's request to create its own group. The
@@ -8927,16 +7776,6 @@ export class CentralizedKernelWorker {
    * kernel drops a backing by resource when its group ends. */
   readonly #memoryGroupStoreResources = new Map<bigint, number>();
 
-  /** The backing the kernel named for the GPU device: the storage of the
-   * group it created with the GPU attribute. This adapter never chooses
-   * one. */
-  #gpuBackingResource: bigint | null = null;
-
-  #gpuGroupMemory(): WebAssembly.Memory | null {
-    const resource = this.#gpuBackingResource;
-    return resource === null ? null : getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource);
-  }
-
   #adoptMemoryGroupStore(group: number, entry: KernelWorkerEntryContext): void {
     const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_resource;
     if (typeof read !== 'function') this.#memoryGroupProtocolError('Missing kernel storage resource export');
@@ -8944,22 +7783,6 @@ export class CentralizedKernelWorker {
     if (resource <= 0n) this.#memoryGroupProtocolError('Kernel named no resource for an existing backing');
     this.#memoryGroupStoreResources.set(resource, group);
     this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
-    const servesGpu = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_serves_gpu;
-    if (typeof servesGpu !== 'function') this.#memoryGroupProtocolError('Missing kernel GPU group export');
-    if ((servesGpu as CallableFunction)(group) === 1) this.#followGpuBacking(resource);
-  }
-
-  /** The kernel named a new backing for the GPU device, or dropped the one
-   * it had. The GPU host stops the worker of a backing that ended before it
-   * starts one for the next. A group that ended can still be releasing its
-   * storage when the next group with the GPU gets its backing, so one call
-   * can be both. */
-  #followGpuBacking(resource: bigint | null): void {
-    if (this.#gpuBackingResource === resource) return;
-    const ended = this.#gpuBackingResource !== null;
-    this.#gpuBackingResource = resource;
-    if (ended) this.#kgpuHost?.backingEnded();
-    if (resource !== null) this.#kgpuHost?.backingStarted();
   }
 
   /** The kernel dropped a backing it owned (`host_group_memory_drop`): its
@@ -8970,7 +7793,6 @@ export class CentralizedKernelWorker {
     this.#memoryGroupStoreResources.delete(resource);
     this.#memoryGroupStores.get(group)?.close();
     this.#memoryGroupStores.delete(group);
-    if (this.#gpuBackingResource === resource) this.#followGpuBacking(null);
   }
 
   #createMemoryGroupTransport(group: number): GroupMemoryTransport {
@@ -9079,7 +7901,7 @@ export class CentralizedKernelWorker {
         case e.forkReplay: await platform.waitReplay(); break;
         case e.forkRuntime: platform.installRuntimeListeners(); break;
         case e.forkCancelNative:
-          await nativeAction(sequence, effect, entry => {
+          await nativeAction(sequence, effect, () => {
             platform.cancelNativeObservers();
           });
           break;
@@ -9205,7 +8027,7 @@ export class CentralizedKernelWorker {
         try {
           switch (issued) {
             case effects.publishTransport:
-              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('bind kernel-published root transport', entry => {
+              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('bind kernel-published root transport', () => {
                 const launch = store.bindPublishedExecution(handle, reply.storage);
                 const image = store.processRegistration(handle);
                 this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
@@ -9522,25 +8344,33 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #prepareGroupedExecBackend(caller: ExecCallerIdentity, target: number, _bytes: ArrayBuffer): PreparedExecBackend | Promise<PreparedExecBackend> {
+  /** Get a place in its memory group for the program that exec request
+   * `request` of `pid` found. The kernel checks the caller again. */
+  async prepareGroupedExec(pid: number, request: number, target: number): Promise<PreparedExecBackend> {
+    return retryKernelEntryResult(() => this.#prepareGroupedExecBackend(pid, request, target));
+  }
+
+  #prepareGroupedExecBackend(pid: number, request: number, target: number): PreparedExecBackend | Promise<PreparedExecBackend> {
     let state!: GroupedExecPreparationState, reply!: GroupExecControlEffect;
     let refusal: PreparedExecTargetError | undefined, backend: PreparedExecBackend | undefined;
     this.#runImmediateKernelEntry('prepare kernel-owned exec replacement', entry => {
       try {
-        const registration = this.processes.get(caller.registration.pid), group = registration?.grouped;
-        if (registration !== caller.registration || !group || !this.#isCurrentExecCaller(registration, caller.tid, caller)) {
+        const registration = this.processes.get(pid), group = registration?.grouped;
+        const callerOf = this.#kernelInstanceForEntry(entry).exports.kernel_exec_request_caller as (pid: number, request: number) => number;
+        const callerTid = callerOf(pid, request);
+        if (!registration || !group || callerTid <= 0) {
           throw new PreparedExecTargetError('Grouped exec caller changed during preparation', ESRCH);
         }
         const addressSpace = this.#prepareAddressSpaceForExecWithinKernelEntry(registration.pid, entry);
         if (addressSpace < 0) throw new PreparedExecTargetError('Cannot prepare outgoing grouped mappings', -addressSpace);
-        const source = this.#readMemoryGroupReceiptWithinKernelEntry(registration.pid, caller.tid, registration.execGeneration, entry);
+        const source = this.#readMemoryGroupReceiptWithinKernelEntry(registration.pid, callerTid, registration.execGeneration, entry);
         if (typeof source === 'number') throw new PreparedExecTargetError('Cannot select grouped exec caller', -source);
         try { reply = group.store.execControl(source, MEMORY_GROUP_PROTOCOL.exec_control.commands.begin, entry, target); }
         catch (error) {
           if (error instanceof GroupMemoryStorageRefusal) throw new PreparedExecTargetError('Kernel refused grouped exec preparation', error.errno);
           throw error;
         }
-        state = { registration, caller, target, receipt: reply.receipt, store: group.store };
+        state = { registration, target, receipt: reply.receipt, store: group.store };
         this.#preparedGroupExecReservations.add(state);
         if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.complete) backend = this.#finishGroupedExecPreparation(state, reply, entry);
       } catch (error) {
@@ -9594,16 +8424,7 @@ export class CentralizedKernelWorker {
     this.#memoryGroupReplicas.set(state.handle, state.store); this.#groupExecImages.set(state.handle, state);
     const reservation: GroupedExecReservation = Object.freeze({ kind: 'memory-group-exec', layout });
     state.reservation = reservation; this.#groupExecReservations.set(reservation, state);
-    return { reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-      rollback: outcome => {
-        if (outcome === 'uncertain') return this.#memoryGroupProtocolError('Uncertain grouped exec retains replacement storage');
-        return this.#cancelGroupedExecPreparation(state, false);
-      },
-      committed: () => {
-        // This map records the actual commit acknowledgement, not a host phase.
-        if (this.#committedGroupExecs.get(state.registration.pid) !== state) this.#memoryGroupProtocolError('Grouped exec commit lost its platform association');
-      },
-    };
+    return { reservation, rollback: () => this.#cancelGroupedExecPreparation(state, false) };
   }
 
   #execControlWithinKernelEntry(state: GroupedExecPreparationState, command: number, entry: KernelWorkerEntryContext, completedEffect = 0): GroupExecControlEffect {
@@ -9735,7 +8556,7 @@ export class CentralizedKernelWorker {
             launch = published;
             const layout = reservation!.layout;
             await retryKernelEntryResult(() => this.registerMemoryGroupProcess(state.handle!, [layout.channelOffset], {
-              ...layout, ptrWidth: 4, argv: request.argv, env: request.envp, preserveProcessState: true,
+              ...layout, ptrWidth: 4, preserveProcessState: true,
             }));
             break;
           }
@@ -9799,7 +8620,7 @@ export class CentralizedKernelWorker {
             platform.discardFuture();
             break;
           case effects.finishHandoff:
-            await platform.finishHandoff();
+            await platform.finishHandoff?.();
             break;
           case effects.publishTermination: {
             const parent = new DataView(reply.payload.buffer, reply.payload.byteOffset, reply.payload.byteLength)
@@ -10050,8 +8871,11 @@ export class CentralizedKernelWorker {
 
   /** Record a crash only for this currently registered execution image.
    * A late old-Worker error cannot signal a replacement sharing its PID. */
-  recordMemoryGroupCrash(handle: PreparedGroupReplica, signum = SIGSEGV, trap?: WasmIndirectCallTrap): number {
-    if (!memoryGroupU32(signum) || signum === 0 || signum > SIGNAL_MASK_BYTES * 8) return -EINVAL;
+  recordMemoryGroupCrash(
+    handle: PreparedGroupReplica,
+    cause: HostProcessFailureCause = "workerLost",
+    trap?: WasmIndirectCallTrap,
+  ): number {
     let result = -ESRCH;
     this.#runImmediateKernelEntry('record exact grouped image crash', entry => {
       const store = this.#memoryGroupReplicas.get(handle), image = this.#memoryGroupImageRegistrations.get(handle);
@@ -10064,7 +8888,7 @@ export class CentralizedKernelWorker {
         throw generation;
       }
       if (generation !== receipt.generation) return undefined;
-      this.#notifyHostProcessCrashedWithinKernelEntry(receipt.pid, signum, entry, trap); result = 0;
+      this.#notifyHostProcessCrashedWithinKernelEntry(receipt.pid, cause, entry, trap); result = 0;
       return undefined;
     });
     return result;
@@ -10129,29 +8953,60 @@ export class CentralizedKernelWorker {
   // outbox room for a request the host is retrying after EAGAIN, or decide a
   // parked wait, so each drains the kernel's wake events in its own entry.
 
-  /** Whether this host can render. Without a renderer (the default), guest
-   * context creation fails with ENODEV rather than appearing to work. */
-  /** Make this a kgpu display machine (`kernel_kgpu_set_display`). */
-  setKgpuDisplay(): void {
-    this.#runImmediateKernelEntry("set kgpu display", entry => {
-      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_display as
-        ((attached: number) => void) | undefined;
-      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_display export");
-      set(1);
+  /** Say what this host can run (`kernel_kgpu_attach`). */
+  attachKgpu(flags: number): void {
+    this.#runImmediateKernelEntry("attach kgpu", entry => {
+      const attach = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_attach as (flags: number) => void;
+      attach(flags);
       return undefined;
     });
   }
 
-  /** A display-only GPU worker's executor is running
-   * (`kernel_kgpu_executor_ready`, ruling G13). */
-  kgpuExecutorReady(): void {
-    this.#runImmediateKernelEntry("kgpu executor ready", entry => {
-      const ready = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_executor_ready as (() => void) | undefined;
-      if (typeof ready !== "function") throw new Error("kernel has no kernel_kgpu_executor_ready export");
-      ready();
+  /** The GPU worker `generation` serves, or is proven gone. */
+  #kgpuWorkerEvent(generation: number, event: "ready" | "gone"): void {
+    this.#runImmediateKernelEntry("kgpu worker event", entry => {
+      const tell = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_worker_event as
+        (generation: number, event: number) => number;
+      tell(generation, KGPU_HOST_CONTRACT.workerEvent[event]);
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
+  }
+
+  /** Where the bytes of a readback of the worker `generation` go
+   * (`kernel_kgpu_readback`), or null if it fits no submission. */
+  #kgpuReadback(generation: number, readback: KgpuReadback): { offset: number; length: number }[] | null {
+    let extents: { offset: number; length: number }[] | null = null;
+    this.#runImmediateKernelEntry("place kgpu readback", entry => {
+      extents = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_readback",
+          [generation, readback.ordinal, readback.context, readback.seqno, readback.buffer, readback.offset,
+            readback.bytes.byteLength, lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+        if (count < 0) return null;
+        const bytes = lease.copyOut(0, count * KGPU_EXTENT_SIZE);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const { offset, len } = KGPU_RECORD_FIELDS.extent;
+        return Array.from({ length: count }, (_, i) => ({
+          offset: Number(view.getBigUint64(i * KGPU_EXTENT_SIZE + offset, true)),
+          length: view.getUint32(i * KGPU_EXTENT_SIZE + len, true),
+        }));
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return extents;
+  }
+
+  /** Whether a worker is on its way after the embedder asked for one. */
+  #restartKgpuDevice(): boolean {
+    let coming = false;
+    this.#runImmediateKernelEntry("restart kgpu device", entry => {
+      const restart = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_restart as () => number;
+      coming = restart() === 1;
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return coming;
   }
 
   /** A display machine's presenter draws at the display's size (Task 8b):
@@ -10188,63 +9043,12 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** The kgpu display machine's down-mode clock (Task 8a). */
-  #kgpuDownClock: VblankClock | null = null;
-
-  /** While a display machine's kgpu device is down or resetting, the
-   * kernel worker's own timer drives vblanks, with no presentation
-   * (ruling G6): `kernel_vblank_elapsed` completes every pending commit,
-   * since no executor exists to apply its display records, so flips,
-   * events, out-fences and `WAIT_VBLANK` keep completing. Timer only: no
-   * display frames, since nothing is shown. */
-  #startKgpuDownVblanks(): void {
-    if (this.#kgpuDownClock || this.config.kgpu === undefined) return;
-    const clock: VblankClock = new VblankClock({
-      now: () => kernelEntryIntrinsicApply(this.#performanceNow, this.#performanceReceiver, []) as number,
-      setTimer: (callback, delayMs) => {
-        const timer = kernelEntryIntrinsicApply(this.#scheduleTimeout, this.#schedulerReceiver,
-          [callback, delayMs]) as ReturnType<typeof setTimeout>;
-        (timer as { unref?: () => void }).unref?.();
-        return timer;
-      },
-      clearTimer: (timer) => {
-        kernelEntryIntrinsicApply(this.#cancelTimeout, this.#schedulerReceiver, [timer]);
-      },
-    }, () => {
-      this.#runScheduledListenerRoot("kgpu down vblank", () => {
-        if (this.#kgpuDownClock !== clock) { clock.stop(); return; }
-        if (this.#kernelFatalError !== null || !this.#initialized || this.#kernelInstance === null) {
-          clock.stop();
-          this.#kgpuDownClock = null;
-          return;
-        }
-        this.#runOrDeferKernelEntry("kgpu down vblank", entry => {
-          if (this.#kgpuDownClock !== clock) return undefined;
-          (entry.instance.exports.kernel_vblank_elapsed as (elapsedUs: number) => number)(0);
-          this.#afterDisplayVblank(entry);
-          return undefined;
-        });
-      });
-    });
-    this.#kgpuDownClock = clock;
-    clock.start();
-  }
-
-  #stopKgpuDownVblanks(): void {
-    this.#kgpuDownClock?.stop();
-    this.#kgpuDownClock = null;
-  }
-
-  /** After a display machine's vblank (the GPU worker's or the down-mode
-   * clock's), in the same kernel entry: retry the callers it may have
-   * released, and write stats slots 5, 6, 8 and 9 (commit count, last
-   * frame interval, master pid, scanning) from the kernel. Slots 0-4 and
-   * 7 belong to the GPU worker's presenter (Task 8b). */
+  /** After the GPU worker's vblank, in the same kernel entry: write stats slots
+   * 5, 6, 8 and 9 (commit count, last frame interval, master pid, scanning)
+   * from the kernel. Slots 0-4 and 7 belong to the GPU worker's presenter
+   * (Task 8b). */
   #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
     const exports = entry.instance.exports;
-    if ((exports.kernel_kms_take_vblank_wake as (() => number) | undefined)?.() === 1) {
-      this.scheduleWakeBlockedRetries(entry);
-    }
     if (this.kmsStatsViews.size === 0) return;
     const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
     const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
@@ -10260,28 +9064,19 @@ export class CentralizedKernelWorker {
     }
   }
 
-  setKgpuRenderer(available: boolean): void {
-    this.#runImmediateKernelEntry("set kgpu renderer", entry => {
-      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
-        ((available: number) => void) | undefined;
-      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_renderer export");
-      set(available ? 1 : 0);
-      return undefined;
-    });
-  }
-
   /**
    * Take whole queued submission records (`shared::kgpu` submission wire)
-   * from the kernel outbox; an empty result means the outbox is empty. The
+   * for the GPU worker `generation` from the kernel outbox; an empty result
+   * means the outbox is empty, or that worker is not the device's. The
    * staging region is a whole outbox, so every call that finds a record
    * returns at least one.
    */
-  drainKgpu(): Uint8Array {
+  drainKgpu(generation: number): Uint8Array {
     let drained: Uint8Array = new Uint8Array(0);
     this.#runImmediateKernelEntry("drain kgpu outbox", entry => {
       drained = this.#requireKgpuScratchRegion(entry).withLease(lease => {
         const written = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_drain",
-          [lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+          [generation, lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
         const length = this.#checkedScratchProducerByteLength(written, KGPU_OUTBOX_CAPACITY, "kernel_kgpu_drain");
         return length === 0 ? new Uint8Array(0) : lease.copyOut(0, length);
       });
@@ -10292,12 +9087,12 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Deliver executor completion records (`shared::kgpu` completion wire).
+   * Deliver completion records (`shared::kgpu` completion wire) of the GPU
+   * worker `generation`, or none to apply those that waited for a readback.
    * Returns 0, or a negative errno for a malformed batch, which applies no
-   * record and loses every context (the adapter and kernel disagree).
+   * record, and after which the kernel stops the worker.
    */
-  completeKgpu(records: Uint8Array): number {
-    if (records.byteLength === 0) return 0;
+  completeKgpu(generation: number, records: Uint8Array): number {
     if (records.byteLength > KGPU_OUTBOX_CAPACITY) {
       throw new RangeError(`kgpu completion batch of ${records.byteLength} bytes exceeds ${KGPU_OUTBOX_CAPACITY}`);
     }
@@ -10306,7 +9101,7 @@ export class CentralizedKernelWorker {
       status = this.#requireKgpuScratchRegion(entry).withLease(lease => {
         lease.copyFrom(records, 0, 0, records.byteLength);
         return this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_complete",
-          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+          [generation, lease.exportPointer(0, records.byteLength), records.byteLength]);
       });
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       // A display machine's vblanks arrive as completions (Task 8a).
@@ -10316,41 +9111,7 @@ export class CentralizedKernelWorker {
     return status;
   }
 
-  /**
-   * The GPU worker is proven gone (it exited, or its termination completed):
-   * lose every context, release every pin and discard the outbox
-   * (`kernel_kgpu_reset`, Ruling R15). Never call it while a worker could
-   * still touch group memory. Parked waits are decided by the wake drain.
-   * Returns the kernel's restart delay in ms, or -1 to stay down.
-   */
-  /** The kernel's GPU hang watchdog (ruling F17): -1 nothing to watch, 0
-   * hung (reset the device), else the ms until it should be asked again. */
-  watchdogKgpu(): number {
-    let answer = -1;
-    this.#runImmediateKernelEntry("kgpu watchdog", entry => {
-      const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
-      if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
-      answer = watchdog() | 0;
-      return undefined;
-    });
-    return answer;
-  }
-
-  resetKgpu(): number {
-    let delay = -1;
-    this.#runImmediateKernelEntry("reset kgpu device", entry => {
-      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => number) | undefined;
-      if (typeof reset !== "function") throw new Error("kernel has no kernel_kgpu_reset export");
-      // The kernel's restart decision (ruling G6): a delay in ms, or -1.
-      delay = reset() | 0;
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    });
-    return delay;
-  }
-
-  /** Start a new GPU worker after a reset and set the renderer again once it
-   * is ready; nothing without a configured renderer. The kernel restarts
+  /** Restart a device that is down. The kernel restarts
    * the device by itself after a reset unless its restart limit was
    * reached; this is the embedder's manual restart. */
   restartKgpu(): Promise<void> {
@@ -10359,11 +9120,22 @@ export class CentralizedKernelWorker {
 
   /** Copied counters of the GPU worker host, or null without one. */
   kgpuStatus(): KgpuHostStatus | null {
-    return this.#kgpuHost?.status() ?? null;
+    if (!this.#kgpuHost) return null;
+    let state = 0;
+    this.#runImmediateKernelEntry("read kgpu state", entry => {
+      const read = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_state as () => number;
+      state = read();
+      return undefined;
+    });
+    const names = Object.keys(KGPU_HOST_CONTRACT.workerStates) as (keyof typeof KGPU_HOST_CONTRACT.workerStates)[];
+    return this.#kgpuHost.status(names.find(name => KGPU_HOST_CONTRACT.workerStates[name] === state)!);
   }
 
-  /** Kernel teardown: stop the GPU worker. */
+  /** Kernel teardown: stop the GPU worker, the fork resume generator and
+   * the retirement checks rewriter. */
   shutdownKgpu(): Promise<void> {
+    this.#forkResumeService.terminate();
+    this.#retirementChecks?.service.terminate();
     return this.#kgpuHost?.terminate() ?? Promise.resolve();
   }
 
@@ -10591,19 +9363,14 @@ export class CentralizedKernelWorker {
       );
     }
     const ptrWidth = options?.ptrWidth ?? 4;
-    const metadataPtrWidth = options?.metadataPtrWidth ?? ptrWidth;
     const preserveProcessState = options?.preserveProcessState === true;
     const brkBase = options?.brkBase;
     const mmapBase = options?.mmapBase;
-    const explicitMaxAddr = options?.maxAddr;
+    const maxAddr = options?.maxAddr;
     const brkLimit = options?.brkLimit;
     const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
-    const inheritedThreadSlot = options?.inheritedThreadSlot;
     const existingRegistration = this.processes.get(pid);
-    const replacingExecImage =
-      preserveProcessState
-      && this.execHandoffPids?.has(pid) === true
-      && existingRegistration?.channels.length === 0;
+    const replacingExecImage = preserveProcessState && this.isExecHandoffActive(pid);
     if (existingRegistration && !replacingExecImage) {
       throw new Error(`Process ${pid} is already registered with the host`);
     }
@@ -10616,7 +9383,7 @@ export class CentralizedKernelWorker {
       const metadataResult = this.validateExecMetadata(
         argv ?? [],
         env ?? [],
-        metadataPtrWidth,
+        ptrWidth,
       );
       if (metadataResult < 0) {
         throw new Error(`Process argv/environment exceeds exec metadata limits: errno ${-metadataResult}`);
@@ -10625,16 +9392,16 @@ export class CentralizedKernelWorker {
 
     const source = grouped?.source ?? memory;
     if (grouped) {
-      if (ptrWidth !== 4 || metadataPtrWidth !== 4 || options?.borrowedAddressSpace === true) {
+      if (ptrWidth !== 4 || options?.borrowedAddressSpace === true) {
         throw new Error("Grouped registration requires wasm32 and an owned image");
       }
       const ceiling = grouped.maximumVirtualPages * 65536;
-      if (explicitMaxAddr !== undefined && explicitMaxAddr !== ceiling) throw new Error("Grouped process layout disagrees with its admitted virtual ceiling");
+      if (maxAddr !== undefined && maxAddr !== ceiling) throw new Error("Grouped process layout disagrees with its admitted virtual ceiling");
       if ((!preserveProcessState || replacingExecImage && !preparedExec)
           && (brkBase === undefined || controlBase === undefined || controlEnd === undefined)) {
         throw new Error("Fresh grouped registration requires its heap and control layout");
       }
-      for (const address of [brkBase, mmapBase, explicitMaxAddr, brkLimit, controlBase, controlEnd]) {
+      for (const address of [brkBase, mmapBase, maxAddr, brkLimit, controlBase, controlEnd]) {
         if (address !== undefined && (!Number.isSafeInteger(address) || address < 0 || address > ceiling)) {
           throw new Error("Grouped process layout exceeds its admitted virtual ceiling");
         }
@@ -10667,7 +9434,7 @@ export class CentralizedKernelWorker {
       );
     }
     let registrationPreconditionError: Error | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel process registration pid=${pid}`,
       (entry) => {
         if (grouped && !this.#validateForkNativeScope(grouped.handle, [MEMORY_GROUP_PROTOCOL.driver.effects.forkRegister], entry)) {
@@ -10741,9 +9508,8 @@ export class CentralizedKernelWorker {
           return undefined;
         }
         const registration: ProcessRegistration = {
-          pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
-          lastSyscalls: existingRegistration?.lastSyscalls,
-          ptrWidth, explicitMaxAddr: grouped !== undefined || explicitMaxAddr !== undefined,
+          pid, memory, source, channels, execGeneration, borrowedAddressSpace,
+          ptrWidth,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
         this.#noteGuestMayRun(source);
@@ -10782,37 +9548,6 @@ export class CentralizedKernelWorker {
           });
           if (this.#checkedMemoryGroupStatus(status) !== 0) throw new Error(`Kernel refused grouped image layout: errno ${-status}`);
         }
-        if (!grouped &&
-          brkBase !== undefined
-          && !this.#setBrkBaseWithinKernelEntry(pid, brkBase, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_brk_base is required for compact process memory layout",
-          );
-        }
-
-        // New layouts supply an explicit ceiling. Legacy layouts retain the
-        // historical lowest-channel ceiling.
-        const maxAddr = explicitMaxAddr
-          ?? Math.min(...stableChannelOffsets);
-        if (!grouped) this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
-
-        if (
-          !grouped && mmapBase !== undefined
-          && !this.#setMmapBaseWithinKernelEntry(pid, mmapBase, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_mmap_base is required for compact process memory layout",
-          );
-        }
-        if (
-          !grouped && brkLimit !== undefined
-          && !this.#setBrkLimitWithinKernelEntry(pid, brkLimit, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_brk_limit is required for legacy low-control layout",
-          );
-        }
         // A parked blocking transfer re-executes on the caller's own buffer,
         // which the kernel finds from the request in the caller's channel.
         const setMainChannel = this.#kernelInstanceForEntry(entry).exports
@@ -10820,37 +9555,6 @@ export class CentralizedKernelWorker {
         if (!grouped && setMainChannel(pid, BigInt(stableChannelOffsets[0]!)) !== 0) {
           throw new Error("kernel_set_main_channel_addr refused the registration");
         }
-        if (options?.directProgramModule && moduleDeclaresPsync(options.directProgramModule)) {
-          const admitPsync = this.#kernelInstanceForEntry(entry).exports
-            .kernel_psync_admit_image as (pid: number) => number;
-          if (admitPsync(pid) !== 0) {
-            throw new Error("kernel_psync_admit_image refused the registration");
-          }
-        }
-        // The kernel parses caller-native structures for this process, so it
-        // must know the process's data model. The host contributes it when an
-        // address space is first created, because the host is what read the
-        // program's bytes and instantiated its Memory. It is not re-sent per
-        // syscall: the kernel reads the registered width back.
-        //
-        // An exec deliberately does NOT re-register it. `preserveProcessState`
-        // means the kernel's process record survives the image swap, and the
-        // width lives in that record — already replaced, from the artifact the
-        // image committed to, inside `kernel_exec_commit`. Writing it again
-        // here would make the host a second authority on the same question,
-        // answered by a second implementation of the same wasm memory-type
-        // scan (`detectPtrWidth`), and a disagreement between the two would
-        // silently resolve in the host's favour.
-        if (
-          !replacingExecImage
-          && !this.#setPointerWidthWithinKernelEntry(pid, ptrWidth, entry)
-        ) {
-          throw new Error(
-            "Kernel export kernel_set_process_pointer_width is required to "
-              + "register a process data model",
-          );
-        }
-
         if (grouped) for (const channel of channels) {
           grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry,
             { channel: channel.channelOffset });
@@ -10862,13 +9566,6 @@ export class CentralizedKernelWorker {
           // Rust mutation has completed and the entry scope is revoked. Host
           // callbacks and listeners can therefore observe either the old
           // registration or the complete new one, never a partial mixture.
-          this.discardStoppedChannelStateForProcess(
-            pid,
-            !preserveProcessState,
-          );
-          // Kernel task IDs are never reused. Clear a stale host lifecycle
-          // marker only as part of the same completed registration commit.
-          this.hostReaped.delete(pid);
           this.processes.set(pid, registration);
           if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
           this.activeChannels.push(...channels);
@@ -10876,9 +9573,6 @@ export class CentralizedKernelWorker {
           if (this.usePolling) {
             this.startPolling();
           } else {
-            // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Bound
-            // delivery before the first listener below is armed.
-            this.#waitAsyncDeliveryBound.start();
             for (const channel of channels) {
               this.listenOnChannel(channel);
             }
@@ -11363,7 +10057,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("PTY setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY setup pid=${pid}`,
       (entry) => {
         result = this.#setupPtyWithinKernelEntry(pid, entry);
@@ -11403,7 +10097,7 @@ export class CentralizedKernelWorker {
    */
   ptyMasterWrite(ptyIdx: number, data: Uint8Array): void {
     const exactData = intrinsicUint8ArrayView(data, "PTY input");
-    const input = this.#kernelEntryGate.shouldDeferVoidIngress
+    const input = this.#kernelEntryGate.mayDeferVoidIngress
       ? new Uint8Array(exactData)
       : exactData;
     this.#runOrDeferKernelEntry(
@@ -11475,7 +10169,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let result: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY master read index=${ptyIdx}`,
       (entry) => {
         result = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
@@ -11633,7 +10327,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("initial cwd setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial cwd setup pid=${pid}`,
       (entry) => {
         result = this.#setCwdWithinKernelEntry(pid, encoded, entry);
@@ -11694,7 +10388,7 @@ export class CentralizedKernelWorker {
 
     const unchanged = 0xffffffff;
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial credential setup pid=${pid}`,
       (entry) => {
         result = this.#setCredentialsWithinKernelEntry(
@@ -11744,32 +10438,116 @@ export class CentralizedKernelWorker {
    * Returns an empty array if the kernel hasn't initialized yet or doesn't
    * expose the export (older kernels).
    */
-  // ── Syscall trace (opt-in live ring buffer) ────────────────────────────
+  // ── Syscall trace (opt-in live ring in the kernel) ─────────────────────
   //
-  // Off by default — zero cost when no subscriber. enableSyscallTrace()
-  // flips a flag; _handleSyscallInner pushes to this.syscallTraceRing
-  // when it's on. drainSyscallTrace() returns + clears the buffer; main
-  // thread polls every ~250ms via a worker→main request/response cycle.
+  // The kernel records and decodes every syscall, channel and direct
+  // (crates/runtime-core/src/syscall_trace.rs). enableSyscallTrace() turns
+  // its live ring on; the main thread polls drainSyscallTrace() every
+  // ~250 ms. The ring drops its oldest records past 4096, so a forgotten
+  // subscriber cannot grow kernel memory.
 
-  private syscallTraceEnabled = false;
-  private syscallTraceRing: SyscallTraceEvent[] = [];
-  /** Cap the ring so a forgotten subscriber can't blow memory. */
-  private syscallTraceCap = 4096;
+  /** The trace state a subscriber asked for, applied at the next entry. */
+  #syscallTraceWanted = false;
+  #syscallTraceApplied = false;
 
   enableSyscallTrace(): void {
-    this.syscallTraceEnabled = true;
+    this.#syscallTraceWanted = true;
+    this.#applySyscallTraceSwitch();
   }
 
   disableSyscallTrace(): void {
-    this.syscallTraceEnabled = false;
-    this.syscallTraceRing.length = 0;
+    this.#syscallTraceWanted = false;
+    this.#applySyscallTraceSwitch();
   }
 
+  #applySyscallTraceSwitch(): void {
+    if (!this.#initialized || this.#syscallTraceApplied === this.#syscallTraceWanted) return;
+    const wanted = this.#syscallTraceWanted;
+    this.#runOrDeferKernelEntry("syscall trace switch", (entry) => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_trace_set as (on: number) => void;
+      set(wanted ? 1 : 0);
+      this.#syscallTraceApplied = wanted;
+      return undefined;
+    });
+  }
+
+  /**
+   * The live trace records the kernel holds, oldest first; empty while the
+   * kernel is busy (they stay queued for the next poll).
+   */
   drainSyscallTrace(): SyscallTraceEvent[] {
-    if (this.syscallTraceRing.length === 0) return [];
-    const out = this.syscallTraceRing;
-    this.syscallTraceRing = [];
-    return out;
+    if (!this.#initialized) return [];
+    this.#applySyscallTraceSwitch();
+    if (!this.#syscallTraceApplied) return [];
+    const events: SyscallTraceEvent[] = [];
+    this.#runKernelEntryNowOrReject("syscall trace drain", (entry) => {
+      for (;;) {
+        const bytes = this.#requireMainScratchRegion().withLease((lease) => {
+          const count = this.#invokeEntryScratchExport(
+            entry,
+            lease,
+            "kernel_syscall_trace_drain",
+            [lease.exportPointer(0, SYSCALL_TRACE_DRAIN_BYTES), SYSCALL_TRACE_DRAIN_BYTES],
+          );
+          if (!Number.isSafeInteger(count) || count < 0) {
+            throw new KernelScratchError(`kernel syscall trace drain returned ${count}`, EIO);
+          }
+          return count === 0 ? null : { count, bytes: lease.copyOut(0, SYSCALL_TRACE_DRAIN_BYTES) };
+        });
+        if (bytes === null) break;
+        events.push(...parseSyscallTraceRecords(bytes.bytes, bytes.count));
+      }
+      return undefined;
+    });
+    return events;
+  }
+
+  /** Pass one channel syscall to the kernel's syscall trace. */
+  #traceChannelSyscallWithinKernelEntry(
+    channel: ChannelInfo,
+    syscallNr: number,
+    args: readonly ChannelScalarValue[],
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const lo = (v: ChannelScalarValue | undefined): number =>
+      v === undefined ? 0 : typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : v >>> 0;
+    const hi = (v: ChannelScalarValue | undefined): number =>
+      v === undefined ? 0 : typeof v === "bigint"
+        ? Number(BigInt.asUintN(32, v >> 32n))
+        : Math.floor(v / 4294967296) >>> 0;
+    const trace = this.#kernelInstanceForEntry(entry).exports.kernel_trace_syscall as (...words: number[]) => void;
+    trace(
+      channel.pid, this.guestTidForChannel(channel), syscallNr,
+      lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]),
+      lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]),
+    );
+  }
+
+  /** `pid`'s recent syscalls as the kernel recorded them, or "". */
+  #syscallHistoryWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
+    try {
+      return this.#requireMainScratchRegion().withLease((lease) => {
+        const length = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_syscall_history",
+          [pid, lease.exportPointer(0, SYSCALL_HISTORY_BYTES), SYSCALL_HISTORY_BYTES],
+        );
+        const copied = Math.min(Math.max(0, length), SYSCALL_HISTORY_BYTES);
+        return new TextDecoder().decode(lease.copyOut(0, copied));
+      });
+    } catch (error) {
+      // A trapped kernel stays fatal. Otherwise a failure report must not
+      // fail for want of its history (the scratch may already be leased by
+      // the call being reported).
+      this.#rethrowKernelEntryFatal(error);
+      return "";
+    }
+  }
+
+  /** The decoded form of `pid`'s latest syscall, for the syscall log. */
+  #lastSyscallLineWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
+    return this.#syscallHistoryWithinKernelEntry(pid, entry).split("\n").at(-1)?.trim() ?? "";
   }
 
   enumProcs(): ProcessSnapshot[] {
@@ -11780,7 +10558,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "process enumeration",
       (entry) => {
         owned = this.#enumProcsWithinKernelEntry(entry);
@@ -11844,7 +10622,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process maps read pid=${pid}`,
       (entry) => {
         owned = this.#readProcMapsWithinKernelEntry(pid, entry);
@@ -11904,7 +10682,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process unregister pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process unregister pid=${pid}`,
       (entry) => {
         result = this.#unregisterProcessWithinKernelEntry(
@@ -11930,10 +10708,10 @@ export class CentralizedKernelWorker {
     if (!registration) return true;
     if (expectedMemory && registration.memory !== expectedMemory) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
 
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
-    this.discardStoppedChannelStateForProcess(pid);
 
     // Shared backing publication and SysV detach require the process memory and
     // kernel Process to remain available, so do this before either is removed.
@@ -11967,18 +10745,12 @@ export class CentralizedKernelWorker {
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
 
     this.processes.delete(pid);
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
-    this.committedExecSecureExec.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
 
     // Stop poller if no more processes
     if (this.usePolling && this.processes.size === 0) {
       this.stopPolling();
     }
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
-    // means no channel listener is left to deliver to.
-    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
 
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
@@ -12430,7 +11202,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process deactivation pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process deactivation pid=${pid}`,
       (entry) => {
         result = this.#deactivateProcessWithinKernelEntry(
@@ -12461,20 +11233,17 @@ export class CentralizedKernelWorker {
         MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry);
       if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) return false;
     }
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
-    this.discardStoppedChannelStateForProcess(pid);
     this.releaseAllSharedMemoryForProcess(pid, true, entry);
     this.releaseProcessViews(pid, registration.memory);
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
     this.processes.delete(pid);
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
-    // means no channel listener is left to deliver to.
-    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
-    this.committedExecSecureExec.delete(pid);
+    // Failure reports read the history until this exact registration goes.
+    const forget = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_history_forget as (pid: number) => void;
+    forget(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
     // Clean up pending poll retries
     this.cleanupPendingPollRetries(pid);
@@ -12483,10 +11252,6 @@ export class CentralizedKernelWorker {
     this.#retireKernelWaitsForProcess(pid, entry);
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-    // Drop the killed-but-not-yet-reaped marker with the retired host
-    // registration. Kernel task IDs are not reused, but retaining stale
-    // transport lifecycle state would still be misleading and wasteful.
-    this.hostReaped.delete(pid);
     return true;
   }
 
@@ -12506,106 +11271,94 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  /**
-   * Prepare one exact executable target through Rust's process-relative path
-   * resolver. The path bytes exist only inside this entry-scoped lease.
-   * Result-bearing target operations must run immediately or refuse without
-   * queueing: a rejected prepare/cancel must never consume a token later,
-   * and a rejected read must not retain its caller's destination.
-   */
-  execTargetPrepare(
+  /** Run one exec-request operation for `pid` in a kernel entry of its own.
+   * A busy gate refuses it without running it; the launch retries that. */
+  #execRequestEntry(
+    label: string,
     pid: number,
-    callerTid: number,
-    dirfd: number,
-    path: string,
-    flags: number,
+    operation: (entry: KernelWorkerEntryContext) => number,
   ): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
-    const region = this.#requireMainScratchRegion();
-    if (encodedPath.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(
-      `kernel exec target prepare pid=${pid}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = pid;
-        try {
-          result = region.withLease((lease) => {
-            lease.copyFrom(encodedPath);
-            return this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_exec_target_prepare",
-              [
-                pid,
-                callerTid,
-                dirfd,
-                lease.exportPointer(0, encodedPath.byteLength),
-                encodedPath.byteLength,
-                flags,
-              ],
-            );
-          });
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel exec target prepare");
-    }
+    let result: number | undefined;
+    this.#runImmediateKernelEntry(`kernel exec request ${label} pid=${pid}`, (entry) => {
+      const previousPid = this.currentHandlePid;
+      this.currentHandlePid = pid;
+      try {
+        result = operation(entry);
+      } finally {
+        this.currentHandlePid = previousPid;
+      }
+      // Closing a file can wake a waiter.
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    if (result === undefined) throw new KernelReentrantEntryError(`kernel exec request ${label}`);
     return result;
   }
 
-  /** Prepare one target through the pending spawn child's final namespace. */
-  spawnExecTargetPrepare(
-    parentPid: number,
-    childPid: number,
+  /** Launch the first program of process `pid`, from its file `path`, with
+   * these arguments. Returns its exec request, or a negated errno. The host
+   * then asks the kernel for what there is to do. */
+  launchFirst(
+    pid: number,
     path: string,
+    argv: readonly ProcessMetadataEntry[],
+    envp: readonly ProcessMetadataEntry[],
   ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const encodedPath = new TextEncoder().encode(path);
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
     const region = this.#requireMainScratchRegion();
-    if (encodedPath.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(
-      `kernel spawn exec target prepare child=${childPid}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = childPid;
-        try {
-          result = region.withLease((lease) => {
-            lease.copyFrom(encodedPath);
-            return this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_spawn_exec_target_prepare",
-              [
-                parentPid,
-                childPid,
-                lease.exportPointer(0, encodedPath.byteLength),
-                encodedPath.byteLength,
-              ],
-            );
-          });
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel spawn exec target prepare");
-    }
-    return result;
+    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
+    const invalid = this.validateExecMetadata(argv, envp);
+    if (invalid < 0) return invalid;
+    return this.#execRequestEntry("launch first", pid, (entry) => {
+      const error = this.#replaceProcessMetadataWithinKernelEntry(pid, argv, envp, entry);
+      if (error !== null) throw error;
+      return region.withLease((lease) => {
+        lease.copyFrom(encodedPath);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_launch_first", [
+          pid, lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength,
+        ]);
+      });
+    });
+  }
+
+  /** Find and read the installed file at `path`, a possible memory-group
+   * build of the program the request found. */
+  #execRequestResolveImage(pid: number, request: number, path: string): number {
+    const encodedPath = new TextEncoder().encode(path);
+    const region = this.#requireMainScratchRegion();
+    return this.#execRequestEntry("resolve image", pid, (entry) =>
+      region.withLease((lease) => {
+        lease.copyFrom(encodedPath);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_exec_request_resolve_image", [
+          pid, request, lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength,
+        ]);
+      }));
+  }
+
+  execRequestArguments(pid: number, request: number): ExecRequestArguments {
+    let read: ExecRequestArguments | undefined;
+    this.#execRequestEntry("arguments", pid, (entry) => {
+      const name = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_NAME], entry);
+      const argv = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ARGV], entry);
+      const envp = this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_ENVIRONMENT], entry);
+      read = { name: decodePieces(name), argv, envp };
+      return 0;
+    });
+    return read!;
+  }
+
+  execRequestRefusal(pid: number, request: number): string {
+    let refusal = "";
+    this.#execRequestEntry("refusal", pid, (entry) => {
+      refusal = decodePieces(this.#readMetadataEntriesWithinKernelEntry(
+        "kernel_exec_request_read", [pid, request, PROCESS_METADATA_KIND_EXEC_REFUSAL], entry));
+      return 0;
+    });
+    return refusal;
   }
 
   /**
@@ -12638,7 +11391,7 @@ export class CentralizedKernelWorker {
       : this.#kernel.registerProgramImage(program.bytes);
     let result = -EIO;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel attach program pid=${pid}`,
       (entry) => {
         result = region.withLease((lease) => {
@@ -12668,53 +11421,49 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  spawnHostExecTargetPrepare(
-    parentPid: number,
-    childPid: number,
-    program: { readonly bytes: Uint8Array; readonly name: string },
-  ): number {
+  /** Change how large a process may become. Those that run keep their limit. */
+  setMaximumProcessPages(maximumPages: number): void {
+    this.processLimits = { ...this.processLimits, maximumPages };
+  }
+
+  /** Have the kernel lay out the memory of a program it has found. Its commit
+   * installs the layout. */
+  execTargetLayout(ownerPid: number, target: number, limits: ProcessMemoryLimits): ProcessLayout | number {
+    return this.#askForLayout("kernel_exec_target_layout", ownerPid, limits, target);
+  }
+
+  /** The same for the program that `attachProgram` gave a new process, which
+   * has no commit: the layout is installed at once. */
+  hostProgramLayout(pid: number, limits: ProcessMemoryLimits): ProcessLayout | number {
+    return this.#askForLayout("kernel_host_program_layout", pid, limits);
+  }
+
+  #askForLayout(
+    name: "kernel_exec_target_layout" | "kernel_host_program_layout",
+    pid: number,
+    limits: ProcessMemoryLimits,
+    ...target: number[]
+  ): ProcessLayout | number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const source = intrinsicUint8ArrayView(program.bytes, "trusted host program");
-    if (!(source.buffer instanceof ArrayBuffer)) return -EINVAL;
-    if (source.byteLength > MAX_REPORTABLE_TRANSFER_BYTES) return -ERRNO.EFBIG;
-    const encoded = new TextEncoder().encode(program.name);
-    const region = this.#requireMainScratchRegion();
-    if (encoded.byteLength > POSIX_PATH_MAX_BYTES || encoded.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(`kernel host spawn target child=${childPid}`, (entry) => {
-      let bytes: Uint8Array;
-      try { bytes = new KernelEntryIntrinsicUint8Array(source); }
-      catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-        result = -ENOMEM;
-        completed = true;
-        return undefined;
-      }
+    let answer: ProcessLayout | number | undefined;
+    this.#runImmediateKernelEntry(`memory layout pid=${pid}`, (entry) => {
       const previousPid = this.currentHandlePid;
-      this.currentHandlePid = childPid;
+      this.currentHandlePid = pid;
       try {
-        result = region.withLease((lease) => {
-          lease.copyFrom(encoded);
-          const pointer = lease.exportPointer(0, encoded.byteLength);
-          const handle = this.#kernel.registerProgramImage(bytes);
-          let handedOff = false;
-          try {
-            return lease.invokeKernelExportScoped(entry.scope,
-              "kernel_spawn_exec_target_prepare_handle",
-              [parentPid, childPid, handle, pointer, encoded.byteLength],
-              () => { handedOff = true; });
-          } catch (error) {
-            if (!handedOff) this.#kernel.discardUnclaimedProgramImage(handle);
-            throw error;
-          }
+        answer = this.#requireMainScratchRegion().withLease((lease) => {
+          const status = this.#invokeEntryScratchExport(entry, lease, name, [
+            pid, ...target, limits.maximumPages, limits.threads,
+            lease.exportPointer(0, PROCESS_LAYOUT_RECORD_BYTES), PROCESS_LAYOUT_RECORD_BYTES,
+          ]);
+          return status < 0 ? status : decodeProcessLayout(lease.copyOut(0, PROCESS_LAYOUT_RECORD_BYTES));
         });
-        completed = true;
-      } finally { this.currentHandlePid = previousPid; }
+      } finally {
+        this.currentHandlePid = previousPid;
+      }
       return undefined;
     });
-    if (!completed) throw new KernelReentrantEntryError("kernel host spawn target");
-    return result;
+    if (answer === undefined) throw new KernelReentrantEntryError("memory layout");
+    return answer;
   }
 
   execTargetSize(ownerPid: number, target: number): bigint {
@@ -12828,8 +11577,7 @@ export class CentralizedKernelWorker {
               [
                 ownerPid,
                 target,
-                Number(offset & 0xffff_ffffn),
-                Number((offset >> 32n) & 0xffff_ffffn),
+                offset,
                 lease.exportPointer(0, exactDestination.byteLength),
                 exactDestination.byteLength,
               ],
@@ -12855,53 +11603,6 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("kernel exec target read");
     }
     return result;
-  }
-
-  /** What the kernel decides a retained exec target is. */
-  execTargetAdmit(
-    ownerPid: number,
-    target: number,
-    expectedAbi: number,
-  ): ExecTargetAdmission {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const region = this.#requireMainScratchRegion();
-    let admission: ExecTargetAdmission | null = null;
-    let result = -EIO;
-    // Refuse a busy gate instead of queuing, like the other exec-target
-    // calls; the launch retries the refusal.
-    this.#runImmediateKernelEntry(
-      `kernel exec target admit pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          region.withLease((lease) => {
-            result = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_target_admit", [
-              ownerPid, target, expectedAbi,
-              lease.exportPointer(0, region.capacity), region.capacity,
-            ]);
-            if (result > 0) {
-              const length = this.#checkedScratchProducerByteLength(
-                result,
-                region.capacity,
-                "kernel_exec_target_admit",
-              );
-              admission = decodeExecTargetAdmission(lease.copyOut(0, length));
-            }
-          });
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (admission === null) {
-      throw new PreparedExecTargetError(
-        "prepared exec target admission failed",
-        result < 0 && -result <= 4095 ? -result : EIO,
-      );
-    }
-    return admission;
   }
 
   execTargetCancel(ownerPid: number, target: number): number {
@@ -12936,378 +11637,6 @@ export class CentralizedKernelWorker {
     if (missingExportError) throw missingExportError;
     if (!completed) {
       throw new KernelReentrantEntryError("kernel exec target cancel");
-    }
-    return result;
-  }
-
-  /** Recheck image, task and frozen request before the irreversible exec edge. */
-  #isCurrentExecCaller(registration: ProcessRegistration | undefined,
-    callerTid: number, expected?: ExecCallerIdentity): boolean {
-    if (!registration) return false;
-    try {
-      const pendingExec = (channel: ChannelInfo): boolean => {
-        if (channel.memory !== registration.memory || channel.source !== registration.source
-          || !this.isRegisteredChannel(channel) || this.loadChannelStatus(channel) !== CH_PENDING) return false;
-        const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-        return (syscall === SYS_EXECVE || syscall === SYS_EXECVEAT)
-          && (!expected?.request || syscall === expected.request.syscallNr);
-      };
-      if (expected) {
-        return registration === expected.registration && registration.source === expected.source
-          && expected.channel.source === expected.source && expected.tid === callerTid
-          && this.guestTidForChannel(expected.channel) === expected.tid
-          && this.activeChannelRequests.get(expected.channel) === expected.request
-          && (!(expected.source instanceof GroupProcessAddressSpace) || expected.request !== undefined)
-          && pendingExec(expected.channel);
-      }
-      // Physical Memory identifies an ordinary image, but cannot authorize an
-      // exec for one of several virtual images sharing the same backing.
-      return !(registration.source instanceof GroupProcessAddressSpace)
-        && registration.channels.some(pendingExec);
-    } catch (error) {
-      if (error instanceof ProcessAddressFault) return false;
-      throw error;
-    }
-  }
-
-  /** Commit the prepared target only while its exact async caller survives. */
-  kernelExecCommit(
-    pid: number,
-    callerTid: number,
-    target: number,
-    expectedSize?: number,
-    markTargetConsumed: () => void = () => {},
-    expectedMemory?: WebAssembly.Memory,
-    expectedCaller?: ExecCallerIdentity,
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // A successful setup commits exec in Rust. Its result cannot be queued
-      // behind the caller that needs to decide whether the old image survives.
-      throw new KernelReentrantEntryError("kernel exec commit");
-    }
-    let result = 0;
-    let transition: {
-      readonly secureExec: boolean;
-      readonly retirementMemory: WebAssembly.Memory;
-      readonly retirementSource: ProcessMemorySource;
-      readonly retiredChannelOffsets: Set<number>;
-      readonly addressSpaceResult: number;
-    } | undefined;
-    let completed = false;
-    let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `kernel exec commit pid=${pid} target=${target}`,
-      (entry) => {
-        const commit = this.#kernelInstanceForEntry(entry).exports
-          .kernel_exec_commit as
-          ((pid: number, callerTid: number, target: number) => number) | undefined;
-        if (!commit) {
-          missingExportError = new Error(
-            "Kernel missing required kernel_exec_commit export",
-          );
-          return undefined;
-        }
-        const registration = this.processes.get(pid);
-        if ((expectedMemory && registration?.memory !== expectedMemory)
-          || !this.#isCurrentExecCaller(registration, callerTid, expectedCaller)) {
-          // Compilation/allocation yielded. Teardown or another exec can
-          // retire the caller before this irreversible commit. Cancel its
-          // exact token without mutating the replacement's transition state.
-          const cancel = this.#kernelInstanceForEntry(entry).exports
-            .kernel_exec_target_cancel as ((ownerPid: number, target: number) => number) | undefined;
-          if (!cancel) {
-            missingExportError = new Error("Kernel missing required kernel_exec_target_cancel export");
-            return undefined;
-          }
-          const previousPid = this.currentHandlePid;
-          this.currentHandlePid = pid;
-          try {
-            markTargetConsumed();
-            cancel(pid, target);
-          } finally {
-            this.currentHandlePid = previousPid;
-          }
-          result = -ESRCH;
-          completed = true;
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-          return undefined;
-        }
-        this.committedExecTransitions.delete(pid);
-        this.committedExecSecureExec.delete(pid);
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = pid;
-        let prunePlan: ExecFdMirrorPrunePlan | null = null;
-        try {
-          const listenerWakeSnapshot =
-            this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(pid, entry);
-          let leaseSizeMatches = true;
-          if (expectedSize !== undefined) {
-            const size = this.#kernelInstanceForEntry(entry).exports
-              .kernel_exec_target_size as
-              ((ownerPid: number, target: number) => bigint) | undefined;
-            if (!size) {
-              missingExportError = new Error(
-                "Kernel missing required kernel_exec_target_size export",
-              );
-              return undefined;
-            }
-            const currentSize = size(pid, target);
-            if (currentSize !== BigInt(expectedSize)) {
-              leaseSizeMatches = false;
-              const cancel = this.#kernelInstanceForEntry(entry).exports
-                .kernel_exec_target_cancel as
-                ((ownerPid: number, target: number) => number) | undefined;
-              if (!cancel) {
-                missingExportError = new Error(
-                  "Kernel missing required kernel_exec_target_cancel export",
-                );
-                return undefined;
-              }
-              markTargetConsumed();
-              const cancelled = cancel(pid, target);
-              result = currentSize < 0n
-                ? Number(currentSize)
-                : cancelled < 0 ? cancelled : -EIO;
-              completed = true;
-            }
-          }
-          if (leaseSizeMatches) {
-            markTargetConsumed();
-            result = commit(pid, callerTid, target);
-            completed = true;
-            if (result === 0) {
-              const registration = this.processes.get(pid);
-              if (!registration) {
-                throw new Error(
-                  `exec commit has no registered old image for pid=${pid}`,
-                );
-              }
-              for (const prepared of this.#preparedGroupExecReservations) {
-                if (prepared.registration === registration && prepared.target === target) {
-                  this.#preparedGroupExecReservations.delete(prepared);
-                  this.#committedGroupExecs.set(registration.pid, prepared);
-                  // Commit's detached observers can queue unrelated ingress.
-                  // Retain Rust's first request here so old-worker detachment
-                  // still starts on the commit stack without a second entry.
-                  prepared.committedHandoff = this.#execControlWithinKernelEntry(
-                    prepared, MEMORY_GROUP_PROTOCOL.exec_control.commands.handoff, entry,
-                  );
-                }
-              }
-              const retirementMemory = registration.memory, retirementSource = registration.source;
-              const retiredChannelOffsets =
-                this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
-                  pid,
-                  retirementMemory,
-                  entry,
-                  retirementSource,
-                );
-              transition = {
-                secureExec: this.#processSecureExecWithinKernelEntry(pid, entry),
-                retirementMemory,
-                retirementSource,
-                retiredChannelOffsets,
-                addressSpaceResult:
-                  this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry),
-              };
-              prunePlan = this.#prepareExecFdMirrorPruneWithinKernelEntry(
-                pid,
-                listenerWakeSnapshot,
-                entry,
-              );
-            }
-          }
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        // CLOEXEC closure is an advisory-lock state transition. Consume the
-        // complete Rust event batch before publishing mirror removal.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        if (prunePlan !== null) {
-          entry.deferProtocolEffect(() => {
-            // WHY: server/network close callbacks are host-owned and may
-            // re-enter public roots. Publish the fully materialized maps only
-            // after the entry scope is revoked, then invoke callbacks after
-            // every replacement is visible.
-            this.#publishExecFdMirrorPrune(prunePlan);
-            return undefined;
-          });
-        }
-        return undefined;
-      },
-    );
-    if (missingExportError !== undefined) throw missingExportError;
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("kernel exec commit");
-    }
-    if (result === 0) {
-      if (transition === undefined) {
-        throw new Error(`exec commit omitted transition state for pid=${pid}`);
-      }
-      this.committedExecTransitions.set(pid, transition);
-    }
-    return result;
-  }
-
-  kernelInitialExecCommit(
-    pid: number,
-    target: number,
-    expectedSize: number,
-    markTargetConsumed: () => void,
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result = -EIO;
-    let completed = false;
-    let secureExec: boolean | undefined;
-    this.#runImmediateKernelEntry(`kernel initial exec commit pid=${pid}`, (entry) => {
-      const commit = entry.instance.exports.kernel_initial_exec_commit as
-        ((pid: number, target: number) => number) | undefined;
-      const size = entry.instance.exports.kernel_exec_target_size as
-        ((pid: number, target: number) => bigint) | undefined;
-      const cancel = entry.instance.exports.kernel_exec_target_cancel as
-        ((pid: number, target: number) => number) | undefined;
-      if (!commit || !size || !cancel) throw new Error("Kernel missing initial exec target exports");
-      const previousPid = this.currentHandlePid;
-      this.currentHandlePid = pid;
-      try {
-        const currentSize = size(pid, target);
-        if (this.processes.has(pid) || currentSize !== BigInt(expectedSize)) {
-          markTargetConsumed();
-          const cancelled = cancel(pid, target);
-          result = this.processes.has(pid) ? -EINVAL
-            : currentSize < 0n ? Number(currentSize) : cancelled < 0 ? cancelled : -EIO;
-        } else {
-          this.committedExecTransitions.delete(pid);
-          this.committedExecSecureExec.delete(pid);
-          markTargetConsumed();
-          result = commit(pid, target);
-          if (result === 0) secureExec = this.#processSecureExecWithinKernelEntry(pid, entry);
-        }
-        completed = true;
-      } finally { this.currentHandlePid = previousPid; }
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return undefined;
-    });
-    if (!completed) throw new KernelReentrantEntryError("kernel initial exec commit");
-    if (result === 0) {
-      if (secureExec === undefined) throw new Error(`initial exec omitted secure state for pid=${pid}`);
-      this.committedExecSecureExec.set(pid, secureExec);
-    }
-    return result;
-  }
-
-  /** Commit one exact target for a child that has not launched yet. */
-  kernelSpawnExecCommit(
-    parentPid: number,
-    childPid: number,
-    target: number,
-    expectedSize?: number,
-    markTargetConsumed: () => void = () => {},
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("kernel spawn exec commit");
-    }
-    this.committedExecTransitions.delete(childPid);
-    this.committedExecSecureExec.delete(childPid);
-    let result = 0;
-    let secureExec: boolean | undefined;
-    let completed = false;
-    let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `kernel spawn exec commit child=${childPid} target=${target}`,
-      (entry) => {
-        const commit = this.#kernelInstanceForEntry(entry).exports
-          .kernel_spawn_exec_commit as
-          ((parentPid: number, childPid: number, target: number) => number)
-            | undefined;
-        if (!commit) {
-          missingExportError = new Error(
-            "Kernel missing required kernel_spawn_exec_commit export",
-          );
-          return undefined;
-        }
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = childPid;
-        let prunePlan: ExecFdMirrorPrunePlan | null = null;
-        try {
-          const listenerWakeSnapshot =
-            this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(
-              childPid,
-              entry,
-            );
-          let leaseSizeMatches = true;
-          if (expectedSize !== undefined) {
-            const size = this.#kernelInstanceForEntry(entry).exports
-              .kernel_exec_target_size as
-              ((ownerPid: number, target: number) => bigint) | undefined;
-            if (!size) {
-              missingExportError = new Error(
-                "Kernel missing required kernel_exec_target_size export",
-              );
-              return undefined;
-            }
-            const currentSize = size(childPid, target);
-            if (currentSize !== BigInt(expectedSize)) {
-              leaseSizeMatches = false;
-              const cancel = this.#kernelInstanceForEntry(entry).exports
-                .kernel_exec_target_cancel as
-                ((ownerPid: number, target: number) => number) | undefined;
-              if (!cancel) {
-                missingExportError = new Error(
-                  "Kernel missing required kernel_exec_target_cancel export",
-                );
-                return undefined;
-              }
-              markTargetConsumed();
-              const cancelled = cancel(childPid, target);
-              result = currentSize < 0n
-                ? Number(currentSize)
-                : cancelled < 0 ? cancelled : -EIO;
-              completed = true;
-            }
-          }
-          if (leaseSizeMatches) {
-            markTargetConsumed();
-            result = commit(parentPid, childPid, target);
-            completed = true;
-            if (result === 0) {
-              secureExec = this.#processSecureExecWithinKernelEntry(
-                childPid,
-                entry,
-              );
-              prunePlan = this.#prepareExecFdMirrorPruneWithinKernelEntry(
-                childPid,
-                listenerWakeSnapshot,
-                entry,
-              );
-            }
-          }
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        if (prunePlan !== null) {
-          entry.deferProtocolEffect(() => {
-            this.#publishExecFdMirrorPrune(prunePlan);
-            return undefined;
-          });
-        }
-        return undefined;
-      },
-    );
-    if (missingExportError !== undefined) throw missingExportError;
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("kernel spawn exec commit");
-    }
-    if (result === 0) {
-      if (secureExec === undefined) {
-        throw new Error(
-          `spawn exec commit omitted secure-exec state for pid=${childPid}`,
-        );
-      }
-      this.committedExecSecureExec.set(childPid, secureExec);
     }
     return result;
   }
@@ -13371,16 +11700,6 @@ export class CentralizedKernelWorker {
     });
     await stopped;
     return { secureExec: transition.secureExec };
-  }
-
-  /** Consume one spawn child's post-commit state without a kernel query. */
-  takeCommittedExecSecureExec(pid: number): boolean {
-    const secureExec = this.committedExecSecureExec.get(pid);
-    if (secureExec === undefined) {
-      throw new Error(`no committed secure-exec state for pid=${pid}`);
-    }
-    this.committedExecSecureExec.delete(pid);
-    return secureExec;
   }
 
   /** Snapshot stable accept-queue identities before CLOEXEC closes aliases. */
@@ -13500,27 +11819,6 @@ export class CentralizedKernelWorker {
     // instances into the child with the rest of its fork state.
   }
 
-  /** Remove host-only child state after fork/spawn Worker launch fails. */
-  private rollbackChildHostRegistration(childPid: number): void {
-    this.#runOrDeferKernelEntry(
-      `child host rollback pid=${childPid}`,
-      (entry) => {
-        this.#rollbackChildHostRegistrationWithinKernelEntry(
-          childPid,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  #rollbackChildHostRegistrationWithinKernelEntry(
-    childPid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.#deactivateProcessWithinKernelEntry(childPid, entry);
-  }
-
   /**
    * Materialize the complete host-only fd mirror state after CLOEXEC.
    *
@@ -13541,7 +11839,6 @@ export class CentralizedKernelWorker {
     const aliasByWake = new Map<number, number | null>();
 
     const nextTcpListenerTargets = new Map(this.tcpListenerTargets);
-    const nextTcpListenerRRIndex = new Map(this.tcpListenerRRIndex);
     const nextTcpVirtualListenerKeys = new Map(this.tcpVirtualListenerKeys);
     const virtualListenerKeysToClose = new Set<string>();
     for (const [port, targets] of Array.from(this.tcpListenerTargets.entries())) {
@@ -13565,7 +11862,6 @@ export class CentralizedKernelWorker {
       }
       if (retained.length === 0) {
         nextTcpListenerTargets.delete(port);
-        nextTcpListenerRRIndex.delete(port);
         const virtualKey = nextTcpVirtualListenerKeys.get(port);
         if (virtualKey) {
           virtualListenerKeysToClose.add(virtualKey);
@@ -13573,8 +11869,6 @@ export class CentralizedKernelWorker {
         }
       } else {
         nextTcpListenerTargets.set(port, retained);
-        const oldIndex = this.tcpListenerRRIndex.get(port) ?? 0;
-        nextTcpListenerRRIndex.set(port, oldIndex % retained.length);
       }
     }
 
@@ -13626,7 +11920,6 @@ export class CentralizedKernelWorker {
 
     return {
       tcpListenerTargets: nextTcpListenerTargets,
-      tcpListenerRRIndex: nextTcpListenerRRIndex,
       tcpListeners: nextTcpListeners,
       tcpVirtualListenerKeys: nextTcpVirtualListenerKeys,
       virtualListenerKeysToClose: [...virtualListenerKeysToClose],
@@ -13678,7 +11971,6 @@ export class CentralizedKernelWorker {
   /** Publish one materialized exec mirror replacement outside Wasm authority. */
   #publishExecFdMirrorPrune(plan: ExecFdMirrorPrunePlan): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListenerRRIndex = plan.tcpListenerRRIndex;
     this.tcpListeners = plan.tcpListeners;
     this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
 
@@ -13722,7 +12014,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space preflight");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space preflight pid=${pid}`,
       (entry) => {
         result = this.#prepareAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -13748,7 +12040,6 @@ export class CentralizedKernelWorker {
     }
 
     try {
-      this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
       this.syncFileSharedMappingsFromProcess(
         channel,
         { force: true },
@@ -13797,7 +12088,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space finalization");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space finalization pid=${pid}`,
       (entry) => {
         result = this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -13858,8 +12149,6 @@ export class CentralizedKernelWorker {
       this.#revokeStatLeaseBinding(pid, registration.memory);
       this.releaseProcessViews(pid, registration.memory, "exec");
     }
-    this.execHandoffExitSignals?.delete(pid);
-    (this.execHandoffPids ??= new Set()).add(pid);
     for (const channel of registration?.channels ?? []) {
       this.retireChannelListener(channel);
     }
@@ -13867,10 +12156,6 @@ export class CentralizedKernelWorker {
       if (channel.pid === pid) this.retireChannelListener(channel);
     }
     if (registration) registration.channels = [];
-    // The old image's exact mailboxes can never publish after exec. Preserve
-    // the pid-level stop state: exec changes the image, not process state.
-    this.discardStoppedChannelStateForProcess(pid, false);
-
     // Remove channels from active list (stops listening on old memory)
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
 
@@ -13934,7 +12219,7 @@ export class CentralizedKernelWorker {
 
   /** True while exec has committed but the replacement channel is not installed. */
   isExecHandoffActive(pid: number): boolean {
-    return this.execHandoffPids?.has(pid) ?? false;
+    return this.processes.get(pid)?.channels.length === 0;
   }
 
   /** Remove host transport metadata for every pthread in one process image. */
@@ -13945,16 +12230,6 @@ export class CentralizedKernelWorker {
       const channelOffset = Number(key.slice(prefix.length));
       this.releaseThreadChannelOwnership(pid, channelOffset);
     }
-    // Clean up any orphaned pre-invariant context left by a failed launch.
-    for (const key of this.threadForkContexts.keys()) {
-      if (key.startsWith(prefix)) this.threadForkContexts.delete(key);
-    }
-  }
-
-  /** Release the exec guard only after the outer worker generation is installed. */
-  finishProcessExecHandoff(pid: number): void {
-    this.execHandoffPids?.delete(pid);
-    this.execHandoffExitSignals?.delete(pid);
   }
 
   /**
@@ -14004,7 +12279,7 @@ export class CentralizedKernelWorker {
   /**
    * Consume a host-side clone attachment proof and attach its one channel.
    *
-   * PID, TID, process-memory generation, and pthread fork context all come
+   * PID, TID and process-memory generation all come
    * from the capability's private WeakMap record. The caller chooses only the
    * transport mailbox it allocated; it cannot name a task or copy/reuse an
    * attachment object to create another authority.
@@ -14012,7 +12287,6 @@ export class CentralizedKernelWorker {
   attachThreadChannel(
     attachment: AnyThreadChannelAttachment,
     channelOffset: number,
-    slotByteLength = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
   ): void {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const pending = pendingThreadChannelAttachments.get(attachment);
@@ -14021,13 +12295,12 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("thread channel attachment");
     }
     let attachmentError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "thread channel attachment",
       (entry) => {
         attachmentError = this.#attachThreadChannelWithinKernelEntry(
           attachment,
           channelOffset,
-          slotByteLength,
           entry,
         );
         return undefined;
@@ -14042,7 +12315,6 @@ export class CentralizedKernelWorker {
   #attachThreadChannelWithinKernelEntry(
     attachment: AnyThreadChannelAttachment,
     channelOffset: number,
-    slotByteLength: number,
     entry: KernelWorkerEntryContext,
   ): Error | undefined {
     const pending = pendingThreadChannelAttachments.get(attachment);
@@ -14053,8 +12325,8 @@ export class CentralizedKernelWorker {
     // attempt; a failed attempt cannot be redirected to a different mailbox.
     pendingThreadChannelAttachments.delete(attachment);
 
-    const { pid, tid, fnPtr, argPtr, memory, source } = pending;
-    if (this.execHandoffPids?.has(pid)) {
+    const { pid, tid, memory, source } = pending;
+    if (this.isExecHandoffActive(pid)) {
       throw new Error(`Process ${pid} is replacing its image`);
     }
     if (!this.#isProcessExecutionActiveWithinKernelEntry(pid, entry)) {
@@ -14105,8 +12377,7 @@ export class CentralizedKernelWorker {
       (channel) => channel.channelOffset === channelOffset,
     ) || this.activeChannels.some(
       (channel) => channel.pid === pid && channel.channelOffset === channelOffset,
-    ) || this.channelTids.has(channelKey)
-      || this.threadForkContexts.has(channelKey);
+    ) || this.channelTids.has(channelKey);
     if (channelOffsetAlreadyOwned) {
       throw new Error(
         `Channel offset ${channelOffset} for process ${pid} is already registered`,
@@ -14158,30 +12429,6 @@ export class CentralizedKernelWorker {
       this.#noteGuestMayRun(registration.source);
       this.activeChannels.push(channel);
       this.channelTids.set(channelKey, tid);
-      if (!(source instanceof GroupProcessAddressSpace)) {
-        if (fnPtr === undefined || argPtr === undefined) throw new Error('Ordinary thread attachment lost its native launch record');
-      this.threadForkContexts.set(channelKey, {
-        fnPtr,
-        argPtr,
-        slot: {
-          address: channelOffset - PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE * WASM_PAGE_SIZE,
-          byteLength: slotByteLength,
-        },
-      });
-      }
-
-      // Lower the kernel's mmap ceiling only for legacy high-address thread
-      // control pages. Compact process memories reserve thread pages before the
-      // process's mmap base when the process is registered.
-      const setMaxAddr = this.#kernelInstanceForEntry(entry).exports.kernel_set_max_addr as
-        ((pid: number, maxAddr: KernelPointer) => number) | undefined;
-      if (setMaxAddr && !registration.explicitMaxAddr) {
-        const tlsPageAddr = channelOffset - 2 * WASM_PAGE_SIZE;
-        if (tlsPageAddr >= PROCESS_MMAP_BASE) {
-          setMaxAddr(pid, this.toKernelPtr(tlsPageAddr));
-        }
-      }
-
       // In polling mode, the poller picks up new channels automatically.
       if (!this.usePolling) {
         this.listenOnChannel(channel);
@@ -14235,7 +12482,6 @@ export class CentralizedKernelWorker {
   /** Release one exact mailbox/TID ownership record. Idempotent for teardown. */
   private releaseThreadChannelOwnership(pid: number, channelOffset: number): void {
     this.channelTids.delete(`${pid}:${channelOffset}`);
-    this.threadForkContexts.delete(`${pid}:${channelOffset}`);
   }
 
   /**
@@ -14295,8 +12541,6 @@ export class CentralizedKernelWorker {
       cancel(channel.pid, entropy.tid, entropy.token);
       this.pendingEntropyReads.delete(channel);
     }
-    this.discardStoppedChannelState(channel);
-    this.resumePreparedSignals?.delete(channel);
     this.activeChannelRequests?.delete(channel);
     this.pendingCancels?.delete(channel);
 
@@ -14374,6 +12618,7 @@ export class CentralizedKernelWorker {
   /** Detach one exact listener generation without waking its guest Worker. */
   private retireChannelListener(channel: ChannelInfo): void {
     (this.retiredChannelListeners ??= new Set()).add(channel);
+    channel.heldResult = undefined;
   }
 
   /**
@@ -14420,6 +12665,8 @@ export class CentralizedKernelWorker {
         continue;
       }
 
+      // The Worker is gone, so no further request can come from it.
+      channel.replacedImageGeneration = undefined;
       const state = this.retiredListenerSettlement(channel);
       settlements.push(state.promise);
       if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) === 0) {
@@ -14471,6 +12718,9 @@ export class CentralizedKernelWorker {
   private beginChannelListenerWait(channel: ChannelInfo): void {
     const counts = this.pendingChannelListenerCounts ??= new Map();
     counts.set(channel, (counts.get(channel) ?? 0) + 1);
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
+    // wait starts here.
+    this.#waitAsyncDeliveryBound.waiterArmed();
   }
 
   private finishChannelListenerWait(channel: ChannelInfo): boolean {
@@ -14509,62 +12759,9 @@ export class CentralizedKernelWorker {
       && registration.channels.includes(channel);
   }
 
-  /**
-   * Async continuations may run while an exact channel remains registered for
-   * orderly worker teardown even though its kernel Process is already dead.
-   */
-  #isAsyncChannelProcessActiveWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.isRegisteredChannel(channel) || this.hostReaped?.has(channel.pid)) {
-      return false;
-    }
-    let exitSignal = 0;
-    try {
-      exitSignal = this.#getProcessExitSignal(channel.pid, entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      // Older compatible kernels lack the additive exit-signal query; channel
-      // identity remains the best available liveness evidence there.
-    }
-    if (exitSignal > 0) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-      return false;
-    }
-    return true;
-  }
-
-  private isAsyncChannelProcessActive(channel: ChannelInfo): boolean {
-    if (!this.isRegisteredChannel(channel)) return false;
-    if (this.#kernelFatalError !== null) return false;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `async channel liveness pid=${channel.pid}`,
-      );
-    }
-    let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `async channel liveness pid=${channel.pid}`,
-      (entry) => {
-        active = this.#isAsyncChannelProcessActiveWithinKernelEntry(
-          channel,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || active === undefined) {
-      throw new KernelReentrantEntryError(
-        `async channel liveness pid=${channel.pid}`,
-      );
-    }
-    return active;
-  }
-
   /** Public liveness guard for async Node/browser worker-entry continuations. */
   isProcessExecutionActive(pid: number): boolean {
-    if (this.hostReaped?.has(pid)) return false;
+    if (this.#hasEnded(pid)) return false;
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError(
@@ -14572,7 +12769,7 @@ export class CentralizedKernelWorker {
       );
     }
     let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process liveness query pid=${pid}`,
       (entry) => {
         active = this.#isProcessExecutionActiveWithinKernelEntry(pid, entry);
@@ -14591,7 +12788,7 @@ export class CentralizedKernelWorker {
     pid: number,
     entry: KernelWorkerEntryContext,
   ): boolean {
-    if (this.hostReaped?.has(pid)) return false;
+    if (this.#hasEnded(pid)) return false;
     try {
       // kernel_get_process_exit_signal returns -1 while the Process is live
       // (Running or Stopped), 0 for a normal zombie, a positive signal for
@@ -14604,160 +12801,50 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Decide whether an asynchronously created fork/spawn child may receive a
-   * host Worker. A child killed before registration remains a real, waitable
-   * kernel zombie; finalize its host-only state without rolling it back.
+   * Whether process `pid` may get a Worker that runs on `memory`: not if it
+   * ended, which returns its exit status, or if exec gave it another memory or
+   * it is gone (`stale`).
+   * A stopped process may. Its Worker waits at its first system call, as one
+   * does that was computing when the process was stopped.
    */
-  shouldLaunchPendingChild(pid: number): boolean {
-    if (this.isProcessExecutionActive(pid)) return true;
-    this.finalizePendingChildTermination(pid);
-    return false;
+  workerMayStart(pid: number, memory: WebAssembly.Memory): "running" | "stale" | number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
+      throw new KernelReentrantEntryError("process Worker start");
+    }
+    if (this.processes.get(pid)?.memory !== memory) return "stale";
+    let state: "running" | "stale" | number = "stale";
+    this.#runImmediateKernelEntry("process Worker start", (entry) => {
+      state = this.#processExitStatusWithinKernelEntry(pid, entry)
+        ?? (this.#getProcessExitSignal(pid, entry) === -1 ? "running" : "stale");
+      return undefined;
+    });
+    return state;
   }
 
   /**
-   * Start a prepared process/thread Worker only when the authoritative kernel
-   * Process is runnable. Fork/spawn/exec setup may register memory and return
-   * to its caller while stopped; the constructor itself is retained here so
-   * no guest instruction can execute before SIGCONT. This gate serves ordinary
-   * execution only; grouped operations require their actual Rust owner.
-   * Deferred constructors retain the selected registration and Memory so a
-   * replacement cannot inherit the old constructor.
+   * End `pid` after its Worker could not be constructed or started, when the
+   * launch has no handler of its own: Rust records the refused start (which
+   * it reports as SIGKILL) in a new kernel root, then the host learns of the
+   * exit as for any death.
+   *
+   * WHY TypeScript: only the JavaScript host observes a Worker start
+   * failure. It reports the cause; Rust decides the signal.
    */
-  startProcessWorkerWhenRunnable(
-    pid: number,
-    expectedMemory: WebAssembly.Memory,
-    start: () => void,
-    cancel: () => void,
-    onStartError?: (error: unknown) => boolean,
-    expectedSource?: ProcessMemorySource,
-  ): ProcessWorkerStartDisposition {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("process Worker start preflight");
-    }
-    let disposition: ProcessWorkerStartDisposition | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `process Worker start preflight pid=${pid}`,
+  processCouldNotStart(pid: number): void {
+    // WHY: the transaction-start callback that observed the failure owns no
+    // kernel authority. Queue a new root that records signal death before its
+    // own detached onExit.
+    this.#runOrDeferKernelEntry(
+      `Worker launch failure pid=${pid}`,
       (entry) => {
-        disposition = this.#startProcessWorkerWhenRunnableWithinKernelEntry(
+        this.#notifyHostProcessCrashedWithinKernelEntry(
           pid,
-          expectedMemory,
-          start,
-          cancel,
-          onStartError,
+          "workerStartRefused",
           entry,
-          expectedSource,
         );
       },
     );
-    if (deferred || disposition === undefined) {
-      throw new KernelReentrantEntryError("process Worker start preflight");
-    }
-    return disposition;
-  }
-
-  #startProcessWorkerWhenRunnableWithinKernelEntry(
-    pid: number,
-    expectedMemory: WebAssembly.Memory,
-    start: () => void,
-    cancel: () => void,
-    onStartError: ((error: unknown) => boolean) | undefined,
-    entry: KernelWorkerEntryContext,
-    expectedSource?: ProcessMemorySource,
-  ): ProcessWorkerStartDisposition {
-    const registration = this.processes.get(pid);
-    if (!registration || registration.memory !== expectedMemory
-      || (expectedSource !== undefined && registration.source !== expectedSource)
-      || (registration.source instanceof GroupProcessAddressSpace && expectedSource === undefined)) {
-      entry.deferProtocolEffect(() => {
-        cancel();
-        return undefined;
-      });
-      return "stale";
-    }
-
-    if (registration.grouped) throw new MemoryGroupProtocolFault('Grouped constructors require their actual Rust operation');
-
-    const getState = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_state as (
-      pid: number,
-    ) => number;
-    const state = getState(pid);
-    if (state === PROCESS_STATE_EXITED) {
-      entry.deferProtocolEffect(() => {
-        cancel();
-        return undefined;
-      });
-      return "dead";
-    }
-    if (state < 0) {
-      entry.deferProtocolEffect(() => {
-        cancel();
-        return undefined;
-      });
-      return "stale";
-    }
-    const deferStart = (): ProcessWorkerStartDisposition => {
-      this.stoppedPids.add(pid);
-      const entry: DeferredProcessWorkerStart = {
-        expectedMemory,
-        expectedRegistration: registration,
-        expectedSource: registration.source,
-        start,
-        cancel,
-        onStartError,
-      };
-      let entries = this.deferredProcessWorkerStarts.get(pid);
-      if (!entries) {
-        entries = new Set();
-        this.deferredProcessWorkerStarts.set(pid, entries);
-      }
-      entries.add(entry);
-      return "deferred";
-    };
-
-    if (state === PROCESS_STATE_STOPPED) {
-      return deferStart();
-    }
-    if (state !== PROCESS_STATE_RUNNING) {
-      entry.deferProtocolEffect(() => {
-        cancel();
-        return undefined;
-      });
-      return "stale";
-    }
-
-    // A CONTINUED wake may have arrived while async fork/spawn/exec had no
-    // registered channel to inspect. Queue this constructor first, then make
-    // the now-registered generation pass through the same all-thread signal
-    // barrier before any guest instruction can execute.
-    if (this.pendingResumePids?.has(pid) || this.stoppedPids?.has(pid)) {
-      deferStart();
-      if (this.resumeStoppedProcess(pid, entry)) return "started";
-      // Direct resume preflight can apply a retained default stop and enqueue
-      // a STOPPED wake outside the ordinary wake-drain call stack (notably an
-      // exec handoff). Service it now so the parent does not remain asleep.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      const postResumeState = getState(pid);
-      if (postResumeState === PROCESS_STATE_EXITED) return "dead";
-      if (postResumeState < 0) return "stale";
-      return "deferred";
-    }
-
-    // The Process may have continued before its ordinary wake event was
-    // drained. Without an unregistered-resume barrier, the direct state query
-    // is authoritative for launch permission.
-    this.stoppedPids.delete(pid);
-    entry.deferProtocolTransactionStart(() => {
-      try {
-        start();
-      } catch (error) {
-        cancel();
-        if (onStartError?.(error) === true) return undefined;
-        throw error;
-      }
-      return undefined;
-    });
-    return "started";
   }
 
   #runScheduledListenerRoot(
@@ -15026,7 +13113,6 @@ export class CentralizedKernelWorker {
     // its settlement decrements BEFORE re-entry. A second native waiter can
     // steal notify(count=1) from the guest and strand a COMPLETE exit request.
     if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) !== 0) return;
-    if (!this.#terminalProcessTeardown && this.deferChannelWhileStopped(channel)) return;
 
     const currentStatus = this.loadChannelStatus(channel);
 
@@ -15047,6 +13133,19 @@ export class CentralizedKernelWorker {
         this.handleSyscall(channel);
       }
       return;
+    }
+
+    // Control arm (a) of the in-thread kernel measurements: spin briefly for
+    // the next request before arming waitAsync, as FlexSC/SQPOLL-style
+    // pollers do. Diagnostic only (KANDELO_CHANNEL_SPIN_NS); off by default.
+    if (CHANNEL_SPIN_NS > 0 && !(channel.source instanceof GroupProcessAddressSpace)) {
+      const deadline = performance.now() + CHANNEL_SPIN_NS / 1e6;
+      while (performance.now() < deadline) {
+        if (this.loadChannelStatus(channel) === CH_PENDING) {
+          this.handleSyscall(channel);
+          return;
+        }
+      }
     }
 
     // Wait for status to change from its current value.
@@ -15103,11 +13202,15 @@ export class CentralizedKernelWorker {
 
     if (waitResult.async) {
       let retiredWhenSettled = false;
+      let replacedImage = false;
       this.#continueWaitAsyncListenerRoot(
         waitResult.value,
         `channel wait continuation pid=${channel.pid}`,
         () => {
-          if (retiredWhenSettled) return;
+          if (retiredWhenSettled) {
+            if (replacedImage) this.#watchReplacedImageChannel(channel);
+            return;
+          }
           // Check that this exact registration generation is still current.
           if (!this.isRegisteredChannel(channel)) return;
           // Status changed — re-enter to check new value
@@ -15121,14 +13224,23 @@ export class CentralizedKernelWorker {
           retiredWhenSettled =
             this.retiredChannelListeners?.has(channel) === true;
           if (retiredWhenSettled) {
-            if (finalListener) this.acknowledgeRetiredChannelListener(channel);
+            replacedImage = finalListener && channel.replacedImageGeneration !== undefined;
+            if (finalListener && !replacedImage) this.acknowledgeRetiredChannelListener(channel);
           }
         },
       );
     } else {
       observations.delete(observation);
       if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-      this.finishChannelListenerWait(channel);
+      const finalListener = this.finishChannelListenerWait(channel);
+      if (finalListener && channel.replacedImageGeneration !== undefined
+        && this.retiredChannelListeners?.has(channel)) {
+        this.#scheduleImmediateListenerRoot(
+          `replaced image channel pid=${channel.pid}`,
+          () => this.#watchReplacedImageChannel(channel),
+        );
+        return;
+      }
       // Synchronous result — status already changed from what we expected
       // Re-check on next tick to avoid stack overflow from tight loops
       this.relistenChannel(channel);
@@ -15163,151 +13275,18 @@ export class CentralizedKernelWorker {
     return this.#kernelPointerWidth === 8 ? BigInt(exact) : exact;
   }
 
+  /** `pid`'s recent syscalls; "" when the kernel is busy or has none. */
   dumpLastSyscalls(pid: number): string {
-    return this.processes.get(pid)?.lastSyscalls?.join("\n") ?? "";
-  }
-
-  /** Read a null-terminated C string from process memory */
-  private readCString(memory: ProcessMemorySource, ptr: number, maxLen = 256): string {
-    if (ptr === 0) return "(null)";
-    if (memory instanceof GroupProcessAddressSpace) {
-      try {
-        const captured = captureProcessRead(memory);
-        const length = Math.max(0, Math.min(maxLen, captured.byteLength - ptr));
-        const nul = captured.findZero(ptr, length);
-        return new TextDecoder().decode(captured.readBytes(ptr, nul < 0 ? length : nul));
-      } catch { return "<unreadable>"; }
-    }
-    const mem = new Uint8Array(memory.buffer);
-    let len = 0;
-    while (len < maxLen && ptr + len < mem.length && mem[ptr + len] !== 0) len++;
-    // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-    // TextDecoder.decode() rejects views over SharedArrayBuffer in Chrome;
-    // copy into a non-shared scratch first.
-    const copy = new Uint8Array(len);
-    copy.set(mem.subarray(ptr, ptr + len));
-    return new TextDecoder().decode(copy);
-  }
-
-  private readBytesPreview(memory: ProcessMemorySource, ptr: number, len: number, maxLen = 160): string {
-    if (ptr === 0 || len <= 0) return "";
-    if (memory instanceof GroupProcessAddressSpace) {
-      try {
-        const length = Math.max(0, Math.min(len, maxLen, memory.byteLength - ptr));
-        return new TextDecoder("utf-8", { fatal: false }).decode(memory.readBytes(ptr, length));
-      } catch { return "<unreadable>"; }
-    }
-    const mem = new Uint8Array(memory.buffer);
-    const capped = Math.max(0, Math.min(len, maxLen, mem.length - ptr));
-    if (capped <= 0) return "";
-    const copy = new Uint8Array(capped);
-    copy.set(mem.subarray(ptr, ptr + capped));
-    return new TextDecoder("utf-8", { fatal: false }).decode(copy);
-  }
-
-  private formatPollFds(memory: ProcessMemorySource, ptr: number, nfds: number): string {
-    if (ptr === 0 || nfds <= 0) return "";
-    const view = processDataView(memory);
-    const entries: string[] = [];
-    const capped = Math.min(nfds, 8);
-    for (let i = 0; i < capped; i++) {
-      const off = ptr + i * STRUCT_SIZE_WASM_POLL_FD;
-      if (off + STRUCT_SIZE_WASM_POLL_FD > view.byteLength) break;
-      const fd = view.getInt32(off + WASM_POLL_FD_FD_OFFSET, true);
-      const events = view.getInt16(
-        off + WASM_POLL_FD_EVENTS_OFFSET,
-        true,
-      );
-      const revents = view.getInt16(
-        off + WASM_POLL_FD_REVENTS_OFFSET,
-        true,
-      );
-      entries.push(`{fd:${fd},events:0x${(events & 0xffff).toString(16)},revents:0x${(revents & 0xffff).toString(16)}}`);
-    }
-    if (nfds > capped) entries.push("...");
-    return entries.join(",");
+    if (!this.#initialized) return "";
+    let history = "";
+    this.#runKernelEntryNowOrReject("syscall history", (entry) => {
+      history = this.#syscallHistoryWithinKernelEntry(pid, entry);
+      return undefined;
+    });
+    return history;
   }
 
   /** Format a syscall for logging, decoding path/string args from process memory */
-  private formatSyscallEntry(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: number[],
-    diagnosticArgs: readonly ChannelScalarValue[] = args,
-  ): string {
-    const name = SYSCALL_NAMES[syscallNr] ?? `syscall_${syscallNr}`;
-    const pid = channel.pid;
-    const tid = this.channelTids.get(`${pid}:${channel.channelOffset}`);
-    const tidSuffix = tid !== undefined ? `:t${tid}` : ``;
-
-    // Decode args based on syscall type
-    switch (syscallNr) {
-      case ABI_SYSCALLS.Open: // open(path, flags, mode)
-        return `[${pid}${tidSuffix}] open("${this.readCString(channel.source, args[0])}", 0x${(args[1] >>> 0).toString(16)}, 0o${(args[2] >>> 0).toString(8)})`;
-      case ABI_SYSCALLS.Openat: // openat(dirfd, path, flags, mode)
-        return `[${pid}${tidSuffix}] openat(${args[0]}, "${this.readCString(channel.source, args[1])}", 0x${(args[2] >>> 0).toString(16)}, 0o${(args[3] >>> 0).toString(8)})`;
-      case ABI_SYSCALLS.Stat: // stat(path, buf)
-        return `[${pid}${tidSuffix}] stat("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Lstat: // lstat(path, buf)
-        return `[${pid}${tidSuffix}] lstat("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Fstatat: // fstatat(dirfd, path, buf, flags)
-        return `[${pid}${tidSuffix}] fstatat(${args[0]}, "${this.readCString(channel.source, args[1])}", 0x${(args[3] >>> 0).toString(16)})`;
-      case ABI_SYSCALLS.Access: // access(path, mode)
-        return `[${pid}${tidSuffix}] access("${this.readCString(channel.source, args[0])}", ${args[1]})`;
-      case ABI_SYSCALLS.Faccessat: // faccessat(dirfd, path, mode, flags)
-        return `[${pid}${tidSuffix}] faccessat(${args[0]}, "${this.readCString(channel.source, args[1])}", ${args[2]})`;
-      case ABI_SYSCALLS.Chdir: // chdir(path)
-        return `[${pid}${tidSuffix}] chdir("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Opendir: // opendir(path)
-        return `[${pid}${tidSuffix}] opendir("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Readlink: // readlink(path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] readlink("${this.readCString(channel.source, args[0])}", ${args[2]})`;
-      case ABI_SYSCALLS.Readlinkat: // readlinkat(dirfd, path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] readlinkat(${args[0]}, "${this.readCString(channel.source, args[1])}", ${args[3]})`;
-      case ABI_SYSCALLS.Realpath: // realpath(path, buf, bufsiz)
-        return `[${pid}${tidSuffix}] realpath("${this.readCString(channel.source, args[0])}")`;
-      case ABI_SYSCALLS.Read: // read(fd, buf, count)
-        return `[${pid}${tidSuffix}] read(${args[0]}, ${args[2]})`;
-      case ABI_SYSCALLS.Write: // write(fd, buf, count)
-        return `[${pid}${tidSuffix}] write(${args[0]}, ${args[2]}, ${JSON.stringify(this.readBytesPreview(channel.source, args[1], args[2]))})`;
-      case ABI_SYSCALLS.Close: // close(fd)
-        return `[${pid}${tidSuffix}] close(${args[0]})`;
-      case ABI_SYSCALLS.Fstat: // fstat(fd, buf)
-        return `[${pid}${tidSuffix}] fstat(${args[0]})`;
-      case ABI_SYSCALLS.Fcntl: // fcntl(fd, cmd, arg)
-        return `[${pid}${tidSuffix}] fcntl(${args[0]}, ${args[1]}, ${args[2]})`;
-      case ABI_SYSCALLS.Mmap: // mmap(addr, len, prot, flags, fd, offset)
-        return `[${pid}${tidSuffix}] mmap(0x${args[0].toString(16)}, ${args[1]}, ${args[2]}, 0x${(args[3] >>> 0).toString(16)}, ${args[4]}, ${diagnosticArgs[5]})`;
-      case ABI_SYSCALLS.Pread:
-        return `[${pid}${tidSuffix}] pread(${args[0]}, 0x${args[1].toString(16)}, ${args[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Pwrite:
-        return `[${pid}${tidSuffix}] pwrite(${args[0]}, 0x${args[1].toString(16)}, ${args[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Ftruncate:
-        return `[${pid}${tidSuffix}] ftruncate(${args[0]}, ${diagnosticArgs[1]})`;
-      case ABI_SYSCALLS.Truncate:
-        return `[${pid}${tidSuffix}] truncate(0x${args[0].toString(16)}, ${diagnosticArgs[1]})`;
-      case ABI_SYSCALLS.Fallocate:
-        return `[${pid}${tidSuffix}] fallocate(${args[0]}, ${args[1]}, ${diagnosticArgs[2]}, ${diagnosticArgs[3]})`;
-      case ABI_SYSCALLS.Munmap: // munmap(addr, len)
-        return `[${pid}${tidSuffix}] munmap(0x${args[0].toString(16)}, ${args[1]})`;
-      case ABI_SYSCALLS.Brk: // brk(addr)
-        return `[${pid}${tidSuffix}] brk(0x${args[0].toString(16)})`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE: // execve(path, argv, envp)
-        return `[${pid}${tidSuffix}] execve("${this.readCString(channel.source, args[0])}")`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_FORK: return `[${pid}${tidSuffix}] fork()`;
-      case HOST_INTERCEPTED_SYSCALLS.SYS_VFORK: return `[${pid}${tidSuffix}] vfork()`;
-      case ABI_SYSCALLS.Clone: // clone(flags, stack, ptid, tls, ctid)
-        return `[${pid}${tidSuffix}] clone(0x${(args[0] >>> 0).toString(16)})`;
-      case ABI_SYSCALLS.Exit: return `[${pid}${tidSuffix}] exit(${args[0]})`;
-      case ABI_SYSCALLS.Poll: // poll(fds, nfds, timeout)
-        return `[${pid}${tidSuffix}] poll(${args[1]}, ${args[2]}, [${this.formatPollFds(channel.source, args[0], args[1])}])`;
-      case ABI_SYSCALLS.Ioctl: // ioctl(fd, cmd, arg)
-        return `[${pid}${tidSuffix}] ioctl(${args[0]}, 0x${(args[1] >>> 0).toString(16)})`;
-      default:
-        return `[${pid}${tidSuffix}] ${name}(${diagnosticArgs.filter((_, i) => i < 3).join(", ")})`;
-    }
-  }
-
   /** Format a syscall return value for logging */
   private formatSyscallReturn(
     syscallNr: number,
@@ -15499,6 +13478,8 @@ export class CentralizedKernelWorker {
     }
     if (binding.token === undefined) {
       const captured = binding.store.completion(binding.receipt, protocol.commands.capture, entry);
+      // The request outlived its image; see #captureChannelRequest.
+      if (captured.effect === protocol.effects.acknowledged) return captured;
       binding.token = captured.token;
       if ((captured.flags & protocol.flags.automatic) !== 0) {
         this.#driveGroupChannelEffect(channel, binding,
@@ -15531,6 +13512,15 @@ export class CentralizedKernelWorker {
         } finally {
           this.currentHandlePid = previousHandlePid;
         }
+        // WHY: Rust acknowledges a capture without a call only when the
+        // request outlived its image (group_request_outlived_image): the
+        // process ended and its stopped image's retirement owns this Worker
+        // and channel. There is no call to dispatch, complete or relisten,
+        // and no handler is active on the channel.
+        if (groupRequest.effect === protocol.effects.acknowledged) {
+          channel.handling = false;
+          return null;
+        }
         binding.token = groupRequest.token;
         if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
           this.#driveGroupChannelEffect(channel, binding,
@@ -15561,7 +13551,7 @@ export class CentralizedKernelWorker {
       if (entropy) {
         if (this.#completeTerminalTeardownChannel(channel, entry)
           || this.handleExitedProcessChannel(channel, entry)
-          || this.deferChannelWhileStopped(channel)) return null;
+          || this.#holdIfStopped(channel, entry)) return null;
         this.#advanceEntropyRead(channel, entropy, entry);
         return null;
       }
@@ -15687,8 +13677,8 @@ export class CentralizedKernelWorker {
     if (!this.#captureChannelRequest(channel, entry)) return;
     if (this.#completeTerminalTeardownChannel(channel, entry)) return;
     if (this.handleExitedProcessChannel(channel, entry)) return;
-    if (this.deferChannelWhileStopped(channel)) return;
     try {
+      if (this.#holdIfStopped(channel, entry)) return;
       if (PROFILING) {
         const pv = processDataView(channel.source, channel.channelOffset);
         const nr = pv.getUint32(CH_SYSCALL, true);
@@ -15734,14 +13724,6 @@ export class CentralizedKernelWorker {
         // Rust may already have committed irreversible exit cleanup. Keep the
         // mismatched host lifecycle view inert instead of publishing EIO or
         // relistening the exited process's mailbox.
-        console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
-        this.#failKernelInstance(err);
-        return;
-      }
-      if (err instanceof KernelIpcShmatRollbackError) {
-        // Rust accepted the attachment, but the host could not prove that both
-        // its process mapping and Rust's attachment count were restored.
-        // Continuing would make later ownership decisions from split state.
         console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
         this.#failKernelInstance(err);
         return;
@@ -15797,6 +13779,31 @@ export class CentralizedKernelWorker {
         return this.#runKernelEntryOperation(scope, effects, operation);
       },
       dedupeKey,
+    );
+  }
+
+  /**
+   * Run one kernel entry now, or return true without retaining it when the
+   * gate is owned or a direct syscall holds the kernel lock. For callers that
+   * treat true as "did not run" and retry on a later host turn: a queued
+   * entry would also run later, so the operation would run twice.
+   */
+  #runKernelEntryNowOrReject(
+    label: string,
+    operation: (entry: KernelWorkerEntryContext) => undefined,
+  ): boolean {
+    return this.#kernelEntryGate.runOrDeferVoidIngress(
+      label,
+      (scope, effects) => {
+        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
+          return this.#runKernelEntryOperation(scope, effects, (entry) =>
+            this.#runNativeFsObservedOperation(entry, operation),
+          );
+        }
+        return this.#runKernelEntryOperation(scope, effects, operation);
+      },
+      undefined,
+      "reject",
     );
   }
 
@@ -16344,33 +14351,14 @@ export class CentralizedKernelWorker {
   ): void {
     console.error(`[handleSyscall] FATAL ${reason}`);
     channel.handling = true;
-    try {
-      this.#notifyHostProcessCrashedWithinKernelEntry(
-        channel.pid,
-        SIGSEGV,
-        entry,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      console.error(
-        `[handleSyscall] Failed to record process ${channel.pid} crash in kernel:`,
-        error,
-      );
-      throw error;
-    }
-    // WHY: terminating Workers is externally visible and can synchronously
-    // trigger teardown callbacks. Publish it only after Rust accepted the
-    // signal-death transition and this exact scope has been revoked.
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(channel.pid, 128 + SIGSEGV);
-    });
+    this.#notifyHostProcessCrashedWithinKernelEntry(channel.pid, "protocolFailure", entry);
   }
 
   /**
    * Settle the narrow mailbox handshake that can race process-wide teardown.
    *
-   * `hostReaped` is set only after Rust has transitioned the authoritative
-   * Process to Exited (or accepted a host-crash transition). Node and browser
+   * `ended` is set only after Rust has transitioned the authoritative
+   * Process to Exited. Node and browser
    * deliberately keep that process's exact channel objects registered until
    * their Workers are gone. During that interval, musl must finish its
    * EXIT_GROUP -> EXIT unwind, while sibling threads may already have posted a
@@ -16384,7 +14372,7 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry?: KernelWorkerEntryContext,
   ): boolean {
-    if (!this.hostReaped?.has(channel.pid)) return false;
+    if (!this.#hasEnded(channel.pid)) return false;
     this.retireChannelHostWaits(channel, entry);
     this.#forgetBlockingRetrySnapshotAfterKernelLifecycle(channel);
     channel.waitHandle = undefined;
@@ -16398,7 +14386,7 @@ export class CentralizedKernelWorker {
       // duplicate into the dead Process or repeat parent/onExit notification.
       this.completeProcessExitHandshake(channel, syscallNr, entry);
     } else {
-      this.discardStoppedChannelState(channel);
+      channel.heldResult = undefined;
       // Rust has already committed exit. A parked Worker still needs to
       // unwind: JSC cannot reclaim it through terminate() while Atomics.wait
       // is blocked. A private terminal marker unwinds it without another
@@ -16435,17 +14423,10 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #retireExitedProcessChannels(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    initiatingChannel?: ChannelInfo,
-  ): void {
-    if (!this.hostReaped.has(pid)) return;
-    const registration = this.processes.get(pid);
-    if (!registration) return;
+  /** Answer what the threads of an ended process ask, so that they leave. */
+  #retireExitedProcessChannels(registration: ProcessRegistration, entry: KernelWorkerEntryContext): void {
     for (const channel of registration.channels) {
-      if (channel === initiatingChannel) continue;
-      this.discardStoppedChannelState(channel);
+      channel.heldResult = undefined;
       const status = this.loadChannelStatus(channel);
       if (status === CH_PENDING) this.handleExitedProcessChannel(channel, entry);
     }
@@ -16537,39 +14518,11 @@ export class CentralizedKernelWorker {
     }
     const diagnosticArgs = channelDiagnosticArguments(origArgs, adjustedArgs);
 
-    // The platform reports process failures before detaching the registration.
     const registration = this.processes.get(channel.pid);
-    if (registration) {
-      const history = registration.lastSyscalls ??= [];
-      history.push(`  ${this.formatSyscallEntry(
-        channel,
-        syscallNr,
-        origArgs,
-        diagnosticArgs,
-      )}`);
-      if (history.length > 30) history.shift();
-    }
-
-    // Opt-in live trace ring. enableSyscallTrace() flips the flag; the
-    // host polls via drainSyscallTrace(). Zero cost when off.
-    if (this.syscallTraceEnabled) {
-      if (this.syscallTraceRing.length >= this.syscallTraceCap) {
-        // Drop the oldest entry; a forgotten subscriber shouldn't blow memory.
-        this.syscallTraceRing.shift();
-      }
-      this.syscallTraceRing.push({
-        t: performance.now(),
-        pid: channel.pid,
-        nr: syscallNr,
-        args: diagnosticArgs,
-        decoded: this.formatSyscallEntry(
-          channel,
-          syscallNr,
-          origArgs,
-          diagnosticArgs,
-        ),
-      });
-    }
+    // The kernel records the call, as the program passed it, for the
+    // syscall trace and the process's failure history; the in-thread
+    // kernel records its direct calls the same way.
+    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, diagnosticArgs, entry);
 
     // Syscall logging (enable globally via enableSyscallLog, or filter by
     // process pointer width via syscallLogPtrWidth — useful when a single
@@ -16580,12 +14533,7 @@ export class CentralizedKernelWorker {
     const logging = !!this.config.enableSyscallLog || matchesWidthFilter;
     let logEntry = "";
     if (logging) {
-      logEntry = this.formatSyscallEntry(
-        channel,
-        syscallNr,
-        origArgs,
-        diagnosticArgs,
-      );
+      logEntry = this.#lastSyscallLineWithinKernelEntry(channel.pid, entry);
     }
 
     if (channel.source instanceof GroupProcessAddressSpace
@@ -16608,7 +14556,7 @@ export class CentralizedKernelWorker {
         origArgs,
         entry,
       );
-    if (mayFlushSharedBacking && this.hostReaped?.has(channel.pid)) return;
+    if (mayFlushSharedBacking && this.#hasEnded(channel.pid)) return;
     if (!flushedSharedBacking) {
       this.completeChannel(
         channel,
@@ -16618,7 +14566,6 @@ export class CentralizedKernelWorker {
         -1,
         EIO,
         [],
-        undefined,
         entry,
       );
       return;
@@ -16642,7 +14589,6 @@ export class CentralizedKernelWorker {
           -1,
           protectionError,
           [],
-          undefined,
           entry,
         );
         return;
@@ -16683,6 +14629,7 @@ export class CentralizedKernelWorker {
       if (logging) console.error(logEntry);
       this.handleFork(
         channel,
+        syscallNr,
         origArgs,
         syscallNr === SYS_VFORK
           ? PROCESS_FORK_MODE_VFORK
@@ -16698,15 +14645,9 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    if (syscallNr === SYS_EXECVE) {
+    if (syscallNr === SYS_EXECVE || syscallNr === SYS_EXECVEAT) {
       if (logging) console.error(logEntry);
-      this.handleExec(channel, origArgs, entry);
-      return;
-    }
-
-    if (syscallNr === SYS_EXECVEAT) {
-      if (logging) console.error(logEntry);
-      this.handleExecveat(channel, origArgs, entry);
+      this.#handleExec(channel, syscallNr, origArgs, entry);
       return;
     }
 
@@ -16775,11 +14716,6 @@ export class CentralizedKernelWorker {
     // kernel reads the caller's `struct flock` itself and parks a blocking
     // request (runtime_core::wait_retry).)
 
-    // --- SysV IPC: shmat needs host-side process memory allocation ---
-    if (syscallNr === SYS_SHMAT) {
-      this.handleIpcShmat(channel, origArgs, rawArgs, entry);
-      return;
-    }
     // (SysV msgsnd/msgrcv/msgctl/shmctl/semctl and the POSIX mqueue syscalls
     // now go through the normal kernel path. Their caller structures —
     // `msgbuf`'s native `long` prefix, the cmd-dependent `msqid_ds`/`shmid_ds`
@@ -16825,7 +14761,6 @@ export class CentralizedKernelWorker {
         -1,
         EINVAL,
         [],
-        undefined,
         entry,
       );
       return;
@@ -16889,7 +14824,6 @@ export class CentralizedKernelWorker {
             -1,
             EOVERFLOW,
             [],
-            undefined,
             entry,
           );
           return;
@@ -16965,7 +14899,6 @@ export class CentralizedKernelWorker {
             -1,
             EFAULT,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17003,7 +14936,6 @@ export class CentralizedKernelWorker {
             -1,
             EFAULT,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17018,7 +14950,6 @@ export class CentralizedKernelWorker {
             -1,
             EFAULT,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17041,7 +14972,6 @@ export class CentralizedKernelWorker {
             -1,
             EFAULT,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17057,7 +14987,6 @@ export class CentralizedKernelWorker {
               -1,
               EINVAL,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17068,7 +14997,7 @@ export class CentralizedKernelWorker {
         try {
           value = processMem.dataView(derefPtr, 4).getUint32(0, true);
         } catch {
-          this.completeChannel(channel, syscallNr, origArgs, undefined, -1, EFAULT, [], undefined, entry);
+          this.completeChannel(channel, syscallNr, origArgs, undefined, -1, EFAULT, [], entry);
           return;
         }
         capturedDerefU32Inputs[desc.size.argIndex] = { processPointer: derefPtr, value };
@@ -17097,7 +15026,6 @@ export class CentralizedKernelWorker {
             -1,
             EINVAL,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17126,7 +15054,6 @@ export class CentralizedKernelWorker {
               -1,
               EINVAL,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17146,7 +15073,6 @@ export class CentralizedKernelWorker {
               -1,
               EINVAL,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17220,7 +15146,6 @@ export class CentralizedKernelWorker {
               -1,
               EFAULT,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17241,7 +15166,6 @@ export class CentralizedKernelWorker {
               -1,
               EFAULT,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17267,7 +15191,6 @@ export class CentralizedKernelWorker {
               -1,
               result.errno,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17292,7 +15215,6 @@ export class CentralizedKernelWorker {
               -1,
               EFAULT,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17315,7 +15237,6 @@ export class CentralizedKernelWorker {
               -1,
               EFAULT,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17333,7 +15254,6 @@ export class CentralizedKernelWorker {
               -1,
               EINVAL,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17363,7 +15283,6 @@ export class CentralizedKernelWorker {
             -1,
             EINVAL,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17468,7 +15387,6 @@ export class CentralizedKernelWorker {
               -1,
               EFAULT,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17492,7 +15410,6 @@ export class CentralizedKernelWorker {
                 -1,
                 EINVAL,
                 [],
-                undefined,
                 entry,
               );
               return;
@@ -17536,7 +15453,6 @@ export class CentralizedKernelWorker {
             -1,
             E2BIG,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17577,7 +15493,6 @@ export class CentralizedKernelWorker {
             -1,
             E2BIG,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17679,7 +15594,7 @@ export class CentralizedKernelWorker {
         rawArgs[5] ?? 0n,
         entry,
       );
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
       if (preparation.kind === "error") {
         // Regular-file host setup is part of mmap. Fail before invoking the
         // kernel so MAP_FIXED cannot destroy an existing interval first.
@@ -17691,7 +15606,6 @@ export class CentralizedKernelWorker {
           -1,
           preparation.errno,
           [],
-          undefined,
           entry,
         );
         return;
@@ -17703,11 +15617,11 @@ export class CentralizedKernelWorker {
       if (syscallNr === SYS_MUNMAP && origArgs[1] > 0 && origArgs[0] % 65536 === 0) {
         const flushStatus = this.flushSharedMappings(channel,
           [origArgs[0], alignWasmPageLength(origArgs[1])], entry);
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
         if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           this.completeChannel(channel, syscallNr, origArgs, undefined,
-            -1, -flushStatus, [], undefined, entry);
+            -1, -flushStatus, [], entry);
           return;
         }
       }
@@ -17726,7 +15640,6 @@ export class CentralizedKernelWorker {
             -1,
             preflightError,
             [],
-            undefined,
             entry,
           );
           return;
@@ -17738,25 +15651,15 @@ export class CentralizedKernelWorker {
           && (remapFlags & MREMAP_MAYMOVE) !== 0
           && fixedDestination % WASM_PAGE_SIZE === 0
         ) {
-          // MREMAP_FIXED replaces its destination as MAP_FIXED does: make the
-          // process memory large enough to hold it and publish any shared
-          // mapping there while its bytes are intact. The kernel still
-          // validates the request; a refusal leaves only the memory growth.
+          // MREMAP_FIXED replaces its destination as MAP_FIXED does: publish
+          // any shared mapping there while its bytes are intact.
           const destination = [fixedDestination, alignWasmPageLength(origArgs[2]!)];
-          let destinationError = this.ensureFixedMmapProcessMemoryCapacity(
-            channel,
-            destination,
-            entry,
-          ) ? 0 : ENOMEM;
-          if (destinationError === 0) {
-            const flushStatus = this.flushSharedMappings(channel, destination, entry);
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
-            if (flushStatus < 0) destinationError = -flushStatus;
-          }
-          if (destinationError !== 0) {
+          const flushStatus = this.flushSharedMappings(channel, destination, entry);
+          if (this.#hasEnded(channel.pid)) return;
+          if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
+          if (flushStatus < 0) {
             this.completeChannel(channel, syscallNr, origArgs, undefined,
-              -1, destinationError, [], undefined, entry);
+              -1, -flushStatus, [], entry);
             return;
           }
         }
@@ -17764,31 +15667,6 @@ export class CentralizedKernelWorker {
 
       try {
         if (syscallNr === SYS_MMAP && (origArgs[3] & MAP_FIXED) !== 0) {
-          if (!this.ensureFixedMmapProcessMemoryCapacity(
-            channel,
-            origArgs,
-            entry,
-          )) {
-            if (fileSharedMmapPreparation?.kind === "prepared") {
-              this.releasePreparedSharedMmap(
-                fileSharedMmapPreparation.context,
-                entry,
-              );
-              fileSharedMmapPreparation = null;
-            }
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              ENOMEM,
-              [],
-              undefined,
-              entry,
-            );
-            return;
-          }
           // Flush the replaced mapping while its kernel interval and process
           // bytes are both still intact.
           const flushedReplacement = this.flushSharedMappings(
@@ -17799,7 +15677,7 @@ export class CentralizedKernelWorker {
             ],
             entry,
           );
-          if (this.hostReaped?.has(channel.pid)) {
+          if (this.#hasEnded(channel.pid)) {
             if (fileSharedMmapPreparation?.kind === "prepared") {
               this.releasePreparedSharedMmap(
                 fileSharedMmapPreparation.context,
@@ -17826,7 +15704,6 @@ export class CentralizedKernelWorker {
               -1,
               -flushedReplacement,
               [],
-              undefined,
               entry,
             );
             return;
@@ -17871,7 +15748,6 @@ export class CentralizedKernelWorker {
           -1,
           E2BIG,
           [],
-          undefined,
           entry,
         );
         return;
@@ -17982,13 +15858,8 @@ export class CentralizedKernelWorker {
         }
         // If the kernel throws (e.g., invalid memory access), complete the
         // channel with -EIO to unblock the process rather than deadlocking.
-        const recentSyscalls = this.dumpLastSyscalls(channel.pid);
-        const throwEntry = logEntry || this.formatSyscallEntry(
-          channel,
-          syscallNr,
-          origArgs,
-          diagnosticArgs,
-        );
+        const recentSyscalls = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
+        const throwEntry = logEntry || recentSyscalls.split("\n").at(-1)?.trim() || `syscall ${syscallNr}`;
         console.error(throwEntry + " = KERNEL THROW");
         if (recentSyscalls) {
           console.error(
@@ -18043,7 +15914,7 @@ export class CentralizedKernelWorker {
           );
           fileSharedMmapPreparation = null;
         }
-        this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return;
       }
 
@@ -18136,188 +16007,67 @@ export class CentralizedKernelWorker {
           ],
           entry,
         );
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
-      // --- Process memory growth for brk/mmap/mremap ---
-      // The kernel's ensure_memory_covers() grows the KERNEL's Wasm memory, not
-      // the process's. We must grow the process's
-      // WebAssembly.Memory here so the process can access the new addresses.
-      if (
-        retVal > 0
-        && (
-          syscallNr === SYS_BRK
-          || syscallNr === SYS_MMAP
-          || syscallNr === SYS_MREMAP
-        )
-      ) {
-        try {
-          this.ensureProcessMemoryCovers(
-            channel.pid,
-            channel.memory,
-            channel.source,
-            syscallNr,
-            retVal,
-            origArgs,
-            entry,
-          );
-        } catch (err) {
-          this.#rethrowKernelEntryFatal(err);
-          if (fileSharedMmapPreparation?.kind === "prepared") {
-            this.releasePreparedSharedMmap(
-              fileSharedMmapPreparation.context,
-              entry,
-            );
-            fileSharedMmapPreparation = null;
-          }
-          if (syscallNr === SYS_MMAP && (origArgs[3] & MAP_FIXED) === 0) {
-            let rollback: { retVal: number; errVal: number };
-            try {
-              rollback = this.runSyntheticMemorySyscall(channel, SYS_MUNMAP,
-                [retVal, alignWasmPageLength(origArgs[1])], entry);
-            } catch (rollbackError) {
-              this.#rethrowKernelEntryFatal(rollbackError);
-              this.#failKernelInstance(new Error("Unable to roll back mmap after process-memory setup failed", { cause: rollbackError }));
-              return;
-            }
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (rollback.retVal !== 0 || rollback.errVal !== 0) {
-              this.#failKernelInstance(new Error(`Kernel rejected mmap rollback after process-memory setup failed: errno ${rollback.errVal}`));
-              return;
-            }
-            fileSharedMmapPreparation = null;
-            if (err instanceof RangeError && processMemoryByteLength(channel.source) < retVal + origArgs[1]) {
-              retVal = -1;
-              publicationRetVal = -1;
-              errVal = ENOMEM;
-            } else {
-              throw err;
-            }
-          } else {
-            throw err;
-          }
-        }
-      }
-
-      // --- DEBUG: detect memory operations in legacy high control pages ---
-      const highControlFloor = this.highControlFloorForProcess(channel.pid);
-      if (syscallNr === SYS_MMAP && retVal > 0) {
-        const mmapAddr = retVal;
-        const mmapLen = origArgs[1];
-        if (
-          highControlFloor !== null &&
-          mmapAddr + mmapLen > highControlFloor
-        ) {
-          console.error(
-            `[MMAP ALERT] pid=${channel.pid} mmap returned 0x${mmapAddr.toString(16)} len=${mmapLen} — OVERLAPS THREAD REGION! args=[${diagnosticArgs.join(",")}]`,
-          );
-        }
-      }
-      if (
-        syscallNr === SYS_MREMAP &&
-        retVal > 0
-      ) {
-        const mremapAddr = retVal;
-        const mremapLen = origArgs[2];
-        if (
-          highControlFloor !== null &&
-          mremapAddr + mremapLen > highControlFloor
-        ) {
-          console.error(
-            `[MREMAP ALERT] pid=${channel.pid} mremap returned 0x${mremapAddr.toString(16)} len=${mremapLen} — OVERLAPS THREAD REGION!`,
-          );
-        }
-      }
-      if (
-        highControlFloor !== null &&
-        syscallNr === SYS_BRK &&
-        retVal > highControlFloor
-      ) {
-        console.error(
-          `[BRK ALERT] pid=${channel.pid} brk returned 0x${retVal.toString(16)} — IN THREAD REGION!`,
-        );
-      }
-
-      // --- mmap backing: populate files and register shared-memory intervals ---
+      // --- mmap: keep shared intervals equal to what they map ---
       if (syscallNr === SYS_MMAP && retVal > 0) {
         const mmapFd = origArgs[4];
         const mmapFlags = origArgs[3] >>> 0;
-        if (
-          (mmapFlags & MAP_SHARED) !== 0 &&
-          (mmapFlags & MAP_ANONYMOUS) !== 0
-        ) {
-          this.trackAnonymousSharedMapping(channel, retVal, origArgs);
-        } else if (mmapFd >= 0 && (mmapFlags & MAP_ANONYMOUS) === 0) {
-          if ((mmapFlags & MAP_SHARED) !== 0) {
-            const sharedResult =
-              fileSharedMmapPreparation?.kind === "prepared"
-                ? this.registerPreparedSharedMmap(
+        const anonymousShared =
+          (mmapFlags & MAP_SHARED) !== 0 && (mmapFlags & MAP_ANONYMOUS) !== 0;
+        if (anonymousShared || (mmapFd >= 0 && (mmapFlags & MAP_SHARED) !== 0)) {
+          const sharedResult = anonymousShared
+            ? this.registerAnonymousSharedMmap(channel, retVal, origArgs, entry)
+            : fileSharedMmapPreparation?.kind === "prepared"
+              ? this.registerPreparedSharedMmap(
+                  channel,
+                  retVal,
+                  fileSharedMmapPreparation.context,
+                  entry,
+                )
+              : fileSharedMmapPreparation?.kind === "kernel-file"
+                ? this.registerKernelFileSharedMmap(
                     channel,
                     retVal,
                     fileSharedMmapPreparation.context,
                     entry,
                   )
-                : fileSharedMmapPreparation?.kind === "kernel-file"
-                  ? this.registerKernelFileSharedMmap(
-                      channel,
-                      retVal,
-                      fileSharedMmapPreparation.context,
-                      entry,
-                    )
-                  : fileSharedMmapPreparation?.kind === "unsupported"
-                    ? fileSharedMmapPreparation
-                    : this.mapSharedMmapFromFile(
-                      channel,
-                      retVal,
-                      origArgs,
-                      rawArgs[5] ?? 0n,
-                      entry,
-                    );
-            fileSharedMmapPreparation = null;
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (sharedResult.kind === "unsupported") {
-              this.populateMmapFromFile(
+                : fileSharedMmapPreparation?.kind === "unsupported"
+                  ? fileSharedMmapPreparation
+                  : this.mapSharedMmapFromFile(
+                    channel,
+                    retVal,
+                    origArgs,
+                    rawArgs[5] ?? 0n,
+                    entry,
+                  );
+          fileSharedMmapPreparation = null;
+          if (this.#hasEnded(channel.pid)) return;
+          if (sharedResult.kind === "error") {
+            // The kernel has already reserved the interval. Undo that
+            // allocation and report the backing's failure truthfully;
+            // silently leaving an untracked MAP_SHARED mapping would lose
+            // writes and violate fd-close/fork coherence.
+            try {
+              this.runSyntheticMemorySyscall(
                 channel,
-                retVal,
-                origArgs,
-                rawArgs[5] ?? 0n,
+                SYS_MUNMAP,
+                [
+                  retVal,
+                  alignWasmPageLength(origArgs[1]),
+                ],
                 entry,
               );
-              if (this.hostReaped?.has(channel.pid)) return;
-            } else if (sharedResult.kind === "error") {
-              // The kernel has already reserved the interval. Undo that
-              // allocation and report the host-backing failure truthfully;
-              // silently leaving an untracked MAP_SHARED mapping would lose
-              // writes and violate fd-close/fork coherence.
-              try {
-                this.runSyntheticMemorySyscall(
-                  channel,
-                  SYS_MUNMAP,
-                  [
-                    retVal,
-                    alignWasmPageLength(origArgs[1]),
-                  ],
-                  entry,
-                );
-                if (this.hostReaped?.has(channel.pid)) return;
-              } catch (error) {
-                this.#rethrowKernelEntryFatal(error);
-                // Preserve the original mmap failure even if rollback itself
-                // cannot be completed. The guest must not observe success.
-              }
-              retVal = -1;
-              publicationRetVal = -1;
-              errVal = sharedResult.errno;
+              if (this.#hasEnded(channel.pid)) return;
+            } catch (error) {
+              this.#rethrowKernelEntryFatal(error);
+              // Preserve the original mmap failure even if rollback itself
+              // cannot be completed. The guest must not observe success.
             }
-          } else {
-            this.populateMmapFromFile(
-              channel,
-              retVal,
-              origArgs,
-              rawArgs[5] ?? 0n,
-              entry,
-            );
-            if (this.hostReaped?.has(channel.pid)) return;
+            retVal = -1;
+            publicationRetVal = -1;
+            errVal = sharedResult.errno;
           }
         }
       }
@@ -18341,7 +16091,7 @@ export class CentralizedKernelWorker {
             errVal = -status;
           }
         }
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
       // --- munmap: flush + clean up shared mapping tracking ---
@@ -18358,7 +16108,7 @@ export class CentralizedKernelWorker {
         );
       }
 
-      if (syscallNr === SYS_SHMDT && retVal === 0) {
+      if ((syscallNr === SYS_SHMAT && retVal > 0) || (syscallNr === SYS_SHMDT && retVal === 0)) {
         this.#refreshKernelSharedMappingPid(channel.pid, entry);
       }
       if (syscallNr === SYS_MREMAP && retVal > 0) {
@@ -18393,7 +16143,7 @@ export class CentralizedKernelWorker {
             : undefined,
           entry,
         );
-        if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#hasEnded(channel.pid)) return;
       }
 
       // --- POSIX mqueue notification ---
@@ -18528,7 +16278,6 @@ export class CentralizedKernelWorker {
               -1,
               EAGAIN,
               kernelResult.outputWrites,
-              undefined,
               entry,
             );
             return;
@@ -18553,16 +16302,8 @@ export class CentralizedKernelWorker {
       // thread parked in a host-owned blocking operation. They can also apply
       // process-wide stop/continue/terminate actions synchronously.
       //
-      // Two follow-ups are required:
-      //   (a) Wake any blocked syscalls on the target (pipe/poll/select) so
-      //       their handlers observe the new exit state and complete with the
-      //       right errno (handled by scheduleWakeBlockedRetries).
-      //   (b) For any process the kernel marked Exited but that is still
-      //       blocked outside a retry path (most importantly a kernel-owned
-      //       sleep or futex park), call handleProcessTerminated directly so the
-      //       parent's wait4 actually sees the killed child. Without this,
-      //       a `kill` of a sleeping child can leave the parent blocked even
-      //       though Rust has marked the child as an Exited zombie.
+      // Blocked syscalls of the target that this host retries (pipe, poll,
+      // select) have to look again (scheduleWakeBlockedRetries).
       if (
         errVal === 0 &&
         (syscallNr === SYS_KILL ||
@@ -18573,7 +16314,6 @@ export class CentralizedKernelWorker {
         // syscall. `kill` has no descriptor output, so this scratch reuse is safe.
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         this.scheduleWakeBlockedRetries(entry);
-        this.reapKilledProcessesAfterSyscall(entry);
         // Kernel-parked waits (wait4/waitid, sigtimedwait, sigsuspend,
         // futex, sleeps) are decided by the kernel's own signal settle, which
         // the drain above already ran.
@@ -18598,7 +16338,6 @@ export class CentralizedKernelWorker {
         publicationRetVal,
         errVal,
         kernelResult.outputWrites,
-        undefined,
         entry,
       );
     } catch (err) {
@@ -18667,7 +16406,6 @@ export class CentralizedKernelWorker {
     // Grouped channels publish signals and results through their Rust-owned
     // completion protocol. The combined export prepares ordinary memory.
     const combined = !(channel.source instanceof GroupProcessAddressSpace)
-      && !this.resumePreparedSignals?.has(channel)
       && typeof this.#kernelInstanceForEntry(entry).exports.kernel_handle_channel_record_complete === "function";
     const deliver = combined && ((this.activeChannelRequests.get(channel)?.requestFlags
       ?? new DataView(channel.memory.buffer, channel.channelOffset).getUint32(CH_REQUEST_FLAGS, true))
@@ -18730,7 +16468,7 @@ export class CentralizedKernelWorker {
       ) {
         throw err;
       }
-      const recent = this.dumpLastSyscalls(channel.pid);
+      const recent = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
       console.error(
         (logEntry || `syscall ${syscallNr}`)
           + " = KERNEL THROW (record path)",
@@ -18758,7 +16496,7 @@ export class CentralizedKernelWorker {
     }
     // The combined export encodes termination with the signal number.
     if (combined ? completion > RECORD_COMPLETION_EXIT : this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -18820,7 +16558,6 @@ export class CentralizedKernelWorker {
       publicationRetVal,
       normErr,
       [],
-      undefined,
       entry,
       token === undefined ? undefined : { token, tid },
     );
@@ -18860,33 +16597,9 @@ export class CentralizedKernelWorker {
       // the owning fork, clone, or staged-loader transition.
       return 0;
     }
-    const preparedSignals = this.resumePreparedSignals;
-    if (preparedSignals?.has(channel)) {
-      const channelView = processDataView(channel.source, channel.channelOffset);
-      const existingSignal = channelView.getUint32(CH_SIG_SIGNUM, true);
-      if (existingSignal > 0 && suppressRestart) {
-        channelView.setUint32(
-          CH_SIG_FLAGS,
-          channelView.getUint32(CH_SIG_FLAGS, true)
-            & ~SIGNAL_ACTION_RESTART,
-          true,
-        );
-      }
-      if (existingSignal > 0) return existingSignal;
-      // The channel was retired or the guest consumed the record without a
-      // normal publication path. Do not suppress a genuinely new signal.
-      preparedSignals.delete(channel);
-    }
-
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const dequeueSignal = exports.kernel_dequeue_signal as
-      ((
-        pid: number,
-        tid: number,
-        outPtr: KernelPointer,
-        outCapacity: number,
-      ) => number) | undefined;
-    if (!dequeueSignal) return 0;
+    const instance = this.#kernelInstanceForEntry(entry);
+    const exports = instance.exports;
+    if (!hasValidatedKernelEntryExport(instance, "kernel_dequeue_signal")) return 0;
 
     const tid = this.guestTidForChannel(channel);
     // Almost every syscall completes with no signal waiting. Rust answers
@@ -18942,8 +16655,10 @@ export class CentralizedKernelWorker {
       // A positive dequeue copied the record while the lease was active.
       const bytes = signalBytes!;
       if (suppressRestart) {
+        this.#suppressSignalRestart(channel, entry);
         // WHY: CH_SIG carries the effective action flags for this one
-        // interruption. A socket deadline makes Linux/POSIX restart
+        // interruption, and a kandelo.syscall-submit.v1 libc decides restart
+        // from them. A timed wait or socket deadline makes restart
         // inapplicable, so clear only SA_RESTART in the host-owned dequeue
         // snapshot before exposing any bytes to the shared guest mailbox.
         const flagsOffset = CH_SIG_FLAGS - CH_SIG_BASE;
@@ -18972,6 +16687,26 @@ export class CentralizedKernelWorker {
   }
 
   /**
+   * Tell the kernel that the operation this channel's task was blocked in
+   * suppresses SA_RESTART for the signal just dequeued for it. The kernel's
+   * handler frame then refuses the restart when an image importing
+   * kandelo.syscall-submit.v2 returns from the handler.
+   */
+  #suppressSignalRestart(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
+    const suppress = this.#kernelInstanceForEntry(entry).exports
+      .kernel_signal_suppress_restart as (pid: number, tid: number) => number;
+    const result = suppress(channel.pid, this.guestTidForChannel(channel));
+    if (result < 0) {
+      throw new KernelTaskBindingError(
+        channel.pid,
+        this.guestTidForChannel(channel),
+        -result,
+        `Kernel rejected restart suppression for process ${channel.pid}`,
+      );
+    }
+  }
+
+  /**
    * Complete a syscall by copying output data and notifying the process.
    */
   private completeChannel(
@@ -18982,13 +16717,12 @@ export class CentralizedKernelWorker {
     retVal: ChannelScalarValue,
     errVal: number,
     detachedOutput?: ChannelOutputWrite[],
-    deferredClone?: PreparedChannelCompletion["deferredClone"],
     entry?: KernelWorkerEntryContext,
     statLeaseRequest?: StatLeaseRequest,
   ): void {
     if (channel.source instanceof GroupProcessAddressSpace && !entry) {
       this.#runOrDeferKernelEntry('grouped syscall completion', next => {
-        this.completeChannel(channel, syscallNr, origArgs, argDescs, retVal, errVal, detachedOutput, deferredClone, next);
+        this.completeChannel(channel, syscallNr, origArgs, argDescs, retVal, errVal, detachedOutput, next);
         return undefined;
       });
       return;
@@ -19016,7 +16750,6 @@ export class CentralizedKernelWorker {
         )
         && (
           entry !== undefined
-          || deferredClone !== undefined
           || suppliedDetachedOutput !== undefined
         )
       ) {
@@ -19054,7 +16787,6 @@ export class CentralizedKernelWorker {
       errVal,
       materialized: false,
       relistenRequested: true,
-      deferredClone,
     };
 
     // Output and shared backing belong to the completed syscall before any
@@ -19080,20 +16812,23 @@ export class CentralizedKernelWorker {
 
     // This consumes process STOPPED/CONTINUED transitions before deciding
     // whether CH_STATUS may be published.
+    const ended = this.#hasEnded(channel.pid);
     if (entry) {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } else {
       this.drainAndProcessWakeupEvents();
     }
+    // Its process ended just now, which answered the channel.
+    if (!ended && this.#hasEnded(channel.pid)) return;
     if (channel.source instanceof GroupProcessAddressSpace) {
       this.#completeGroupChannel(channel, prepared.retVal, prepared.errVal, entry!);
     } else if (entry) {
       // Certify after wake processing and shared-backing materialization, while
       // the kernel can still check signal state, scope, and inode generations.
       const publisher = this.#statLeasePublisher;
+      if (this.#holdIfStopped(channel, entry, prepared)) return;
       if (statLeaseRequest && publisher && prepared.errVal === 0
-          && !this.#terminalProcessTeardown && !this.stoppedPids?.has(channel.pid)
-          && !this.pendingResumePids.has(channel.pid) && !this.execHandoffPids.has(channel.pid)
+          && !this.#terminalProcessTeardown
           && this.isRegisteredChannel(channel)
           // These processes need the ordinary shared-mapping boundary.
           && this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
@@ -19111,47 +16846,69 @@ export class CentralizedKernelWorker {
       // WHY: Atomics.notify releases guest execution and relistening can invoke
       // host scheduling hooks. The kernel wake snapshot is already owned, so
       // publish only after the scoped capability is revoked.
-      entry.deferProtocolEffect(() => {
-        this.publishOrParkChannelCompletion(channel, prepared);
-      });
+      entry.deferProtocolEffect(() => { this.publishPreparedChannelCompletion(channel, prepared); });
     } else {
-      this.publishOrParkChannelCompletion(channel, prepared);
+      this.#publishUnlessStopped(channel, prepared);
     }
   }
 
-  private publishOrParkChannelCompletion(
-    channel: ChannelInfo,
-    prepared: PreparedChannelCompletion,
-  ): void {
-    // WHY: this function is the detached/publication phase. Every variable
-    // byte and shared-backing update must already be materialized while the
-    // exact kernel entry scope is live; publishing an unmaterialized result
-    // would let a host callback recover scratch-backed work after revocation.
-    if (!prepared.materialized) {
-      throw new Error(
-        `Refusing to publish unmaterialized completion for pid ${channel.pid}`,
-      );
+  /** Whether a process was stopped when the kernel last settled its waits,
+   * which it does before each answer. Spares a kernel call or two for every
+   * system call of a machine without stopped processes. */
+  #someoneStopped = false;
+
+  /**
+   * The thread of `channel` is at the boundary of a system call: it wants
+   * something, or `result` is ready for it. Returns whether its process is
+   * stopped. The kernel then says when it goes on (`FLAG_CONTINUED`).
+   */
+  #holdIfStopped(channel: ChannelInfo, entry: KernelWorkerEntryContext, result?: PreparedChannelCompletion): boolean {
+    // Groups have their own owner in the kernel. A machine that ends waits for
+    // nobody, and an ended thread only has to leave.
+    if (!this.#someoneStopped || channel.source instanceof GroupProcessAddressSpace || this.#terminalProcessTeardown
+      || this.#hasEnded(channel.pid) || !this.isRegisteredChannel(channel)) return false;
+    const hold = this.#kernelInstanceForEntry(entry).exports.kernel_hold_if_stopped as (pid: number, tid: number) => bigint;
+    const generation = Number(hold(channel.pid, this.guestTidForChannel(channel)));
+    if (generation === 0) return false;
+    // One that the host tells to leave does not wait either.
+    if (result && processDataView(channel.source, channel.channelOffset).getUint32(CH_SIG_SIGNUM, true) === SIGKILL) {
+      return false;
     }
-    if (
-      !this.#terminalProcessTeardown && this.stoppedPids?.has(channel.pid) &&
-      this.isRegisteredChannel(channel)
-    ) {
-      const parkedCompletions = (this.parkedChannelCompletions ??= new Map());
-      const existing = parkedCompletions.get(channel);
-      if (existing) {
-        existing.relistenRequested ||= prepared.relistenRequested;
-        return;
+    channel.kernelWaitGeneration = generation;
+    channel.heldResult = result;
+    channel.handling = true;
+    return true;
+  }
+
+  #publishUnlessStopped(channel: ChannelInfo, prepared: PreparedChannelCompletion): void {
+    this.#runOrDeferKernelEntry("syscall completion", (entry) => {
+      if (!this.#holdIfStopped(channel, entry, prepared)) {
+        entry.deferProtocolEffect(() => { this.publishPreparedChannelCompletion(channel, prepared); });
       }
-      channel.handling = true;
-      this.deferredStoppedChannels?.delete(channel);
-      parkedCompletions.set(channel, {
-        prepared,
-        relistenRequested: prepared.relistenRequested,
+      return undefined;
+    });
+  }
+
+  /** The process of a held thread goes on. */
+  #goOnWithinKernelEntry(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
+    const { heldResult } = channel;
+    channel.heldResult = undefined;
+    if (heldResult === undefined) {
+      // It had not begun, or has to try again.
+      entry.deferProtocolEffect(() => {
+        if (this.blockingRetrySnapshots.has(channel)) this.retrySyscall(channel);
+        else this.handleSyscall(channel);
       });
       return;
     }
-
-    this.publishPreparedChannelCompletion(channel, prepared);
+    // A handler that is due already keeps its place. Otherwise there may be
+    // one for what arrived since.
+    const signal = processDataView(channel.source, channel.channelOffset).getUint32(CH_SIG_SIGNUM, true);
+    if (signal === 0) {
+      this.#dequeueSignalForDelivery(channel, entry);
+      if (this.#finishSignalTermination(channel, entry)) return;
+    }
+    entry.deferProtocolEffect(() => { this.publishPreparedChannelCompletion(channel, heldResult); });
   }
 
   private publishPreparedChannelCompletion(
@@ -19184,9 +16941,6 @@ export class CentralizedKernelWorker {
       [CH_ERRNO, prepared.errVal, true],
     );
 
-    // The copied signal record now belongs to the guest. A later syscall may
-    // dequeue another signal after this boundary has actually been observed.
-    this.resumePreparedSignals?.delete(channel);
     this.#noteGuestMayRun(channel.source);
     const statLease = prepared.statLease;
     if (statLease) {
@@ -19217,20 +16971,11 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Rust has already removed a naturally exiting pthread and its host
-   * registration. Its exact retired channel still owns the final EXIT wake;
-   * the Worker/observer fences keep that storage pinned until it unwinds.
-   * This never resurrects a task, relistens it, or authorizes ordinary work. */
-  private canPublishPreparedChannelCompletion(channel: ChannelInfo, prepared: PreparedChannelCompletion): boolean {
-    return this.isRegisteredChannel(channel)
-      || (prepared.exitHandshake === 'thread' && this.retiredChannelListeners.has(channel));
-  }
-
   /** Cancellation may discard the response before the real queue observation
    * settles. Keep the token only while an observation or publication owns it. */
   private acknowledgeIdleRetiredCompletionChannel(channel: ChannelInfo): void {
     if (this.retiredChannelListeners.has(channel)
-        && !this.parkedChannelCompletions.has(channel)
+        && channel.heldResult === undefined
         && (this.pendingChannelListenerCounts.get(channel) ?? 0) === 0) {
       this.acknowledgeRetiredChannelListener(channel);
     }
@@ -19271,37 +17016,7 @@ export class CentralizedKernelWorker {
     prepared.materialized = true;
   }
 
-  /** Hold one exact mailbox at a syscall boundary while its process is stopped. */
-  private deferChannelWhileStopped(channel: ChannelInfo): boolean {
-    // The actual Rust ingress/completion owner holds grouped requests. A host
-    // mirror must not independently grant dispatch or publication permission.
-    if (channel.source instanceof GroupProcessAddressSpace) return false;
-    if (this.#terminalProcessTeardown) return false;
-    const testHook = this.#scratchBoundaryTestHooks?.deferChannelWhileStopped;
-    if (testHook) return testHook(channel);
-    if (!this.stoppedPids?.has(channel.pid)) return false;
-    if (!this.isRegisteredChannel(channel)) return true;
-    if (!this.parkedChannelCompletions?.has(channel)) {
-      (this.deferredStoppedChannels ??= new Map()).set(channel, true);
-    }
-    channel.handling = true;
-    return true;
-  }
-
-  /**
-   * Publish completed mailboxes and re-arm deferred dispatches after SIGCONT.
-   *
-   * Resume is a barrier: first inspect every exact registered thread channel
-   * for signals retained while the process was stopped. No Worker constructor
-   * and no mailbox notification may run until that complete scan still leaves
-   * the authoritative Process Running. This prevents an earlier pthread from
-   * executing while a later thread's directed fatal/stop signal is still
-   * waiting to be applied.
-   *
-   * Returns true only when the continued transition remained current through
-   * release. The wake-event caller uses this to suppress a stale CONTINUED
-   * parent notification after a resume-time stop or exit.
-   */
+  /** Let the threads of a grouped process go on that was continued. */
   #resumeGroupedChannels(pid: number, entry: KernelWorkerEntryContext): boolean | undefined {
     const registration = this.processes.get(pid);
     if (!registration?.grouped || !registration.channels.length) return undefined;
@@ -19314,7 +17029,6 @@ export class CentralizedKernelWorker {
     }
     if (reply.effect === protocol.effects.fatal) throw new MemoryGroupProtocolFault('Kernel quarantined grouped resume');
     if (reply.effect !== protocol.effects.resumed) return false;
-    this.stoppedPids.delete(pid); this.pendingResumePids.delete(pid);
     for (const fork of this.pendingGroupForks.values()) if (fork.childReceipt?.pid === pid && fork.launching) {
       fork.nativeChanged = true; fork.nativeWake?.();
     }
@@ -19330,295 +17044,14 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  private resumeStoppedProcess(
-    pid: number,
-    kernelEntry: KernelWorkerEntryContext,
-  ): boolean {
-    const grouped = this.#resumeGroupedChannels(pid, kernelEntry);
-    if (grouped !== undefined) return grouped;
-    // Wake events carry a PID, not a host execution-generation token. A
-    // delayed event must not release a process that has since stopped again,
-    // exited, or entered an exec handoff.
-    const getState = this.#kernelInstanceForEntry(kernelEntry).exports.kernel_get_process_state as (
-      pid: number,
-    ) => number;
-    const state = getState(pid);
-    if (state !== PROCESS_STATE_RUNNING) {
-      if (state !== PROCESS_STATE_STOPPED) {
-        this.discardStoppedChannelStateForProcess(pid);
-      }
-      return false;
-    }
-
+  /** Tell the grouped launches under way that `pid` goes on. */
+  #wakeGroupedLaunches(pid: number): void {
     for (const fork of this.pendingGroupForks.values()) if (fork.childReceipt?.pid === pid && fork.launching) {
       fork.nativeChanged = true; fork.nativeWake?.();
     }
     for (const clone of this.pendingGroupMappings.values()) if (clone.receipt.pid === pid && clone.cloning?.launching) {
       clone.cloning.nativeChanged = true; clone.cloning.nativeWake?.();
     }
-    const registration = this.processes.get(pid);
-    if (!registration || registration.channels.length === 0) {
-      // Fork/spawn/exec can yield between kernel Process creation and host
-      // memory registration, and exec handoff deliberately retains an empty
-      // registration. Preserve the real CONTINUED parent event now, but keep
-      // execution gated until startProcessWorkerWhenRunnable can scan the
-      // subsequently registered exact channels.
-      (this.pendingResumePids ??= new Set()).add(pid);
-      (this.stoppedPids ??= new Set()).add(pid);
-      return true;
-    }
-    this.pendingResumePids?.delete(pid);
-
-    const parkedCompletions = (this.parkedChannelCompletions ??= new Map());
-    const deferredChannels = (this.deferredStoppedChannels ??= new Map());
-    const preparedSignals = (this.resumePreparedSignals ??= new WeakSet());
-    const caughtSignalChannels: ChannelInfo[] = [];
-
-    // Keep the host stop gate armed throughout preflight. Any completion
-    // prepared while servicing a retained signal must join the parked batch,
-    // not wake guest code in the middle of this scan.
-    (this.stoppedPids ??= new Set()).add(pid);
-
-    for (const channel of Array.from(registration.channels)) {
-      if (!this.isRegisteredChannel(channel)) continue;
-      // A kernel-owned park is the kernel's to interrupt: its signal sweep
-      // already ran for this SIGCONT and ended the park if a signal targets
-      // this thread. Dequeuing here would take the signal from the thread the
-      // kernel chose and leave this one parked with a handler record.
-      if (channel.kernelWaitGeneration !== undefined) continue;
-
-      const channelView = processDataView(channel.source, channel.channelOffset);
-      let deliveredSignal = channelView.getUint32(CH_SIG_SIGNUM, true);
-      if (deliveredSignal > 0) {
-        // A caught signal may already have been attached before the syscall
-        // completion observed STOPPED, or by an earlier resume attempt whose
-        // later channel immediately stopped the process again.
-        preparedSignals.add(channel);
-      } else {
-        preparedSignals.delete(channel);
-        deliveredSignal = this.#dequeueSignalForDelivery(channel, kernelEntry);
-        if (deliveredSignal > 0) preparedSignals.add(channel);
-      }
-
-      if (this.#finishSignalTermination(channel, kernelEntry)) return false;
-      const postSignalState = getState(pid);
-      if (postSignalState === PROCESS_STATE_STOPPED) {
-        this.stoppedPids.add(pid);
-        return false;
-      }
-      if (postSignalState !== PROCESS_STATE_RUNNING) {
-        this.discardStoppedChannelStateForProcess(pid);
-        return false;
-      }
-      if (deliveredSignal > 0) caughtSignalChannels.push(channel);
-    }
-
-    // wait4/waitid, sleeps, futexes, and readiness retries live outside an
-    // ordinary kernel dispatch. A caught directed signal preloaded above must
-    // wake those exact blockers; otherwise they can remain asleep forever
-    // after SIGCONT. The stop gate is still set, so every synchronous
-    // completion prepared here is added to parkedCompletions.
-    for (const channel of caughtSignalChannels) {
-      if (parkedCompletions.has(channel)) continue;
-      this.interruptStoppedChannelWithPreparedSignal(channel, kernelEntry);
-      if (this.#finishSignalTermination(channel, kernelEntry)) return false;
-      const postInterruptState = getState(pid);
-      if (postInterruptState === PROCESS_STATE_STOPPED) return false;
-      if (postInterruptState !== PROCESS_STATE_RUNNING) {
-        this.discardStoppedChannelStateForProcess(pid);
-        return false;
-      }
-    }
-
-    if (getState(pid) !== PROCESS_STATE_RUNNING) return false;
-    this.stoppedPids.delete(pid);
-
-    // Worker construction is the first guest-execution boundary. Release it
-    // only after every retained exact-thread signal has been preflighted, and
-    // only for the exact memory generation prepared while this Process was
-    // stopped. Clone-specific start failure may still replace its parked
-    // success result before any completion is published.
-    const starts = this.deferredProcessWorkerStarts.get(pid);
-    const pendingStarts = starts ? Array.from(starts) : [];
-    if (starts) {
-      this.deferredProcessWorkerStarts.delete(pid);
-    }
-
-    const parkedToPublish: Array<{
-      channel: ChannelInfo;
-      prepared: PreparedChannelCompletion;
-    }> = [];
-    const parked = Array.from(parkedCompletions.entries()).filter(
-      ([channel]) => channel.pid === pid,
-    );
-    for (const [channel, entry] of parked) {
-      if (parkedCompletions.get(channel) !== entry) continue;
-      if (!this.isRegisteredChannel(channel)) {
-        // The task already exited; only its final transport is waiting on Q.
-        // SIGCONT must leave that observer's exact publication owner intact.
-        if (entry.prepared.exitHandshake === 'thread'
-            && this.canPublishPreparedChannelCompletion(channel, entry.prepared)) continue;
-        parkedCompletions.delete(channel);
-        deferredChannels.delete(channel);
-        continue;
-      }
-      const releaseState = getState(pid);
-      if (releaseState === PROCESS_STATE_STOPPED) {
-        this.stoppedPids.add(pid);
-        return false;
-      }
-      if (releaseState !== PROCESS_STATE_RUNNING) {
-        this.discardStoppedChannelStateForProcess(pid);
-        return false;
-      }
-      entry.prepared.relistenRequested ||= entry.relistenRequested;
-      parkedToPublish.push({ channel, prepared: entry.prepared });
-    }
-
-    const deferredToRelisten: ChannelInfo[] = [];
-    const deferred = Array.from(deferredChannels.keys()).filter(
-      (channel) => channel.pid === pid,
-    );
-    for (const channel of deferred) {
-      deferredChannels.delete(channel);
-      if (!this.isRegisteredChannel(channel)) continue;
-      // The kernel still owns a parked request and will publish its result.
-      if (channel.kernelWaitGeneration !== undefined) continue;
-      deferredToRelisten.push(channel);
-    }
-
-    const finalState = getState(pid);
-    if (finalState === PROCESS_STATE_STOPPED) {
-      this.stoppedPids.add(pid);
-      return false;
-    }
-    if (finalState !== PROCESS_STATE_RUNNING) {
-      this.discardStoppedChannelStateForProcess(pid);
-      return false;
-    }
-    // Worker launch can still replace a parked clone success with a crash.
-    // Keep launch, publication, and relistening in one ordered transaction
-    // start after scope revocation so no observer or later ingress can see an
-    // intermediate result.
-    // WHY: resume can be nested in another syscall's wake drain. The caller
-    // may still need to publish a parent wait result and its own mailbox, so
-    // the ingress root—not this nested helper—owns the final effect position.
-    kernelEntry.deferFinalProtocolTransactionStart(() => {
-      for (let i = 0; i < pendingStarts.length; i++) {
-        const deferredStart = pendingStarts[i]!;
-        const currentRegistration = this.processes.get(pid);
-        if (
-          !currentRegistration
-          || currentRegistration !== deferredStart.expectedRegistration
-          || currentRegistration.source !== deferredStart.expectedSource
-          || currentRegistration.memory !== deferredStart.expectedMemory
-        ) {
-          deferredStart.cancel();
-          continue;
-        }
-        try {
-          deferredStart.start();
-        } catch (error) {
-          deferredStart.cancel();
-          console.error(
-            `[kernel-worker] deferred Worker launch failed for pid=${pid}:`,
-            error,
-          );
-          if (deferredStart.onStartError?.(error) === true) continue;
-          for (const remaining of pendingStarts.slice(i + 1)) {
-            try {
-              remaining.cancel();
-            } catch {
-              /* best-effort */
-            }
-          }
-          // WHY: this detached callback owns no kernel authority. Queue a new
-          // root that records signal death before its own detached onExit.
-          this.#runOrDeferKernelEntry(
-            `deferred Worker launch failure pid=${pid}`,
-            (entry) => {
-              this.#notifyHostProcessCrashedWithinKernelEntry(
-                pid,
-                SIGSEGV,
-                entry,
-              );
-              entry.deferProtocolEffect(() => {
-                this.callbacks.onExit?.(pid, 128 + SIGSEGV);
-              });
-            },
-          );
-          return;
-        }
-      }
-      for (const publication of parkedToPublish) {
-        const stillParked = parkedCompletions.get(publication.channel);
-        if (
-          stillParked === undefined
-          || stillParked.prepared !== publication.prepared
-        ) {
-          throw new Error(
-            `parked completion ownership changed before pid ${pid} launch publication`,
-          );
-        }
-        // WHY: clone Worker construction may synchronously fail above. Keep
-        // the exact prepared result discoverable by
-        // failDeferredCloneLaunch until its onStartError callback has replaced
-        // the retained success with ENOMEM; only then transfer ownership to
-        // mailbox publication.
-        parkedCompletions.delete(publication.channel);
-        deferredChannels.delete(publication.channel);
-        this.publishPreparedChannelCompletion(
-          publication.channel,
-          publication.prepared,
-        );
-      }
-      // A blocked retry already has an immutable request and token. Only
-      // mailboxes whose calls have yet to dispatch need the listener again.
-      for (const channel of deferredToRelisten) {
-        if (this.blockingRetrySnapshots.has(channel)) {
-          this.retrySyscall(channel);
-        } else {
-          this.relistenChannel(channel);
-        }
-      }
-    });
-    return true;
-  }
-
-  /**
-   * Wake one host-owned blocker after resume preflight already copied a caught
-   * signal into its exact channel. The process stop gate remains armed, so a
-   * synchronous completion is parked until the full process scan succeeds.
-   */
-  private interruptStoppedChannelWithPreparedSignal(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    let blocked =
-      this.pendingPollRetries.has(channel) ||
-      this.pendingSelectRetries.has(channel);
-    for (const readers of this.pendingPipeReaders.values()) {
-      if (readers.some((reader) => reader.channel === channel)) {
-        blocked = true;
-        break;
-      }
-    }
-    if (!blocked) {
-      for (const writers of this.pendingPipeWriters.values()) {
-        if (writers.some((writer) => writer.channel === channel)) {
-          blocked = true;
-          break;
-        }
-      }
-    }
-    if (!blocked) return false;
-
-    this.cancelParkedFifoOpen(channel, entry);
-    this.removePendingPipeReader(channel);
-    this.removePendingPipeWriter(channel);
-    this.completeChannelRaw(channel, -EINTR_ERRNO, EINTR_ERRNO, entry);
-    this.relistenChannel(channel);
-    return true;
   }
 
   /** Release a kernel-owned FIFO rendezvous before a host path retires or
@@ -19758,75 +17191,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Replace the parked success result of a clone whose deferred thread Worker
-   * could not be constructed. The entry layer separately rolls back ThreadInfo,
-   * channel, allocator, and Worker registries before this completion publishes.
-   */
-  failDeferredCloneLaunch(pid: number, tid: number, errno: number,
-    expectedSource?: ProcessMemorySource): boolean {
-    for (const [channel, parked] of this.parkedChannelCompletions ?? []) {
-      const clone = parked.prepared.deferredClone;
-      if (channel.source instanceof GroupProcessAddressSpace) continue;
-      if (channel.pid !== pid || clone?.tid !== tid || !this.isRegisteredChannel(channel)
-        || (expectedSource !== undefined && channel.source !== expectedSource)
-) continue;
-
-      // WHY: the guest mailbox is mutable while this completion is parked.
-      // Clear only the parent-TID address validated for the original clone,
-      // never flags/pointers re-read from potentially replaced channel bytes.
-      const ptidPtr = clone.parentTidPointer;
-      if (ptidPtr !== undefined) {
-        try {
-          checkProcessWriteRange(channel.source, ptidPtr, 4);
-          Atomics.compareExchange(new Int32Array(channel.source.buffer), ptidPtr / 4, tid, 0);
-        } catch { return false; }
-      }
-
-      parked.prepared.outputWrites = [];
-      parked.prepared.retVal = -1;
-      parked.prepared.errVal = errno;
-      parked.prepared.deferredClone = undefined;
-      return true;
-    }
-    return false;
-  }
-
-  /** Discard state that must never publish into a dead or replaced channel. */
-  private discardStoppedChannelStateForProcess(
-    pid: number,
-    clearProcessStop = true,
-  ): void {
-    const starts = this.deferredProcessWorkerStarts?.get(pid);
-    if (starts) {
-      this.deferredProcessWorkerStarts.delete(pid);
-      for (const entry of starts) {
-        try {
-          entry.cancel();
-        } catch {
-          /* best-effort generation teardown */
-        }
-      }
-    }
-    for (const channel of Array.from(
-      this.parkedChannelCompletions?.keys() ?? [],
-    )) {
-      if (channel.pid === pid) this.parkedChannelCompletions.delete(channel);
-    }
-    for (const channel of Array.from(
-      this.deferredStoppedChannels?.keys() ?? [],
-    )) {
-      if (channel.pid === pid) this.deferredStoppedChannels.delete(channel);
-    }
-    if (clearProcessStop) this.stoppedPids?.delete(pid);
-    if (clearProcessStop) this.pendingResumePids?.delete(pid);
-  }
-
-  private discardStoppedChannelState(channel: ChannelInfo): void {
-    this.parkedChannelCompletions?.delete(channel);
-    this.deferredStoppedChannels?.delete(channel);
-  }
-
-  /**
    * Host-teardown reclamation.
    *
    * [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
@@ -19943,18 +17307,29 @@ export class CentralizedKernelWorker {
     const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
       .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
     for (const registration of this.processes.values()) {
-      const alreadyExited = this.hostReaped?.has(registration.pid)
+      const alreadyExited = this.#hasEnded(registration.pid)
         || (getExitStatus !== undefined && getExitStatus(registration.pid) !== -1);
       // Exited processes can still own parked Workers. Their duplicate exit
       // transport preserves Rust's recorded status while those Workers unwind.
       if (includeRunning) woken.add(registration.pid);
       for (const channel of registration.channels) {
-        if (includeRunning) this.discardStoppedChannelState(channel);
         let status: number;
         try {
           status = this.loadChannelStatus(channel);
         } catch { continue; }
-        if (status !== CH_PENDING) continue;
+        if (status === CH_IDLE && this.#endInThreadSleep(registration, channel, entry)) {
+          woken.add(registration.pid);
+          if (alreadyExited) this.#retireIdleChannelForTeardown(channel);
+          continue;
+        }
+        if (status === CH_IDLE && (includeRunning || alreadyExited)) {
+          this.#retireIdleChannelForTeardown(channel);
+          continue;
+        }
+        if (status !== CH_PENDING) {
+          if (includeRunning || alreadyExited) this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+          continue;
+        }
         if (includeRunning) {
           const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
           if (syscall === SYS_EXIT || syscall === SYS_EXIT_GROUP) {
@@ -19981,11 +17356,11 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): boolean {
-    if (!this.#terminalProcessTeardown) return false;
+    if (!this.#terminalProcessTeardown
+      && this.processes.get(channel.pid)?.endingInThreadSleep !== true) return false;
     if (!this.isRegisteredChannel(channel)) return true;
     const status = this.loadChannelStatus(channel);
     if (status !== CH_PENDING) return true;
-    this.discardStoppedChannelState(channel);
     if (this.handleExitedProcessChannel(channel, entry)) return true;
     const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
     if (syscall === SYS_EXIT || syscall === SYS_EXIT_GROUP) return false;
@@ -20018,7 +17393,11 @@ export class CentralizedKernelWorker {
    * wake must be driven off `CH_STATUS`, exactly as the global method does. See
    * docs/jsc-terminate-atomics-wait-workaround.md.
    */
-  killBlockedProcessForTeardown(pid: number): Promise<Set<number>> {
+  killBlockedProcessForTeardown(
+    pid: number,
+    /** Leave the process alone if it runs another image by now. */
+    expectedMemory?: WebAssembly.Memory,
+  ): Promise<Set<number>> {
     if (this.#kernelFatalError !== null) {
       return this.#resolvePromise(new Set<number>());
     }
@@ -20030,6 +17409,7 @@ export class CentralizedKernelWorker {
             const woken = this.#killBlockedProcessForTeardownWithinKernelEntry(
               pid,
               entry,
+              expectedMemory,
             );
             entry.deferProtocolEffect(() => {
               resolve(woken);
@@ -20048,10 +17428,12 @@ export class CentralizedKernelWorker {
   #killBlockedProcessForTeardownWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
+    expectedMemory?: WebAssembly.Memory,
   ): Set<number> {
     const woken = new Set<number>();
     const registration = this.processes.get(pid);
     if (!registration) return woken;
+    if (expectedMemory && registration.memory !== expectedMemory) return woken;
 
     // Drop this pid's pending-retry bookkeeping so a timer cannot re-arm a
     // syscall behind the wake. Scoped to the target's channels — sibling
@@ -20089,7 +17471,7 @@ export class CentralizedKernelWorker {
 
     const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
       .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
-    const alreadyExited = this.hostReaped?.has(pid)
+    const alreadyExited = this.#hasEnded(pid)
       || (getExitStatus !== undefined && getExitStatus(pid) !== -1);
 
     for (const channel of registration.channels) {
@@ -20097,7 +17479,16 @@ export class CentralizedKernelWorker {
       try {
         status = this.loadChannelStatus(channel);
       } catch { continue; }
-      if (status !== CH_PENDING) continue;
+      if (status === CH_IDLE) {
+        const asleep = this.#endInThreadSleep(registration, channel, entry);
+        if (asleep) woken.add(pid);
+        if (!asleep || alreadyExited) this.#retireIdleChannelForTeardown(channel);
+        continue;
+      }
+      if (status !== CH_PENDING) {
+        this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+        continue;
+      }
       try {
         if (this.wakeChannelForTeardownExit(channel, entry, alreadyExited)) {
           woken.add(channel.pid);
@@ -20141,7 +17532,7 @@ export class CentralizedKernelWorker {
       throw new Error(`Exec retirement generation changed for pid ${pid}`);
     }
     let result: Set<number> | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec generation retirement pid=${pid}`,
       (entry) => {
         result = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
@@ -20205,51 +17596,187 @@ export class CentralizedKernelWorker {
           `Exec retirement found a mixed memory generation for pid ${pid}`,
         );
       }
-      if (this.loadChannelStatus(channel) !== CH_PENDING) continue;
-      const view = processDataView(channel.source, channel.channelOffset);
-      // WHY: exec has committed in Rust, but this exact old ChannelInfo can
-      // remain registered until its Worker unwinds. Revoke its queued-park
-      // match before the marker without cancelling the successor image's TID.
-      channel.kernelWaitGeneration = undefined;
-      view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
-      view.setUint32(CH_SIG_HANDLER, 0, true);
-      view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
-      // WHY: this is not an ordinary syscall completion. Exec has already
-      // committed and the generation is being retired, so relistening or
-      // copying scratch-backed outputs would let the discarded Worker issue
-      // more work. Publish only EINTR plus the private retirement marker.
-      this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+      if (this.loadChannelStatus(channel) !== CH_PENDING) {
+        // WHY: this thread is running guest code. Its next request comes from
+        // the replaced image and must still reach the kernel; dropping it
+        // would leave the thread waiting until its Worker is terminated.
+        channel.replacedImageGeneration = registration.execGeneration;
+        // It may also make none, so tell it to leave.
+        this.#retireRunningChannel(channel, RETIREMENT_IMAGE_REPLACED);
+        continue;
+      }
+      if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
+        throw new Error(`Kernel did not retire the image exec replaced for pid ${pid}`);
+      }
       wokenOffsets.add(channel.channelOffset);
     }
     return wokenOffsets;
+  }
+
+  /**
+   * Answer a request published on a channel of an image exec replaced, as
+   * Rust decides (`kernel_image_request`). Returns whether Rust retired it.
+   */
+  #answerReplacedImageRequestWithinKernelEntry(
+    channel: ChannelInfo,
+    generation: bigint,
+    entry: KernelWorkerEntryContext,
+  ): boolean {
+    const decide = this.#kernelInstanceForEntry(entry).exports.kernel_image_request as
+      ((pid: number, generation: bigint) => number) | undefined;
+    if (typeof decide !== "function") {
+      throw new Error("Kernel missing required kernel_image_request export");
+    }
+    if (decide(channel.pid, generation) !== IMAGE_REQUEST_EXEC_RETIRED) return false;
+    const view = processDataView(channel.source, channel.channelOffset);
+    // WHY: exec has committed in Rust, but this exact old ChannelInfo can
+    // remain registered until its Worker unwinds. Revoke its queued-park
+    // match before the marker without cancelling the successor image's TID.
+    channel.kernelWaitGeneration = undefined;
+    view.setUint32(CH_SIG_SIGNUM, SIGKILL, true);
+    view.setUint32(CH_SIG_HANDLER, 0, true);
+    view.setUint32(CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
+    // WHY: this is not an ordinary syscall completion. Exec has already
+    // committed and the generation is being retired, so relistening or
+    // copying scratch-backed outputs would let the discarded Worker issue
+    // more work. Publish only EINTR plus the private retirement marker.
+    this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry);
+    return true;
+  }
+
+  /**
+   * Watch one channel of an image exec replaced until its thread publishes a
+   * request, then hand that request to the kernel. A fence on the thread's
+   * Worker (`settleRetiredChannelListeners`) ends the watch.
+   */
+  #watchReplacedImageChannel(channel: ChannelInfo): void {
+    if (this.#kernelFatalError !== null || channel.replacedImageGeneration === undefined
+      || !this.retiredChannelListeners?.has(channel)) {
+      this.acknowledgeRetiredChannelListener(channel);
+      return;
+    }
+    const status = this.loadChannelStatus(channel);
+    if (status !== CH_PENDING) {
+      this.#prepareChannelObservation(channel, observation => {
+        this.#armChannelObservation(channel, observation, status); return undefined;
+      });
+      return;
+    }
+    this.#runOrDeferKernelEntry(`replaced image request pid=${channel.pid}`, (entry) => {
+      const generation = channel.replacedImageGeneration;
+      channel.replacedImageGeneration = undefined;
+      // A fence that ran first cleared the generation: its Worker is gone and
+      // the backing may already be reused, so nothing is written.
+      if (generation !== undefined && this.loadChannelStatus(channel) === CH_PENDING) {
+        this.#answerReplacedImageRequestWithinKernelEntry(channel, generation, entry);
+      }
+      entry.deferProtocolEffect(() => {
+        this.acknowledgeRetiredChannelListener(channel); return undefined;
+      });
+      return undefined;
+    });
   }
 
   /** Complete a blocked channel with EINTR and queue SIGKILL so the guest glue
    *  runs its cooperative exit. See {@link killAllBlockedForTeardown}.
    *  [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] — see
    *  docs/jsc-terminate-atomics-wait-workaround.md. */
+  /**
+   * End the in-thread call that the thread of an idle channel sleeps in, if
+   * it does, for a process being torn down. Returns whether it did.
+   *
+   * The channel stays idle: the thread makes its call again there and gets
+   * the answer a thread blocked on the channel gets, which runs the program's
+   * cooperative exit. `Teardown` in the status would instead make it leave
+   * Wasm with no exit reported.
+   */
+  #endInThreadSleep(
+    registration: ProcessRegistration,
+    channel: ChannelInfo,
+    entry: KernelWorkerEntryContext,
+  ): boolean {
+    // A thread of a memory group never sleeps in an in-thread call.
+    if (channel.source instanceof GroupProcessAddressSpace) return false;
+    const teardownTask = this.#kernelInstanceForEntry(entry).exports.kernel_direct_teardown_task as
+      ((pid: number, tid: number) => number) | undefined;
+    if (teardownTask?.(channel.pid, this.guestTidForChannel(channel)) !== 1) return false;
+    registration.endingInThreadSleep = true;
+    return true;
+  }
+
+  /**
+   * Retire an idle channel of a process being torn down.
+   *
+   * WHY also for a thread that still counts as asleep in an in-thread call
+   * once its process has exited: that exit already woke it, and it will find
+   * the process dead and wait on this channel, not make its call here.
+   *
+   * A thread whose in-thread kernel call found its process killed by a
+   * signal waits on its idle channel until the host changes it
+   * (crates/syscall-submit, `park_exited`); a pending-channel wake never
+   * reaches it. `Teardown` tells it to leave Wasm, so its Worker returns and
+   * publishes its quiescence fence, as a woken channel wait does, instead of
+   * being terminated. A thread running guest code finds it at its next call.
+   * A thread that set the channel pending first is answered by the pending
+   * path; one that overwrites `Teardown` with a request is served by this
+   * channel's listener, as any request after exit is. Grouped address spaces
+   * make no in-thread calls.
+   */
+  #retireIdleChannelForTeardown(channel: ChannelInfo): void {
+    if (channel.source instanceof GroupProcessAddressSpace) return;
+    this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+    const words = new Int32Array(channel.source.buffer, channel.channelOffset);
+    const index = CH_STATUS / Int32Array.BYTES_PER_ELEMENT;
+    if (Atomics.compareExchange(words, index, CH_IDLE, CHANNEL_STATUS_TEARDOWN) === CH_IDLE) {
+      Atomics.notify(words, index);
+    }
+  }
+
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Clear the retirement
+   * word of a thread that is not waiting for a system call, after storing
+   * why: it runs guest code, and may never make another call. On
+   * JavaScriptCore the program's retirement checks (retirement-checks.ts)
+   * find the word clear and leave Wasm. Elsewhere nothing reads it and
+   * `terminate()` stops the thread.
+   *
+   * WHY not only `Teardown` in the status: a thread whose call just completed
+   * stores `Idle` over it, and exec does not end the channel, whose next
+   * request the kernel still answers. The first reason stands: a thread that
+   * exec retired reports that even if the process is then killed.
+   */
+  #retireRunningChannel(
+    channel: ChannelInfo,
+    reason: typeof RETIREMENT_PROCESS_ENDED | typeof RETIREMENT_IMAGE_REPLACED,
+  ): void {
+    if (channel.source instanceof GroupProcessAddressSpace) return;
+    const { buffer } = channel.source;
+    const stored = new Int32Array(buffer, channel.channelOffset + RETIREMENT_REASON_OFFSET, 1);
+    if (Atomics.compareExchange(stored, 0, 0, reason) !== 0) return;
+    Atomics.store(new BigInt64Array(buffer, channel.channelOffset + RETIREMENT_WORD_OFFSET, 1), 0, 0n);
+  }
+
   private wakeChannelForTeardownExit(
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
     alreadyExited = false,
   ): boolean {
-    if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.hostReaped.has(channel.pid)) {
-      const mark = entry.instance.exports.kernel_mark_process_signaled as (pid: number, signum: number, trap: number) => number;
-      const status = mark(channel.pid, SIGKILL, 0);
+    if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.#hasEnded(channel.pid)) {
+      const mark = entry.instance.exports.kernel_mark_process_failed as (pid: number, cause: number, trap: number) => number;
+      const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
       if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       this.wakeExitedChannelForRetirement(channel, entry);
       return true;
     }
-    if (alreadyExited || this.hostReaped?.has(channel.pid)) {
+    if (alreadyExited || this.#hasEnded(channel.pid)) {
       this.wakeExitedChannelForRetirement(channel, entry);
       return true;
     }
     if (channel.kernelWaitGeneration !== undefined) {
       const registration = this.processes.get(channel.pid);
       if (!registration || registration.memory !== channel.memory
-        || !this.isRegisteredChannel(channel)
-        || this.execHandoffPids?.has(channel.pid)) return false;
+        || !this.isRegisteredChannel(channel)) return false;
       const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
       if (generation instanceof Error) {
         this.#failBlockingRetryProtocol(
@@ -20273,6 +17800,7 @@ export class CentralizedKernelWorker {
       }
       channel.kernelWaitGeneration = undefined;
     }
+    channel.heldResult = undefined;
     const pv = processDataView(channel.source, channel.channelOffset);
     // Queue SIGKILL for the glue's post-syscall __deliver_pending_signal. The
     // syscall handlers may have called dequeueSignalForDelivery, but SIGKILL
@@ -20296,7 +17824,6 @@ export class CentralizedKernelWorker {
       -1,
       EINTR_ERRNO,
       [],
-      undefined,
       entry,
     );
     return true;
@@ -20395,12 +17922,6 @@ export class CentralizedKernelWorker {
     const channels = this.activeChannels.slice();
     for (const channel of channels) {
       if (!this.isRegisteredChannel(channel)) continue;
-      if (!(channel.source instanceof GroupProcessAddressSpace) && !this.#terminalProcessTeardown && this.stoppedPids?.has(channel.pid)) {
-        if (this.loadChannelStatus(channel) === CH_PENDING) {
-          this.deferChannelWhileStopped(channel);
-        }
-        continue;
-      }
       if (channel.handling) continue;
       if (this.loadChannelStatus(channel) === CH_PENDING) {
         channel.handling = true;
@@ -20421,14 +17942,10 @@ export class CentralizedKernelWorker {
       channel.handling = true;
       return;
     }
-    const parked = this.parkedChannelCompletions?.get(channel);
-    if (parked) {
-      parked.relistenRequested = true;
-      parked.prepared.relistenRequested = true;
-      channel.handling = true;
+    if (channel.heldResult) {
+      channel.heldResult.relistenRequested = true;
       return;
     }
-    if (this.deferChannelWhileStopped(channel)) return;
 
     // Clear handling flag so the poller can pick up this channel again
     channel.handling = false;
@@ -20489,19 +18006,21 @@ export class CentralizedKernelWorker {
       exitHandshake,
     };
     this.materializePreparedChannelCompletion(channel, prepared, entry);
+    const ended = this.#hasEnded(channel.pid);
     if (entry) {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } else {
       this.drainAndProcessWakeupEvents();
     }
+    // Its process ended just now, which answered the channel.
+    if (!ended && this.#hasEnded(channel.pid)) return;
     if (channel.source instanceof GroupProcessAddressSpace) {
       this.#completeGroupChannel(channel, prepared.retVal, prepared.errVal, entry!, exitHandshake !== false);
     } else if (entry) {
-      entry.deferProtocolEffect(() => {
-        this.publishOrParkChannelCompletion(channel, prepared);
-      });
+      if (this.#holdIfStopped(channel, entry, prepared)) return;
+      entry.deferProtocolEffect(() => { this.publishPreparedChannelCompletion(channel, prepared); });
     } else {
-      this.publishOrParkChannelCompletion(channel, prepared);
+      this.#publishUnlessStopped(channel, prepared);
     }
   }
 
@@ -20817,6 +18336,10 @@ export class CentralizedKernelWorker {
       const tid = record.getUint32(F.tid.offset, true);
       const value = record.getInt32(F.value.offset, true);
       const flags = record.getUint32(F.flags.offset, true);
+      if ((flags & WAIT_COMPLETION_FLAGS.ended) !== 0) {
+        this.#processEndedWithinKernelEntry(pid, tid, value, entry);
+        continue;
+      }
       // Invariant 1 of wait_queue.rs: publish only into the exact park. A
       // channel that exec'd, exited or completed otherwise no longer carries
       // this generation, so a stale decision cannot reach a later request.
@@ -20826,6 +18349,10 @@ export class CentralizedKernelWorker {
       );
       if (!channel || !this.isRegisteredChannel(channel)) continue;
       channel.kernelWaitGeneration = undefined;
+      if ((flags & WAIT_COMPLETION_FLAGS.continued) !== 0) {
+        this.#goOnWithinKernelEntry(channel, entry);
+        continue;
+      }
       // The kernel already published this result into the channel and woke
       // the task (host_publish_wait_completion). Retire what
       // completeChannelRaw would, without publishing a second time.
@@ -20836,7 +18363,6 @@ export class CentralizedKernelWorker {
         this.clearReadinessWait(channel, entry);
         entry.deferProtocolEffect(() => {
           channel.handling = false;
-          this.resumePreparedSignals?.delete(channel);
           if (this.isRegisteredChannel(channel)) this.relistenChannel(channel);
         });
         continue;
@@ -20914,16 +18440,6 @@ export class CentralizedKernelWorker {
   #drainAndProcessWakeupEventsWithinKernelEntry(
     entry: KernelWorkerEntryContext,
   ): void {
-    // A kernel-owned wait can reap the process while an ordinary exec has
-    // no installed replacement channel. Retain only the authoritative signal
-    // for that in-flight handoff, before the wait results can be consumed.
-    for (const pid of this.execHandoffPids ?? []) {
-      if (this.execHandoffExitSignals?.has(pid)) continue;
-      const registration = this.processes.get(pid);
-      if (!registration || registration.grouped || registration.channels.length !== 0) continue;
-      const signal = this.#getProcessExitSignal(pid, entry);
-      if (signal > 0) (this.execHandoffExitSignals ??= new Map()).set(pid, signal);
-    }
     // The kernel retains this coalesced flag until it is consumed. With no
     // parked waiters, leave it there rather than adding a scoped export call
     // to every syscall. A new wait checks authoritative readiness before it
@@ -20951,16 +18467,16 @@ export class CentralizedKernelWorker {
         .kernel_exchange_take_pending as (() => number) | undefined;
       if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
     }
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const drainFn = exports.kernel_drain_wakeup_events as
-      | ((outPtr: KernelPointer, outLen: number, maxEvents: number) => number)
-      | undefined;
-    if (!drainFn) return;
+    const instance = this.#kernelInstanceForEntry(entry);
+    if (!hasValidatedKernelEntryExport(instance, "kernel_drain_wakeup_events")) return;
+    const exports = instance.exports;
     // Rust settles parked waits and reports whether any record is queued.
     // Lease scratch for the drain only when it is, which is rare: most
     // syscalls change no wait and queue nothing.
     const settleFn = exports.kernel_settle_wakeup_events as (() => number) | undefined;
-    const queued = settleFn ? settleFn() : 1;
+    const settled = settleFn ? settleFn() : WAKEUP_SETTLED_STOPPED | 1;
+    this.#someoneStopped = (settled & WAKEUP_SETTLED_STOPPED) !== 0;
+    const queued = settled & ~WAKEUP_SETTLED_STOPPED;
 
     const MAX_EVENTS = 256;
     const bufSize = MAX_EVENTS * WAKEUP_EVENT_RECORD_BYTES;
@@ -21021,44 +18537,28 @@ export class CentralizedKernelWorker {
     let needBroadWake = false;
     let needDatagramWriterWake = false;
     let needWaitCompletionDrain = false;
+    let needDeviceNotices = false;
 
     for (const { wakeIdx, wakeType } of events) {
       // A reserved index names no pipe. fenceReady (a fence signaled)
       // falls through as a readable record, whose only effect is the broad
       // retry.
+      if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.deviceNotice) {
+        needDeviceNotices = true;
+        continue;
+      }
       if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {
         needWaitCompletionDrain = true;
       }
-      const lifecycleEvent =
-        wakeType & (
-          WAKEUP_EVENT_TYPES.processStopped
-          | WAKEUP_EVENT_TYPES.processContinued
-        );
-      const lifecycleSupersededByExit =
-        lifecycleEvent !== 0 &&
-        this.finalizeExitedProcessBeforeLifecycleNotification(wakeIdx, entry);
-
-      if (
-        !lifecycleSupersededByExit
-        && wakeType & WAKEUP_EVENT_TYPES.processStopped
-      ) {
-        (this.stoppedPids ??= new Set()).add(wakeIdx);
-        this.notifyParentOfChildStateTransition(wakeIdx, entry);
+      if (wakeType & WAKEUP_EVENT_TYPES.processStopped) {
+        this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
 
-      if (
-        !lifecycleSupersededByExit
-        && wakeType & WAKEUP_EVENT_TYPES.processContinued
-      ) {
-        if (this.resumeStoppedProcess(wakeIdx, entry)) {
-          this.notifyParentOfChildStateTransition(wakeIdx, entry);
-        } else {
-          // Resume-time delivery can immediately apply a retained default
-          // stop and enqueue a new STOPPED wake after this method owned its
-          // initial scratch batch. Drain that follow-up now; host-originated
-          // SIGCONT has no guaranteed later syscall completion to do it.
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        }
+      if (wakeType & WAKEUP_EVENT_TYPES.processContinued) {
+        // The kernel lets its held threads go on with the completions below.
+        needWaitCompletionDrain = true;
+        if (this.#resumeGroupedChannels(wakeIdx, entry) === undefined) this.#wakeGroupedLaunches(wakeIdx);
+        this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
 
       if (wakeType & WAKEUP_EVENT_TYPES.readable) {
@@ -21142,6 +18642,7 @@ export class CentralizedKernelWorker {
     // conformance case once the Sortix runners stopped claiming Kandelo
     // lacks SIGSTOP, and it cost every shell at a prompt -- bash waits for
     // input in a masked pselect6 -- up to 50 ms per keystroke.
+    if (needDeviceNotices) this.#drainDeviceNoticesWithinKernelEntry(entry);
     if (needWaitCompletionDrain) {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
@@ -21150,26 +18651,6 @@ export class CentralizedKernelWorker {
     }
     if (needBroadWake) {
       this.scheduleWakeBlockedRetries(entry);
-    }
-  }
-
-  /** STOPPED/CONTINUED are waitable even when SA_NOCLDSTOP suppresses SIGCHLD. */
-  private notifyParentOfChildStateTransition(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const parentPid = this.getParentPid(pid, entry);
-    if (parentPid === undefined) return;
-
-    const hasNoCldStop = this.#kernelInstanceForEntry(entry).exports
-      .kernel_has_sa_nocldstop as (pid: number) => number;
-    if (hasNoCldStop(parentPid) !== 1) {
-      this.sendSignalToProcess(parentPid, SIGCHLD, true, entry);
-    } else {
-      // SA_NOCLDSTOP suppresses only SIGCHLD generation. The status record is
-      // still waitable: the kernel re-polls a parked wait4/waitid caller on
-      // the next drain.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     }
   }
 
@@ -21186,12 +18667,6 @@ export class CentralizedKernelWorker {
         this.retrySyscall(entry.channel);
       }
     }
-  }
-
-  /** Key for the blocked-retry maps. Scoped by pid because channelOffset
-   *  values repeat across processes (same layout in each process memory). */
-  private retryKey(channel: ChannelInfo): string {
-    return `${channel.pid}:${channel.channelOffset}`;
   }
 
   /**
@@ -21611,6 +19086,10 @@ export class CentralizedKernelWorker {
     // operations and is checked by __syscall_cp before/after their next
     // cancellation point.
     this.pendingCancels.add(target);
+    // A thread asleep in a direct syscall (in-thread kernel) has no channel
+    // request here; the kernel marks and wakes its descriptor.
+    (this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as
+      ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid);
     const activeTargetRequest = this.activeChannelRequests.get(target);
     if (isWakeableCancellationPoint(activeTargetRequest)) {
       // Only a request that came through __syscall_cp may validate and retire
@@ -21900,7 +19379,6 @@ export class CentralizedKernelWorker {
         -1,
         errVal,
         [],
-        undefined,
         entry,
       );
     } else if (deliveredSignal > 0) {
@@ -21915,7 +19393,6 @@ export class CentralizedKernelWorker {
         -1,
         EINTR_ERRNO,
         [],
-        undefined,
         entry,
       );
     } else {
@@ -22109,14 +19586,8 @@ export class CentralizedKernelWorker {
       return false;
     }
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    const signal = this.#getProcessExitSignal(channel.pid, entry);
-    if (signal > 0 && !this.hostReaped.has(channel.pid)) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else {
-      // Another channel owns normal-exit publication. This exact guest must
-      // remain parked until that process-wide lifecycle callback terminates it.
-      channel.handling = true;
-    }
+    // The kernel reports the end, which answers this channel, unless it has.
+    if (!this.handleExitedProcessChannel(channel, entry)) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     return true;
   }
 
@@ -22206,7 +19677,7 @@ export class CentralizedKernelWorker {
     }
 
     if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -22279,7 +19750,7 @@ export class CentralizedKernelWorker {
         undefined,
         entry,
       );
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
     }
 
     this.completeChannel(
@@ -22290,7 +19761,6 @@ export class CentralizedKernelWorker {
       result.publicationRetVal,
       result.errVal,
       result.outputWrites,
-      undefined,
       entry,
     );
   }
@@ -22538,7 +20008,6 @@ export class CentralizedKernelWorker {
           0,
           0,
           detachedOutput,
-          undefined,
           entry,
         );
         return;
@@ -22558,7 +20027,6 @@ export class CentralizedKernelWorker {
           -1,
           EINTR_ERRNO,
           [],
-          undefined,
           entry,
         );
         return;
@@ -22711,7 +20179,6 @@ export class CentralizedKernelWorker {
         -1,
         EAGAIN,
         [],
-        undefined,
         entry,
       );
       return;
@@ -22746,7 +20213,6 @@ export class CentralizedKernelWorker {
         -1,
         EINTR_ERRNO,
         syscallNr === SYS_IOCTL ? detachedOutput : [],
-        undefined,
         entry,
       );
       return;
@@ -22765,10 +20231,11 @@ export class CentralizedKernelWorker {
     ) return;
 
     // Socket timeout check: if a read/write-like syscall blocks on a host
-    // socket with SO_RCVTIMEO or SO_SNDTIMEO set, schedule a timer that ends
-    // it with EAGAIN, as POSIX and Linux report an expired socket timeout
-    // (ETIMEDOUT means a connection timed out). A kernel pipe-backed socket
-    // parks in the kernel, which answers the same.
+    // socket with SO_RCVTIMEO or SO_SNDTIMEO set, or an accept on a listener
+    // with SO_RCVTIMEO set, schedule a timer that ends it with EAGAIN, as
+    // POSIX reports an expired socket timeout (ETIMEDOUT means a connection
+    // timed out). A transfer on a kernel pipe-backed socket parks in the
+    // kernel, which answers the same.
     if (persistenceBackpressure) {
       this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
       return;
@@ -22782,14 +20249,20 @@ export class CentralizedKernelWorker {
       && (
         READ_LIKE_SYSCALLS.has(syscallNr)
         || WRITE_LIKE_SYSCALLS.has(syscallNr)
+        || syscallNr === SYS_ACCEPT
+        || syscallNr === SYS_ACCEPT4
       )
       && !this.socketTimeoutTimers.has(channel)
     ) {
       const timer = this.#registerTimeout(() => {
         if (this.socketTimeoutTimers.get(channel) !== timer) return;
         this.socketTimeoutTimers.delete(channel);
-        // Remove from pending pipe readers if registered
+        // WHY: the call is over, so nothing may retry it. A registration left
+        // behind makes a later wake-up run whatever call this thread is
+        // making by then a second time. Completing the call below retires its
+        // readiness wait, inside a kernel entry.
         this.removePendingPipeReader(channel);
+        this.removePendingPipeWriter(channel);
         if (this.isRegisteredChannel(channel)) {
           this.#runOrDeferChannelKernelEntry(
             channel,
@@ -22803,7 +20276,6 @@ export class CentralizedKernelWorker {
                 -1,
                 EAGAIN,
                 [],
-                undefined,
                 timeoutEntry,
               );
               return undefined;
@@ -23036,14 +20508,14 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
-    if (this.deferChannelWhileStopped(channel)) return;
+    if (this.#holdIfStopped(channel, entry)) return;
 
     // Check if the process was killed by a signal while blocking.
     // This handles cases like sigsuspend + cross-process SIGABRT where
     // deliver_pending_signals marks the target as Exited.
     if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
       this.closeWaitDeadline(channel, entry);
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -23119,7 +20591,6 @@ export class CentralizedKernelWorker {
         -1,
         EINTR_ERRNO,
         [],
-        undefined,
         entry,
       );
       return true;
@@ -23364,7 +20835,6 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     retainedSnapshot?: SelectBlockingRetrySnapshot,
   ): void {
-    if (this.deferChannelWhileStopped(channel)) return;
     let snapshot = retainedSnapshot;
     if (!snapshot) {
       try {
@@ -23416,7 +20886,6 @@ export class CentralizedKernelWorker {
           0,
           0,
           [],
-          undefined,
           entry,
         );
         return;
@@ -23526,7 +20995,6 @@ export class CentralizedKernelWorker {
           0,
           0,
           [],
-          undefined,
           entry,
         );
         return;
@@ -23586,7 +21054,6 @@ export class CentralizedKernelWorker {
       retVal,
       errVal,
       [],
-      undefined,
       entry,
     );
   }
@@ -23597,7 +21064,6 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     retainedSnapshot?: SelectBlockingRetrySnapshot,
   ): void {
-    if (this.deferChannelWhileStopped(channel)) return;
     let snapshot = retainedSnapshot;
     if (!snapshot) {
       try {
@@ -23698,7 +21164,6 @@ export class CentralizedKernelWorker {
           0,
           0,
           [],
-          undefined,
           entry,
         );
         return;
@@ -23789,7 +21254,6 @@ export class CentralizedKernelWorker {
       retVal,
       errVal,
       [],
-      undefined,
       entry,
     );
   }
@@ -23887,10 +21351,10 @@ export class CentralizedKernelWorker {
         result.retVal, result.errVal,
         syscallNr === SYS_PWRITE ? BigInt(request.adjustedArgs[3] ?? 0) : undefined,
         undefined, entry);
-      if (this.hostReaped?.has(channel.pid)) return;
+      if (this.#hasEnded(channel.pid)) return;
     }
     this.completeChannel(channel, syscallNr, origArgs, undefined,
-      result.retVal, result.errVal, [], undefined, entry);
+      result.retVal, result.errVal, [], entry);
   }
 
   #beginGroupFork(channel: ChannelInfo, args: number[], entry: KernelWorkerEntryContext): void {
@@ -23967,8 +21431,7 @@ export class CentralizedKernelWorker {
         const wire = this.#decodeKernelGroupWords(reply.payload.subarray(protocol.fork_layout_offset), protocol.fork_layout);
         pending.childChannelOffset = wire.channelOffset;
         pending.continuation = wire.kind === protocol.fork_continuations.thread
-          ? { kind: 'thread', fnPtr: wire.fnPtr, argPtr: wire.argPtr, forkBufAddr: wire.forkBufAddr,
-            slot: { address: wire.slotStart, byteLength: wire.slotLen } }
+          ? { kind: 'thread', fnPtr: wire.fnPtr, argPtr: wire.argPtr, forkBufAddr: wire.forkBufAddr }
           : wire.kind === protocol.fork_continuations.main ? { kind: 'main', forkBufAddr: wire.forkBufAddr }
           : this.#memoryGroupProtocolError('Unknown kernel fork continuation kind');
         this.#launchGroupFork(pending, entry);
@@ -24055,7 +21518,8 @@ export class CentralizedKernelWorker {
           const result = pending.store.operation(pending.receipt, MEMORY_GROUP_PROTOCOL.driver.commands.forkLaunched,
             pending.operation!, 0, next);
           if (!result) this.#memoryGroupProtocolError('Missing fork launch completion effect');
-          this.#finalizePendingChildTerminationWithinKernelEntry(child.pid, next);
+          const ended = this.#processExitStatusWithinKernelEntry(child.pid, next);
+          if (ended !== undefined) this.#processEndedWithinKernelEntry(child.pid, pending.receipt.pid, ended, next);
           this.#consumeGroupForkEffect(pending, result, next); return undefined;
         }, pending);
       }, reject);
@@ -24232,7 +21696,7 @@ export class CentralizedKernelWorker {
       const offset = protocol.thread_receipt_offset, wire = reply.payload.slice(offset, offset + MEMORY_GROUP_PROTOCOL.receipt_bytes);
       const tid = new DataView(wire.buffer, wire.byteOffset, wire.byteLength).getUint32(MEMORY_GROUP_PROTOCOL.receipt_fields.tid, true);
       const child = decodeMemoryGroupReceipt(wire, { group: pending.receipt.group, pid: pending.receipt.pid, tid, generation: pending.receipt.generation });
-      const created = createThreadChannelAttachment(this, child.pid, child.tid, 0, 0, 0, 0, 0,
+      const created = createThreadChannelAttachment(this, child.pid, child.tid, undefined,
         pending.registration.memory, pending.registration.source, pending.channel, pending.request);
       const attachment = created.attachment as GroupedThreadChannelAttachment, thread = created.pending;
       preparation.attachment = attachment; preparation.thread = thread;
@@ -24243,14 +21707,12 @@ export class CentralizedKernelWorker {
         const handle = pending.store.adoptExecution(reply.storage, owner.receipt);
         preparation.handle = handle; this.#memoryGroupReplicas.set(handle, pending.store);
         const layout = this.#decodeKernelGroupWords(reply.payload, protocol.thread_layout);
-        const allocation: ThreadAllocation = { slotStartPage: layout.slotStartPage, basePage: layout.basePage,
-          tlsOffset: layout.tlsOffset, tlsAllocAddr: layout.tlsAllocAddr,
-          controlOffset: layout.tlsOffset,
-          tls: { offset: layout.tlsOffset, byteLength: WASM_PAGE_SIZE },
-          slotByteLength: PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
+        const allocation: ThreadSlot = {
+          ...threadSlotAt(layout.slotStartPage * WASM_PAGE_SIZE, PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
+            { offset: layout.tlsOffset, byteLength: WASM_PAGE_SIZE }),
           forkSaveOffset: layout.forkSaveOffset, channelOffset: layout.channelOffset };
         thread.bindingOperation = pending.operation;
-        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, allocation.slotByteLength, entry);
+        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, entry);
         if (error) throw error;
         reply = pending.store.operation(pending.receipt, protocol.commands.threadBound, pending.operation, 0, entry);
         if (!reply || reply.effect !== protocol.effects.threadLaunch || reply.errno !== 0) this.#memoryGroupProtocolError('Kernel did not retain pthread native startup');
@@ -24361,7 +21823,7 @@ export class CentralizedKernelWorker {
       this.#dequeueSignalForDelivery(pending.channel, entry);
       if (this.#finishSignalTermination(pending.channel, entry)) return;
       this.completeChannel(pending.channel, SYS_IOCTL, [], undefined, reply.value, reply.errno,
-        [{ ptr: argument.processPointer, bytes: reply.payload }], undefined, entry);
+        [{ ptr: argument.processPointer, bytes: reply.payload }], entry);
     } else this.#completeGroupMemorySyscall(pending.channel, reply.value, reply.errno, entry);
   }
 
@@ -24409,7 +21871,7 @@ export class CentralizedKernelWorker {
           this.#advanceEntropyRead(channel, pending, next);
           return undefined;
         }, pending);
-      }, this.stoppedPids.has(channel.pid) ? 10 : 0);
+      }, 0);
     });
   }
 
@@ -24437,8 +21899,9 @@ export class CentralizedKernelWorker {
       this.pendingEntropyReads.delete(channel);
       return;
     }
+    if (this.#holdIfStopped(channel, entry)) return;
     let result: number = ENTROPY_READ_PENDING;
-    if (!this.stoppedPids.has(channel.pid) && !this.pendingResumePids.has(channel.pid)) {
+    {
       const identity = this.#cancellationPointIdentity(channel);
       const cancelled = identity.cancellationPoint && identity.cancellationWakeAllowed
         && this.pendingCancels.has(channel);
@@ -24448,7 +21911,7 @@ export class CentralizedKernelWorker {
       this.currentHandlePid = channel.pid;
       try {
         result = step(channel.pid, pending.tid, pending.token,
-          cancelled || this.resumePreparedSignals.has(channel) ? 1 : 0);
+          cancelled ? 1 : 0);
       } finally {
         this.currentHandlePid = previousHandlePid;
       }
@@ -24755,40 +22218,8 @@ export class CentralizedKernelWorker {
       retVal,
       errno,
       [],
-      undefined,
       entry,
     );
-  }
-
-  #isCurrentForkRequest(channel: ChannelInfo, state: ForkRollbackState): boolean {
-    if (this.#terminalProcessTeardown) return false;
-    const registration = state.registration;
-    if (!registration || !state.request
-      || (state.request.syscallNr !== SYS_FORK && state.request.syscallNr !== SYS_VFORK)
-      || this.processes.get(channel.pid) !== registration
-      || registration.memory !== state.memory || channel.memory !== state.memory
-      || registration.source !== state.source || channel.source !== state.source
-      || this.execHandoffPids?.has(channel.pid) || !this.isRegisteredChannel(channel)
-      || channel.handling !== true || this.activeChannelRequests.get(channel) !== state.request) return false;
-    return this.loadChannelStatus(channel) === CH_PENDING
-      && processDataView(state.source, channel.channelOffset).getUint32(CH_SYSCALL, true) === state.request.syscallNr;
-  }
-
-  #isCurrentForkImageWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.#isCurrentForkRequest(channel, state)
-      || !this.#isProcessExecutionActiveWithinKernelEntry(channel.pid, entry)) return false;
-    const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
-    if (generation instanceof Error) {
-      const error = new Error(`cannot confirm fork caller generation: ${generation.message}`);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-      return false;
-    }
-    return generation === state.registration!.execGeneration;
   }
 
   /** A completed/replaced caller never revokes cleanup of an allocated child.
@@ -24821,1785 +22252,170 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #rollbackForkAllocationWithinKernelEntry(
-    state: ForkRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!state.childOwned) return;
-    const generation = this.#processExecGenerationWithinKernelEntry(state.childPid, entry);
-    if (generation instanceof Error) {
-      if (!(generation instanceof KernelTaskBindingError) || generation.errno !== ESRCH) throw generation;
-    } else if (generation !== state.childExecGeneration) {
-      // A new image may already be observable as this child. Never roll it
-      // back or return an ordinary failed fork while that child survives:
-      // failed callback publication is now an ownership protocol fault.
-      throw new Error(`fork child ${state.childPid} changed image ownership before failed launch cleanup`);
-    }
-    // WHY: callback rejection must finish its own partial host publication
-    // before returning. A live registration here could instead belong to a
-    // replacement; numeric PID equality cannot authorize removing its Memory.
-    if (this.processes.has(state.childPid)) {
-      throw new Error(`fork child ${state.childPid} retains an unconfirmed host Memory registration`);
-    }
-    // Rust task IDs never reuse/wrap within this kernel instance. Together
-    // with the exact image check and absent host registration, that proves
-    // these pre-publication fd mirrors belong to this allocation, even if
-    // another teardown already reaped the Rust child (ESRCH).
-    // Deactivation has no host registration to visit yet, but inheritance
-    // already retained listener backends. Explicitly retire those mirrors;
-    // otherwise a failed fork can keep its parent's last backend alive.
-    this.#cleanupProcessNetworkWithinKernelEntry(state.childPid, entry);
-    this.#removeFromKernelProcessTableWithinKernelEntry(state.childPid, entry);
-    state.childOwned = false;
-    // Rust removal, not callback rejection, proves this owned child is gone.
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onChildLaunchRolledBack?.(state.childPid);
-      return undefined;
-    });
-  }
-
-  #failForkProtocolWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    reason: string,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, reason, entry);
-    } else if (this.#kernelFatalError === null) {
-      // The caller may already be a replacement image. Do not signal its
-      // numeric PID for an old continuation's failure; uncertain ownership
-      // instead uses the existing poisoned-kernel containment boundary.
-      const error = new Error(reason);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-    }
-  }
-
-  #rollbackForkWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (state.transferred) {
-      this.#failForkProtocolWithinKernelEntry(channel, state,
-        `fork completion failed after host adoption of child ${state.childPid}: ${String(cause)}`, entry);
-      return;
-    }
-    try {
-      this.#rollbackForkAllocationWithinKernelEntry(state, entry);
-    } catch (rollbackError) {
-      this.#rethrowKernelEntryFatal(rollbackError);
-      this.#failForkProtocolWithinKernelEntry(channel, state,
-        `could not roll back fork child ${state.childPid}: ${
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        }`, entry);
-      return;
-    }
-    // Admission closure is an expected terminal refusal only after every
-    // exact child owner was released. A matching error message
-    // is not the private gate brand, and unknown rollback remains fatal.
-    if (!isProcessMemoryCreatorAdmissionClosed(cause)) {
-      entry.deferObserverEffect(() => {
-        console.error(`[kernel-worker] fork worker launch failed: ${String(cause)}`);
-        return undefined;
-      });
-    }
-    if (!this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) return;
-    const launchErrno = entry.instance.exports.kernel_fork_launch_errno as
-      (resourceBusy: number, workerStartupFailed: number) => number;
-    const resourceBusy = cause instanceof ProcessMemoryRetirementBacklogError
-      || cause instanceof VforkAddressSpaceBusyError;
-    const errno = launchErrno(Number(resourceBusy), Number(cause instanceof ForkReplayWorkerStartupError));
-    this.#completeForkWithinKernelEntry(channel, state.origArgs, -1, errno, entry);
-  }
-
   /**
-   * Handle SYS_FORK/SYS_VFORK: clone the Process in the kernel's ProcessTable,
-   * then call the onFork callback to spawn the child Worker.
+   * Handle SYS_FORK and SYS_VFORK. The kernel does it, and ends the caller's
+   * wait with the child's pid. What only a host can do comes as the effects of
+   * a program report. A memory group forks through its own operation.
    */
   private handleFork(
-    channel: ChannelInfo,
-    _origArgs: number[],
-    mode: ProcessForkMode,
-    entry: KernelWorkerEntryContext,
+    channel: ChannelInfo, syscallNr: number, origArgs: number[], mode: ProcessForkMode, entry: KernelWorkerEntryContext,
   ): void {
     if (channel.source instanceof GroupProcessAddressSpace) {
       if (mode !== PROCESS_FORK_MODE_FORK || !this.callbacks.onGroupedFork) {
-        this.#completeForkWithinKernelEntry(channel, _origArgs, -1, ERRNO.EOPNOTSUPP, entry); return;
-      }
-      this.#beginGroupFork(channel, _origArgs, entry); return;
-    }
-    if (!this.callbacks.onFork) {
-      // No fork handler — return -ENOSYS
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, 38, entry,
-      );
-      return;
-    }
-
-    let borrowedReplay: ForkBorrowedReplayWorkspace | undefined;
-    if (mode === PROCESS_FORK_MODE_VFORK) {
-      const prefixBytes = _origArgs[0];
-      const scratchBytes = _origArgs[1];
-      if (
-        !Number.isSafeInteger(prefixBytes)
-        || prefixBytes <= 0
-        || prefixBytes > FORK_BUF_SIZE
-        || !Number.isSafeInteger(scratchBytes)
-        || scratchBytes < 0
-        || scratchBytes > WASM_PAGE_SIZE
-      ) {
-        // One host control slot is the bounded vfork workspace. Refuse the
-        // transaction before Rust allocates a child PID or any Worker can see
-        // shared memory; post-launch exhaustion cannot safely return errno.
-        this.#completeForkWithinKernelEntry(
-          channel,
-          _origArgs,
-          -1,
-          EAGAIN,
-          entry,
-        );
+        this.#completeForkWithinKernelEntry(channel, origArgs, -1, ERRNO.EOPNOTSUPP, entry);
         return;
       }
-      borrowedReplay = { prefixBytes, scratchBytes };
-    }
-
-    const parentPid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    // Publish the parent's private views before creating any kernel child.
-    // A backing refresh can fail; keeping this fallible work ahead of
-    // kernel_fork_process avoids leaking a committed child/zombie or reserved
-    // pthread slot when fork must report EIO.
-    this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
-    this.syncFileSharedMappingsFromProcess(
-      channel,
-      { force: true },
-      entry,
-    );
-    if (
-      this.#processOwnsKernelSharedMappings(parentPid)
-      && !this.#syncKernelSharedMappingsForProcess(parentPid, true, entry)
-    ) {
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, EIO, entry,
-      );
+      this.#beginGroupFork(channel, origArgs, entry);
       return;
     }
+    // The child must see what the caller wrote to a shared file. The kernel
+    // publishes what is its own.
+    this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
+    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_fork as (
+      ...args: [number, number, number, bigint, bigint]
+    ) => bigint;
+    this.#launchBeganWithinKernelEntry(channel, syscallNr, origArgs, launch(
+      channel.pid, this.guestTidForChannel(channel), mode, BigInt(origArgs[0]), BigInt(origArgs[1]),
+    ), entry);
+  }
 
-    // The process worker publishes this anchor before sending SYS_FORK.
-    // Resolve and geometry-check it before creating the Rust child so a
-    // missing, imprecise, or impossible root allocation cannot consume a PID.
-    // The child worker performs the format-aware linked-chain validation after
-    // copying memory because only it owns the program module descriptor.
-    const threadKey = `${parentPid}:${channel.channelOffset}`;
-    const threadCtx = this.threadForkContexts.get(threadKey);
-    const inheritedThreadSlot = this.processes.get(parentPid)?.inheritedThreadSlot;
-    const forkBufAddr = readForkContinuationAnchor(
-      channel.memory,
-      channel.channelOffset - FORK_BUF_SIZE,
-      this.processes.get(parentPid)?.ptrWidth ?? 4,
-    );
-    const continuation: ForkContinuationContext = threadCtx
-      ? {
-          kind: "thread",
-          fnPtr: threadCtx.fnPtr,
-          argPtr: threadCtx.argPtr,
-          forkBufAddr,
-          slot: threadCtx.slot,
-        }
-      : { kind: "main", forkBufAddr, ...(inheritedThreadSlot ? { slot: inheritedThreadSlot } : {}) };
-    const guestPointerWidth = this.getPtrWidth(parentPid);
-    let callerSlotReservation:
-      | { pointer: number; length: number; end: number }
-      | null = null;
-    if (continuation.slot) {
-      try {
-        // WHY: reject impossible guest geometry before Rust allocates the
-        // child PID. The later reservation export receives this same checked
-        // range, so it cannot reinterpret a lossy host number after fork.
-        callerSlotReservation = checkedWasmAddressRange(
-          continuation.slot.address,
-          continuation.slot.byteLength,
-          guestPointerWidth,
-          "fork child pthread control slot",
-        );
-      } catch {
-        this.#completeForkWithinKernelEntry(
-          channel,
-          _origArgs,
-          -1,
-          EFAULT,
-          entry,
-        );
-        return;
-      }
-    }
-
-    // Fork atomically allocates the child PID and inserts its Process in Rust.
-    // The host receives that identity only after the authoritative state exists.
-    const kernelForkProcess = this.#kernelInstanceForEntry(entry).exports.kernel_fork_process as
-      (parentPid: number, callerTid: number, mode: ProcessForkMode) => number;
-    const forkResult = kernelForkProcess(parentPid, callerTid, mode);
-    if (forkResult <= 0) {
-      // Fork failed in kernel (e.g., ESRCH, ENOMEM)
-      const errno = forkResult < 0 ? (-forkResult) >>> 0 : EIO;
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, errno, entry,
-      );
-      return;
-    }
-    const childPid = forkResult >>> 0;
-
-    const childExecGeneration = this.#processExecGenerationWithinKernelEntry(childPid, entry);
-    if (childExecGeneration instanceof Error) {
-      // No callback or yield has occurred: this fresh Rust allocation is
-      // still ours, but a missing identity query is a fatal host contract fault.
-      let rollbackDetail = "";
-      try { this.#removeFromKernelProcessTableWithinKernelEntry(childPid, entry); }
-      catch (rollbackError) {
-        this.#rethrowKernelEntryFatal(rollbackError);
-        rollbackDetail = `; initial child rollback failed: ${String(rollbackError)}`;
-      }
-      const error = new Error(`cannot confirm allocated fork child ${childPid}: ${childExecGeneration.message}${rollbackDetail}`);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-      return;
-    }
-    const forkState: ForkRollbackState = {
-      registration: this.processes.get(parentPid),
-      request: this.activeChannelRequests.get(channel),
-      memory: channel.memory,
-      source: channel.source,
-      origArgs: [..._origArgs],
-      childPid, childExecGeneration, childOwned: true, transferred: false,
+  /** What the child of `FORK` launch `program` needs. */
+  forkLaunch(program: number): ForkLaunch {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let record: Uint8Array | undefined;
+    this.#runImmediateKernelEntry("fork launch", (entry) => {
+      record = this.#requireMainScratchRegion().withLease((lease) => {
+        const status = this.#invokeEntryScratchExport(entry, lease, "kernel_fork_launch", [
+          BigInt(program), lease.exportPointer(0, FORK_LAUNCH_RECORD_BYTES), FORK_LAUNCH_RECORD_BYTES,
+        ]);
+        if (status < 0) throw new Error(`The kernel does not know fork launch ${program}: errno ${-status}`);
+        return lease.copyOut(0, FORK_LAUNCH_RECORD_BYTES);
+      });
+      return undefined;
+    });
+    const [continuation, hasRoot, fn, argument, address, , prefixBytes, scratchBytes] =
+      readRecordFields(record!, FORK_LAUNCH_RECORD_BYTES / 8);
+    return {
+      continuation,
+      ...(hasRoot ? { root: { function: fn, argument } } : {}),
+      ...(address ? { slot: { address, prefixBytes, scratchBytes } } : {}),
     };
-    // Fork alone retains this existing request identity through async launch;
-    // no extra state or classification hook runs on unrelated syscalls.
-    channel.handling = true;
-
-    // Clear fork_child flag immediately. With wpk_fork instrumentation, the
-    // child resumes from the fork point and never checks this flag. Without
-    // clearing it, a nested fork() from the child would hit the isForkChild
-    // check above and return 0 instead of creating a grandchild.
-    const clearForkChild = this.#kernelInstanceForEntry(entry).exports.kernel_clear_fork_child as
-      ((pid: number) => number) | undefined;
-    if (clearForkChild) clearForkChild(childPid);
-
-    if (callerSlotReservation) {
-      try {
-        this.#reserveHostRegionAtWithinKernelEntry(
-          childPid,
-          callerSlotReservation,
-          guestPointerWidth,
-          entry,
-        );
-      } catch (err) {
-        this.#rethrowKernelEntryFatal(err);
-        try {
-          this.#removeFromKernelProcessTableWithinKernelEntry(
-            childPid,
-            entry,
-          );
-        } catch (rollbackError) {
-          this.#rethrowKernelEntryFatal(rollbackError);
-          this.#terminateForKernelProtocolFailureWithinKernelEntry(
-            channel,
-            `could not roll back fork child ${childPid}: ${
-              rollbackError instanceof Error
-                ? rollbackError.message
-                : String(rollbackError)
-            }`,
-            entry,
-          );
-          return;
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        entry.deferObserverEffect(() => {
-          console.error(
-            `[kernel-worker] fork child slot reservation failed: ${message}`,
-          );
-          return undefined;
-        });
-        this.#completeForkWithinKernelEntry(
-          channel, _origArgs, -1, 12, entry,
-        );
-        return;
-      }
-    }
-
-    // The kernel child is real before its host Worker launches. Install its
-    // host-only fd mirrors synchronously so a sibling exec cannot remove the
-    // parent's last listener and close the shared backend during onFork's
-    // async worker setup. Rust owns target selection; these mirrors retain the
-    // host backend and stable wake identity across that launch window.
-    try {
-      this.inheritHostFdMirrors(parentPid, childPid, entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.#rollbackForkWithinKernelEntry(
-        channel,
-        forkState,
-        err,
-        entry,
-      );
-      return;
-    }
-
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number[]>;
-      try {
-        launch = this.#resolvePromise(
-          this.callbacks.onFork!({
-            parentPid,
-            childPid,
-            mode,
-            parentMemory: channel.memory,
-            continuation,
-            ...(borrowedReplay ? { borrowedReplay } : {}),
-          }),
-        );
-      } catch (cause) {
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch failure",
-          (rollbackEntry) => {
-            this.#rollbackForkWithinKernelEntry(
-              channel,
-              forkState,
-              cause,
-              rollbackEntry,
-            );
-            return undefined;
-          },
-          forkState,
-        );
-        return undefined;
-      }
-      this.#continuePromise(launch, () => {
-        // Callback success publishes all child Worker/Memory owners. The
-        // child's independent lifetime survives an already-woken caller.
-        forkState.transferred = true;
-        forkState.childOwned = false;
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch completion",
-          (completionEntry) => {
-            try {
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-              if (!this.#isCurrentForkImageWithinKernelEntry(channel, forkState, completionEntry)) {
-                return undefined;
-              }
-              this.#completeForkWithinKernelEntry(
-                channel,
-                forkState.origArgs,
-                childPid,
-                0,
-                completionEntry,
-              );
-            } catch (cause) {
-              this.#rethrowKernelEntryFatal(cause);
-              this.#rollbackForkWithinKernelEntry(channel, forkState, cause, completionEntry);
-            }
-            return undefined;
-          },
-          forkState,
-        );
-      }, (cause) => {
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch rejection",
-          (rollbackEntry) => {
-            this.#rollbackForkWithinKernelEntry(
-              channel,
-              forkState,
-              cause,
-              rollbackEntry,
-            );
-            return undefined;
-          },
-          forkState,
-        );
-      });
-      return undefined;
-    });
   }
 
   /**
-   * Handle SYS_SPAWN (path, path_len, blob, blob_len, pid_out, 0). The kernel
-   * reads the request from the caller's memory, refuses a target a launch
-   * could not run, and builds the child with its file actions applied once;
-   * the host then launches the child's committed target. The child pid is
-   * written to `pid_out`, so a negative result is always a kernel error.
+   * Handle SYS_SPAWN (path, path_len, blob, blob_len, pid_out). The kernel does
+   * it, and ends the caller's wait once the child's program is committed. What
+   * only a host can do comes as the effects of a program report.
    */
-  #handleSpawn(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-    waitedMs = 0,
-  ): void {
-    const parentPid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    const [pathPtr, pathLen, blobPtr, blobLen, pidOutPtr] = origArgs;
-    if (!this.callbacks.onSpawn) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, ENOSYS, entry);
-      return;
-    }
-    if (![pathPtr, pathLen, blobPtr, blobLen].every((v) => Number.isSafeInteger(v) && v >= 0)) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EINVAL, entry);
-      return;
-    }
-    if (blobLen > SPAWN_WIRE_MAX_BYTES) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, E2BIG, entry);
-      return;
-    }
-    let checkedPidOutPtr = pidOutPtr;
-    try {
-      if (pidOutPtr !== 0) {
-        checkedPidOutPtr = this.checkedProcessRange(channel, pidOutPtr, 4, "spawn pid output")
-          .pointer;
-        checkProcessWriteRange(channel.source, checkedPidOutPtr, 4);
-      }
-    } catch {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EFAULT, entry);
-      return;
-    }
-    const spawn = this.#kernelInstanceForEntry(entry).exports.kernel_spawn_process as
-      | ((...args: [number, number, bigint, number, bigint, number]) => number)
-      | undefined;
-    if (typeof spawn !== "function") {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EIO, entry);
-      return;
-    }
-    let result: number;
-    try {
-      result = spawn(
-        parentPid,
-        callerTid,
-        BigInt(pathPtr),
-        Math.min(pathLen, 0xffff_ffff),
-        BigInt(blobPtr),
-        blobLen,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EIO, entry);
-      return;
-    }
-    if (result === -EAGAIN) {
-      // A lazily fetched target is still arriving and nothing has changed;
-      // retry once the fetch settles. Only EAGAIN with nothing in flight is
-      // charged against the timeout.
-      const inFlight = this.deferredFetchSettled();
-      if (inFlight === null && waitedMs >= SPAWN_EAGAIN_MAX_WAIT_MS) {
-        this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, ETIMEDOUT, entry);
-        return;
-      }
-      const started = Date.now();
-      entry.deferProtocolTransactionStart(() => {
-        // Poll, so a spawner that dies meanwhile is dropped promptly.
-        this.#continuePromise(waitForDeferredFetch(inFlight, 10), () => {
-          this.#runOrDeferChannelKernelEntry(channel, "spawn retry", (retryEntry) => {
-            if (this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, retryEntry)) {
-              const charged = inFlight === null ? Date.now() - started : 0;
-              this.#handleSpawn(channel, origArgs, retryEntry, waitedMs + charged);
-            }
-            return undefined;
-          });
-        });
-        return undefined;
-      });
-      return;
-    }
-    if (result <= 0) {
-      const errno = result < 0 ? (-result) >>> 0 : EIO;
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, errno, entry);
-      return;
-    }
-    const childPid = result >>> 0;
-    let path: string;
-    let metadata: { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] };
-    try {
-      const start = this.checkedProcessRange(channel, pathPtr, pathLen, "spawn path").pointer;
-      path = new TextDecoder()
-        .decode(readProcessBytes(channel.source, start, pathLen))
-        .replace(/\0$/, "");
-      metadata = this.#readProcessMetadataWithinKernelEntry(childPid, entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        error instanceof KernelScratchError ? error.errno : EIO,
-        error,
-        entry,
-      );
-      return;
-    }
-    this.#launchSpawnedChild(
-      channel,
-      origArgs,
-      parentPid,
-      childPid,
-      checkedPidOutPtr,
-      path,
-      metadata.argv,
-      metadata.envp,
-      entry,
-    );
+  #handleSpawn(channel: ChannelInfo, origArgs: number[], entry: KernelWorkerEntryContext): void {
+    const [path, pathLength, blob, blobLength, pidOut] = origArgs.map((value) => BigInt(value));
+    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_spawn as (
+      ...args: [number, number, bigint, bigint, bigint, bigint, bigint]
+    ) => bigint;
+    this.#launchBeganWithinKernelEntry(channel, SYS_SPAWN, origArgs, launch(
+      channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut,
+    ), entry);
   }
 
-  /** The argv and environment the kernel holds for `pid`. */
-  #readProcessMetadataWithinKernelEntry(
-    pid: number,
+  /** The kernel launches a program for the call in `channel`. `result` is the
+   * generation of the caller's wait, or a negated errno. */
+  #launchBeganWithinKernelEntry(
+    channel: ChannelInfo, syscallNr: number, origArgs: number[], result: bigint, entry: KernelWorkerEntryContext,
+  ): void {
+    if (result < 0n) {
+      this.completeChannel(channel, syscallNr, origArgs, undefined, -1, -Number(result), [], entry);
+      return;
+    }
+    channel.kernelWaitGeneration = Number(result);
+    this.#observeSyscallBlocked(channel, syscallNr, origArgs[0], "kernel", entry);
+    // The kernel may have found at once that there is nothing to run.
+    this.#settleKernelWaitsWithinKernelEntry(entry);
+    this.#askAboutProgramsAfterKernelEntry(entry);
+  }
+
+  /** The kernel has something for the host to do about its programs. */
+  #askAboutProgramsAfterKernelEntry(entry: KernelWorkerEntryContext): void {
+    entry.deferProtocolEffect(() => { this.callbacks.onLaunch?.(); return undefined; });
+  }
+
+  /** Every entry that `exportName` has for `selector`, in order. */
+  #readMetadataEntriesWithinKernelEntry(
+    exportName: "kernel_exec_request_read",
+    selector: number[],
     entry: KernelWorkerEntryContext,
-  ): { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] } {
+  ): Uint8Array[] {
     const region = this.#requireMainScratchRegion();
-    const vectors: [Uint8Array[], Uint8Array[]] = [[], []];
-    for (const kind of [PROCESS_METADATA_KIND_ARGV, PROCESS_METADATA_KIND_ENVIRONMENT]) {
-      for (let index = 0; ; index++) {
-        const result = region.withLease((lease) => {
-          const length = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_process_metadata_read",
-            [pid, kind, index, lease.exportPointer(0, region.capacity), region.capacity],
-          );
-          if (length >= 0) {
-            const bytes = this.#checkedScratchProducerByteLength(
-              length,
-              region.capacity,
-              "kernel_process_metadata_read",
-            );
-            vectors[kind].push(lease.copyOut(0, bytes));
-          }
-          return length;
-        });
-        if (result === -EINVAL) break;
-        if (result < 0) {
-          throw new KernelScratchError("kernel_process_metadata_read failed", -result);
-        }
-      }
-    }
-    return { argv: vectors[0], envp: vectors[1] };
-  }
-
-  #completeSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    retVal: number,
-    errno: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.completeChannel(
-      channel,
-      SYS_SPAWN,
-      origArgs,
-      undefined,
-      retVal,
-      errno,
-      [],
-      undefined,
-      entry,
-    );
-  }
-
-  #completeSuccessfulSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    pidOutPtr: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, entry)) {
-      if (this.#getProcessExitSignal(childPid, entry) === -ESRCH) {
-        // The detached completion still runs after parent transport teardown.
-        // If Rust also says the exact child is absent, only host mirrors may
-        // remain; issuing a second numeric removal would invent ownership.
-        this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-        // Publish any wait the kernel re-decided after the child vanished.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return;
-      }
-      // The parent has no live channel on which the spawn PID/result can be
-      // published. Retire the still-hidden child through the ordinary exact
-      // rollback seam instead of leaking an unreachable Process/PID.
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        ECHILD,
-        undefined,
-        entry,
-      );
-      return;
-    }
-    try { if (pidOutPtr !== 0) checkProcessWriteRange(channel.source, pidOutPtr, 4); }
-    catch (error) {
-      this.#rollbackSpawnWithinKernelEntry(channel, origArgs, parentPid, childPid,
-        EFAULT, error, entry);
-      return;
-    }
-    const publishSpawnChild = this.#kernelInstanceForEntry(entry).exports
-      .kernel_publish_spawn_child as
-        ((parentPid: number, childPid: number) => number) | undefined;
-    if (typeof publishSpawnChild !== "function") {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        "kernel spawn publication export is unavailable",
-        entry,
-      );
-      return;
-    }
-    const disposition = publishSpawnChild(parentPid, childPid);
-    if (disposition === -ESRCH) {
-      // The exact child is already absent, so a second numeric removal would
-      // target no transaction and could conceal a double-reap. Retire any
-      // surviving host registration and report the authoritative absence.
-      this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-      this.#completeSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        -1,
-        ESRCH,
-        entry,
-      );
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-    if (disposition === -ECHILD) {
-      // Rust still owns the exact unpublished child, but its bound parent no
-      // longer exists. The ordinary rollback consumes that remaining child;
-      // ESRCH above deliberately skips numeric removal because it means the
-      // child itself is already absent.
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        ECHILD,
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (!Number.isSafeInteger(disposition) || disposition < -1) {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        `kernel rejected spawn child ${childPid} publication: ${disposition}`,
-        entry,
-      );
-      return;
-    }
-    if (pidOutPtr !== 0) {
-      processDataView(channel.source, pidOutPtr, 4).setInt32(0, childPid, true);
-    }
-    // Publish the spawn result before a waiter can consume the newly visible
-    // status. Both writes occur within this serialized kernel entry.
-    this.#completeSpawnWithinKernelEntry(channel, origArgs, 0, 0, entry);
-    if (disposition >= 0) {
-      this.notifyParentOfExitedProcess(childPid, entry, parentPid);
-    } else {
-      // Publication makes the child's status waitable; the kernel re-polls a
-      // parked wait4/waitid on the next drain.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    }
-  }
-
-  /**
-   * Complete one detached pending-child transaction even if the parent Worker
-   * and its mailbox registration disappeared while target work was awaiting.
-   * Parent memory is consulted only later by the liveness-gated publication
-   * seam; this ingress exists solely so exact child cleanup cannot be dropped.
-   */
-  #runOrDeferPendingChildCompletionKernelEntry(
-    childPid: number,
-    label: string,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-  ): void {
-    this.#kernelEntryGate.runOrDeferVoidIngress(
-      `${label} child=${childPid}`,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
-    );
-  }
-
-  #rollbackSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    errno: number,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (cause !== undefined) {
-      entry.deferObserverEffect(() => {
-        console.error(`[kernel] spawn error for parent ${parentPid}:`, cause);
-        return undefined;
-      });
-    }
-    try {
-      this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-    } catch (hostRollbackError) {
-      this.#rethrowKernelEntryFatal(hostRollbackError);
-      entry.deferObserverEffect(() => {
-        console.error(
-          `[kernel-worker] spawn child ${childPid} host rollback failed:`,
-          hostRollbackError,
-        );
-        return undefined;
-      });
-    }
-    try {
-      this.#removeFromKernelProcessTableWithinKernelEntry(childPid, entry);
-    } catch (rollbackError) {
-      this.#rethrowKernelEntryFatal(rollbackError);
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        `could not roll back spawn child ${childPid}: ${
-          rollbackError instanceof Error
-            ? rollbackError.message
-            : String(rollbackError)
-        }`,
-        entry,
-      );
-      return;
-    }
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onChildLaunchRolledBack?.(childPid);
-      return undefined;
-    });
-    // A sibling wait may have parked because the unpublished child was a real
-    // matching relationship. Removal makes the kernel resolve it to ECHILD.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    if (
-      this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, entry)
-    ) {
-      this.#completeSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        -1,
-        errno,
-        entry,
-      );
-    }
-  }
-
-  #launchSpawnedChild(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    pidOutPtr: number,
-    authorityPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-
-    // The preflight candidate is deliberately not pathname authority. Resolve
-    // diagnostics again from the resulting child CWD after RESETIDS, attrs,
-    // and the one file-action pass; Rust receives the original token below and
-    // performs the authoritative lookup in that same child state.
-    let finalDiagnosticPath = authorityPath;
-    if (finalDiagnosticPath && !finalDiagnosticPath.startsWith("/")) {
-      const resolvedPath = this.resolveExecPathAgainstCwd(
-        childPid,
-        finalDiagnosticPath,
-        entry,
-      );
-      if (resolvedPath.kind === "error") {
-        this.#rollbackSpawnWithinKernelEntry(
-          channel,
-          origArgs,
-          parentPid,
-          childPid,
-          resolvedPath.errno,
-          undefined,
+    const entries: Uint8Array[] = [];
+    for (let index = 0; ; index++) {
+      const result = region.withLease((lease) => {
+        const length = this.#invokeEntryScratchExport(
           entry,
+          lease,
+          exportName,
+          [...selector, index, lease.exportPointer(0, region.capacity), region.capacity],
         );
-        return;
-      }
-      finalDiagnosticPath = resolvedPath.value;
-    }
-
-    // posix_spawn clones listener sockets after applying fd actions. Install
-    // those mirrors before async Worker launch so parent exec cannot close the
-    // shared backend.
-    try {
-      this.inheritHostFdMirrors(parentPid, childPid, entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        EIO,
-        err,
-        entry,
-      );
-      return;
-    }
-
-    // Prepared-target materialization, exact-byte validation, compilation,
-    // commit, and Worker launch form one detached pending-child transaction.
-    // Its continuation opens a new exact channel entry before consulting
-    // kernel liveness, rolling back, or publishing success.
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number>;
-      try {
-        launch = this.#resolvePromise(
-          this.#launchPreparedSpawn(
-            parentPid,
-            childPid,
-            authorityPath,
-            finalDiagnosticPath,
-            argv,
-            envp,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch failure",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal > 0 || exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#rollbackSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              EIO,
-              cause,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(launch, (rc) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch completion",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            if (rc < 0 && exitSignal <= 0) {
-              this.#rollbackSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                (-rc) >>> 0,
-                undefined,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#completeSuccessfulSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              pidOutPtr,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-      }, (cause) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch rejection",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal > 0 || exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#rollbackSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              EIO,
-              cause,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-      });
-      return undefined;
-    });
-  }
-
-  /**
-   * Read a null-terminated string from process memory at the given pointer.
-   * The caller supplies the protocol-specific bound; not every C string is a
-   * path.
-   */
-  private readCStringFromProcess(
-    mem: Uint8Array,
-    ptr: number,
-    maxLen: number,
-  ): string {
-    if (ptr === 0) return "";
-    let len = 0;
-    while (ptr + len < mem.length && mem[ptr + len] !== 0 && len < maxLen) {
-      len++;
-    }
-    // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-    // .slice() copies from SharedArrayBuffer into a regular ArrayBuffer
-    // because TextDecoder.decode() doesn't accept SharedArrayBuffer views.
-    return new TextDecoder().decode(mem.slice(ptr, ptr + len));
-  }
-
-  /**
-   * Read an exec pathname without allowing the generic C-string helper's
-   * bounded scan to turn an overlong or inaccessible pathname into a
-   * different, truncated path.
-   */
-  private readExecPathFromProcess(
-    mem: CapturedProcessRead,
-    ptr: number,
-  ): { value: string } | { errno: number } {
-    if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr >= mem.byteLength) {
-      return { errno: EFAULT };
-    }
-
-    const available = mem.byteLength - ptr;
-    const scanLength = Math.min(available, POSIX_PATH_MAX_BYTES);
-    let byteLength: number;
-    try { byteLength = mem.findZero(ptr, scanLength); }
-    catch { return { errno: EFAULT }; }
-    if (byteLength < 0) {
-      return { errno: available >= POSIX_PATH_MAX_BYTES ? ENAMETOOLONG : EFAULT };
-    }
-
-    try {
-      // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; owned bytes preserve TextDecoder compatibility.
-      return { value: new TextDecoder().decode(mem.readBytes(ptr, byteLength)) };
-    } catch { return { errno: EFAULT }; }
-  }
-
-  /**
-   * Read a null-terminated exec argv/envp pointer array without truncation.
-   * Each entry may occupy one process-metadata transfer. The generated count
-   * ceiling is the maximum the startup representation can hold; it remains
-   * separate from the aggregate ARG_MAX byte budget, which includes pointers.
-   */
-  private readMetadataVectorFromProcess(
-    mem: CapturedProcessRead,
-    arrayPtr: number,
-    ptrWidth: 4 | 8 = 4,
-    maxCount: number = PROCESS_STARTUP_MAX_ARGV_COUNT,
-  ): { values: Uint8Array[] } | { errno: number } {
-    if (arrayPtr === 0) return { values: [] };
-    const values: Uint8Array[] = [];
-    // Reserve the list's terminating null pointer up front. Every non-null
-    // entry consumes at least ptrWidth + one NUL byte, so this byte budget also
-    // provides a finite loop bound for arrays containing empty strings.
-    let representedBytes = ptrWidth;
-    for (let i = 0; representedBytes <= POSIX_ARG_MAX_BYTES; i++) {
-      const pointerOffset = arrayPtr + i * ptrWidth;
-      if (!Number.isSafeInteger(pointerOffset) || pointerOffset < 0
-          || pointerOffset + ptrWidth > mem.byteLength) {
-        return { errno: EFAULT };
-      }
-      let strPtr: number;
-      try {
-        // Read only this pointer; a virtual view over the whole image would
-        // copy unrelated pages and incorrectly require every hole readable.
-        const view = mem.dataView(pointerOffset, ptrWidth);
-        if (ptrWidth === 8) {
-          const rawPtr = view.getBigUint64(0, true);
-          if (rawPtr > BigInt(Number.MAX_SAFE_INTEGER)) return { errno: EFAULT };
-          strPtr = Number(rawPtr);
-        } else {
-          strPtr = view.getUint32(0, true);
+        if (length >= 0) {
+          const bytes = this.#checkedScratchProducerByteLength(length, region.capacity, exportName);
+          entries.push(lease.copyOut(0, bytes));
         }
-      } catch { return { errno: EFAULT }; }
-      if (strPtr === 0) return { values };
-      if (values.length >= maxCount) return { errno: E2BIG };
-      if (strPtr < 0 || strPtr >= mem.byteLength) return { errno: EFAULT };
-
-      const scanLength = Math.min(
-        mem.byteLength - strPtr,
-        PROCESS_METADATA_ENTRY_MAX_BYTES + 1,
-      );
-      let byteLength: number;
-      try { byteLength = mem.findZero(strPtr, scanLength); }
-      catch { return { errno: EFAULT }; }
-      if (byteLength < 0) {
-        return {
-          errno: scanLength > PROCESS_METADATA_ENTRY_MAX_BYTES
-            ? E2BIG
-            : EFAULT,
-        };
-      }
-      if (byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
-        return { errno: E2BIG };
-      }
-
-      representedBytes += ptrWidth + byteLength + 1;
-      if (!Number.isSafeInteger(representedBytes)
-          || representedBytes > POSIX_ARG_MAX_BYTES) {
-        return { errno: E2BIG };
-      }
-
-      try {
-        values.push(mem.readBytes(strPtr, byteLength));
-      } catch { return { errno: EFAULT }; }
+        return length;
+      });
+      if (result === -EINVAL) return entries;
+      if (result < 0) throw new KernelScratchError(`${exportName} failed`, -result);
     }
-    return { errno: E2BIG };
   }
 
-  /** Complete a failed async exec only if the exact old image remains live. */
-  #finishFailedExecWithinKernelEntry(
+  /** Wait for bytes that a launch needs; see `awaitContent`. */
+  awaitContent(): Promise<{ onTheWay: boolean; errno: number }> {
+    return awaitContent(this);
+  }
+
+  /** The exec target of each launch that the host prepares. */
+  readonly #launchTargets = new Map<number, number>();
+
+  /** Bind the build of `target` that can run in a memory group, if the
+   * machine has one. */
+  async bindMemoryGroupProgram(pid: number, request: number, target: number): Promise<void> {
+    const { buffer } = await copyPreparedExecTarget(this, pid, target);
+    await this.#prepareMemoryGroupProgram(pid, request, target, buffer);
+  }
+
+  /** Compile the program that a launch found. */
+  prepareProgram(
+    pid: number, request: number, target: number, grouped: boolean, limits: ProcessMemoryLimits = this.processLimits,
+  ): Promise<PreparedProgram> {
+    return prepareProgram({
+      kernel: this as PreparedExecKernel,
+      pid,
+      request,
+      limits,
+      compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
+      prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
+      shareProgramImage: (bytes) => this.wasmModules.sharedProgramImage(bytes),
+      sharedImageOf: (contentId, byteLength) => this.wasmModules.sharedImageOf(contentId, byteLength),
+    }, target, grouped);
+  }
+
+  /**
+   * Handle SYS_EXECVE (path, argv, envp) and SYS_EXECVEAT (dirfd, path, argv,
+   * envp, flags) as `#handleSpawn` does. The wait of a caller whose program is
+   * replaced ends with that program.
+   */
+  #handleExec(
     channel: ChannelInfo,
     syscallNr: number,
     origArgs: number[],
-    errno: number,
-    entry: KernelWorkerEntryContext,
-    expectedRequest?: FrozenChannelRequest,
-  ): void {
-    if (
-      (expectedRequest !== undefined && this.activeChannelRequests.get(channel) !== expectedRequest)
-      || !this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, entry)
-    ) {
-      return;
-    }
-    this.completeChannel(
-      channel,
-      syscallNr,
-      origArgs,
-      undefined,
-      -1,
-      errno,
-      [],
-      undefined,
-      entry,
-    );
-  }
-
-  async launchInitialPath(
-    pid: number,
-    path: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
-    callback: ExecLaunchCallback,
-  ): Promise<number> {
-    // The kernel names the group, if any, from the root's exec memory group.
-    // This host looks for a grouped build only when the kernel names one.
-    const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
-    return launchPreparedExecTarget({
-      kernel: this as PreparedExecKernel,
-      prepareImage: group === undefined ? undefined
-        : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
-      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-      decideBackend: target => this.execTargetBackend(pid, target),
-      ownerPid: pid,
-      pid,
-      callerTid: pid,
-      diagnosticPath: path,
-      argv,
-      envp,
-      expectedAbi: this.getKernelAbiVersion(),
-      prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0)),
-      prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
-      commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
-      compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-    }, async (request) => {
-      const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
-      return metadata < 0 ? metadata : callback(request);
-    });
-  }
-
-  async #launchPreparedSpawn(
-    parentPid: number,
-    childPid: number,
-    authorityPath: string,
-    diagnosticPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
-  ): Promise<number> {
-    const callback = this.callbacks.onSpawn;
-    if (!callback) return -ENOSYS;
-    try {
-      // The kernel names the child's group: its inherited exec memory group,
-      // or its parent's group. This host reads no registration to choose one.
-      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(childPid));
-      return await launchPreparedExecTarget({
-        kernel: this as PreparedExecKernel,
-        prepareImage: group === undefined ? undefined
-          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(childPid, target, bytes, prepare),
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-        decideBackend: target => this.execTargetBackend(childPid, target),
-        ownerPid: childPid,
-        pid: childPid,
-        callerTid: childPid,
-        diagnosticPath,
-        argv,
-        envp,
-        expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
-          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath)),
-        prepareInterpreterTarget: (interpreterPath) =>
-          this.spawnExecTargetPrepare(parentPid, childPid, interpreterPath),
-        commitTarget: (target, expectedSize, markTargetConsumed) =>
-          this.kernelSpawnExecCommit(
-            parentPid,
-            childPid,
-            target,
-            expectedSize,
-            markTargetConsumed,
-          ),
-        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      }, async (request) => ({
-        // onSpawn owns no replacement image before commit. If a future host
-        // adds staged resources, they must remain bounded to this hook.
-        onCommitFailure: () => {},
-        startAfterCommit: () => callback(
-          parentPid,
-          childPid,
-          {
-            programBytes: request.targetBytes,
-            programModule: request.targetModule,
-            argv: request.argv,
-            ...(request.memoryGroup === undefined ? {} : { memoryGroup: request.memoryGroup }),
-          },
-          request.envp,
-        ),
-      }));
-    } catch (error) {
-      if (error instanceof PreparedExecTargetError) return -error.errno;
-      throw error;
-    }
-  }
-
-  async #launchPreparedExec(
-    pid: number,
-    callerTid: number,
-    dirfd: number,
-    authorityPath: string,
-    flags: number,
-    diagnosticPath: string,
-    argv: ProcessMetadataEntry[],
-    envp: ProcessMetadataEntry[],
-    caller: ChannelInfo,
-    expectedRequest: FrozenChannelRequest | undefined,
-  ): Promise<number> {
-    const registration = this.processes.get(pid);
-    // Backend authority comes from the kernel-admitted registration, not the
-    // shape of an arbitrary virtual byte source used to decode metadata.
-    const grouped = registration?.grouped !== undefined;
-    const callback = grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec;
-    if (!callback) return grouped ? -ERRNO.EOPNOTSUPP : -ENOSYS;
-    if (!registration || !this.isRegisteredChannel(caller)
-      || this.activeChannelRequests.get(caller) !== expectedRequest) return -ESRCH;
-    const expectedMemory = registration.memory;
-    const expectedCaller: ExecCallerIdentity = { registration, channel: caller,
-      source: caller.source, request: expectedRequest, tid: callerTid };
-    try {
-      // The kernel names the next image's group: the process's exec memory
-      // group, or the group its current image is in.
-      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
-      return await launchPreparedExecTarget({
-        kernel: this as PreparedExecKernel,
-        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
-        decideBackend: target => this.execTargetBackend(pid, target),
-        ownerPid: pid,
-        pid,
-        callerTid,
-        diagnosticPath,
-        argv,
-        envp,
-        expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
-          this.execTargetPrepare(
-            pid,
-            callerTid,
-            dirfd,
-            authorityPath,
-            flags,
-          )),
-        prepareInterpreterTarget: (interpreterPath) =>
-          this.execTargetPrepare(
-            pid,
-            callerTid,
-            AT_FDCWD,
-            interpreterPath,
-            0,
-          ),
-        commitTarget: (target, expectedSize, markTargetConsumed) =>
-          this.kernelExecCommit(
-            pid,
-            callerTid,
-            target,
-            expectedSize,
-            markTargetConsumed,
-            expectedMemory,
-            expectedCaller,
-          ),
-        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareImage: group === undefined ? undefined
-          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
-        prepareBackend: grouped ? (target, bytes) => this.#prepareGroupedExecBackend(expectedCaller, target, bytes) : undefined,
-      }, callback);
-    } catch (error) {
-      if (error instanceof PreparedExecTargetError) return -error.errno;
-      throw error;
-    }
-  }
-
-  /**
-   * Handle SYS_EXECVE: read path, argv, and envp from process memory,
-   * then call the onExec callback to load the new program.
-   */
-  private handleExec(
-    channel: ChannelInfo,
-    origArgs: number[],
     entry: KernelWorkerEntryContext,
   ): void {
-    const processMem = captureProcessRead(channel.source);
-
-    // Read path (arg 0), argv (arg 1), envp (arg 2) from process memory
-    const pw = this.getPtrWidth(channel.pid);
-    const pathResult = this.readExecPathFromProcess(processMem, origArgs[0]);
-    if ("errno" in pathResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        pathResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const authorityPath = pathResult.value;
-    let path = authorityPath;
-    const argvResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[1],
-      pw,
-      PROCESS_STARTUP_MAX_ARGV_COUNT,
-    );
-    const envResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[2],
-      pw,
-      PROCESS_STARTUP_MAX_ENVP_COUNT,
-    );
-    if ("errno" in argvResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        argvResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if ("errno" in envResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        envResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const argv = argvResult.values;
-    const envp = envResult.values;
-    const metadataResult = this.validateExecMetadata(argv, envp, pw);
-    if (metadataResult < 0) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        -metadataResult,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    // Resolve relative exec paths against process CWD (not initial KERNEL_CWD).
-    // Critical for posix_spawn with chdir file actions where child CWD != parent CWD.
-    if (path && !path.startsWith("/")) {
-      const resolvedPath = this.resolveExecPathAgainstCwd(
-        channel.pid,
-        path,
-        entry,
-      );
-      if (resolvedPath.kind === "error") {
-        this.completeChannel(
-          channel,
-          SYS_EXECVE,
-          origArgs,
-          undefined,
-          -1,
-          resolvedPath.errno,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      path = resolvedPath.value;
-    }
-
-    const grouped = this.processes.get(channel.pid)?.grouped !== undefined;
-    if (!(grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec)) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVE,
-        origArgs,
-        undefined,
-        -1,
-        grouped ? ERRNO.EOPNOTSUPP : ENOSYS,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    // Call the selected async exec handler first; it returns ENOENT early if the
-    // program doesn't exist, allowing posix_spawnp/execvpe PATH search to retry.
-    // The exact kernel exec prepare/commit sequence and host teardown are
-    // deferred until after onExec confirms the program exists (returns 0).
-    const pid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    const expectedRequest = this.activeChannelRequests.get(channel);
-    entry.deferProtocolTransactionStart(() => {
-      let transaction: Promise<number>;
-      try {
-        transaction = this.#resolvePromise(
-          this.#launchPreparedExec(
-            pid,
-            callerTid,
-            AT_FDCWD,
-            authorityPath,
-            0,
-            path,
-            argv,
-            envp,
-            channel,
-            expectedRequest,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch failure",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(`[kernel] exec error for pid ${pid}:`, cause);
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(transaction, (result) => {
-        if (result >= 0) return;
-        // Exec failed (for example ENOENT), so the exact old mailbox is still
-        // live and may receive an error for execvpe's next PATH candidate.
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch completion",
-          (completionEntry) => {
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              (-result) >>> 0,
-              completionEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      }, (cause) => {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "exec launch rejection",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(`[kernel] exec error for pid ${pid}:`, cause);
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVE,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      });
-      return undefined;
-    });
-  }
-
-  /**
-   * Resolve a relative exec path against the process's kernel CWD.
-   * Query failures stay visible: using the unresolved token could execute a
-   * different host program than the process's authoritative CWD names.
-   */
-  private resolveExecPathAgainstCwd(
-    pid: number,
-    path: string,
-    entry: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    const output = this.#readKernelOwnedPath(pid, null, entry);
-    if (output.kind === "error") return output;
-    if (output.value.byteLength === 0) {
-      return { kind: "error", errno: ENOENT };
-    }
-    const cwd = new TextDecoder().decode(output.value);
-    const joined = cwd.endsWith("/") ? cwd + path : cwd + "/" + path;
-    // Normalize . and .. components (e.g. /data/spawn/./prog → /data/spawn/prog)
-    const parts = joined.split("/");
-    const normalized: string[] = [];
-    for (const part of parts) {
-      if (part === "." || part === "") continue;
-      if (part === ".." && normalized.length > 0) { normalized.pop(); continue; }
-      normalized.push(part);
-    }
-    return { kind: "ok", value: "/" + normalized.join("/") };
-  }
-
-  /**
-   * Handle SYS_EXECVEAT: execveat(dirfd, path, argv, envp, flags).
-   * Used by fexecve which calls execveat(fd, "", argv, envp, AT_EMPTY_PATH).
-   * Resolves the fd path via kernel_get_fd_path, then delegates to exec flow.
-   */
-  private handleExecveat(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const dirfd = origArgs[0];
-    const flags = origArgs[4];
-
-    const processMem = captureProcessRead(channel.source);
-
-    // Read path from process memory
-    const pw = this.getPtrWidth(channel.pid);
-    const pathResult = this.readExecPathFromProcess(processMem, origArgs[1]);
-    if ("errno" in pathResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        pathResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const pathStr = pathResult.value;
-    const argvResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[2],
-      pw,
-      PROCESS_STARTUP_MAX_ARGV_COUNT,
-    );
-    const envResult = this.readMetadataVectorFromProcess(
-      processMem,
-      origArgs[3],
-      pw,
-      PROCESS_STARTUP_MAX_ENVP_COUNT,
-    );
-    if ("errno" in argvResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        argvResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if ("errno" in envResult) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        envResult.errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    const argv = argvResult.values;
-    const envp = envResult.values;
-    const metadataResult = this.validateExecMetadata(argv, envp, pw);
-    if (metadataResult < 0) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        -metadataResult,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    let execPath: string;
-
-    if ((flags & AT_FLAGS.AT_EMPTY_PATH) !== 0 && pathStr === "") {
-      const output = this.#readKernelOwnedPath(channel.pid, dirfd, entry);
-      if (output.kind === "error" || output.value.byteLength === 0) {
-        this.completeChannel(
-          channel,
-          SYS_EXECVEAT,
-          origArgs,
-          undefined,
-          -1,
-          output.kind === "error" ? output.errno : ENOENT,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      execPath = new TextDecoder().decode(output.value);
-    } else if (pathStr.startsWith("/")) {
-      execPath = pathStr;
-    } else {
-      // The host intercepts execveat before Rust resolves it. Preserve the
-      // syscall's dirfd semantics instead of silently substituting CWD.
-      const output = this.#readKernelOwnedPath(
-        channel.pid,
-        dirfd === AT_FDCWD ? null : dirfd,
-        entry,
-        dirfd !== AT_FDCWD,
-      );
-      if (output.kind === "error" || output.value.byteLength === 0) {
-        this.completeChannel(
-          channel,
-          SYS_EXECVEAT,
-          origArgs,
-          undefined,
-          -1,
-          output.kind === "error" ? output.errno : ENOENT,
-          [],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      const base = new TextDecoder().decode(output.value);
-      execPath = this.normalizeSharedMmapPath(`${base}/${pathStr}`);
-    }
-
-    const grouped = this.processes.get(channel.pid)?.grouped !== undefined;
-    if (!(grouped ? this.callbacks.onGroupedExec : this.callbacks.onExec)) {
-      this.completeChannel(
-        channel,
-        SYS_EXECVEAT,
-        origArgs,
-        undefined,
-        -1,
-        grouped ? ERRNO.EOPNOTSUPP : ENOSYS,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    const pid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    const expectedRequest = this.activeChannelRequests.get(channel);
-    entry.deferProtocolTransactionStart(() => {
-      let transaction: Promise<number>;
-      try {
-        transaction = this.#resolvePromise(
-          this.#launchPreparedExec(
-            pid,
-            callerTid,
-            dirfd,
-            pathStr,
-            flags,
-            execPath,
-            argv,
-            envp,
-            channel,
-            expectedRequest,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch failure",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(
-                `[kernel] execveat error for pid ${pid}:`,
-                cause,
-              );
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(transaction, (result) => {
-        if (result >= 0) return;
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch completion",
-          (completionEntry) => {
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              (-result) >>> 0,
-              completionEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      }, (cause) => {
-        this.#runOrDeferChannelKernelEntry(
-          channel,
-          "execveat launch rejection",
-          (failureEntry) => {
-            failureEntry.deferObserverEffect(() => {
-              console.error(
-                `[kernel] execveat error for pid ${pid}:`,
-                cause,
-              );
-              return undefined;
-            });
-            this.#finishFailedExecWithinKernelEntry(
-              channel,
-              SYS_EXECVEAT,
-              origArgs,
-              EIO,
-              failureEntry,
-              expectedRequest,
-            );
-            return undefined;
-          },
-        );
-      });
-      return undefined;
-    });
+    const [dirfd, path, argv, envp, flags] = syscallNr === SYS_EXECVE
+      ? [AT_FDCWD, ...origArgs.slice(0, 3), 0]
+      : origArgs;
+    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_exec as (
+      ...args: [number, number, number, bigint, bigint, bigint, number]
+    ) => bigint;
+    this.#launchBeganWithinKernelEntry(channel, syscallNr, origArgs, launch(
+      channel.pid, this.guestTidForChannel(channel), dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags,
+    ), entry);
   }
 
   /**
@@ -26611,20 +22427,6 @@ export class CentralizedKernelWorker {
     origArgs: number[],
     entry: KernelWorkerEntryContext,
   ): void {
-    // Channel args from musl's __clone override which calls kernel_clone directly:
-    //   kernel_clone(fn_ptr, stack_ptr, flags, arg, ptid_ptr, tls_ptr, ctid_ptr)
-    // The channel syscall path dispatches SYS_CLONE with Linux syscall
-    // convention:
-    //   a1=flags, a2=stack, a3=ptid, a4=tls, a5=ctid
-    // The kernel dispatch remaps: kernel_clone(0, a2, a1, 0, a3, a4, a5)
-    //
-    // However, programs using the musl overlay's __clone call kernel_clone
-    // directly as a Wasm import, which means they DON'T go through
-    // channel_syscall. They use the kernel.kernel_clone import provided
-    // by buildThreadKernelStubs or the host kernel. So origArgs here
-    // come from the channel in Linux syscall convention:
-    //   origArgs[0]=flags, [1]=stack, [2]=ptid, [3]=tls, [4]=ctid
-
     if (channel.source instanceof GroupProcessAddressSpace) {
       this.#beginGroupMapping(channel, SYS_CLONE, origArgs, entry, undefined, true);
       return;
@@ -26639,168 +22441,47 @@ export class CentralizedKernelWorker {
         -1,
         38,
         [],
-        undefined,
         entry,
       );
       return;
     }
 
-    const flags = origArgs[0] >>> 0;
-    const ptidPtr = origArgs[2];
-    const rawCtidPtr = origArgs[4];
-    const validTaskWord = (ptr: number): boolean => {
-      if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr % 4) return false;
-      try { checkProcessWriteRange(channel.source, ptr, 4); return true; }
-      catch { return false; }
-    };
-    if ((flags & CLONE_PARENT_SETTID) !== 0 && !validTaskWord(ptidPtr)) {
-      this.completeChannel(
-        channel,
-        SYS_CLONE,
-        origArgs,
-        undefined,
-        -1,
-        EFAULT,
-        [],
-        undefined,
-        entry,
-      );
+    // The kernel reads the request from the channel, checks it, makes the
+    // thread with its slot and writes its id to the caller's word.
+    const launch = this.#createThreadWithinKernelEntry(channel, entry);
+    if (typeof launch === "number") {
+      const registration = this.processes.get(channel.pid);
+      if (launch === EAGAIN && registration && !registration.reportedThreadLimit) {
+        registration.reportedThreadLimit = true;
+        entry.deferObserverEffect(() => {
+          console.warn(`[kernel-worker] pid=${channel.pid} has as many threads as it may. Rebuild it with `
+            + "--kandelo-thread-slots=N, or raise the host's defaultThreadSlots.");
+          return undefined;
+        });
+      }
+      this.completeChannel(channel, SYS_CLONE, origArgs, undefined, -1, launch, [], entry);
       return;
     }
-    const ctidPtr = (flags & CLONE_CHILD_CLEARTID) !== 0 ? rawCtidPtr : 0;
-    if (ctidPtr !== 0 && !validTaskWord(ctidPtr)) {
-      this.completeChannel(
-        channel,
-        SYS_CLONE,
-        origArgs,
-        undefined,
-        -1,
-        EFAULT,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    // Route through kernel_handle_channel — the kernel allocates a TID and
-    // stores ThreadInfo. The dispatch table remaps args correctly.
-    const { retVal, errVal } = this.#requireMainScratchRegion().withLease(
-      (lease) => {
-        const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-        kernelView.setUint32(CH_SYSCALL, SYS_CLONE, true);
-        for (let i = 0; i < CH_ARGS_COUNT; i++) {
-          kernelView.setBigInt64(
-            CH_ARGS + i * CH_ARG_SIZE,
-            BigInt(origArgs[i]),
-            true,
-          );
-        }
-        this.#bindKernelTidForChannel(channel, entry);
-        this.currentHandlePid = channel.pid;
-        try {
-          this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_handle_channel",
-            [
-              lease.exportPointer(0, CH_TOTAL_SIZE),
-              CH_TOTAL_SIZE,
-              channel.pid,
-              0n,
-            ],
-          );
-        } finally {
-          this.currentHandlePid = 0;
-        }
-        const resultView = lease.dataView(0, CH_TOTAL_SIZE);
-        return {
-          retVal: Number(resultView.getBigInt64(CH_RETURN, true)),
-          errVal: resultView.getUint32(CH_ERRNO, true),
-        };
-      },
+    const { tid } = launch;
+    const request = this.activeChannelRequests.get(channel);
+    const { attachment, pending } = createThreadChannelAttachment(
+      this, channel.pid, tid, launch, channel.memory, channel.source, channel, request,
     );
-
-    if (retVal <= 0) {
-      const errno = retVal < 0 ? errVal : EIO;
-      this.completeChannel(
-        channel,
-        SYS_CLONE,
-        origArgs,
-        undefined,
-        -1,
-        errno,
-        [],
-        undefined,
-        entry,
-      );
-      return;
-    }
-
-    const tid = retVal;
     const cloneState: CloneRollbackState = {
+      launch,
       registration: this.processes.get(channel.pid),
-      request: this.activeChannelRequests.get(channel),
+      request,
       memory: channel.memory,
       source: channel.source,
       origArgs,
-      parentTidWritten: false,
+      cloneAttachment: attachment,
+      pendingAttachment: pending,
     };
     // Event-driven dispatch does not otherwise need the polling flag. Here it
     // also distinguishes this suspended clone from a mailbox already woken
     // for teardown, before a later guest request can be selected.
     channel.handling = true;
 
-    try {
-      // CLONE_PARENT_SETTID lives in process memory, so the host performs the
-      // write only after Rust has committed the exact TID. Preflight above
-      // guarantees this cannot strand ThreadInfo with a host RangeError.
-      if ((flags & CLONE_PARENT_SETTID) !== 0) {
-        processDataView(channel.source, ptidPtr, 4).setInt32(0, tid, true);
-        cloneState.parentTidWritten = true;
-      }
-
-      // Read fnPtr and argPtr from CH_DATA (written by the clone glue). Wasm
-      // table indices remain u32 even for a wasm64 process.
-      const processView = processDataView(channel.source, channel.channelOffset);
-      const fnPtr = processView.getUint32(CH_DATA, true);
-      const argPtr = processView.getUint32(CH_DATA + 4, true);
-      const stackPtr = origArgs[1];
-      const tlsPtr = origArgs[3];
-
-      const createdAttachment = createThreadChannelAttachment(
-        this,
-        channel.pid,
-        tid,
-        fnPtr,
-        argPtr,
-        stackPtr,
-        tlsPtr,
-        ctidPtr,
-        channel.memory,
-        channel.source,
-        channel,
-        cloneState.request,
-      );
-      cloneState.cloneAttachment = createdAttachment.attachment;
-      cloneState.pendingAttachment = createdAttachment.pending;
-    } catch (error) {
-      try {
-        this.#rollbackCloneWithinKernelEntry(
-          channel,
-          tid,
-          ptidPtr,
-          cloneState,
-          entry,
-        );
-      } catch (rollbackError) {
-        this.#rethrowKernelEntryFatal(rollbackError);
-        throw rollbackError;
-      }
-      throw error;
-    }
-
-    const attachment = cloneState.cloneAttachment!;
     entry.deferProtocolTransactionStart(() => {
       // Destroy can complete the original mailbox while this detached start
       // waits its turn. Its Rust allocation still needs rollback even though
@@ -26811,7 +22492,7 @@ export class CentralizedKernelWorker {
           `cancelled clone launch pid=${channel.pid}`,
           (cancellationEntry) => {
             this.#finishFailedCloneWithinKernelEntry(
-              channel, tid, ptidPtr, cloneState, undefined, true,
+              channel, cloneState, undefined, true,
               cancellationEntry,
             );
             return undefined;
@@ -26831,7 +22512,7 @@ export class CentralizedKernelWorker {
           `clone launch failure pid=${channel.pid}`,
           (failureEntry) => {
             this.#finishFailedCloneWithinKernelEntry(
-              channel, tid, ptidPtr, cloneState, cause, false, failureEntry,
+              channel, cloneState, cause, false, failureEntry,
             );
             return undefined;
           },
@@ -26846,9 +22527,9 @@ export class CentralizedKernelWorker {
           (completionEntry) => {
               // A successful callback without an attachment is a real contract
               // failure even when teardown already retired its caller.
-              if (cloneState.pendingAttachment?.attachedChannelOffset === undefined) {
+              if (pending.attachedChannelOffset === undefined) {
                 this.#finishFailedCloneWithinKernelEntry(
-                  channel, tid, ptidPtr, cloneState,
+                  channel, cloneState,
                   new Error(`onClone returned without attaching kernel tid ${tid}`),
                   false, completionEntry,
                 );
@@ -26875,11 +22556,6 @@ export class CentralizedKernelWorker {
                 tid,
                 0,
                 [],
-                {
-                  tid,
-                  parentTidPointer:
-                    cloneState.parentTidWritten ? ptidPtr : undefined,
-                },
                 completionEntry,
               );
               return undefined;
@@ -26892,7 +22568,7 @@ export class CentralizedKernelWorker {
           `clone launch rejection pid=${channel.pid}`,
           (failureEntry) => {
             this.#finishFailedCloneWithinKernelEntry(
-              channel, tid, ptidPtr, cloneState, cause, false, failureEntry,
+              channel, cloneState, cause, false, failureEntry,
             );
             return undefined;
           },
@@ -26938,7 +22614,6 @@ export class CentralizedKernelWorker {
       || this.processes.get(channel.pid) !== registration
       || registration.memory !== state.memory || channel.memory !== state.memory
       || registration.source !== state.source || channel.source !== state.source
-      || this.execHandoffPids?.has(channel.pid)
       || !this.isRegisteredChannel(channel) || channel.handling !== true
       || this.activeChannelRequests.get(channel) !== state.request
     ) return false;
@@ -26968,27 +22643,26 @@ export class CentralizedKernelWorker {
   /** Rollback owns an exact TID independently of the old mailbox's lifetime. */
   #finishFailedCloneWithinKernelEntry(
     channel: ChannelInfo,
-    tid: number,
-    ptidPtr: number,
     state: CloneRollbackState,
     cause: unknown,
     cancelled: boolean,
     entry: KernelWorkerEntryContext,
   ): void {
+    const { tid } = state.launch;
     if (state.transferred) {
       // Successful launch has already made the thread observable. A later
       // publication failure cannot undo it as though no Worker ever ran.
       this.#failCloneProtocolWithinKernelEntry(
-        channel, state, `clone completion failed after host adoption of tid ${tid}: ${String(cause)}`, entry,
+        channel, `clone completion failed after host adoption of tid ${tid}: ${String(cause)}`, entry,
       );
       return;
     }
     try {
-      this.#rollbackCloneWithinKernelEntry(channel, tid, ptidPtr, state, entry);
+      this.#rollbackCloneWithinKernelEntry(channel, state, entry);
     } catch (rollbackError) {
       this.#rethrowKernelEntryFatal(rollbackError);
       this.#failCloneProtocolWithinKernelEntry(
-        channel, state,
+        channel,
         `could not roll back allocated tid ${tid}: ${
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
         }`,
@@ -26999,8 +22673,7 @@ export class CentralizedKernelWorker {
     this.#completeFailedCloneWithinKernelEntry(channel, state, cause, cancelled, entry);
   }
 
-  #failCloneProtocolWithinKernelEntry(channel: ChannelInfo, state: CloneRollbackState,
-    reason: string, entry: KernelWorkerEntryContext): void {
+  #failCloneProtocolWithinKernelEntry(channel: ChannelInfo, reason: string, entry: KernelWorkerEntryContext): void {
     this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, reason, entry);
   }
 
@@ -27014,7 +22687,7 @@ export class CentralizedKernelWorker {
       });
     }
     if (!this.#isCurrentCloneImageWithinKernelEntry(channel, state, entry)) return;
-    this.completeChannel(channel, SYS_CLONE, state.origArgs, undefined, -1, ENOMEM, [], undefined, entry);
+    this.completeChannel(channel, SYS_CLONE, state.origArgs, undefined, -1, ENOMEM, [], entry);
   }
 
   /**
@@ -27026,22 +22699,19 @@ export class CentralizedKernelWorker {
    */
   #rollbackCloneWithinKernelEntry(
     channel: ChannelInfo,
-    tid: number,
-    ptidPtr: number,
     state: CloneRollbackState,
     entry: KernelWorkerEntryContext,
   ): void {
-    if (state.cloneAttachment) {
-      pendingThreadChannelAttachments.delete(state.cloneAttachment);
-    }
+    const { tid } = state.launch;
+    pendingThreadChannelAttachments.delete(state.cloneAttachment);
     let transportRollbackError: unknown;
     const attachedChannelOffset =
-      state.pendingAttachment?.attachedChannelOffset;
+      state.pendingAttachment.attachedChannelOffset;
     if (attachedChannelOffset !== undefined) {
       // A slot can be reused by another pthread in the same Memory as well
       // as by exec. Only the exact attached channel AND Rust TID are ours.
       const registration = this.processes.get(channel.pid);
-      const attachedChannel = state.pendingAttachment?.attachedChannel;
+      const attachedChannel = state.pendingAttachment.attachedChannel;
       if (registration?.memory === state.memory && registration.source === state.source && attachedChannel
         && attachedChannel.source === state.source
         && registration.channels.includes(attachedChannel)
@@ -27056,28 +22726,12 @@ export class CentralizedKernelWorker {
           transportRollbackError = error;
         }
       }
-      state.pendingAttachment!.attachedChannelOffset = undefined;
-      state.pendingAttachment!.attachedChannel = undefined;
+      state.pendingAttachment.attachedChannelOffset = undefined;
+      state.pendingAttachment.attachedChannel = undefined;
     }
-    if (state.parentTidWritten) {
-      // The original mailbox may already have returned to its caller. Do
-      // not clear a replacement task's word, even if it uses the same address.
-      try {
-        Atomics.compareExchange(new Int32Array(state.source.buffer), ptidPtr / 4, tid, 0);
-      } catch (error) {
-        // Revoked images have no caller to observe rollback. Always retire
-        // the exact Rust task even if its old word can no longer be written.
-        if (!(error instanceof ProcessAddressFault && error.reason === 'retired')) {
-          transportRollbackError ??= error;
-        }
-      }
-      state.parentTidWritten = false;
-    }
-    this.#rollbackKernelThreadWithinKernelEntry(
-      channel.pid,
-      tid,
-      entry,
-    );
+    // Once a channel was attached, a Worker may have been started in the
+    // slot; then the host gives the slot back, when that Worker is gone.
+    this.#threadLaunchFailedWithinKernelEntry(channel.pid, tid, attachedChannelOffset !== undefined, entry);
     if (transportRollbackError !== undefined) {
       throw transportRollbackError;
     }
@@ -27154,12 +22808,7 @@ export class CentralizedKernelWorker {
       }
     }
     this.releaseAllSharedMemoryForProcess(channel.pid, false, entry);
-    if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      if (!this.hostReaped.has(channel.pid)) {
-        this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-      }
-      return;
-    }
+    if (this.#finishSignalTermination(channel, entry)) return;
 
     // The guest-facing kernel_exit export must trap to implement `_Noreturn`.
     // The host adapter instead uses the ABI-43 returning boundary: treating an
@@ -27209,53 +22858,11 @@ export class CentralizedKernelWorker {
     // Drop the now-dead image's detached plans without issuing a second
     // numeric release against an Exited process.
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    // The next drain announces the exit and may let a parked parent reap the
-    // zombie; learn the parent while the zombie still names it.
-    const exitParentPid = this.getParentPid(channel.pid, entry);
-
-    // Closing descriptors during exit can release process, OFD, and flock
-    // records. Rust publishes the generic advisory-lock wake while doing so;
-    // consume it before parent notification and host-worker teardown.
+    const registration = this.processes.get(channel.pid);
+    if (registration?.grouped) registration.exitingTid = this.guestTidForChannel(channel);
+    // The kernel reports the end as it does any other, and that answers this
+    // channel too.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-
-    // Main thread exit or exit_group: record exit status for waitpid,
-    // queue SIGCHLD to parent, then notify the host callback.
-    const exitingPid = channel.pid;
-    this.discardStoppedChannelStateForProcess(exitingPid);
-    // Idempotency: this guard is shared with handleProcessTerminated so a
-    // SYS_KILL that races a clean SYS_EXIT from the same process doesn't
-    // produce two SIGCHLDs / two parent wake-ups. Cleared by
-    // deactivateProcess and registerProcess.
-    if (!this.hostReaped.has(exitingPid)) {
-      // An already-reaped zombie is normal here (see above).
-      this.#retireProcessHostTimersWithinKernelEntry(exitingPid, entry, true);
-      this.hostReaped.add(exitingPid);
-      if (!this.processes.get(exitingPid)?.grouped) this.notifyParentOfExitedProcess(exitingPid, entry, exitParentPid);
-    }
-
-    // Complete the channel so the worker unblocks from Atomics.wait().
-    // Without this, the worker stays blocked and Node.js aborts when
-    // trying to terminate worker threads during process.exit().
-    this.completeProcessExitHandshake(channel, syscallNr, entry);
-    this.#retireExitedProcessChannels(exitingPid, entry, channel);
-
-    const groupedExit = this.processes.get(exitingPid);
-    if (groupedExit?.grouped) {
-      this.#beginGroupProcessExit(groupedExit, this.guestTidForChannel(channel), entry);
-      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
-      return;
-    }
-    // Wake any processes blocked on pipe reads/polls — the exiting process's
-    // FDs were closed by the kernel (sys_exit), so pipes with no remaining
-    // writers should now return EOF to readers.
-    entry.deferProtocolEffect(() => {
-      // WHY: retry scheduling and lifecycle callbacks may synchronously reach
-      // arbitrary host code. Publish them only after the exit scope and its
-      // Rust/process-memory ownership have both been revoked.
-      this.scheduleWakeBlockedRetries();
-      this.callbacks.onExit?.(exitingPid, exitStatus);
-      return undefined;
-    });
   }
 
   /** Rust has committed exit, but a grouped image can still execute.
@@ -27304,123 +22911,65 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle a process that was terminated by a signal while blocking on a
-   * syscall retry. Rust already owns the Exited state and wait status; the
-   * host only wakes the parent waiter and terminates the Worker.
+   * The kernel reported that process `pid`, a child of `parentPid`, ended with
+   * `status`. Answers whatever its threads still ask, so that they leave, and
+   * tells the embedder. The process may be reaped already.
    */
-  private handleProcessTerminated(
-    channel: ChannelInfo,
+  #processEndedWithinKernelEntry(
+    pid: number, parentPid: number, status: number, entry: KernelWorkerEntryContext,
   ): void {
-    this.#runOrDeferKernelEntry(
-      `signal termination pid=${channel.pid}`,
-      (entry) => {
-        this.#handleProcessTerminatedWithinKernelEntry(
-          channel,
-          entry,
-        );
-        return undefined;
-      },
-      channel,
-    );
-  }
-
-  #handleProcessTerminatedWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const exitingPid = channel.pid;
-    const registration = this.processes.get(exitingPid);
-    if (this.#holdCommittedGroupExecTermination(exitingPid, entry) !== undefined) return;
-    const signal = this.#getProcessExitSignal(exitingPid, entry);
-    const canQuiesceBorrowedWorker =
-      registration?.borrowedAddressSpace === true
-      && registration.channels.length === 1
-      && registration.channels[0] === channel
-      && Atomics.load(
-          new Int32Array(channel.memory.buffer, channel.channelOffset),
-          CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-        ) === CH_PENDING;
-    this.discardStoppedChannelStateForProcess(exitingPid);
-    // Idempotency guard — both handleExit and reapKilledProcessesAfterSyscall
-    // can route here for the same pid; do the parent-wakeup work exactly
-    // once for this kernel task ID. The allocator never recycles task IDs;
-    // deactivateProcess and same-PID exec registration only clear retired
-    // host transport state.
-    if (this.hostReaped.has(exitingPid)) return;
-    // Mark the transition before publishing shared mappings. A final writeback
-    // can itself cross the kernel and rediscover the same Exited process; the
-    // early guard prevents recursive termination cleanup.
-    // Capture the signal before notifying the parent: a synchronous wait can
-    // consume and reap the zombie, after which the kernel query returns ESRCH.
-    // Likewise the parent: the drain below may let it reap the zombie.
-    const parentPid = this.getParentPid(exitingPid, entry);
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(exitingPid);
-    this.#retireProcessHostTimersWithinKernelEntry(exitingPid, entry, true);
-    this.hostReaped.add(exitingPid);
-    this.releaseAllSharedMemoryForProcess(exitingPid, true, entry);
-    // Default signal delivery has already transitioned the Rust Process to
-    // Exited and released its process/OFD/flock records. Consume that generic
-    // kernel wake before a parent waiter or host exit callback can run.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    if (!registration?.grouped) this.notifyParentOfExitedProcess(exitingPid, entry, parentPid);
-    this.#retireExitedProcessChannels(exitingPid, entry,
-      canQuiesceBorrowedWorker ? channel : undefined);
-    if (registration?.grouped) {
-      this.#beginGroupProcessExit(registration, undefined, entry);
+    const registration = this.processes.get(pid);
+    if (registration?.ended !== undefined
+      || this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
+    // First, because writing back what it shared enters the kernel again.
+    if (registration) registration.ended = status;
+    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
+    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
+    this.releaseAllSharedMemoryForProcess(pid, true, entry);
+    const running = registration !== undefined && registration.channels.length > 0;
+    if (running && registration.grouped) {
+      this.#retireExitedProcessChannels(registration, entry);
+      this.#beginGroupProcessExit(registration, registration.exitingTid, entry);
+      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
       return;
     }
-
-    if (canQuiesceBorrowedWorker) {
-      // WHY: forced Worker termination cannot prove that a vfork child has
-      // stopped touching its parent's shared Memory. At an exact pending
-      // syscall boundary, replace the dead process's result with Kandelo's
-      // private exit marker. Libc enters kernel_exit before any user
-      // instruction can run, the wrapper publishes memory_quiescent, and the
-      // original Rust signal status remains authoritative for waitpid().
-      this.wakeChannelForTeardownExit(channel, entry, true);
-    }
-
-    // The terminal marker suppresses a second SYS_EXIT/exit message. Start
-    // exact-generation teardown from Rust's authoritative signal status.
-    // Entry-layer teardown wakes every parked channel through the exited
-    // transport and awaits exact Worker fences. A compute-only straggler
-    // still uses forced termination/containment when no fence arrives.
+    if (registration?.grouped) this.notifyParentOfExitedProcess(pid, entry, parentPid);
+    else this.#wakeParentForSigchld(parentPid, entry);
+    if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(
-        exitingPid,
-        signal > 0 ? 128 + signal : -1,
-      );
+      // The kernel closed its descriptors, which others may wait for.
+      this.scheduleWakeBlockedRetries();
+      if (!running) this.cleanupTcpListeners(pid);
+      this.callbacks.onExit?.(pid, status);
+      return undefined;
     });
   }
 
-  /**
-   * A stop/continue wake can be superseded by signal death in the same kernel
-   * dispatch (for example retained SIGTERM delivered immediately by SIGCONT).
-   * Finalize host teardown before any parent waiter can consume/reap that exit,
-   * and suppress the stale lifecycle notification.
-   */
-  private finalizeExitedProcessBeforeLifecycleNotification(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const getState = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_state as
-      ((pid: number) => number) | undefined;
-    if (!getState || getState(pid) !== PROCESS_STATE_EXITED) return false;
+  #hasEnded(pid: number): boolean {
+    return this.processes.get(pid)?.ended !== undefined;
+  }
 
-    this.discardStoppedChannelStateForProcess(pid);
-    if (this.hostReaped.has(pid)) return true;
-
-    const channel = this.processes.get(pid)?.channels[0];
-    if (channel && entry) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else if (entry) {
-      this.#finalizeExecHandoffTerminationWithinKernelEntry(pid, entry);
-    } else if (channel) {
-      this.handleProcessTerminated(channel);
-    } else {
-      this.finalizeExecHandoffTermination(pid);
+  /** The exit status of process `pid`, or 128 and the signal that ended it.
+   * Undefined while it lives, or if it is unknown. */
+  processExitStatus(pid: number): number | undefined {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
+      throw new KernelReentrantEntryError(`exit status query pid=${pid}`);
     }
-    return true;
+    let status: number | undefined;
+    this.#runImmediateKernelEntry(`exit status query pid=${pid}`, (entry) => {
+      status = this.#processExitStatusWithinKernelEntry(pid, entry);
+      return undefined;
+    });
+    return status;
+  }
+
+  #processExitStatusWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): number | undefined {
+    const known = this.processes.get(pid)?.ended;
+    if (known !== undefined) return known;
+    const read = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_status as (pid: number) => number;
+    const status = read(pid);
+    return status < 0 ? undefined : status;
   }
 
   /**
@@ -27436,28 +22985,29 @@ export class CentralizedKernelWorker {
    * deactivated the process locally, but the kernel never marked the
    * pid as a zombie or woke the parent.
    *
-   * Marks the process as signal-terminated in Rust using `signum` (default
-   * `SIGSEGV` = 11), queues `SIGCHLD` on the parent, and wakes any parked
-   * `waitpid` / `waitid`.
+   * Reports `cause` (what the host observed) to Rust, which decides the
+   * signal the process dies of (`runtime_core::host_process_failure`),
+   * marks the process signal-terminated, queues `SIGCHLD` on the parent, and
+   * wakes any parked `waitpid` / `waitid`. An indirect-call `trap` the engine
+   * reported refines the death to SIGILL.
    *
-   * Idempotent via `hostReaped`: if the kernel already saw a clean
-   * SYS_EXIT for this pid, this is a no-op (the kernel's exit
-   * status wins). Host-side cleanup (channel removal, timer
+   * If the process has ended already, this does nothing: the kernel's exit
+   * status wins. Host-side cleanup (channel removal, timer
    * cancellation) is still the caller's responsibility — call
    * `deactivateProcess` after this if the pid is going away.
    */
   notifyHostProcessCrashed(
     pid: number,
-    signum: number = 11 /* SIGSEGV */,
+    cause: HostProcessFailureCause = "workerLost",
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.hostReaped.has(pid)) return;
+    if (this.#hasEnded(pid)) return;
     this.#runOrDeferKernelEntry(
       "host process crash",
       (entry) => {
         this.#notifyHostProcessCrashedWithinKernelEntry(
           pid,
-          signum,
+          cause,
           entry,
           trap,
         );
@@ -27468,91 +23018,30 @@ export class CentralizedKernelWorker {
 
   #notifyHostProcessCrashedWithinKernelEntry(
     pid: number,
-    signum: number,
+    cause: HostProcessFailureCause,
     entry: KernelWorkerEntryContext,
     trap?: WasmIndirectCallTrap,
   ): void {
-    if (this.hostReaped.has(pid)) return;
+    if (this.#processExitStatusWithinKernelEntry(pid, entry) !== undefined) return;
     // A late old-Worker error cannot overwrite an already recorded exec
     // signal, or re-enter Rust after the cancelled future permits reaping.
     if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
-    const markSignaled = entry.instance.exports
-      .kernel_mark_process_signaled as
-      ((pid: number, signum: number, trap: number) => number) | undefined;
-    if (!markSignaled) {
-      throw new Error("Kernel missing required kernel_mark_process_signaled export");
+    const markFailed = entry.instance.exports
+      .kernel_mark_process_failed as
+      ((pid: number, cause: number, trap: number) => number) | undefined;
+    if (!markFailed) {
+      throw new Error("Kernel missing required kernel_mark_process_failed export");
     }
-    const result = markSignaled(pid, signum, trap ?? 0);
+    const result = markFailed(pid, hostProcessFailureCode(cause), trap ?? 0);
+    // A child that ended before it had an image may be reaped.
+    if (result === -ESRCH && !this.processes.has(pid)) return;
     if (result !== 0) {
       const detail = result < 0 ? `errno ${-result}` : `invalid result ${result}`;
       throw new Error(
         `Kernel rejected signal-death transition for process ${pid}: ${detail}`,
       );
     }
-    if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-    // The drain below may let a parked parent reap the zombie; learn the
-    // parent while the zombie still names it.
-    const parentPid = this.getParentPid(pid, entry);
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
-    this.discardStoppedChannelStateForProcess(pid);
-    this.hostReaped.add(pid);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    // Signal termination closes Rust-owned advisory locks. Consume that wake
-    // even for a root/no-parent process, where SIGCHLD routing cannot provide
-    // an incidental kernel event drain.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    const registration = this.processes.get(pid);
-    if (!registration?.grouped) this.notifyParentOfExitedProcess(pid, entry, parentPid);
-    this.#retireExitedProcessChannels(pid, entry);
-    if (registration?.grouped) this.#beginGroupProcessExit(registration, undefined, entry);
-  }
-
-  /**
-   * After SYS_KILL completes, scan for processes the kernel just marked
-   * Exited that the host hasn't reaped. Without this, a `kill` of a
-   * sleeping child (or any process not blocked in poll/select/pipe — those
-   * are handled by scheduleWakeBlockedRetries) silently reaps the process
-   * at the kernel level but can leave the host-side blocked wait queue
-   * asleep — wait4(-1) then blocks forever.
-   *
-   * The kernel exposes the termination signal separately from the normal exit
-   * status, so exit codes 128..255 cannot be mistaken for signal death.
-   */
-  private reapKilledProcessesAfterSyscall(
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    // Snapshot the registered pids so we can mutate this.processes safely
-    // inside the loop (handleProcessTerminated calls onExit which can
-    // remove entries).
-    const pids = Array.from(this.processes.keys());
-    for (const pid of pids) {
-      const signal = this.#getProcessExitSignal(pid, entry);
-      // -ESRCH: the kernel already reaped this signal-killed zombie (a parent
-      // parked in wait4/waitid consumed it, or SA_NOCLDWAIT auto-reaped it,
-      // in the drain that followed the kill). Its host transport still needs
-      // the same teardown. An exec handoff keeps the kernel process, so a
-      // missing one there is not a death.
-      const reapedByKernel = signal === -ESRCH && !this.execHandoffPids?.has(pid);
-      if (signal <= 0 && !reapedByKernel) continue;
-      if (this.hostReaped.has(pid)) continue; // already handled for this task ID
-
-      const proc = this.processes.get(pid);
-      const ch = proc?.channels[0];
-      // handleProcessTerminated re-checks hostReaped and adds the pid
-      // itself, so passing through here is idempotent if two reap
-      // events fire close together.
-      if (ch && entry) {
-        this.#handleProcessTerminatedWithinKernelEntry(ch, entry);
-      } else if (ch) {
-        this.handleProcessTerminated(ch);
-      } else if (proc?.grouped && entry && signal > 0) {
-        this.#holdCommittedGroupExecTermination(pid, entry, signal);
-      }
-    }
   }
 
   #getProcessExitSignal(
@@ -27572,114 +23061,11 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry?: KernelWorkerEntryContext,
   ): boolean {
-    if (this.#getProcessExitSignal(channel.pid, entry) <= 0) return false;
-    if (entry) {
-      this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-    } else {
-      this.handleProcessTerminated(channel);
-    }
+    if (!this.#hasEnded(channel.pid) && this.#getProcessExitSignal(channel.pid, entry) <= 0) return false;
+    // The kernel reports the end, which answers this channel.
+    if (entry) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    else this.drainAndProcessWakeupEvents();
     return true;
-  }
-
-  /**
-   * Finalize a signal death that occurred while exec had no registered host
-   * channel. The kernel Process is already an Exited zombie; this performs the
-   * parent notification and host exit callback exactly once. The caller must
-   * not install a replacement worker when the returned signal is positive.
-   */
-  finalizeExecHandoffTermination(pid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // Result-bearing reverse calls cannot truthfully report a value while
-      // another entry owns Rust state. Their caller must retry from a later
-      // host turn instead of queuing a side effect behind a fabricated result.
-      throw new KernelReentrantEntryError("exec handoff finalization");
-    }
-    let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `exec handoff finalization pid=${pid}`,
-      (entry) => {
-        result = this.#finalizeExecHandoffTerminationWithinKernelEntry(
-          pid,
-          entry,
-        );
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("exec handoff finalization");
-    }
-    return result;
-  }
-
-  #finalizeExecHandoffTerminationWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const held = this.#holdCommittedGroupExecTermination(pid, entry);
-    if (held !== undefined) return held;
-    const currentSignal = this.#getProcessExitSignal(pid, entry);
-    const reaped = currentSignal === -ESRCH;
-    const signal = reaped ? this.execHandoffExitSignals?.get(pid) ?? currentSignal : currentSignal;
-    if (signal <= 0) return signal;
-    // Grouped exec retires the old registration before its final callback.
-    // Rust's existing publication bit survives that removal; no per-PID host
-    // tombstone is needed to suppress a later generic finalizer.
-    if (!reaped && this.#isKernelProcessExitPublished(pid, entry)) return signal;
-    this.discardStoppedChannelStateForProcess(pid);
-    if (this.hostReaped.has(pid)) return signal;
-
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
-    this.hostReaped.add(pid);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    if (!reaped) this.notifyParentOfExitedProcess(pid, entry, this.getParentPid(pid, entry));
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onExit?.(pid, 128 + signal);
-    });
-    return signal;
-  }
-
-  /**
-   * Finalize a signal that reached a fork/spawn child while its async Worker
-   * launch had no dispatchable channel. The child remains a real zombie for
-   * parent wait semantics, but eager host fd mirrors must be retired.
-   */
-  finalizePendingChildTermination(pid: number): number {
-    const exitSignal = this.finalizeExecHandoffTermination(pid);
-    if (exitSignal !== -1) {
-      this.cleanupTcpListeners(pid);
-    }
-    return exitSignal;
-  }
-
-  #finalizePendingChildTerminationWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const exitSignal =
-      this.#finalizeExecHandoffTerminationWithinKernelEntry(pid, entry);
-    if (exitSignal !== -1) {
-      entry.deferProtocolEffect(() => {
-        this.cleanupTcpListeners(pid);
-        return undefined;
-      });
-    }
-    return exitSignal;
-  }
-
-  /** Track pids the host has already reaped (prevents double-reaping
-   *  when reapKilledProcessesAfterSyscall is called multiple times for
-   *  the same already-Exited process). Kernel task IDs are monotonic and
-   *  never reused; entries are cleared only with retired host transport state. */
-  private hostReaped = new Set<number>();
-
-  #isKernelProcessExitPublished(pid: number, entry: KernelWorkerEntryContext): boolean {
-    const readPublished = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_published;
-    if (typeof readPublished !== 'function') this.#memoryGroupProtocolError('Missing kernel exit publication query');
-    const status = readPublished(pid);
-    if (status === 0) return false;
-    if (status === 1 || status === -ESRCH) return true;
-    return this.#memoryGroupProtocolError('Invalid kernel exit publication query result');
   }
 
   private getParentPid(
@@ -27719,36 +23105,15 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Route a child's exit to its parent's host-owned waits.
-   *
-   * The kernel announces the exit itself (SIGCHLD, or the SA_NOCLDWAIT /
-   * SIG_IGN auto-reap) once its status is observable, before any wait is
-   * decided (`wait_child::announce_exit`). Grouped execution custody defers
-   * both the status and announcement; the host never generates exit SIGCHLD.
-   * What remains here is transitional: until every wait is kernel-owned
-   * (step 5 of docs/plans/2026-09-27-guest-waits-into-rust.md), a parent
-   * thread parked in a host-owned wait (poll, select, accept, a blocking
-   * pipe I/O) learns of the pending SIGCHLD only through
-   * `sendSignalToProcess`'s interrupt arms, run here without generating.
-   *
-   * Callers that drain before this learn `parentPid` before that drain:
-   * the drain announces the exit and may let a parked parent (or the
-   * auto-reap) consume the zombie, after which its parent is unknown. No
-   * parent means nothing to route. `sendSignalToProcess` drains first, so
-   * the kernel's announcement always precedes the routing.
+   * The Workers of a program in a memory group have stopped, so its exit
+   * counts from now on. The kernel publishes other exits by itself, once it
+   * has told the host.
    */
   private notifyParentOfExitedProcess(
     pid: number,
     entry: KernelWorkerEntryContext,
     parentPid: number | undefined,
   ): void {
-    // Rust reparented this process's children to synthetic init when it
-    // became Exited. Publishing acknowledges that the host has seen the
-    // exit, which is when init may reap: its adopted children were waiting
-    // for this, and so is this process if init is its parent. Every exit
-    // path publishes through here; Rust publication is idempotent, so a
-    // spawn child that exited before its spawn result was published may
-    // safely arrive twice.
     if (this.#publishKernelProcessExit(pid, entry) > 0) {
       // An applied exit made the kernel send SIGHUP and SIGCONT to a newly
       // orphaned stopped group. Apply the same follow-up as a guest group
@@ -27756,10 +23121,19 @@ export class CentralizedKernelWorker {
       // retire any member the default SIGHUP action terminated.
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       this.scheduleWakeBlockedRetries(entry);
-      this.reapKilledProcessesAfterSyscall(entry);
     }
-    // Synthetic init has no guest thread to interrupt.
-    if (parentPid === undefined || parentPid === SYNTHETIC_INIT_PID) return;
+    this.#wakeParentForSigchld(parentPid, entry);
+  }
+
+  /**
+   * The kernel may have sent the parent SIGCHLD. A thread of it that waits in
+   * the host (poll, select, accept, a blocking pipe) learns of that only here,
+   * until every wait is the kernel's (step 5 of
+   * docs/plans/2026-09-27-guest-waits-into-rust.md).
+   */
+  #wakeParentForSigchld(parentPid: number | undefined, entry: KernelWorkerEntryContext): void {
+    // Neither the host (0) nor synthetic init has a guest thread to interrupt.
+    if (!parentPid || parentPid === SYNTHETIC_INIT_PID) return;
     this.sendSignalToProcess(parentPid, SIGCHLD, false, entry);
   }
 
@@ -27886,26 +23260,36 @@ export class CentralizedKernelWorker {
     return ctidPtr;
   }
 
-  /**
-   * Roll back a TID that Rust committed before host Worker launch failed.
-   * ESRCH is idempotent success here: an entry-layer failure path or exec may
-   * already have removed this exact, globally non-reused task. Any other
-   * result leaves task ownership uncertain and must remain fatal.
-   */
-  #rollbackKernelThreadWithinKernelEntry(
+  /** What the kernel needs from the host to start the thread that `channel`
+   * asks for, or the errno of a request it refuses. */
+  #createThreadWithinKernelEntry(
+    channel: ChannelInfo,
+    entry: KernelWorkerEntryContext,
+  ): KernelThreadLaunch | number {
+    return this.#requireMainScratchRegion().withLease((lease) => {
+      const status = this.#invokeEntryScratchExport(entry, lease, "kernel_thread_create", [
+        channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset),
+        lease.exportPointer(0, THREAD_SLOT_LAUNCH_RECORD_BYTES), THREAD_SLOT_LAUNCH_RECORD_BYTES,
+      ]);
+      return status < 0 ? -status : decodeThreadLaunch(lease.copyOut(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
+    });
+  }
+
+  /** Leave no trace of a thread that no Worker runs. An error other than
+   * ESRCH leaves it unknown who owns the thread, and stays fatal. */
+  #threadLaunchFailedWithinKernelEntry(
     pid: number,
     tid: number,
+    slotInUse: boolean,
     entry: KernelWorkerEntryContext,
   ): void {
-    try {
-      this.#notifyThreadExitWithinKernelEntry(pid, tid, entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (error instanceof KernelTaskBindingError && error.errno === ESRCH) {
-        return;
-      }
-      throw error;
-    }
+    const launchFailed = this.#kernelInstanceForEntry(entry).exports.kernel_thread_launch_failed as (
+      pid: number, tid: number, slotInUse: number,
+    ) => number;
+    const status = launchFailed(pid, tid, slotInUse ? 1 : 0);
+    // An exec that replaced the program has removed the thread already.
+    if (status === 0 || status === -ESRCH) return;
+    throw new KernelTaskBindingError(pid, tid, -status);
   }
 
   /**
@@ -28017,7 +23401,7 @@ export class CentralizedKernelWorker {
     }
 
     let accepted: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host signal delivery pid=${pid}`,
       (entry) => {
         accepted = this.#generateHostSignalWithinKernelEntry(
@@ -28090,16 +23474,8 @@ export class CentralizedKernelWorker {
     // query or blocked-syscall retry observes the target.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
 
-    // Default terminating actions are applied inside the kernel generation
-    // boundary.
-    // Retire a newly exited worker before considering any blocking-channel
-    // wakeup; guest code must not resume after signal death.
-    this.reapKilledProcessesAfterSyscall(entry);
-    // Teardown may synchronously wake a waiting parent, which can consume the
-    // zombie before this signal ingress continues. hostReaped is the exact
-    // host-side proof that routing for this monotonic task ID is complete; do
-    // not ask the now-absent Rust process to select a sleeper.
-    if (this.hostReaped.has(targetPid)) return;
+    // A default action may have ended it. The drain above retired its Workers.
+    if (this.#hasEnded(targetPid)) return;
     if (this.#getProcessExitSignal(targetPid, entry) > 0) return;
 
     // Select the exact eligible thread before waking a per-thread blocking
@@ -28198,268 +23574,50 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  // -----------------------------------------------------------------------
-  // Process memory management
-  //
-  // The kernel's ensure_memory_covers() grows the KERNEL's Wasm memory
-  // (memory index 0 in the kernel module). But the
-  // process runs in a different WebAssembly.Memory. After brk/mmap/mremap
-  // syscalls, we must grow the process's memory to cover the returned
-  // addresses — otherwise the process gets "memory access out of bounds".
-  // -----------------------------------------------------------------------
-
-  private ensureFixedMmapProcessMemoryCapacity(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const addr = origArgs[0];
-    const len = origArgs[1];
-    if (
-      !Number.isSafeInteger(addr)
-      || addr < 0
-      || !Number.isSafeInteger(len)
-      || len < 0
-    ) return false;
-    const end = addr + len;
-    if (!Number.isSafeInteger(end) || end < addr) return false;
-    const before = processMemoryByteLength(channel.source);
-    if (end <= before) return true;
-    // A group's physical extent includes other images and control pages. It
-    // cannot grow a virtual root. Fail capacity preflight until the mapping
-    // transaction owns virtual page allocation and publication.
-    if (channel.source instanceof GroupProcessAddressSpace) return false;
+  /**
+   * Make a process's memory reach `end` for the kernel, which is handing out
+   * addresses there. Returns its size from before, or a negated errno.
+   */
+  #growProcessMemory(pid: number, end: number): number {
+    const registration = this.processes.get(pid);
+    if (registration === undefined || registration.source instanceof GroupProcessAddressSpace) return -ENOSYS;
+    const { memory, ptrWidth } = registration;
+    const before = memory.buffer.byteLength;
+    if (end <= before) return before;
     try {
-      const ptrWidth = this.processes.get(channel.pid)?.ptrWidth ?? 4;
-      growMemoryToCover(channel.memory, end, ptrWidth);
-      if (channel.memory.buffer.byteLength < end) return false;
-      const grownBuffer = channel.memory.buffer;
-      entry.deferObserverEffect(() => {
-        this.observeProcessMemoryTarget(channel.memory, grownBuffer);
-        return undefined;
-      });
-      // Growth appends zero pages and does not overwrite the MAP_FIXED target.
-      // Rebind only consumers whose cached view was detached by memory.grow.
-      this.#kernel.framebuffers.rebindMemory(channel.pid);
-      return true;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      // Memory.grow itself is irreversible if a later step fails, but it never
-      // mutates the old fixed interval. Capacity failure stays pre-kernel.
-      return false;
+      growMemoryToCover(memory, end, ptrWidth);
+    } catch {
+      return -ENOMEM;
     }
+    this.observeProcessMemoryTarget(memory, memory.buffer);
+    // Growing detaches the view that a framebuffer of this process keeps.
+    this.#kernel.framebuffers.rebindMemory(pid);
+    return before;
   }
 
-  private ensureProcessMemoryCovers(
-    pid: number,
-    processMemory: WebAssembly.Memory,
-    source: ProcessMemorySource,
-    syscallNr: number,
-    retVal: number,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!Number.isSafeInteger(retVal) || retVal < 0) {
-      throw new KernelScratchError(
-        `syscall ${syscallNr} returned an invalid process address`,
-        EOVERFLOW,
-      );
-    }
-    const ptrWidth = this.processes.get(pid)?.ptrWidth ?? 4;
-    if (syscallNr === SYS_MREMAP && !(source instanceof GroupProcessAddressSpace)) {
-      // The old bytes are a host copy source when a mapping moves. Prove that
-      // complete caller range before memory.grow or zero-fill mutates the new
-      // destination.
-      checkedMemoryRange(
-        processMemory,
-        origArgs[0],
-        origArgs[1],
-        ptrWidth,
-        "mremap source range",
-      );
-    }
-    let endAddr = 0;
-    let mmapAddr = 0;
-    let mmapLen = 0;
-
-    // MAP_FAILED is -1 (all bits set). For wasm64 processes retVal could be
-    // a large positive number when interpreted as unsigned, but the kernel
-    // returns -1 (sign-extended) which JS sees as -1.  Use a simple < 0
-    // check instead of comparing to a fixed 32-bit constant.
-    if (syscallNr === SYS_BRK) {
-      // retVal is the new program break address
-      if (retVal >= 0) endAddr = retVal;
-    } else if (syscallNr === SYS_MMAP) {
-      // retVal is the mapped address, origArgs[1] is the length
-      if (retVal >= 0) {
-        mmapAddr = retVal;
-        mmapLen = origArgs[1];
-        endAddr = mmapAddr + mmapLen;
-      }
-    } else if (syscallNr === SYS_MREMAP) {
-      // retVal is the new address, origArgs[2] is the new length
-      if (retVal >= 0) {
-        mmapAddr = retVal;
-        mmapLen = origArgs[2];
-        endAddr = mmapAddr + mmapLen;
-      }
-    }
-    if (
-      !Number.isSafeInteger(mmapLen)
-      || mmapLen < 0
-      || !Number.isSafeInteger(endAddr)
-      || endAddr < mmapAddr
-    ) {
-      throw new KernelScratchError(
-        `syscall ${syscallNr} process range overflows`,
-        EOVERFLOW,
-      );
-    }
-
-    const currentBytes = processMemoryByteLength(source);
-    // Read before zeroing the destination: even discontiguous guest spans
-    // may alias physical pages. Keep the prefix owned across every store.
-    const movedPrefix = source instanceof GroupProcessAddressSpace
-      && syscallNr === SYS_MREMAP && retVal !== origArgs[0]
-      && origArgs[0] !== 0 && origArgs[1] > 0
-      ? readProcessBytes(source, origArgs[0], Math.min(alignWasmPageLength(origArgs[1]), alignWasmPageLength(mmapLen)))
-      : undefined;
-
-    if (endAddr > 0 && endAddr > currentBytes) {
-      if (source instanceof GroupProcessAddressSpace) {
-        throw new RangeError("Grouped mapping exceeds its published virtual extent");
-      }
-      growMemoryToCover(processMemory, endAddr, ptrWidth);
-      const grownBuffer = processMemory.buffer;
-      entry.deferObserverEffect(() => {
-        this.observeProcessMemoryTarget(processMemory, grownBuffer);
-        return undefined;
-      });
-      // Memory.grow detaches any TypedArray bound to the previous SAB.
-      // Any cached framebuffer view on this pid is now invalid; the
-      // renderer must rebuild it on the next frame from the new
-      // Memory.buffer. Idempotent for pids without a binding.
-      this.#kernel.framebuffers.rebindMemory(pid);
-    }
-
-    // Zero the mmap'd region. Anonymous mmap must return zeroed pages (like
-    // Linux). The kernel allocates whole pages, so zero the full page-aligned
-    // region, not just the requested length. On Linux, bytes beyond the
-    // requested length up to the page boundary are also zeroed. Without this,
-    // reused addresses contain stale data from previous allocations,
-    // corrupting musl's malloc metadata (infinite loops / heap corruption).
-    //
-    // For mremap, the existing prefix [old_addr, old_addr + old_len) MUST be
-    // preserved (mremap is content-preserving — that's the contract mallocng's
-    // realloc relies on). Only zero the *new tail* [old_len, new_len) when the
-    // mapping grew in place (retVal === old_addr); the move case is handled
-    // by the memcpy below, which copies the prefix from the old buffer.
-    if (mmapLen > 0) {
-      const PAGE_SIZE = 65536; // Wasm page size
-      const alignedLen = Math.ceil(mmapLen / PAGE_SIZE) * PAGE_SIZE;
-      const newBytes = processMemoryByteLength(source);
-      let zeroStart = mmapAddr;
-      const zeroEnd = Math.min(mmapAddr + alignedLen, newBytes);
-      if (syscallNr === SYS_MREMAP) {
-        const oldAddr = origArgs[0];
-        const oldLen = origArgs[1];
-        if (mmapAddr === oldAddr && oldLen > 0) {
-          // In-place grow: prefix [oldAddr, oldAddr + oldLen) must remain
-          // untouched. Only the new tail [oldAddr + oldLen, ...) needs to be
-          // zeroed. Page-align the start so we don't tear partial-page bytes
-          // either way.
-          const oldEndPageAligned = Math.ceil((oldAddr + oldLen) / PAGE_SIZE) * PAGE_SIZE;
-          zeroStart = Math.max(zeroStart, oldEndPageAligned);
-        }
-        // Move case (mmapAddr !== oldAddr): the new region's prefix gets
-        // overwritten by the memcpy below; zeroing first is harmless and
-        // matches anonymous-mmap semantics for any tail bytes the memcpy
-        // doesn't touch.
-      }
-      if (zeroStart < zeroEnd) {
-        fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
-      }
-    }
-
-    // For a *moving* mremap, restore the user's bytes from old_addr → new_addr.
-    // The kernel runs in its own Wasm linear memory, so it can't memcpy across
-    // the process's address space; mallocng's realloc and any other libc
-    // caller relies on mremap being content-preserving (Linux remaps physical
-    // pages — same effect, different mechanism). Without this copy, every
-    // mallocng allocation that crosses MMAP_THRESHOLD (131,052 bytes) on
-    // grow loses its prefix because mmap_anonymous returns a zeroed region.
-    //
-    // Runs after the zero-fill above, so the prefix is overwritten back to
-    // its original bytes; the tail (new_len > old_len) stays zeroed, matching
-    // anonymous-mmap semantics. The kernel's munmap of old_addr is metadata
-    // only — the underlying bytes are still in the process memory and safe
-    // to read here.
-    if (
-      syscallNr === SYS_MREMAP &&
-      retVal >= 0 &&
-      retVal !== origArgs[0] &&
-      origArgs[0] !== 0 &&
-      origArgs[1] > 0
-    ) {
-      const oldAddr = origArgs[0];
-      const newAddr = retVal;
-      // Move whole pages while retaining the exact source for paged images.
-      const copyLen = Math.min(
-        alignWasmPageLength(origArgs[1]),
-        alignWasmPageLength(origArgs[2]),
-      );
-      if (copyLen > 0 && movedPrefix) {
-        writeProcessBytes(source, newAddr, movedPrefix);
-      } else if (copyLen > 0) {
-        const buf = processMemory.buffer;
-        const totalBytes = buf.byteLength;
-        if (oldAddr + copyLen <= totalBytes && newAddr + copyLen <= totalBytes) {
-          const src = new Uint8Array(buf, oldAddr, copyLen);
-          new Uint8Array(buf, newAddr, copyLen).set(src);
-        }
-      }
-    }
-  }
-
-  private trackAnonymousSharedMapping(
+  /** Have the kernel keep a new anonymous `MAP_SHARED` region coherent. */
+  private registerAnonymousSharedMmap(
     channel: ChannelInfo,
     mapAddr: number,
     origArgs: number[],
-  ): void {
-    const len = origArgs[1];
-    if (len === 0) return;
-    const processMem = new Uint8Array(channel.memory.buffer);
-    if (mapAddr + len > processMem.length) return;
-
-    const key = `anon:${channel.pid}:${mapAddr}:${this.nextAnonymousSharedBackingId++}`;
-    const initial = processMem.slice(mapAddr, mapAddr + len);
-    this.anonymousSharedBackings.set(key, {
-      key,
-      bytes: initial.slice(),
-      refCount: 1,
-      version: 0,
-    });
-
-    let pidMap = this.sharedMappings.get(channel.pid);
-    if (!pidMap) {
-      pidMap = new Map();
-      this.sharedMappings.set(channel.pid, pidMap);
-    }
-    pidMap.set(mapAddr, {
-      fd: -1,
-      fileOffset: 0,
-      len,
-      writable: (origArgs[2] & PROT_WRITE) !== 0,
-      backingKind: "anonymous",
-      backingKey: key,
-      snapshot: initial,
-      seenVersion: 0,
-    });
+    entry?: KernelWorkerEntryContext,
+  ): FileSharedMmapResult {
+    const result = this.#ksmAnonymousTrack(
+      channel.pid,
+      BigInt(mapAddr),
+      BigInt(origArgs[1]!),
+      (origArgs[2]! & PROT_WRITE) !== 0 ? 1 : 0,
+      BigInt(channel.memory.buffer.byteLength),
+      entry,
+    );
+    this.#refreshKernelSharedMappingPid(channel.pid, entry);
+    const errno = -this.#kernelSharedMappingResult("track", result);
+    return errno === 0 ? { kind: "mapped" } : { kind: "error", errno };
   }
 
   /**
-   * Whether a process holds kernel-owned shared mappings: SysV attachments,
-   * or `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
+   * Whether a process holds kernel-owned shared mappings: anonymous regions,
+   * SysV attachments, or `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
    * `/dev/shm`, memfd).
    *
    * Every host path into the kernel's `SharedMappingTable` is gated on this,
@@ -28550,52 +23708,6 @@ export class CentralizedKernelWorker {
     return inherit(parentPid, childPid, childMemoryLen);
   }
 
-  /** Call `kernel_shared_mapping_sysv_track`. */
-  #ksmSysvTrack(
-    pid: number,
-    addr: KernelPointer,
-    segId: number,
-    size: number,
-    readOnly: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvTrack = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_track as
-      | ((pid: number, addr: KernelPointer, segId: number, size: number, readOnly: number) => number)
-      | undefined;
-    if (!sysvTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvTrack(pid, addr, segId, size, readOnly);
-  }
-
-  /** Call `kernel_shared_mapping_sysv_sync_segment`. */
-  #ksmSysvSyncSegment(
-    segId: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvSyncSegment = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_sync_segment as
-      | ((segId: number) => number)
-      | undefined;
-    if (!sysvSyncSegment) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvSyncSegment(segId);
-  }
-
-  /** Call `kernel_shared_mapping_sysv_drop_mapping`. */
-  #ksmSysvDropMapping(
-    pid: number,
-    addr: KernelPointer,
-    segId: number,
-    size: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvDropMapping = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_drop_mapping as
-      | ((pid: number, addr: KernelPointer, segId: number, size: number) => number)
-      | undefined;
-    if (!sysvDropMapping) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvDropMapping(pid, addr, segId, size);
-  }
-
   /** Call `kernel_shared_mapping_file_track`. */
   #ksmFileTrack(
     pid: number,
@@ -28613,6 +23725,23 @@ export class CentralizedKernelWorker {
       | undefined;
     if (!fileTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
     return fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen);
+  }
+
+  /** Call `kernel_shared_mapping_anonymous_track`. */
+  #ksmAnonymousTrack(
+    pid: number,
+    addr: bigint,
+    len: bigint,
+    writable: number,
+    memoryLen: bigint,
+    entry?: KernelWorkerEntryContext,
+  ): number {
+    const anonymousTrack = this.#kernelInstanceForEntry(entry).exports
+      .kernel_shared_mapping_anonymous_track as
+      | ((pid: number, addr: bigint, len: bigint, writable: number, memoryLen: bigint) => number)
+      | undefined;
+    if (!anonymousTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
+    return anonymousTrack(pid, addr, len, writable, memoryLen);
   }
 
   /** Call `kernel_shared_mapping_flush`. */
@@ -28797,9 +23926,8 @@ export class CentralizedKernelWorker {
     const errno = -this.#kernelSharedMappingResult("track", result);
     if (errno === 0) return { kind: "mapped" };
     // ENOTSUP: a kernel-owned regular file the table cannot keep (a procfs
-    // snapshot, a synthetic regular file). It is populated once, like
-    // MAP_PRIVATE, which is what main does for every file without a host
-    // handle; see the `mmap()` row of docs/posix-status.md.
+    // snapshot, a synthetic regular file). The kernel filled the mapping once,
+    // like a private one; see the `mmap()` row of docs/posix-status.md.
     if (errno === ENOTSUP) return { kind: "unsupported" };
     return { kind: "error", errno };
   }
@@ -28807,11 +23935,12 @@ export class CentralizedKernelWorker {
   /**
    * Synchronize one process's shared mappings at a syscall boundary.
    *
-   * Host-owned mappings (anonymous `MAP_SHARED`, host-mounted files) publish
-   * and import at both boundaries. For kernel-owned files and SysV
-   * attachments the kernel is told which boundary this is: at a completion
-   * it pulls every other mapper of the process's files and refreshes the
-   * process before it resumes; at an entry it does no kernel-file work.
+   * Mappings of host-mounted files publish and import at both boundaries.
+   * For the kernel's own (anonymous regions, SysV attachments and files it
+   * owns) the kernel is told which boundary this is: anonymous regions and
+   * attachments synchronize at both; at a completion it also pulls every
+   * other mapper of the process's files and refreshes the process before it
+   * resumes; at an entry it does no kernel-file work.
    */
   private synchronizeSharedMemoryForBoundary(
     process: Pick<ChannelInfo, "pid" | "memory">,
@@ -28833,7 +23962,6 @@ export class CentralizedKernelWorker {
       (this.sharedMappings?.size ?? 0) === 0
       && !ownsKernelSharedMappings
     ) return;
-    this.syncAnonymousSharedMappingsFromProcess(process);
     this.syncFileSharedMappingsFromProcess(process, {}, entry);
     // Cross into the kernel only for a process that holds kernel-owned shared
     // mappings. The kernel returns immediately for one that holds none, but
@@ -28900,68 +24028,6 @@ export class CentralizedKernelWorker {
       }
     }
     return BigInt(this.#memoryRunEpochs.get(registration.source) ?? 0);
-  }
-
-  /**
-   * Merge this process's anonymous MAP_SHARED writes into host-owned backings,
-   * then import the complete authoritative result. `seenVersion` is advanced
-   * only after both steps, so a stale process that publishes a disjoint write
-   * cannot accidentally mark unseen peer bytes as observed.
-   */
-  private syncAnonymousSharedMappingsFromProcess(
-    process: Pick<ChannelInfo, "pid" | "memory">,
-    options: { force?: boolean } = {},
-  ): void {
-    const pidMap = this.sharedMappings?.get(process.pid);
-    if (!pidMap) return;
-    const processMem = new Uint8Array(process.memory.buffer);
-
-    for (const [mapAddr, mapping] of pidMap) {
-      if (!mapping.backingKey || !mapping.snapshot) continue;
-      const backing = this.anonymousSharedBackings?.get(mapping.backingKey);
-      if (!backing || mapAddr + mapping.len > processMem.length) continue;
-      const wasStale = (mapping.seenVersion ?? 0) !== backing.version;
-      // A sole current observer can defer scanning its private Wasm memory,
-      // but a sole *stale* observer must still import a publication made by a
-      // child or peer before that other mapping detached.
-      if (!options.force && backing.refCount <= 1 && !wasStale) continue;
-
-      let changed = false;
-      if (mapping.writable) {
-        for (let offset = 0; offset < mapping.len; offset += 4096) {
-          const len = Math.min(4096, mapping.len - offset);
-          if (!this.rangeDiffersFromSnapshot(
-            processMem,
-            mapAddr + offset,
-            mapping.snapshot,
-            offset,
-            len,
-          )) continue;
-          if (mergeChangedByteRuns(
-            processMem,
-            mapAddr + offset,
-            mapping.snapshot,
-            offset,
-            backing.bytes,
-            mapping.fileOffset + offset,
-            len,
-          )) changed = true;
-        }
-      }
-      if (changed) backing.version++;
-
-      // A publisher may itself have been stale. Always reconcile after a
-      // publication, rather than assigning the new version to a partial view.
-      if (changed || wasStale) {
-        const latest = backing.bytes.slice(
-          mapping.fileOffset,
-          mapping.fileOffset + mapping.len,
-        );
-        processMem.set(latest, mapAddr);
-        mapping.snapshot = latest;
-      }
-      mapping.seenVersion = backing.version;
-    }
   }
 
   private mapSharedMmapFromFile(
@@ -29068,7 +24134,6 @@ export class CentralizedKernelWorker {
     if (writable && !writeAllowed) return { kind: "error", errno: EACCES };
 
     const keyResult = this.resolveSharedMmapBackingKey(
-      stat,
       stat.hostHandle,
       entry,
     );
@@ -29174,20 +24239,15 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Resolve a backend-qualified identity from the live handle, never its path. */
+  /** Identify the file from the live handle, never its path. */
   private resolveSharedMmapBackingKey(
-    stat: SharedMmapFdStat,
     handle: number,
     entry?: KernelWorkerEntryContext,
   ): SharedMmapHostResult<string> {
     try {
       const key = this.#invokeSerializedHostOperation(
         entry,
-        () => this.io.fileHandleIdentity?.(
-          handle,
-          stat.dev,
-          stat.ino,
-        ) ?? null,
+        () => hostFileKey(this.io.fstat!(handle)),
       );
       return key
         ? { kind: "ok", value: key }
@@ -29205,6 +24265,15 @@ export class CentralizedKernelWorker {
     const testHook =
       this.#scratchBoundaryTestHooks?.getFdStatForSharedMapping;
     if (testHook) return testHook(channel, fd);
+    return this.statForSharedMapping(channel, fd, entry);
+  }
+
+  /** `fstat` of a descriptor, or `fstatat` of a NUL-terminated guest path, for the caller. */
+  private statForSharedMapping(
+    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
+    target: number | { dirfd: number; path: Uint8Array },
+    entry?: KernelWorkerEntryContext,
+  ): SharedMmapHostResult<SharedMmapFdStat> {
     const previousPid = this.currentHandlePid;
     let captured: {
       result: number;
@@ -29220,17 +24289,31 @@ export class CentralizedKernelWorker {
       this.currentHandlePid = channel.pid;
       captured = this.#requireMainScratchRegion().withLease((lease) => {
         const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-        kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstat, true);
-        kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
+        for (let i = 0; i < CH_ARGS_COUNT; i++) {
+          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
+        }
+        let statArgument = 1;
+        let statOffset = CH_DATA;
+        if (typeof target === "number") {
+          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstat, true);
+          kernelView.setBigInt64(CH_ARGS, BigInt(target), true);
+        } else {
+          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstatat, true);
+          kernelView.setBigInt64(CH_ARGS, BigInt(target.dirfd), true);
+          // The kernel expects a call's arguments one after another, each at a
+          // multiple of eight bytes.
+          const length = target.path.byteLength;
+          lease.copyFrom(target.path, CH_DATA);
+          lease.writeAddress(CH_ARGS + CH_ARG_SIZE, CH_DATA, length, "u64-le");
+          statArgument = 2;
+          statOffset += Math.ceil(length / 8) * 8;
+        }
         lease.writeAddress(
-          CH_ARGS + CH_ARG_SIZE,
-          CH_DATA,
+          CH_ARGS + statArgument * CH_ARG_SIZE,
+          statOffset,
           STRUCT_SIZE_WASM_STAT,
           "u64-le",
         );
-        for (let i = 2; i < CH_ARGS_COUNT; i++) {
-          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
-        }
         const captureToken = this.#kernel.beginFstatHandleCapture();
         let hostHandle: number | null = null;
         try {
@@ -29249,7 +24332,7 @@ export class CentralizedKernelWorker {
           hostHandle = this.#kernel.finishFstatHandleCapture(captureToken);
         }
         const resultView = lease.dataView(0, CH_TOTAL_SIZE);
-        const statView = lease.dataView(CH_DATA, STRUCT_SIZE_WASM_STAT);
+        const statView = lease.dataView(statOffset, STRUCT_SIZE_WASM_STAT);
         return {
           result: Number(resultView.getBigInt64(CH_RETURN, true)),
           errno: resultView.getUint32(CH_ERRNO, true),
@@ -29288,31 +24371,6 @@ export class CentralizedKernelWorker {
         mode,
         hostHandle,
       },
-    };
-  }
-
-  private getFdPathForSharedMapping(
-    channel: Pick<ChannelInfo, "pid">,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.getFdPathForSharedMapping;
-    if (testHook) return testHook(channel, fd);
-    if (entry === undefined) return { kind: "error", errno: EIO };
-    const output = this.#readKernelOwnedPath(
-      channel.pid,
-      fd,
-      entry,
-      true,
-    );
-    if (output.kind === "error") return output;
-    if (output.value.byteLength === 0) {
-      return { kind: "error", errno: ENOENT };
-    }
-    return {
-      kind: "ok",
-      value: new TextDecoder().decode(output.value),
     };
   }
 
@@ -29444,19 +24502,11 @@ export class CentralizedKernelWorker {
     const expectedKey = backing.key;
     try {
       const snapshot = this.#invokeSerializedHostOperation(entry, () => {
-        const stat = this.io.fstat(expectedHandle);
-        const dev = BigInt(stat.dev);
-        const ino = BigInt(stat.ino);
+        const stat = this.io.fstat!(expectedHandle);
         return {
-          dev,
-          ino,
           mode: stat.mode,
           size: stat.size,
-          key: this.io.fileHandleIdentity?.(
-            expectedHandle,
-            dev,
-            ino,
-          ) ?? null,
+          key: hostFileKey(stat),
         };
       });
       if (
@@ -29562,7 +24612,7 @@ export class CentralizedKernelWorker {
       let total = 0;
       while (total < readable) {
         const remaining = readable - total;
-        const read = this.io.read(
+        const read = this.io.read!(
           expectedHandle,
           bytes.subarray(total),
           pageOffset + total,
@@ -29905,7 +24955,7 @@ export class CentralizedKernelWorker {
         let written = 0;
         while (written < ownedSource.length) {
           const remaining = ownedSource.length - written;
-          const count = this.io.write(
+          const count = this.io.write!(
             expectedHandle,
             ownedSource.subarray(written),
             offset + written,
@@ -29939,26 +24989,17 @@ export class CentralizedKernelWorker {
     if ((this.sharedMmapBackings?.size ?? 0) === 0) return true;
     try {
       if (syscallNr === SYS_TRUNCATE) {
-        const path = this.resolveSharedMmapPath(
-          channel,
-          origArgs[0],
-          AT_FDCWD,
-          entry,
-        );
-        return path.kind === "error"
-          || this.flushSharedBackingForPath(path.value, entry, channel.pid);
+        return this.flushSharedBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
       }
       if (syscallNr === SYS_OPEN || syscallNr === SYS_OPENAT) {
         const flags = syscallNr === SYS_OPEN ? origArgs[1] : origArgs[2];
         if ((flags & O_TRUNC) !== 0) {
-          const path = this.resolveSharedMmapPath(
+          return this.flushSharedBackingForPath(
             channel,
-            syscallNr === SYS_OPEN ? origArgs[0] : origArgs[1],
             syscallNr === SYS_OPENAT ? origArgs[0] : AT_FDCWD,
+            syscallNr === SYS_OPEN ? origArgs[0] : origArgs[1],
             entry,
           );
-          return path.kind === "error"
-            || this.flushSharedBackingForPath(path.value, entry, channel.pid);
         }
       }
       if (
@@ -30049,107 +25090,39 @@ export class CentralizedKernelWorker {
     return flushed;
   }
 
-  private resolveSharedMmapPath(
-    channel: Pick<ChannelInfo, "pid" | "memory">,
-    pathPtr: number,
-    dirfd: number = AT_FDCWD,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    try {
-      const memory = new Uint8Array(channel.memory.buffer);
-      if (pathPtr <= 0 || pathPtr >= memory.length) {
-        return { kind: "error", errno: EFAULT };
-      }
-      const limit = Math.min(
-        memory.length,
-        pathPtr + POSIX_PATH_MAX_BYTES,
-      );
-      let end = pathPtr;
-      while (end < limit && memory[end] !== 0) end++;
-      if (end === limit) return { kind: "error", errno: ENAMETOOLONG };
-      // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-      // Chrome's TextDecoder rejects views backed by SharedArrayBuffer. Copy
-      // the guest pathname into ordinary host memory before decoding.
-      const pathBytes = new Uint8Array(end - pathPtr);
-      pathBytes.set(memory.subarray(pathPtr, end));
-      const path = new TextDecoder().decode(pathBytes);
-      if (!path) return { kind: "error", errno: ENOENT };
-      if (path.startsWith("/")) {
-        return { kind: "ok", value: this.normalizeSharedMmapPath(path) };
-      }
-
-      let base: string;
-      if (dirfd !== AT_FDCWD) {
-        const baseResult = this.getFdPathForSharedMapping(
-          channel,
-          dirfd,
-          entry,
-        );
-        if (baseResult.kind === "error") return baseResult;
-        base = baseResult.value;
-      } else {
-        if (entry === undefined) return { kind: "error", errno: EIO };
-        const output = this.#readKernelOwnedPath(channel.pid, null, entry);
-        if (output.kind === "error") return output;
-        if (output.value.byteLength === 0) {
-          return { kind: "error", errno: ENOENT };
-        }
-        base = new TextDecoder().decode(output.value);
-      }
-      return {
-        kind: "ok",
-        value: this.normalizeSharedMmapPath(`${base}/${path}`),
-      };
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-  }
-
-  private normalizeSharedMmapPath(path: string): string {
-    const normalized: string[] = [];
-    for (const component of path.split("/")) {
-      if (!component || component === ".") continue;
-      if (component === "..") normalized.pop();
-      else normalized.push(component);
-    }
-    return `/${normalized.join("/")}`;
-  }
-
+  /** The mapped file a guest path names, as the kernel resolves it for the caller. */
   private findSharedMmapBackingForPath(
-    path: string,
+    channel: ChannelInfo,
+    dirfd: number,
+    pathPtr: number,
     entry?: KernelWorkerEntryContext,
   ): SharedMmapBacking | null {
     if (this.sharedMmapBackings.size === 0) return null;
-    try {
-      const snapshot = this.#invokeSerializedHostOperation(entry, () => {
-        const stat = this.io.stat(path);
-        const dev = BigInt(stat.dev);
-        const ino = BigInt(stat.ino);
-        return {
-          mode: stat.mode,
-          key: this.io.fileIdentity?.(path, dev, ino) ?? null,
-        };
-      });
-      if (
-        !Number.isSafeInteger(snapshot.mode)
-        || (snapshot.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG
-      ) return null;
-      const key = snapshot.key;
-      return key ? this.sharedMmapBackings.get(key) ?? null : null;
-    } catch {
-      // The kernel remains authoritative for the pathname error. If the path
-      // cannot identify an existing backing, there is nothing safe to flush.
-      return null;
+    const memory = new Uint8Array(channel.memory.buffer);
+    const length = memory.subarray(pathPtr, pathPtr + POSIX_PATH_MAX_BYTES).indexOf(0);
+    // The kernel reports the error of a bad path. If it cannot name a mapped
+    // file, there is nothing to flush.
+    if (pathPtr <= 0 || length <= 0) return null;
+    const path = memory.slice(pathPtr, pathPtr + length + 1);
+    const testHook = this.#scratchBoundaryTestHooks?.getPathStatForSharedMapping;
+    const stat = testHook
+      ? testHook(channel, path)
+      : this.statForSharedMapping(channel, { dirfd, path }, entry);
+    if (stat.kind === "error" || (stat.value.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) return null;
+    const { dev, ino } = stat.value;
+    for (const backing of this.sharedMmapBackings.values()) {
+      if (backing.dev === dev && backing.ino === ino) return backing;
     }
+    return null;
   }
 
   private flushSharedBackingForPath(
-    path: string,
+    channel: ChannelInfo,
+    dirfd: number,
+    pathPtr: number,
     entry?: KernelWorkerEntryContext,
-    pid = 0,
   ): boolean {
-    const backing = this.findSharedMmapBackingForPath(path, entry);
+    const backing = this.findSharedMmapBackingForPath(channel, dirfd, pathPtr, entry);
     if (!backing) return true;
     this.publishSharedMmapBackingObservers(backing, entry);
     const flushed = this.flushSharedMmapBackingRange(
@@ -30157,7 +25130,7 @@ export class CentralizedKernelWorker {
       0,
       Number.MAX_SAFE_INTEGER,
       entry,
-      { pid },
+      { pid: channel.pid },
     );
     if (flushed && backing.refCount === 0) {
       this.discardUnreferencedSharedMmapBacking(backing);
@@ -30318,15 +25291,10 @@ export class CentralizedKernelWorker {
     }
     if (syscallNr === SYS_TRUNCATE && retVal === 0) {
       const exactLength = truncateLength ?? BigInt(origArgs[1]);
-      const path = this.resolveSharedMmapPath(
-        channel,
-        origArgs[0],
-        AT_FDCWD,
-        entry,
-      );
-      if (path.kind === "ok") {
-        this.reloadSharedMmapBackingForPath(
-          path.value,
+      const backing = this.findSharedMmapBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
+      if (backing) {
+        this.reloadSharedMmapBacking(
+          backing,
           exactLength >= 0n
             && exactLength <= BigInt(Number.MAX_SAFE_INTEGER)
             ? Number(exactLength)
@@ -30387,16 +25355,6 @@ export class CentralizedKernelWorker {
     entry?: KernelWorkerEntryContext,
   ): boolean {
     const backing = this.findSharedMmapBackingForFd(channel, fd, entry);
-    if (!backing) return true;
-    return this.reloadSharedMmapBacking(backing, exactSize, entry);
-  }
-
-  private reloadSharedMmapBackingForPath(
-    path: string,
-    exactSize?: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const backing = this.findSharedMmapBackingForPath(path, entry);
     if (!backing) return true;
     return this.reloadSharedMmapBacking(backing, exactSize, entry);
   }
@@ -30530,7 +25488,6 @@ export class CentralizedKernelWorker {
     const keyResult = hostHandle === null
       ? { kind: "error" as const, errno: ENOTSUP }
       : this.resolveSharedMmapBackingKey(
-        statResult.value,
         hostHandle,
         entry,
       );
@@ -30630,14 +25587,6 @@ export class CentralizedKernelWorker {
     return false;
   }
 
-  private releaseAnonymousSharedMapping(mapping: SharedMmapMapping): void {
-    if (!mapping.backingKey) return;
-    const backing = this.anonymousSharedBackings?.get(mapping.backingKey);
-    if (!backing) return;
-    backing.refCount = Math.max(0, backing.refCount - 1);
-    if (backing.refCount === 0) this.anonymousSharedBackings.delete(backing.key);
-  }
-
   private releaseSharedMapping(
     mapping: SharedMmapMapping,
     entry?: KernelWorkerEntryContext,
@@ -30645,7 +25594,6 @@ export class CentralizedKernelWorker {
     if (mapping.backingKind === "file") {
       this.releaseFileSharedMapping(mapping, entry);
     }
-    else this.releaseAnonymousSharedMapping(mapping);
   }
 
   /**
@@ -30673,7 +25621,7 @@ export class CentralizedKernelWorker {
       let inheritanceError: Error | null = null;
       let preparationFailed = false;
       let preparationFailure: unknown;
-      const deferred = this.#runOrDeferKernelEntry(
+      const deferred = this.#runKernelEntryNowOrReject(
         `shared mapping inheritance child pid=${childPid}`,
         (entry) => {
           try {
@@ -30762,47 +25710,24 @@ export class CentralizedKernelWorker {
         );
       }
 
-      const backingKind = mapping.backingKind === "file"
-        ? "file"
-        : "anonymous";
-      const backing = backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.backingKey)
-        : this.anonymousSharedBackings.get(mapping.backingKey);
+      const backing = this.sharedMmapBackings.get(mapping.backingKey);
       if (!backing) {
         throw new Error(
           `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
         );
       }
-      if (
-        backingKind === "anonymous"
-        && (
-          !Number.isSafeInteger(mapping.fileOffset + mapping.len)
-          || mapping.fileOffset + mapping.len
-            > (backing as AnonymousSharedMmapBacking).bytes.byteLength
-        )
-      ) {
-        throw new Error(
-          `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
-        );
-      }
 
-      const latest = backingKind === "anonymous"
-        ? (backing as AnonymousSharedMmapBacking).bytes.slice(
-            mapping.fileOffset,
-            mapping.fileOffset + mapping.len,
-          )
-        : this.readSharedMmapBackingRange(
-            backing as SharedMmapBacking,
-            mapping.fileOffset,
-            mapping.len,
-            entry,
-          );
+      const latest = this.readSharedMmapBackingRange(
+        backing,
+        mapping.fileOffset,
+        mapping.len,
+        entry,
+      );
       sharedMappings.push({
         mapAddr,
         source: mapping,
         inherited: { ...mapping },
         backing,
-        backingKind,
         backingVersion: backing.version,
         latest,
       });
@@ -30852,9 +25777,7 @@ export class CentralizedKernelWorker {
       }
     }
     for (const mapping of prepared.sharedMappings) {
-      const currentBacking = mapping.backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.inherited.backingKey!)
-        : this.anonymousSharedBackings.get(mapping.inherited.backingKey!);
+      const currentBacking = this.sharedMmapBackings.get(mapping.inherited.backingKey!);
       if (
         currentBacking !== mapping.backing
         || mapping.backing.version !== mapping.backingVersion
@@ -30879,124 +25802,13 @@ export class CentralizedKernelWorker {
         );
       }
     }
-    // Kernel-owned shared mappings (SysV attachments and kernel-file
-    // MAP_SHARED) are not revalidated here: the kernel owns them, resolves the
+    // Kernel-owned shared mappings (anonymous regions, SysV attachments and
+    // kernel-file MAP_SHARED) are not revalidated here: the kernel owns them, resolves the
     // parent's set at call time rather than from a host snapshot, and bounds
     // every address against the child memory length it is handed. There is no
     // host-held state of theirs for a callback to invalidate between prepare
     // and commit.
     return null;
-  }
-
-  /**
-   * Populate a file-backed mmap region by reading from the file fd via pread.
-   * Called after the kernel allocates the anonymous region and the host zeroes it.
-   * Reads in CH_DATA_SIZE chunks using the kernel's pread handler.
-   */
-  private populateMmapFromFile(
-    channel: ChannelInfo,
-    mmapAddr: number,
-    origArgs: number[],
-    rawPageOffset: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const fd = origArgs[4];
-    const mapLen = origArgs[1];
-    // musl sends page offset (off / 4096) as arg[5]
-    const fileOffsetBig = rawPageOffset * 4096n;
-    if (
-      rawPageOffset < 0n
-      || fileOffsetBig > BigInt(Number.MAX_SAFE_INTEGER)
-    ) {
-      throw new KernelScratchError(
-        "mmap file offset exceeds the host backend position domain",
-        EOVERFLOW,
-      );
-    }
-    let fileOffset = Number(fileOffsetBig);
-
-    const scratch = this.#requireMainScratchRegion();
-
-    let written = 0;
-    while (written < mapLen) {
-      const chunkSize = Math.min(CH_DATA_SIZE, mapLen - written);
-
-      let attempt: { bytesRead: number; bytes: Uint8Array };
-      try {
-        attempt = scratch.withLease((lease) => {
-          const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-          kernelView.setUint32(CH_SYSCALL, SYS_PREAD, true);
-          kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
-          lease.writeAddress(
-            CH_ARGS + CH_ARG_SIZE,
-            CH_DATA,
-            chunkSize,
-            "u64-le",
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 2 * CH_ARG_SIZE,
-            BigInt(chunkSize),
-            true,
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 3 * CH_ARG_SIZE,
-            BigInt(fileOffset),
-            true,
-          );
-          kernelView.setBigInt64(CH_ARGS + 4 * CH_ARG_SIZE, 0n, true);
-          kernelView.setBigInt64(CH_ARGS + 5 * CH_ARG_SIZE, 0n, true);
-
-          this.#bindKernelTidForChannel(channel, entry);
-          this.currentHandlePid = channel.pid;
-          try {
-            this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_handle_channel",
-              [
-                lease.exportPointer(0, CH_TOTAL_SIZE),
-                CH_TOTAL_SIZE,
-                channel.pid,
-                0n,
-              ],
-            );
-          } finally {
-            this.currentHandlePid = 0;
-          }
-          const bytesRead = Number(
-            lease.dataView(0, CH_TOTAL_SIZE).getBigInt64(CH_RETURN, true),
-          );
-          if (
-            !Number.isSafeInteger(bytesRead)
-            || bytesRead < 0
-            || bytesRead > chunkSize
-          ) {
-            return { bytesRead, bytes: new Uint8Array(0) };
-          }
-          return {
-            bytesRead,
-            bytes: lease.copyOut(CH_DATA, bytesRead),
-          };
-        });
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        break; // pread failed, leave rest as zeros
-      }
-      if (this.#finishSignalTermination(channel, entry)) return;
-
-      const { bytesRead } = attempt;
-      if (!Number.isSafeInteger(bytesRead) || bytesRead <= 0) break;
-      if (bytesRead > chunkSize) break;
-
-      // The lease ended with owned bytes; the destination is a guest
-      // virtual address even when this image shares physical storage.
-      writeProcessBytes(channel.source, mmapAddr + written, attempt.bytes);
-
-      written += bytesRead;
-      fileOffset += bytesRead;
-
-      if (bytesRead < chunkSize) break; // short read = EOF
-    }
   }
 
   /**
@@ -31011,10 +25823,7 @@ export class CentralizedKernelWorker {
      * since these mappings last reported one (Linux errseq). */
     reportPendingWritebackErrors = false,
   ): number {
-    // msync/munmap/MAP_FIXED are explicit publication points for anonymous
-    // mappings too, including the single-observer-before-fork case.
     try {
-      this.syncAnonymousSharedMappingsFromProcess(channel, { force: true });
       this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
@@ -31031,8 +25840,8 @@ export class CentralizedKernelWorker {
       || !Number.isSafeInteger(syncAddr + syncLen)
     ) return -EINVAL;
     let failure = 0;
-    // Mappings of files the kernel owns are published and persisted by the
-    // kernel, at the same point as the host's own.
+    // The kernel publishes its own mappings, anonymous regions included, and
+    // persists those of files, at the same point as the host's.
     if (this.#processOwnsKernelSharedMappings(channel.pid)) {
       const result = this.#ksmFlush(
         channel.pid,
@@ -31252,9 +26061,7 @@ export class CentralizedKernelWorker {
       mapping.len = leftLen;
       if (mapping.snapshot) mapping.snapshot = mapping.snapshot.slice(0, leftLen);
       if (mapping.backingKey) {
-        const backing = mapping.backingKind === "file"
-          ? this.sharedMmapBackings.get(mapping.backingKey)
-          : this.anonymousSharedBackings.get(mapping.backingKey);
+        const backing = this.sharedMmapBackings.get(mapping.backingKey);
         if (backing) backing.refCount++;
       }
       pidMap.set(overlapEnd, rightMapping);
@@ -31322,12 +26129,7 @@ export class CentralizedKernelWorker {
     pidMap.delete(oldAddr);
     if (mapping.backingKey && mapping.snapshot) {
       const registration = this.processes.get(pid);
-      const fileBacking = mapping.backingKind === "file"
-        ? this.sharedMmapBackings.get(mapping.backingKey)
-        : undefined;
-      const anonymousBacking = mapping.backingKind !== "file"
-        ? this.anonymousSharedBackings.get(mapping.backingKey)
-        : undefined;
+      const fileBacking = this.sharedMmapBackings.get(mapping.backingKey);
       if (fileBacking && registration) {
         this.ensureSharedMmapBackingRangeLoaded(
           fileBacking,
@@ -31344,28 +26146,6 @@ export class CentralizedKernelWorker {
         new Uint8Array(registration.memory.buffer).set(latest, newAddr);
         mapping.snapshot = latest;
         mapping.seenVersion = fileBacking.version;
-      } else if (anonymousBacking && registration) {
-        const required = mapping.fileOffset + newLen;
-        if (required > anonymousBacking.bytes.length) {
-          const grown = new Uint8Array(required);
-          grown.set(anonymousBacking.bytes);
-          const processMem = new Uint8Array(registration.memory.buffer);
-          if (newAddr + newLen <= processMem.length && newLen > mapping.len) {
-            grown.set(
-              processMem.subarray(newAddr + mapping.len, newAddr + newLen),
-              mapping.fileOffset + mapping.len,
-            );
-          }
-          anonymousBacking.bytes = grown;
-          anonymousBacking.version++;
-        }
-        const latest = anonymousBacking.bytes.slice(
-          mapping.fileOffset,
-          mapping.fileOffset + newLen,
-        );
-        new Uint8Array(registration.memory.buffer).set(latest, newAddr);
-        mapping.snapshot = latest;
-        mapping.seenVersion = anonymousBacking.version;
       } else {
         mapping.snapshot = mapping.snapshot.slice(0, newLen);
       }
@@ -31556,8 +26336,7 @@ export class CentralizedKernelWorker {
         seenVersion: mapping.backingVersion,
       });
     }
-    const retainedBackings:
-      Array<AnonymousSharedMmapBacking | SharedMmapBacking> = [];
+    const retainedBackings: SharedMmapBacking[] = [];
     let sharedPublished = false;
     try {
       for (const mapping of prepared.sharedMappings) {
@@ -31610,11 +26389,8 @@ export class CentralizedKernelWorker {
       const channel = registration?.channels?.[0];
       if (publish && registration) {
         // Teardown must continue even if one backing is no longer readable or
-        // writable. File backings retain dirty pages on failed final writeback;
-        // SysV/anonymous cleanup must not be skipped because of that failure.
-        try {
-          this.syncAnonymousSharedMappingsFromProcess(registration, { force: true });
-        } catch {}
+        // writable. File backings retain dirty pages on failed final writeback,
+        // and the kernel's cleanup must not be skipped because of it.
         try {
           this.syncFileSharedMappingsFromProcess(
             registration,
@@ -31695,7 +26471,7 @@ export class CentralizedKernelWorker {
       );
     }
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process max-address update pid=${pid}`,
       (entry) => {
         this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
@@ -31723,360 +26499,23 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Set the program-break ceiling for a process. Hosts use this to reserve
-   * low in-memory control pages for syscall channels and pthread TLS without
-   * letting brk grow into them.
-   */
-  setBrkLimit(pid: number, brkLimit: number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process brk-limit update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `process brk-limit update pid=${pid}`,
-      (entry) => {
-        updated = this.#setBrkLimitWithinKernelEntry(
-          pid,
-          brkLimit,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process brk-limit update pid=${pid}`,
-      );
-    }
-    return updated;
+  /** Give back a slot that nothing can write to any more. A program that
+   * ended or was replaced took its slots with it. */
+  giveBackThreadSlot(pid: number, slot: number): void {
+    this.#runOrDeferKernelEntry(`give back thread slot pid=${pid}`, (entry) => {
+      this.#giveBackThreadSlotWithinKernelEntry(pid, slot, entry);
+      return undefined;
+    });
   }
 
-  #setBrkLimitWithinKernelEntry(
+  #giveBackThreadSlotWithinKernelEntry(
     pid: number,
-    brkLimit: number,
+    slot: number,
     entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setBrkLimitFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_brk_limit as
-      ((pid: number, brkLimit: KernelPointer) => number) | undefined;
-    if (!setBrkLimitFn) {
-      return false;
-    }
-    return setBrkLimitFn(pid, this.toKernelPtr(brkLimit)) >= 0;
-  }
-
-  /**
-   * Set the automatic mmap lower bound for a process. Compact process layouts
-   * set this to the first guest-managed byte after the host control prefix.
-   */
-  setMmapBase(pid: number, mmapBase: number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process mmap-base update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `process mmap-base update pid=${pid}`,
-      (entry) => {
-        updated = this.#setMmapBaseWithinKernelEntry(
-          pid,
-          mmapBase,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process mmap-base update pid=${pid}`,
-      );
-    }
-    return updated;
-  }
-
-  #setMmapBaseWithinKernelEntry(
-    pid: number,
-    mmapBase: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setMmapBaseFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_mmap_base as
-      ((pid: number, mmapBase: KernelPointer) => number) | undefined;
-    if (!setMmapBaseFn) {
-      return false;
-    }
-    return setMmapBaseFn(pid, this.toKernelPtr(mmapBase)) >= 0;
-  }
-
-  reserveHostRegion(pid: number, len: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const guestPointerWidth = this.getPtrWidth(pid);
-    let checkedLength: number;
-    try {
-      checkedLength = checkedWasmPointer(
-        len,
-        guestPointerWidth,
-        "host-region length",
-      );
-      if (checkedLength === 0) {
-        throw new KernelScratchError("host-region length is empty");
-      }
-    } catch {
-      // WHY: caller-domain rejection has not entered Wasm and cannot have
-      // mutated Rust. Prove it before opening the entry scope so an invalid
-      // guest length does not poison an otherwise coherent kernel generation.
-      throw new Error(
-        `failed to reserve ${len} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("dynamic host-region reservation");
-    }
-    let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `dynamic host-region reservation pid=${pid}`,
-      (entry) => {
-        result = this.#reserveHostRegionWithinKernelEntry(
-          pid,
-          checkedLength,
-          guestPointerWidth,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("dynamic host-region reservation");
-    }
-    return result;
-  }
-
-  #reserveHostRegionWithinKernelEntry(
-    pid: number,
-    checkedLength: number,
-    guestPointerWidth: 4 | 8,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    // WHY: pthread clone launch runs as a detached protocol transaction.
-    // Reserving its control slot therefore opens a fresh, exact gate root
-    // instead of retaining or implicitly reusing the clone syscall's entry.
-    const reserveHostRegionFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_reserve_host_region as
-      ((pid: number, len: KernelPointer) => KernelPointer) | undefined;
-    if (!reserveHostRegionFn) {
-      throw new Error(
-        "Kernel export kernel_reserve_host_region is required for dynamic pthread control slots",
-      );
-    }
-    const kernelPointerWidth = this.#kernelPointerWidth;
-    const addr = reserveHostRegionFn(pid, this.toKernelPtr(checkedLength));
-    let n: number;
-    try {
-      // WHY: the export's signed i32/BigInt representation follows the kernel
-      // Wasm width, but the logical range belongs to the potentially
-      // different-width guest. Prove both contracts independently.
-      n = checkedKernelExportPointer(
-        addr,
-        kernelPointerWidth,
-        "reserved host-region address",
-      );
-      checkedWasmAddressRange(
-        n,
-        checkedLength,
-        guestPointerWidth,
-        "reserved host region",
-      );
-    } catch {
-      throw new Error(
-        `failed to reserve ${checkedLength} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    if (kernelPointerWidth === 4 && n === 0xffff_ffff) {
-      throw new Error(
-        `failed to reserve ${checkedLength} bytes of pthread control memory for pid=${pid}`,
-      );
-    }
-    return n;
-  }
-
-  reserveHostRegionAt(pid: number, addr: number, len: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const guestPointerWidth = this.getPtrWidth(pid);
-    let request: { pointer: number; length: number; end: number };
-    try {
-      request = checkedWasmAddressRange(
-        addr,
-        len,
-        guestPointerWidth,
-        "fixed host region",
-      );
-      if (request.length === 0) {
-        throw new KernelScratchError("fixed host region is empty");
-      }
-    } catch {
-      // WHY: as above, a malformed caller range is not evidence of a partial
-      // Rust mutation. Keep it outside the generation-fatal export boundary.
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${addr.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("fixed host-region reservation");
-    }
-    let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `fixed host-region reservation pid=${pid}`,
-      (entry) => {
-        result = this.#reserveHostRegionAtWithinKernelEntry(
-          pid,
-          request,
-          guestPointerWidth,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("fixed host-region reservation");
-    }
-    return result;
-  }
-
-  #reserveHostRegionAtWithinKernelEntry(
-    pid: number,
-    request: { pointer: number; length: number; end: number },
-    guestPointerWidth: 4 | 8,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const reserveHostRegionAtFn = this.#kernelInstanceForEntry(entry).exports.kernel_reserve_host_region_at as
-      ((pid: number, addr: KernelPointer, len: KernelPointer) => KernelPointer) | undefined;
-    if (!reserveHostRegionAtFn) {
-      throw new Error(
-        "Kernel export kernel_reserve_host_region_at is required for fork-from-pthread control slots",
-      );
-    }
-    const kernelPointerWidth = this.#kernelPointerWidth;
-    const reserved = reserveHostRegionAtFn(
-      pid,
-      this.toKernelPtr(request.pointer),
-      this.toKernelPtr(request.length),
-    );
-    let n: number;
-    try {
-      // See reserveHostRegion: export representation and guest address-domain
-      // validity are distinct when kernel and process pointer widths differ.
-      n = checkedKernelExportPointer(
-        reserved,
-        kernelPointerWidth,
-        "fixed host-region address",
-      );
-      checkedWasmAddressRange(
-        n,
-        request.length,
-        guestPointerWidth,
-        "fixed reserved host region",
-      );
-    } catch {
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${request.pointer.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    if (
-      (kernelPointerWidth === 4 && n === 0xffff_ffff)
-      || n !== request.pointer
-    ) {
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${request.pointer.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    return n;
-  }
-
-  private highControlFloorForProcess(pid: number): number | null {
-    const registration = this.processes.get(pid);
-    if (!registration) return null;
-    if (registration.explicitMaxAddr) return null;
-    let floor: number | null = null;
-    for (const ch of registration.channels) {
-      const tlsPageAddr = ch.channelOffset - 2 * WASM_PAGE_SIZE;
-      if (tlsPageAddr >= PROCESS_MMAP_BASE) {
-        floor = floor === null ? tlsPageAddr : Math.min(floor, tlsPageAddr);
-      }
-    }
-    return floor;
-  }
-
-  /**
-   * Set the program's initial brk. Compact process layouts pass the first
-   * guest-managed byte after the host control slab; legacy callers may pass
-   * the program's `__heap_base` directly. Must run before the new process
-   * worker can issue its first syscall.
-   *
-   * Accepts `bigint` (preferred — what `extractHeapBase` returns) or
-   * `number`. The kernel export takes a `usize`, whose JS representation
-   * depends on the kernel wasm pointer width.
-   */
-  setBrkBase(pid: number, addr: bigint | number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process brk-base update pid=${pid}`,
-      );
-    }
-    let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
-      `process brk-base update pid=${pid}`,
-      (entry) => {
-        updated = this.#setBrkBaseWithinKernelEntry(pid, addr, entry);
-        return undefined;
-      },
-    );
-    if (deferred || updated === undefined) {
-      throw new KernelReentrantEntryError(
-        `process brk-base update pid=${pid}`,
-      );
-    }
-    return updated;
-  }
-
-  #setPointerWidthWithinKernelEntry(
-    pid: number,
-    pointerWidth: 4 | 8,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setPointerWidthFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_process_pointer_width as
-      ((pid: number, pointerWidth: number) => number) | undefined;
-    if (!setPointerWidthFn) {
-      return false;
-    }
-    return setPointerWidthFn(pid, pointerWidth) >= 0;
-  }
-
-  #setBrkBaseWithinKernelEntry(
-    pid: number,
-    addr: bigint | number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const setBrkBaseFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_brk_base as
-      ((pid: number, addr: KernelPointer) => number) | undefined;
-    if (!setBrkBaseFn) {
-      return false;
-    }
-    return setBrkBaseFn(pid, this.toKernelPtr(addr)) >= 0;
+  ): void {
+    const giveBack = this.#kernelInstanceForEntry(entry).exports
+      .kernel_give_back_thread_slot as (pid: number, slot: number) => number;
+    giveBack(pid, slot);
   }
 
   /**
@@ -32117,7 +26556,7 @@ export class CentralizedKernelWorker {
     }
     let port: number | null = null;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "first TCP listener query",
       () => {
         const next = this.tcpListenerTargets.keys().next();
@@ -32134,7 +26573,7 @@ export class CentralizedKernelWorker {
 
   /**
    * Per-process fork counter (parent side, incremented inside
-   * `kernel_fork_process` on success). Used by the spawn regression tests
+   * `kernel_launch_fork`). Used by the spawn regression tests
    * to assert that a SYS_SPAWN call did NOT fall back to the fork path.
    *
    * Returns `u64::MAX` (as `bigint`) if the pid does not exist; callers
@@ -32153,7 +26592,7 @@ export class CentralizedKernelWorker {
     }
     let count = 0n;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `fork-count query pid=${pid}`,
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -32173,6 +26612,396 @@ export class CentralizedKernelWorker {
   }
 
   /** Kernel-owned sticky secure-execution state for one exact image. */
+  // -------------------------------------------------------------------------
+  // In-thread kernel (`direct-entry` kernels, the shipped default).
+  //
+  // A process Worker instantiates the kernel module itself, on this kernel's
+  // shared memory, and runs eligible syscalls in its own thread under the big
+  // kernel lock. This
+  // Worker allocates each instance's thread descriptor (stack, TLS, scratch)
+  // and settles what direct syscalls leave behind when they ring the
+  // doorbell. Kernels without the exports never take this path.
+  // -------------------------------------------------------------------------
+
+  /**
+   * Diagnostics for in-thread kernels: the deepest use of any direct
+   * thread's own stack and of the shared kernel stack, and the live
+   * direct-thread count.
+   */
+  directStats(): { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined {
+    let result: { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined;
+    const deferred = this.#runKernelEntryNowOrReject("direct stats", (entry) => {
+      const stat = this.#kernelInstanceForEntry(entry).exports.kernel_direct_stat as
+        ((which: number) => number) | undefined;
+      if (typeof stat === "function") {
+        result = { maxStackBytes: stat(4) >>> 0, sharedStackBytes: stat(6) >>> 0, liveThreads: stat(5) >>> 0 };
+      }
+      return undefined;
+    });
+    return deferred ? undefined : result;
+  }
+
+  /**
+   * Per syscall number, how many calls the in-thread kernel served directly
+   * and how many it sent back to the channel (diagnostics; only syscalls
+   * with at least one call). Undefined without direct entries, or when the
+   * kernel is busy and the read had to be deferred.
+   */
+  directSyscallCounts(): { nr: number; direct: number; fallback: number }[] | undefined {
+    let result: { nr: number; direct: number; fallback: number }[] | undefined;
+    const deferred = this.#runKernelEntryNowOrReject("direct syscall counts", (entry) => {
+      const counts = this.#kernelInstanceForEntry(entry).exports.kernel_direct_syscall_counts as
+        ((nr: number) => bigint) | undefined;
+      if (typeof counts !== "function") return undefined;
+      result = [];
+      for (let nr = 0; nr < 512; nr++) {
+        const packed = counts(nr);
+        const direct = Number(packed & 0xffff_ffffn);
+        const fallback = Number(packed >> 32n);
+        if (direct !== 0 || fallback !== 0) result.push({ nr, direct, fallback });
+      }
+      return undefined;
+    });
+    return deferred ? undefined : result;
+  }
+
+  /** Current size of the kernel's linear memory (it never shrinks). */
+  get kernelMemoryBytes(): number {
+    return this.#kernelMemory?.buffer.byteLength ?? 0;
+  }
+
+  /**
+   * Whether process and pthread Workers may run eligible syscalls in their
+   * own kernel instance (docs/in-thread-kernel.md): `KernelConfig.directSyscalls`
+   * (default true), and on Node `KANDELO_DIRECT_SYSCALLS=0` turns it off.
+   * Off, no Worker gets an attachment, so each links the syscall submit
+   * module's channel export (host/src/syscall-submit.ts).
+   */
+  get #directSyscallsEnabled(): boolean {
+    return this.config.directSyscalls !== false
+      && (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+        ?.KANDELO_DIRECT_SYSCALLS !== "0";
+  }
+  #directDoorbellArmed = false;
+
+  /**
+   * Owners of in-thread kernel descriptors: one per process or pthread
+   * Worker, named in its attachment. Process Workers create their own
+   * descriptors (stack, TLS, scratch in kernel memory) when they attach, so
+   * the kernel keeps the registry; this Worker only says when a Worker is
+   * gone. Keyed by owner id, each Worker's kernel lock identity; the
+   * generation is its pid and process Memory (a vfork child shares its
+   * parent's Memory under its own pid).
+   */
+  #directOwners = new Map<number, { pid: number; tid: number; memory: WebAssembly.Memory }>();
+  #nextDirectOwner = 1;
+  /**
+   * Names this kernel's life locks (`DirectKernelAttachment.lifeLock`). Web
+   * Locks are shared by every kernel of an origin (browser) or process
+   * (Node), so a per-realm counter could name another kernel's Worker.
+   */
+  readonly #directLifeLockScope = globalThis.crypto.randomUUID();
+
+  /**
+   * Free the in-thread kernel descriptors of the retired generation (`pid`,
+   * `memory`). The host's generation ledger calls this once that exact
+   * generation's Worker is retired, including an exec's superseded image,
+   * which never reaches a kernel detach.
+   */
+  releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
+    this.#releaseDirectOwners(pid, memory);
+  }
+
+  /**
+   * Free the descriptors of thread `tid`'s Worker in the generation (`pid`,
+   * `memory`) once that thread's Worker is gone; the process keeps running.
+   */
+  releaseDirectThread(pid: number, tid: number, memory: WebAssembly.Memory): void {
+    this.#releaseDirectOwners(pid, memory, tid);
+  }
+
+  /** The process (and thread) of Worker `owner`, for failure messages. */
+  #directOwnerName(owner: number): string | undefined {
+    const generation = this.#directOwners.get(owner);
+    if (generation === undefined) return undefined;
+    return generation.tid === generation.pid
+      ? `process ${generation.pid}'s Worker`
+      : `the Worker of thread ${generation.tid} of process ${generation.pid}`;
+  }
+
+  /**
+   * A Worker of generation (`pid`, `memory`) (only thread `tid`'s, when
+   * given) has ended or failed. If it still holds the kernel lock it died
+   * inside kernel code, and the kernel state it was changing is unknown:
+   * poison the lock, fail the kernel instance, and return true.
+   *
+   * The Worker supervisor has already poisoned the lock for such a Worker
+   * before it forwarded the event (host/src/worker-supervisor.ts), which
+   * also ended any wait for the lock here; this names the process when the
+   * kernel Worker was not waiting. Call it before any kernel entry made on
+   * that Worker's behalf, which would trap on the poisoned lock. Lock-free:
+   * it reads the lock word and touches only the lock's atomics.
+   */
+  failIfDirectWorkerHeldLock(pid: number, memory: WebAssembly.Memory, tid?: number): boolean {
+    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (tid !== undefined && generation.tid !== tid) continue;
+      if (access.directPoisonIfHolder(owner)) {
+        this.#failKernelInstance(new Error(
+          `${tid === undefined ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
+          + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
+        ));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
+    // Checked before the locked entry below (see failIfDirectWorkerHeldLock).
+    if (this.failIfDirectWorkerHeldLock(pid, memory, tid)) return;
+    const owners: number[] = [];
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (tid !== undefined && generation.tid !== tid) continue;
+      owners.push(owner);
+    }
+    if (owners.length === 0) return;
+    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}${tid === undefined ? "" : ` tid=${tid}`}`, (entry) => {
+      this.#releaseDirectDescriptorsWithinKernelEntry(owners, entry);
+      return undefined;
+    });
+  }
+
+  /** Every owner (process and thread Workers) of the generation (`pid`, `memory`). */
+  #directOwnersOf(pid: number, memory: WebAssembly.Memory): number[] {
+    const owners: number[] = [];
+    for (const [owner, generation] of this.#directOwners) {
+      if (generation.pid === pid && generation.memory === memory) owners.push(owner);
+    }
+    return owners;
+  }
+
+  /**
+   * Free the descriptors of `owners`, Workers that have been terminated.
+   * Called from `releaseDirectGeneration` and `releaseDirectThread`.
+   */
+  #releaseDirectDescriptorsWithinKernelEntry(
+    owners: readonly number[],
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const release = this.#kernelInstanceForEntry(entry).exports.kernel_direct_release_owner as
+      ((owner: number) => number) | undefined;
+    for (const owner of owners) {
+      if (!this.#directOwners.delete(owner)) continue;
+      release?.(owner);
+    }
+  }
+
+  /**
+   * The compiled syscall submit modules a process or thread Worker
+   * instantiates on its program's memory, the one of the program's width, to
+   * supply the program's `kandelo.syscall-submit.v1` or `.v2` import
+   * (host/src/syscall-submit.ts).
+   */
+  syscallSubmitModules(): SyscallSubmitModules {
+    if (this.#syscallSubmitModules === null) {
+      throw new Error("syscall submit modules requested before kernel initialization");
+    }
+    return this.#syscallSubmitModules;
+  }
+
+  /**
+   * What a spare Worker needs to instantiate a kernel instance before it is
+   * given a process (`prepareDirectKernel` in
+   * host/src/direct/direct-kernel-instance.ts), or undefined when this
+   * kernel or host does not run direct syscalls.
+   */
+  directPreparation(): DirectKernelPreparation | undefined {
+    if (!this.#directSyscallsEnabled) return undefined;
+    // The syscall log prints each channel call as the kernel Worker serves
+    // it; a direct call never passes through here, so while the log covers
+    // wasm32 processes (the only ones that call directly) every call takes
+    // the channel and the log stays complete.
+    if (this.config.enableSyscallLog || this.config.syscallLogPtrWidth === 4) return undefined;
+    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
+    const module = access.module();
+    const memory = this.#kernelMemory;
+    const growGate = access.directGrowGate();
+    if (module === null || access.directTls() === null || memory === null || growGate === null) return undefined;
+    let kernelId = directKernelIds.get(memory);
+    if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
+    return { kernelId, module, memory, imports: access.directImports() ?? [], growGate };
+  }
+
+  /**
+   * The kernel's compiled fork resume generator (crates/fork-resume), which
+   * the generator Worker instantiates (host/src/fork-resume-service.ts).
+   */
+  forkResumeModule(): WebAssembly.Module {
+    if (this.#forkResumeModule === null) {
+      throw new Error("fork resume module requested before kernel initialization");
+    }
+    return this.#forkResumeModule;
+  }
+
+  /**
+   * The rewriter each launched Worker adds retirement checks with to the
+   * modules it compiles itself, or undefined where the engine needs none.
+   */
+  retirementChecksModule(): WebAssembly.Module | undefined {
+    return this.#retirementChecks?.module;
+  }
+
+  /** The generator status buffer every launch gets (`forkResumeStatus`). */
+  forkResumeStatus(): SharedArrayBuffer {
+    return this.#forkResumeService.status;
+  }
+
+  /**
+   * Hand a Worker's channel to the kernel's fork resume generator, starting
+   * its Worker if none runs. The caller has checked the message came from
+   * the process's current Worker; anything else is refused.
+   */
+  connectForkResume(message: ForkResumeConnectMessage): void {
+    if (!(message.response instanceof SharedArrayBuffer)
+        || message.response.byteLength !== FORK_RESUME_RESPONSE_BYTES
+        || typeof message.port?.postMessage !== "function") {
+      throw new Error(`pid=${message.pid}: malformed fork resume connection`);
+    }
+    this.#forkResumeService.connect(message);
+  }
+
+  /**
+   * The resume modules Workers have compiled for `program`, for a launch's
+   * `forkResumeModules`, or undefined when there are none.
+   */
+  forkResumeModules(program: WebAssembly.Module | undefined): ForkResumeModuleEntry[] | undefined {
+    if (program === undefined) return undefined;
+    const entries = this.#forkResumeModules.get(program)?.entries();
+    return entries !== undefined && entries.length > 0 ? entries : undefined;
+  }
+
+  /**
+   * Keep a resume module a Worker running `program` reported compiling.
+   * The caller has checked the message came from that program's current
+   * Worker. Anything that is not a module and a shape is refused, since the
+   * module will be instantiated by the program's other Workers.
+   */
+  rememberForkResumeModule(program: WebAssembly.Module, message: ForkResumeModuleMessage): void {
+    if (typeof message.shape !== "string" || !(message.module instanceof WebAssembly.Module)) {
+      throw new Error(`pid=${message.pid}: malformed fork resume module report`);
+    }
+    let cache = this.#forkResumeModules.get(program);
+    if (cache === undefined) {
+      cache = new ForkResumeModuleCache();
+      this.#forkResumeModules.set(program, cache);
+    }
+    cache.set(message.shape, message.module);
+  }
+
+  /**
+   * What a process Worker needs to run direct syscalls, or undefined when
+   * this kernel or host does not run them. Nothing is allocated here: the
+   * Worker attaches lazily, creating its own descriptor in kernel memory on
+   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
+   */
+  directAttachment(
+    pid: number,
+    tid: number,
+    processMemory: WebAssembly.Memory,
+  ): DirectKernelAttachment | undefined {
+    const preparation = this.directPreparation();
+    if (preparation === undefined) return undefined;
+    // An owner id is the Worker's kernel lock identity: 0 means free, 1 is
+    // this Worker, and bit 31 marks waiters (crates/runtime-core/src/
+    // kernel_sync), so ids run from 2 to 2^31 - 1. They wrap long before
+    // that matters in practice, and a live id is never reissued.
+    let owner = this.#nextDirectOwner;
+    do owner = owner >= 0x7fff_ffff ? 2 : owner + 1; while (this.#directOwners.has(owner));
+    this.#nextDirectOwner = owner;
+    this.#directOwners.set(owner, { pid, tid, memory: processMemory });
+    // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
+    // on this Worker's time base, so a direct clock_gettime agrees with one
+    // the channel answers.
+    const toNs = (t: { sec: number; nsec: number }): bigint => BigInt(t.sec) * 1_000_000_000n + BigInt(t.nsec);
+    const mono = toNs(this.io.clockGettime(1));
+    const real = toNs(this.io.clockGettime(0));
+    return {
+      ...preparation, pid, tid, owner,
+      lifeLock: `kandelo-worker-life:${this.#directLifeLockScope}:${owner}`,
+      clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
+    };
+  }
+
+  /**
+   * The in-thread kernel attachment for task `tid` of grouped process `pid`,
+   * delivered with its Worker's launch. Its owner record names the group's
+   * physical Memory, which is the process registration's `memory`, so the
+   * Worker's descriptors are released with that generation and a Worker
+   * that dies holding the kernel lock is found as for any other process.
+   * Undefined when `pid` is not a registered grouped process, or this kernel
+   * or host runs no direct syscalls.
+   */
+  directAttachmentForGroupedTask(pid: number, tid: number): DirectKernelAttachment | undefined {
+    const registration = this.processes.get(pid);
+    if (!registration?.grouped) return undefined;
+    return this.directAttachment(pid, tid, registration.memory);
+  }
+
+  /**
+   * Free the in-thread descriptors of thread `tid` of grouped process `pid`
+   * once its Worker is quiescent, as `releaseDirectThread` does for an
+   * ordinary thread. The owner record names the group memory the
+   * registration names (`directAttachmentForGroupedTask`).
+   */
+  releaseDirectGroupedThread(pid: number, tid: number): void {
+    const registration = this.processes.get(pid);
+    if (registration?.grouped) this.releaseDirectThread(pid, tid, registration.memory);
+  }
+
+  /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
+  #armDirectDoorbellAtInit(): void {
+    if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;
+    this.#runOrDeferKernelEntry("direct syscall doorbell setup", (entry) => {
+      const address = this.#kernelInstanceForEntry(entry).exports.kernel_direct_doorbell_addr as
+        (() => number) | undefined;
+      if (typeof address === "function") this.#armDirectDoorbell(address());
+      return undefined;
+    });
+  }
+
+  #armDirectDoorbell(address: number): void {
+    if (this.#directDoorbellArmed || address === 0 || this.#kernelMemory === null) return;
+    // Diagnostic only: measure direct syscalls without the doorbell drain.
+    if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+      ?.KANDELO_DIRECT_NO_DOORBELL === "1") return;
+    // The doorbell is a static in low kernel memory, so a view of the current
+    // buffer stays valid when the memory grows. The kernel reported its
+    // address; a misaligned or out-of-range one is a broken kernel artifact.
+    if (address % 4 !== 0 || address + 4 > this.#kernelMemory.buffer.byteLength) {
+      throw new Error(`kernel direct doorbell address ${address} is outside kernel memory`);
+    }
+    this.#directDoorbellArmed = true;
+    const words = new Int32Array(this.#kernelMemory.buffer);
+    const index = address >>> 2;
+    const listen = (): void => {
+      if (this.#kernelFatalError !== null) return;
+      const seen = Atomics.load(words, index);
+      const waited = Atomics.waitAsync(words, index, seen);
+      const next = waited.async ? waited.value : Promise.resolve("not-equal");
+      void next.then(() => {
+        this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
+          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          return undefined;
+        });
+        listen();
+      });
+    };
+    listen();
+  }
+
   processSecureExec(pid: number): boolean {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelInstance === null) {
@@ -32184,7 +27013,7 @@ export class CentralizedKernelWorker {
       );
     }
     let marker: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `secure-exec query pid=${pid}`,
       (entry) => {
         marker = this.#processSecureExecWithinKernelEntry(pid, entry);
@@ -32235,7 +27064,7 @@ export class CentralizedKernelWorker {
     let pages = 0;
     let exportMissing = false;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel memory-page query",
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -32260,98 +27089,79 @@ export class CentralizedKernelWorker {
     return pages;
   }
 
-  /**
-   * Push a mouse event into the kernel's `/dev/input/mice` queue. The
-   * kernel buffers a 3-byte PS/2 frame; any process blocked in
-   * `read()` or `poll()` on the device is woken on the next retry tick.
-   */
-  injectMouseEvent(dx: number, dy: number, buttons: number): void {
-    this.injectMouseEventBatch([{ dx, dy, buttons }]);
+  /** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
+  reportInput(records: Uint8Array): void {
+    this.#runOrDeferKernelEntry("input report and wake", (entry) => {
+      this.#requireMainScratchRegion().withLease((lease) => {
+        lease.copyFrom(records, 0, 0, records.byteLength);
+        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_input_report",
+          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+        if (result !== 0) console.warn(`[kernel-worker] kernel_input_report returned ${result}`);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.scheduleWakeBlockedRetries(entry);
+    });
   }
 
-  /** Append all packets of one relative browser motion before waking readers. */
-  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
-    if (packets.length === 0) return;
-    this.#runOrDeferKernelEntry(
-      "mouse input and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_inject_mouse_event as
-          | ((dx: number, dy: number, buttons: number) => void)
-          | undefined;
-        if (!inject) return;
-        for (const { dx, dy, buttons } of packets) inject(dx, dy, buttons);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
-  }
+  /** Offers by sequence number, and waits for a selection by ticket, that the
+   *  kernel has not ended yet. */
+  readonly #clipboardOffers = new Map<number, (result: ClipboardOfferResult) => void>();
+  readonly #clipboardWaits = new Map<number, (result: GuestClipboardResult) => void>();
 
-  /**
-   * Push one evdev record into `/dev/input/event{0,1}` and wake any
-   * process blocked on `sys_read` / `sys_poll` against the device.
-   * The per-OFD ring caps at 1024 records; overflow latches `dropped`
-   * and the next read returns `SYN_DROPPED` (kernel A4/A5). Wake
-   * routing shares the frame path used by browser and Node input sources.
-   */
-  injectInputEvent(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void {
-    this.injectInputEventBatch([{ device, ev_type, code, value }]);
-  }
-
-  /**
-   * Push a whole `SYN_REPORT` frame of evdev records in one kernel entry
-   * and wake blocked readers once for the frame. A single pointer move is
-   * three records (REL_X, REL_Y, SYN_REPORT); routing each through
-   * `injectInputEvent` would run three kernel entries and three full
-   * pending-reader wake scans. Batching collapses that to one entry and
-   * one scan — the frame is atomic to the reader anyway (records before a
-   * SYN_REPORT are an incomplete event).
-   */
-  injectInputEventBatch(
-    records: ReadonlyArray<{
-      device: number;
-      ev_type: number;
-      code: number;
-      value: number;
-    }>,
-  ): void {
-    if (records.length === 0) return;
-    this.#runOrDeferKernelEntry(
-      "evdev input batch and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_input_event as
-          | ((
-              device: number,
-              ev_type: number,
-              code: number,
-              value: number,
-            ) => void)
-          | undefined;
-        if (!inject) return;
-        for (const r of records) {
-          inject(r.device, r.ev_type, r.code, r.value);
+  /** Hand each device notice the kernel queued to the request it ends. */
+  #drainDeviceNoticesWithinKernelEntry(entry: KernelWorkerEntryContext): void {
+    const { record_size: recordSize, offsets, kinds } = DEVICE_NOTICE_WIRE;
+    const room = 16 * recordSize;
+    for (;;) {
+      const bytes = this.#requireMainScratchRegion().withLease((lease) =>
+        lease.copyOut(0, recordSize * this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_take_device_notices",
+          [lease.exportPointer(0, room), room],
+        )));
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let at = 0; at < bytes.byteLength; at += recordSize) {
+        const kind = view.getUint32(at + offsets.kind, true);
+        const id = view.getUint32(at + offsets.id, true);
+        const status = view.getInt32(at + offsets.status, true);
+        if (kind === kinds.clipboardOffer) {
+          this.#clipboardOffers.get(id)?.(
+            status === 0 ? { ok: true, seq: id } : clipboardAckFailure(status),
+          );
+          this.#clipboardOffers.delete(id);
+        } else if (kind === kinds.clipboardGuestText) {
+          this.#clipboardWaits.get(id)?.(status === 0
+            ? this.#readGuestClipboardWithinKernelEntry(entry)
+            : { ok: false, reason: "timeout" });
+          this.#clipboardWaits.delete(id);
+        } else if (kind === kinds.audioState) {
+          entry.deferObserverEffect(() => {
+            this.#audioStateListener?.(status as PcmStreamState);
+          });
+        } else if (kind === kinds.gpuState) {
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onState(status, id); });
+        } else if (kind === kinds.gpuWorker && status === DEVICE_NOTICE_WIRE.gpuWorker.stop) {
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onStop(id); });
+        } else if (kind === kinds.gpuWorker) {
+          const readBacking = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_backing as () => bigint;
+          const backing = readBacking();
+          const memory = backing === 0n ? null
+            : getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(BigInt.asUintN(64, backing));
+          entry.deferObserverEffect(() => { this.#kgpuHost?.onStart(id, memory); });
         }
-        // An evdev frame can make a Rust-owned epoll wait ready without a
-        // later guest syscall to drain it. Publish readiness after the
-        // complete frame in this already admitted kernel entry.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
+      }
+      if (bytes.byteLength < room) return;
+    }
   }
 
   /**
    * Offer host clipboard text to the guest's clipboard agent through
-   * `/dev/kandelo/clipboard`, and resolve with the agent's answer.
+   * `/dev/kandelo/clipboard`, and resolve with how the offer ended.
    *
    * The text is staged into the kernel in main-scratch-sized chunks and
-   * committed as one offer inside a single kernel entry, then parked
-   * readers are woken. The answer is polled on a timer, and only while
-   * this offer is pending: nothing is added to the syscall path. `text` is
-   * UTF-8; callers normalize line endings first (see `encodeClipboardText`).
+   * committed as one offer inside a single kernel entry. `text` is UTF-8;
+   * callers normalize line endings first (see `encodeClipboardText`).
    */
   offerClipboardText(
     text: Uint8Array,
@@ -32360,23 +27170,10 @@ export class CentralizedKernelWorker {
     if (text.byteLength > KANDELO_CLIPBOARD_MAX_TEXT_BYTES) {
       return Promise.resolve({ ok: false, reason: "too-large" });
     }
-    const timeoutMs = options.timeoutMs ?? CLIPBOARD_ACK_TIMEOUT_MS;
     // The entry may run later; never read the caller's buffer after return.
     const bytes = text.slice();
     return new Promise((resolve) => {
       this.#runOrDeferKernelEntry("clipboard offer and wake", (entry) => {
-        const exports = entry.instance.exports;
-        const offer = exports.kernel_clipboard_offer as
-          | (() => number)
-          | undefined;
-        if (
-          typeof exports.kernel_clipboard_stage !== "function"
-          || typeof offer !== "function"
-          || typeof exports.kernel_clipboard_ack !== "function"
-        ) {
-          resolve({ ok: false, reason: "unsupported" });
-          return undefined;
-        }
         const scratch = this.#requireMainScratchRegion();
         let staged = 0;
         scratch.withLease((lease) => {
@@ -32395,18 +27192,14 @@ export class CentralizedKernelWorker {
             offset += length;
           } while (offset < bytes.byteLength);
         });
-        if (staged !== 0) {
-          resolve(clipboardOfferFailure(staged));
-          return undefined;
-        }
-        const seq = offer();
-        if (!Number.isSafeInteger(seq) || seq <= 0) {
+        const seq = staged !== 0 ? staged : (entry.instance.exports
+          .kernel_clipboard_offer as (timeoutMs: number) => number)(options.timeoutMs ?? 0);
+        if (seq <= 0) {
           resolve(clipboardOfferFailure(seq));
           return undefined;
         }
-        // Wake the agent parked in read() or poll() on the device.
-        this.scheduleWakeBlockedRetries(entry);
-        this.#awaitClipboardAck(seq, Date.now() + timeoutMs, resolve);
+        this.#clipboardOffers.set(seq, resolve);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return undefined;
       });
     });
@@ -32894,259 +27687,79 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Ask the kernel to decide about activation now. The kernel creates the
-   * agent's process record when it decides to activate; the host launches
-   * it through the same exec-target and Worker path as a posix_spawn child,
-   * with init as the parent.
+   * Ask the kernel to decide about activation now. It launches the agent as
+   * it does a posix_spawn child, with init as the parent.
    */
   #activateExchangeAgentWithinKernelEntry(entry: KernelWorkerEntryContext): void {
     const activate = entry.instance.exports.kernel_exchange_activate as
       (nowLo: number, nowHi: number) => number;
     const now = Date.now();
-    const pid = activate(now >>> 0, Math.floor(now / 0x1_0000_0000));
-    if (pid > 0) this.#launchExchangeAgent(pid, entry);
-  }
-
-  #launchExchangeAgent(pid: number, entry: KernelWorkerEntryContext): void {
-    // Like a posix_spawn child: target preparation, validation, compilation,
-    // commit, and Worker launch form one detached pending-child transaction
-    // whose every outcome re-enters through the pending-spawn completion.
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number>;
-      try {
-        launch = this.#resolvePromise(this.#launchPreparedSpawn(
-          SYNTHETIC_INIT_PID,
-          pid,
-          EXCHANGE_AGENT_PATH,
-          EXCHANGE_AGENT_PATH,
-          [EXCHANGE_AGENT_PATH],
-          [...EXCHANGE_AGENT_ENV],
-        ));
-      } catch (cause) {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch failure", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, -EIO, cause, completion);
-          return undefined;
-        });
-        return undefined;
-      }
-      this.#continuePromise(launch, (rc) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch completion", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, rc, undefined, completion);
-          return undefined;
-        });
-      }, (cause) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch rejection", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, -EIO, cause, completion);
-          return undefined;
-        });
-      });
-      return undefined;
-    });
-  }
-
-  #finishExchangeAgentLaunchWithinKernelEntry(
-    pid: number,
-    rc: number,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const exitSignal = this.#finalizePendingChildTerminationWithinKernelEntry(pid, entry);
-    const launched = exitSignal < -1 || exitSignal > 0 || rc >= 0;
-    if (!launched) {
-      // Exec failed (ENOENT, EACCES, ENOEXEC, an ABI mismatch): retire the
-      // hidden child and report the errno as an activation failure.
-      if (cause !== undefined) {
-        entry.deferObserverEffect(() => {
-          console.error("[kernel] exchange agent launch failed:", cause);
-          return undefined;
-        });
-      }
-      try {
-        this.#rollbackChildHostRegistrationWithinKernelEntry(pid, entry);
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-      }
-      this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
-      const failed = entry.instance.exports.kernel_exchange_agent_failed as
-        (pid: number, errno: number) => number;
-      failed(pid, (-rc) >>> 0);
-      this.#drainExchangeIfPendingWithinKernelEntry(entry);
-      return;
-    }
-    if (exitSignal < -1) {
-      // The child is already gone; nothing remains to publish.
-      this.#rollbackChildHostRegistrationWithinKernelEntry(pid, entry);
-      this.#drainExchangeIfPendingWithinKernelEntry(entry);
-      return;
-    }
-    const publish = entry.instance.exports.kernel_publish_spawn_child as
-      (parentPid: number, childPid: number) => number;
-    // Init reaps its children, so an agent that already exited goes now.
-    if (publish(SYNTHETIC_INIT_PID, pid) >= 0) {
-      this.notifyParentOfExitedProcess(pid, entry, SYNTHETIC_INIT_PID);
-    }
-    this.#drainExchangeIfPendingWithinKernelEntry(entry);
+    if (activate(now >>> 0, Math.floor(now / 0x1_0000_0000)) > 0) this.#askAboutProgramsAfterKernelEntry(entry);
   }
 
   /**
    * Copy-out: resolve with the next desktop selection the guest's clipboard
-   * agent reports, or `timeout`. The generation is sampled when this
-   * request runs, so callers send it before delivering the copy chord; it
-   * is then polled on a timer only until it moves or the time runs out.
+   * agent reports, or `timeout`. Callers send this before delivering the copy
+   * chord, so the guest's copy is the change it waits for.
    */
   waitForGuestClipboardText(
     options: { timeoutMs?: number } = {},
   ): Promise<GuestClipboardResult> {
-    const deadline = Date.now() + (options.timeoutMs ?? GUEST_CLIPBOARD_TIMEOUT_MS);
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("clipboard guest baseline", (entry) => {
-        const generation = entry.instance.exports.kernel_clipboard_guest_generation as
-          | (() => number)
-          | undefined;
-        if (
-          typeof generation !== "function"
-          || typeof entry.instance.exports.kernel_clipboard_guest_read !== "function"
-        ) {
-          resolve({ ok: false, reason: "unsupported" });
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("clipboard guest wait", (entry) => {
+        const ticket = (entry.instance.exports.kernel_clipboard_await_guest_text as
+          (timeoutMs: number) => number)(options.timeoutMs ?? 0);
+        if (ticket <= 0) {
+          reject(new Error(`kernel_clipboard_await_guest_text returned ${ticket}`));
           return undefined;
         }
-        this.#awaitGuestClipboard(generation(), deadline, resolve);
+        this.#clipboardWaits.set(ticket, resolve);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return undefined;
       });
     });
   }
 
-  #awaitGuestClipboard(
-    baseline: number,
-    deadline: number,
-    resolve: (result: GuestClipboardResult) => void,
-  ): void {
-    setTimeout(() => {
-      this.#runOrDeferKernelEntry("clipboard guest poll", (entry) => {
-        const generation = entry.instance.exports.kernel_clipboard_guest_generation as
-          () => number;
-        if (generation() === baseline) {
-          if (Date.now() >= deadline) resolve({ ok: false, reason: "timeout" });
-          else this.#awaitGuestClipboard(baseline, deadline, resolve);
-          return undefined;
-        }
-        // Read it in scratch-sized chunks inside this one entry, so the text
-        // cannot change between chunks.
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        let dropped = false;
-        const scratch = this.#requireMainScratchRegion();
-        scratch.withLease((lease) => {
-          for (;;) {
-            const n = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_clipboard_guest_read",
-              [lease.exportPointer(0, scratch.capacity), scratch.capacity, total],
-            );
-            // -ENOENT: the agent released the device after reporting, which
-            // drops the text. Reading it as "" would empty the host clipboard.
-            if (n < 0) { dropped = true; return; }
-            if (!Number.isSafeInteger(n) || n === 0 || n > scratch.capacity) return;
-            chunks.push(lease.copyOut(0, n));
-            total += n;
-          }
-        });
-        if (dropped) {
-          resolve({ ok: false, reason: "no-agent" });
-          return undefined;
-        }
-        const bytes = new Uint8Array(total);
-        let at = 0;
-        for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
-        try {
-          resolve({ ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
-        } catch {
-          resolve({ ok: false, reason: "invalid-text" });
-        }
-        return undefined;
-      });
-    }, CLIPBOARD_ACK_POLL_MS);
-  }
-
-  #awaitClipboardAck(
-    seq: number,
-    deadline: number,
-    resolve: (result: ClipboardOfferResult) => void,
-  ): void {
-    setTimeout(() => {
-      this.#runOrDeferKernelEntry("clipboard ack poll", (entry) => {
-        const ack = entry.instance.exports.kernel_clipboard_ack as
-          | ((seq: number) => number)
-          | undefined;
-        const status = typeof ack === "function" ? ack(seq) : KANDELO_CLIPBOARD_ACK_PENDING;
-        if (status === 0) {
-          resolve({ ok: true, seq });
-        } else if (status !== KANDELO_CLIPBOARD_ACK_PENDING) {
-          resolve(clipboardAckFailure(status));
-        } else if (Date.now() >= deadline) {
-          resolve({ ok: false, reason: "timeout" });
-        } else {
-          this.#awaitClipboardAck(seq, deadline, resolve);
-        }
-        return undefined;
-      });
-    }, CLIPBOARD_ACK_POLL_MS);
+  /** The reported selection, read in scratch-sized chunks inside one entry, so
+   *  the text cannot change between chunks. */
+  #readGuestClipboardWithinKernelEntry(entry: KernelWorkerEntryContext): GuestClipboardResult {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let dropped = false;
+    const scratch = this.#requireMainScratchRegion();
+    scratch.withLease((lease) => {
+      for (;;) {
+        const n = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_clipboard_guest_read",
+          [lease.exportPointer(0, scratch.capacity), scratch.capacity, total],
+        );
+        // -ENOENT: the agent released the device after reporting, which
+        // drops the text. Reading it as "" would empty the host clipboard.
+        if (n < 0) { dropped = true; return; }
+        if (n === 0) return;
+        chunks.push(lease.copyOut(0, n));
+        total += n;
+      }
+    });
+    if (dropped) return { ok: false, reason: "no-agent" };
+    const bytes = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+    try {
+      return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    } catch {
+      return { ok: false, reason: "invalid-text" };
+    }
   }
 
   /**
-   * Configure the absolute input producer's coordinate extent for
-   * EVIOCGABS on `/dev/input/event1`. Consumers cache these bounds when
-   * opening the device; display geometry changes must not alter them.
+   * Say who plays the machine's sound, and return its versioned shared ring.
+   * If the host plays it, this Worker observes the AudioWorklet's cursor.
+   * Otherwise the kernel plays it to nowhere, in real time.
    */
-  setInputCanvasDims(width: number, height: number): void {
-    this.#runOrDeferKernelEntry(
-      "evdev canvas dimensions",
-      (entry) => {
-        const set = entry.instance.exports.kernel_set_input_canvas_dims as
-          | ((width: number, height: number) => void)
-          | undefined;
-        if (!set) return;
-        set(width, height);
-      },
-    );
-  }
-
-  /**
-   * Drain up to `out.byteLength` bytes of PCM audio buffered in
-   * `/dev/dsp` into `out`. Returns the number of bytes copied, always
-   * a multiple of the active frame size (2 bytes mono / 4 bytes
-   * stereo).
-   *
-   * Retained only for compatibility with older hosts. The shared-clock
-   * transport is exclusive, so this pull path returns no data once an
-   * AudioWorklet or Node clock owns the sink.
-   */
-  drainAudio(out: Uint8Array): number {
-    return this.#kernel.drainAudio(out);
-  }
-
-  /** Sample rate (Hz) the program last configured on `/dev/dsp`. */
-  audioSampleRate(): number {
-    return this.#kernel.audioSampleRate();
-  }
-
-  /** Channel count the program last configured on `/dev/dsp`. */
-  audioChannels(): number {
-    return this.#kernel.audioChannels();
-  }
-
-  /** Bytes buffered in the `/dev/dsp` ring waiting to be drained. */
-  audioPending(): number {
-    return this.#kernel.audioPending();
-  }
-
-  /**
-   * Claim the single physical PCM sink and return its versioned shared ring.
-   * Browser workers observe AudioWorklet cursor updates; Node's clock export
-   * reconciles synchronously and therefore does not need a separate observer.
-   */
-  claimPcmTransport(observeConsumerWake: boolean): PcmTransportDescriptor {
+  claimPcmTransport(hostPlays: boolean): PcmTransportDescriptor {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#pcmTransportDescriptor) return this.#pcmTransportDescriptor;
     if (
@@ -33226,7 +27839,7 @@ export class CentralizedKernelWorker {
       }) as PcmTransportDescriptor;
       validatePcmTransport(candidate);
       descriptor = candidate;
-      claimResult = claimFn(PcmTransportMode.SharedClock);
+      claimResult = claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent);
       return undefined;
     });
 
@@ -33247,60 +27860,16 @@ export class CentralizedKernelWorker {
       );
     }
     this.#pcmTransportDescriptor = descriptor;
-    if (observeConsumerWake) this.startPcmWakeObserver(descriptor);
+    if (hostPlays) this.startPcmWakeObserver(descriptor);
     return descriptor;
   }
 
-  /** Advance Node's paced null sink and wake affected write/poll/drain calls. */
-  pcmClockUpdate(requestedFrames: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (
-      !Number.isSafeInteger(requestedFrames) ||
-      requestedFrames < 0 ||
-      requestedFrames > 0xffff_ffff
-    ) {
-      throw new RangeError(
-        `PCM clock frame budget is invalid: ${requestedFrames}`,
-      );
-    }
-    if (this.#pcmTransportDescriptor === null) {
-      throw new Error("PCM transport has not been claimed");
-    }
+  #audioStateListener: ((state: PcmStreamState) => void) | null = null;
 
-    let consumed: number | null = null;
-    let exportMissing = false;
-    this.#runImmediateKernelEntry("PCM clock update", (entry) => {
-      const clockUpdate = this.#kernelInstanceForEntry(entry).exports
-        .kernel_pcm_clock_update as
-        | ((frames: number) => number)
-        | undefined;
-      if (typeof clockUpdate !== "function") {
-        exportMissing = true;
-        return undefined;
-      }
-      consumed = clockUpdate(requestedFrames) >>> 0;
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      this.scheduleWakeBlockedRetries(entry);
-      return undefined;
-    });
-    if (exportMissing) {
-      throw new Error("kernel_pcm_clock_update export is unavailable");
-    }
-    if (consumed === null) {
-      throw new Error("kernel did not complete the PCM clock update");
-    }
-
-    // kernel_pcm_clock_update advances wakeSeq inside Wasm, but changing an
-    // atomic value does not by itself wake a JS Atomics.waitAsync waiter.
-    // Browser consumption calls Atomics.notify from the AudioWorklet; mirror
-    // that notification for Node so destroy-time orphan drains settle as soon
-    // as the paced null sink reaches their tail instead of sleeping until the
-    // bounded teardown timeout.
-    Atomics.notify(
-      pcmControlWords(this.#pcmTransportDescriptor),
-      PCM_CONTROL.wakeSeq,
-    );
-    return consumed;
+  /** Call `listener` at each change of the sound device's state. It is closed
+   *  until a program opens it. */
+  onAudioState(listener: (state: PcmStreamState) => void): void {
+    this.#audioStateListener = listener;
   }
 
   /** Stop host-side observation before terminating a kernel worker. */
@@ -33479,7 +28048,7 @@ export class CentralizedKernelWorker {
    */
   programArtifactPolicy(
     module: WebAssembly.Module | undefined,
-    bytes: ArrayBuffer,
+    bytes: ProgramBytes,
   ): WasmArtifactPolicyInspection | undefined {
     if (module === undefined) return undefined;
     let inspection = this.#programArtifactPolicies.get(module);
@@ -33509,6 +28078,95 @@ export class CentralizedKernelWorker {
         return undefined;
       },
     );
+  }
+
+  /** Whether there is a kernel that can take a `programReport`. */
+  get canReportPrograms(): boolean {
+    return this.#kernelInstance !== null && this.#kernelFatalError === null;
+  }
+
+  /**
+   * Tell the kernel what the host saw of the machine's programs, as encoded
+   * facts, and hand `perform` the effects it answers with
+   * (`shared::program_control`; `program-driver.ts` is the only caller).
+   *
+   * Reports are taken in the order of the calls, now or once the kernel is
+   * free. `perform` runs after the entry has ended, so it may enter the
+   * kernel again. After a fatal kernel failure nothing is reported: the host
+   * then ends every Worker itself.
+   */
+  programReport(facts: Uint8Array, perform: (effects: ProgramRecord[]) => void): void {
+    if (this.#kernelFatalError !== null) return;
+    this.#runOrDeferKernelEntry("program report", (entry) => {
+      const region = this.#requireMainScratchRegion();
+      const outAt = Math.ceil(region.capacity / 2 / PROGRAM_CONTROL.record_bytes) * PROGRAM_CONTROL.record_bytes;
+      const outBytes = Math.floor((region.capacity - outAt) / PROGRAM_CONTROL.record_bytes) * PROGRAM_CONTROL.record_bytes;
+      if (facts.byteLength > outAt) {
+        throw new Error(`Program report of ${facts.byteLength} bytes exceeds the kernel's ${outAt}`);
+      }
+      const effects: Uint8Array[] = [];
+      for (let written = outBytes, report = facts; written === outBytes; report = report.subarray(0, 0)) {
+        effects.push(region.withLease((lease) => {
+          if (report.byteLength > 0) lease.copyFrom(report, 0, 0, report.byteLength);
+          written = this.#invokeEntryScratchExport(entry, lease, "kernel_program_report", [
+            lease.exportPointer(0, report.byteLength), report.byteLength, lease.exportPointer(outAt, outBytes), outBytes,
+          ]);
+          if (written < 0) throw new Error(`Kernel refused a program report: errno ${-written}`);
+          return lease.copyOut(outAt, written);
+        }));
+      }
+      const answer = effects.flatMap(decodeProgramRecords);
+      if ([...answer, ...decodeProgramRecords(facts)].some(({ program }) => program >= PROGRAM_CONTROL.kernel_programs)) {
+        for (const effect of answer) this.#followLaunchWithinKernelEntry(effect, entry);
+        // A launch ends its caller's wait, and can end others'.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      }
+      entry.deferProtocolEffect(() => { perform(answer); return undefined; });
+      return undefined;
+    });
+  }
+
+  /** Keep what this host has for a process in step with a launch, before
+   * anything else can use the kernel. */
+  #followLaunchWithinKernelEntry({ kind, program, task: pid, a, b, c }: ProgramRecord, entry: KernelWorkerEntryContext): void {
+    const { child, prepare, start, drop } = PROGRAM_CONTROL.effects;
+    // A child shares its parent's descriptors.
+    if (kind === child) return this.inheritHostFdMirrors(a, pid, entry);
+    if (kind === prepare) this.#launchTargets.set(program, a);
+    if (kind !== start && kind !== drop) return;
+    const target = this.#launchTargets.get(program);
+    this.#launchTargets.delete(program);
+    // A `fork` child runs what its parent does.
+    if (kind === drop || target === undefined) return;
+    if (c === 1) this.#retireReplacedImageWithinKernelEntry(pid, target, b === 1, entry);
+    // The commit closed some of them.
+    const wakes = this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(pid, entry);
+    const plan = this.#prepareExecFdMirrorPruneWithinKernelEntry(pid, wakes, entry);
+    if (plan === null) return;
+    entry.deferProtocolEffect(() => { this.#publishExecFdMirrorPrune(plan); return undefined; });
+  }
+
+  /** The kernel committed exec target `target` in the place of what `pid`
+   * runs. Tell the old Workers to leave, and end what the old memory shared. */
+  #retireReplacedImageWithinKernelEntry(pid: number, target: number, secureExec: boolean, entry: KernelWorkerEntryContext): void {
+    const registration = this.processes.get(pid);
+    if (!registration) throw new Error(`exec commit has no registered old image for pid=${pid}`);
+    for (const prepared of this.#preparedGroupExecReservations) {
+      if (prepared.registration !== registration || prepared.target !== target) continue;
+      this.#preparedGroupExecReservations.delete(prepared);
+      this.#committedGroupExecs.set(pid, prepared);
+      prepared.committedHandoff = this.#execControlWithinKernelEntry(
+        prepared, MEMORY_GROUP_PROTOCOL.exec_control.commands.handoff, entry,
+      );
+    }
+    const { memory: retirementMemory, source: retirementSource } = registration;
+    const retiredChannelOffsets = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
+      pid, retirementMemory, entry, retirementSource,
+    );
+    this.committedExecTransitions.set(pid, {
+      secureExec, retirementMemory, retirementSource, retiredChannelOffsets,
+      addressSpaceResult: this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry),
+    });
   }
 
   /** Reap one exited top-level process through the serialized kernel entry. */
@@ -33558,7 +28216,6 @@ export class CentralizedKernelWorker {
     if (retained.length === 0) {
       this.tcpListenerTargets.delete(oldPort);
       if (oldPort !== newPort) {
-        this.tcpListenerRRIndex.delete(oldPort);
         const virtualKey = this.tcpVirtualListenerKeys.get(oldPort);
         if (virtualKey) {
           this.io.network?.closeTcpListener?.(virtualKey);
@@ -33567,8 +28224,6 @@ export class CentralizedKernelWorker {
       }
     } else {
       this.tcpListenerTargets.set(oldPort, retained);
-      const oldIndex = this.tcpListenerRRIndex.get(oldPort) ?? 0;
-      this.tcpListenerRRIndex.set(oldPort, oldIndex % retained.length);
     }
 
     const oldKey = `${pid}:${fd}`;
@@ -33674,7 +28329,6 @@ export class CentralizedKernelWorker {
     // mirror to retain bridge resources and stable accept-wakeup identities.
     if (!this.tcpListenerTargets.has(port)) {
       this.tcpListenerTargets.set(port, []);
-      this.tcpListenerRRIndex.set(port, 0);
     }
     const targets = this.tcpListenerTargets.get(port)!;
     if (!targets.some(t => t.pid === pid && t.fd === fd)) {
@@ -33761,7 +28415,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("listener target selection");
     }
     let result: TcpListenerTarget | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `listener target selection port=${port}`,
       (entry) => {
         result = this.#pickListenerTargetWithinKernelEntry(port, entry);
@@ -33988,13 +28642,6 @@ export class CentralizedKernelWorker {
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): Uint8Array | null {
-    const pipeRead = this.#kernelInstanceForEntry(entry).exports.kernel_pipe_read as
-      (
-        pid: number,
-        pipeIdx: number,
-        bufPtr: KernelPointer,
-        bufLen: number,
-      ) => number;
     const scratch = this.#requireTcpScratchRegion();
     return scratch.withLease((lease) => {
       const n = this.#invokeEntryScratchExport(
@@ -34030,13 +28677,6 @@ export class CentralizedKernelWorker {
     data: Uint8Array,
     entry: KernelWorkerEntryContext,
   ): number {
-    const pipeWrite = this.#kernelInstanceForEntry(entry).exports.kernel_pipe_write as
-      (
-        pid: number,
-        pipeIdx: number,
-        bufPtr: KernelPointer,
-        bufLen: number,
-      ) => number;
     const exactData = intrinsicUint8ArrayView(data, "kernel pipe input");
     const scratch = this.#requireTcpScratchRegion();
     let written = 0;
@@ -34077,7 +28717,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read");
     }
     let result: Uint8Array | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read",
       (entry) => {
         const chunks: Uint8Array[] = [];
@@ -34103,7 +28743,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write",
       (entry) => {
         result = this.writePipeChunked(pid, pipeIdx, exactData, entry);
@@ -34121,7 +28761,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read close",
       (entry) => {
         result = (
@@ -34142,7 +28782,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write close",
       (entry) => {
         result = (
@@ -34163,7 +28803,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe writer query");
     }
     let result: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe writer query",
       (entry) => {
         const rawResult = (
@@ -34213,7 +28853,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host connection injection");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host connection injection pid=${pid} fd=${fd}`,
       (entry) => {
         const inject = entry.instance.exports.kernel_inject_connection as
@@ -34361,6 +29001,18 @@ export class CentralizedKernelWorker {
           timer = nextTimer;
         } catch (cause) {
           this.#rethrowKernelEntryFatal(cause);
+          if (cause instanceof KernelReentrantEntryError) {
+            // Another entry, or a process Worker in its in-thread kernel,
+            // owns the kernel; a refused pipe entry had no effect, so poll
+            // again on a later turn.
+            const nextTimer = this.#registerTimeout(() => {
+              if (timer !== nextTimer) return;
+              timer = null;
+              tick();
+            }, 1);
+            timer = nextTimer;
+            return;
+          }
           finish(undefined, { cause }, true);
         }
       };
@@ -34794,7 +29446,7 @@ export class CentralizedKernelWorker {
     if (this.#kernelEntryGate.shouldDeferVoidIngress) return EIO;
 
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `virtual TCP accept pid=${pid} fd=${listenerFd}`,
       (entry) => {
         const recvPipeIdx = this.#injectIncomingVirtualTcpConnection(
@@ -35161,7 +29813,7 @@ export class CentralizedKernelWorker {
       return EIO;
     }
     if (exactData.byteLength > 65536) return 90; // EMSGSIZE
-    const mustOwnInput = this.#kernelEntryGate.shouldDeferVoidIngress;
+    const mustOwnInput = this.#kernelEntryGate.mayDeferVoidIngress;
     const ownedDatagram: UdpDatagram = {
       srcAddr: mustOwnInput ? new Uint8Array(srcAddr) : srcAddr,
       srcPort: datagram.srcPort,
@@ -35172,6 +29824,8 @@ export class CentralizedKernelWorker {
     let synchronous = true;
     let immediateErrno = 0;
     let deliveryErrno = 0;
+    // A deferred datagram is still delivered, in order: this caller accepts a
+    // later run, so it defers rather than rejecting.
     const deferred = this.#runOrDeferKernelEntry(
       "virtual UDP datagram",
       (entry) => {
@@ -35280,7 +29934,6 @@ export class CentralizedKernelWorker {
    */
   #prepareTcpListenerCleanup(pid: number): TcpListenerCleanupPlan {
     const nextTargets = new Map(this.tcpListenerTargets);
-    const nextRRIndex = new Map(this.tcpListenerRRIndex);
     const nextVirtualKeys = new Map(this.tcpVirtualListenerKeys);
     const virtualListenerKeysToClose = new Set<string>();
 
@@ -35289,7 +29942,6 @@ export class CentralizedKernelWorker {
       const filtered = targets.filter(t => t.pid !== pid);
       if (filtered.length === 0) {
         nextTargets.delete(port);
-        nextRRIndex.delete(port);
         const virtualKey = nextVirtualKeys.get(port);
         if (virtualKey) {
           virtualListenerKeysToClose.add(virtualKey);
@@ -35297,8 +29949,6 @@ export class CentralizedKernelWorker {
         }
       } else {
         nextTargets.set(port, filtered);
-        const oldIndex = this.tcpListenerRRIndex.get(port) ?? 0;
-        nextRRIndex.set(port, oldIndex % filtered.length);
       }
     }
 
@@ -35331,7 +29981,6 @@ export class CentralizedKernelWorker {
 
     return {
       tcpListenerTargets: nextTargets,
-      tcpListenerRRIndex: nextRRIndex,
       tcpListeners: nextListeners,
       tcpVirtualListenerKeys: nextVirtualKeys,
       virtualListenerKeysToClose: [...virtualListenerKeysToClose],
@@ -35344,7 +29993,6 @@ export class CentralizedKernelWorker {
     plan: TcpListenerCleanupPlan,
   ): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListenerRRIndex = plan.tcpListenerRRIndex;
     this.tcpListeners = plan.tcpListeners;
     this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);
@@ -35366,7 +30014,6 @@ export class CentralizedKernelWorker {
     // synchronous result reject reentrancy rather than returning a fiction.
     this.udpBindings = udpPlan.udpBindings;
     this.tcpListenerTargets = tcpPlan.tcpListenerTargets;
-    this.tcpListenerRRIndex = tcpPlan.tcpListenerRRIndex;
     this.tcpListeners = tcpPlan.tcpListeners;
     this.tcpVirtualListenerKeys = tcpPlan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);
@@ -35393,20 +30040,7 @@ export class CentralizedKernelWorker {
     );
   }
 
-  // =========================================================================
-  // SysV IPC attach allocates guest memory and transfers the initial bytes.
-  //
-  // The host still provides mmap address allocation
-  // and data transfer between kernel and process memory.
-  //
-  // msgsnd/msgrcv, msgctl/shmctl and semctl used to be intercepted too,
-  // because their caller structures are caller-native and, for the control
-  // calls, cmd-dependent in both direction and size. Those arguments are now
-  // declared KernelDereferenced: the kernel reads and writes the caller's
-  // memory itself, so the layout knowledge lives beside the Rust types that
-  // define it rather than in a second copy here.
-  // =========================================================================
-
+  /** Run a system call the program did not ask for, as the thread of `channel`. */
   private runSyntheticMemorySyscall(
     channel: ChannelInfo,
     syscallNr: number,
@@ -35455,283 +30089,6 @@ export class CentralizedKernelWorker {
       return { retVal: -EINTR_ERRNO, errVal: EINTR_ERRNO };
     }
     return captured;
-  }
-
-  /**
-   * Restore both process-address-space and Rust attachment ownership after a
-   * partially completed shmat.
-   *
-   * WHY: this helper receives the one exact lexical entry explicitly. It may
-   * not capture or reuse ambient Wasm authority, and an unproven rollback must
-   * poison the generation instead of being converted to an ordinary errno.
-   */
-  #rollbackIpcShmatWithinKernelEntry(
-    channel: ChannelInfo,
-    shmid: number,
-    size: number,
-    allocatedAddr: number | null,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (allocatedAddr !== null) {
-      const unmap = this.runSyntheticMemorySyscall(
-        channel,
-        SYS_MUNMAP,
-        [allocatedAddr, size],
-        entry,
-      );
-      if (this.hostReaped.has(channel.pid)) return;
-      if (
-        !Number.isSafeInteger(unmap.retVal)
-        || unmap.retVal < 0
-        || unmap.errVal !== 0
-      ) {
-        throw new KernelIpcShmatRollbackError(
-          `cannot roll back shmat process mapping for pid=${channel.pid}`,
-        );
-      }
-    }
-
-    const kernelShmdt = this.#kernelInstanceForEntry(entry).exports
-      .kernel_ipc_shmdt_for_process as
-      ((pid: number, shmid: number) => number) | undefined;
-    if (!kernelShmdt) {
-      throw new KernelIpcShmatRollbackError(
-        "kernel lacks required shmat rollback export",
-      );
-    }
-    const result = kernelShmdt(channel.pid, shmid);
-    if (!Number.isSafeInteger(result) || result !== 0) {
-      throw new KernelIpcShmatRollbackError(
-        `cannot roll back shmat attachment ${shmid} for pid=${channel.pid}`,
-      );
-    }
-  }
-
-  /** shmat: allocate a process interval and attach it to authoritative bytes. */
-  private handleIpcShmat(
-    channel: ChannelInfo,
-    args: number[],
-    rawArgs: readonly bigint[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const [shmid, shmaddr, flags] = args;
-    let checkedShmaddr: number;
-    try {
-      // WHY: Number(rawArg) followed by >>> 0 silently aliases a valid wasm64
-      // address to its low 32 bits. Preserve the channel's i64 value until the
-      // caller-width and lossless host-index checks have both succeeded.
-      checkedShmaddr = checkedWasmPointer(
-        rawArgs?.[1] ?? shmaddr,
-        this.getPtrWidth(channel.pid),
-        "shmat address",
-      );
-    } catch (error) {
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
-    const callerTid = this.guestTidForChannel(channel);
-    this.validateKernelTid(channel.pid, callerTid, entry);
-
-    // A previously sole observer may not have published at ordinary boundaries.
-    // Force it current before this new attachment reads the segment.
-    this.#ksmSysvSyncSegment(shmid, entry);
-
-    const kernelShmat = this.#kernelInstanceForEntry(entry).exports.kernel_ipc_shmat_for_task as
-      (pid: number, tid: number, shmid: number, shmaddr: number, flags: number) => number;
-    const sizeOrErr = kernelShmat(
-      channel.pid,
-      callerTid,
-      shmid,
-      // The kernel owns attachment accounting but not the process mapping
-      // address; this legacy ABI slot is intentionally ignored by Rust.
-      0,
-      flags,
-    );
-    if (sizeOrErr < 0) {
-      this.completeChannelRawAndRelisten(
-        channel,
-        sizeOrErr,
-        -sizeOrErr,
-        entry,
-      );
-      return;
-    }
-    const size = sizeOrErr;
-
-    const readOnly = (flags & SHM_RDONLY) !== 0;
-    const prot = readOnly ? PROT_READ : PROT_READ | PROT_WRITE;
-    let allocatedAddr: number | null = null;
-
-    try {
-      const mmap = this.runSyntheticMemorySyscall(channel, SYS_MMAP, [
-        checkedShmaddr,
-        size,
-        prot,
-        0x22, // MAP_PRIVATE | MAP_ANONYMOUS: host supplies sharing.
-        -1,
-        0,
-      ], entry);
-      if (this.hostReaped.has(channel.pid)) return;
-      if (mmap.retVal < 0) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        const errno = mmap.errVal || ENOMEM;
-        this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-        return;
-      }
-      allocatedAddr = checkedWasmPointer(
-        mmap.retVal,
-        this.getPtrWidth(channel.pid),
-        "shmat mapped address",
-      );
-      // Unlike mmap, a non-null shmat address is not merely a fallback hint.
-      if (checkedShmaddr !== 0 && allocatedAddr !== checkedShmaddr) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EINVAL, EINVAL, entry);
-        return;
-      }
-
-      // Validate the kernel-side identity before materializing either bytes or
-      // a host mirror. If a memory64 address cannot fit the kernel's pointer
-      // model, the catch path can still roll back the raw nattch and mmap
-      // without leaving non-authoritative state behind.
-      const kernelAllocatedAddr = this.toKernelPtr(allocatedAddr);
-
-      this.ensureProcessMemoryCovers(
-        channel.pid,
-        channel.memory,
-        channel.source,
-        SYS_MMAP,
-        allocatedAddr,
-        [checkedShmaddr, size, prot, 0x22, -1, 0],
-        entry,
-      );
-      let mappedRangeValid = false;
-      try {
-        this.checkedProcessRange(
-          channel,
-          allocatedAddr,
-          size,
-          "shmat mapped range",
-        );
-        mappedRangeValid = true;
-      } catch {}
-      if (!mappedRangeValid) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-        return;
-      }
-
-      // The kernel reads its own segment bytes and seeds the process's mapped
-      // range from them, so the snapshot no longer travels back to the host
-      // through chunked `kernel_ipc_shm_read_chunk` scratch round trips.
-      const trackResult = this.#ksmSysvTrack(
-        channel.pid,
-        kernelAllocatedAddr,
-        shmid,
-        size,
-        readOnly ? 1 : 0,
-        entry,
-      );
-      this.#refreshKernelSharedMappingPid(channel.pid, entry);
-      if (!Number.isSafeInteger(trackResult) || trackResult > 0) {
-        throw new Error(
-          `Invalid SysV mirror registration result from the kernel: ${trackResult}`,
-        );
-      }
-      if (trackResult < 0) {
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-        return;
-      }
-      const recordMapping = this.#kernelInstanceForEntry(entry).exports
-        .kernel_ipc_shm_record_mapping_for_task as
-        ((
-          pid: number,
-          tid: number,
-          addr: KernelPointer,
-          shmid: number,
-          size: number,
-        ) => number) | undefined;
-      const recordResult = recordMapping
-        ? recordMapping(
-          channel.pid,
-          callerTid,
-          kernelAllocatedAddr,
-          shmid,
-          size,
-        )
-        : -EIO;
-      if (!Number.isSafeInteger(recordResult) || recordResult !== 0) {
-        // Unwind the mirror without publishing: these bytes are the segment's
-        // own, and the attachment they belong to is about to be released.
-        this.#ksmSysvDropMapping(
-          channel.pid,
-          kernelAllocatedAddr,
-          shmid,
-          size,
-          entry,
-        );
-        this.#refreshKernelSharedMappingPid(channel.pid, entry);
-        this.#rollbackIpcShmatWithinKernelEntry(
-          channel,
-          shmid,
-          size,
-          allocatedAddr,
-          entry,
-        );
-        if (this.hostReaped.has(channel.pid)) return;
-        const errno = Number.isSafeInteger(recordResult) && recordResult < 0
-          ? -recordResult
-          : EIO;
-        this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-        return;
-      }
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      if (err instanceof KernelIpcShmatRollbackError) throw err;
-      console.error(`[handleIpcShmat] mmap failed for pid=${channel.pid}:`, err);
-      this.#rollbackIpcShmatWithinKernelEntry(
-        channel,
-        shmid,
-        size,
-        allocatedAddr,
-        entry,
-      );
-      if (this.hostReaped.has(channel.pid)) return;
-      const errno = err instanceof KernelScratchError ? EIO : ENOMEM;
-      this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-      return;
-    }
-
-    this.completeChannelRawAndRelisten(channel, allocatedAddr!, 0, entry);
   }
 
   // =========================================================================
@@ -35896,3 +30253,43 @@ export class CentralizedKernelWorker {
 // instances prevents either prototype replacement or own-property shadowing
 // from redirecting a later entry-taking call and stealing its live context.
 kernelEntryIntrinsicObjectFreeze(CentralizedKernelWorker.prototype);
+
+/**
+ * Identifies one kernel memory, so a Worker never attaches an instance it
+ * prepared on another (a kernel Worker can boot a new kernel).
+ */
+const directKernelIds = new WeakMap<WebAssembly.Memory, number>();
+let lastDirectKernelId = 0;
+
+/** What a Worker needs to instantiate a kernel instance before its process exists. */
+export interface DirectKernelPreparation {
+  kernelId: number;
+  module: WebAssembly.Module;
+  memory: WebAssembly.Memory;
+  imports: ImportSignature[];
+  /** Address of the kernel memory's grow gate (`kernel_memory_grow_gate_addr`). */
+  growGate: number;
+}
+
+/** What a process Worker needs to run its own kernel instance. */
+export interface DirectKernelAttachment extends DirectKernelPreparation {
+  pid: number;
+  tid: number;
+  /**
+   * The Worker's owner id: the descriptor this attach creates belongs to it,
+   * and it is the thread's kernel lock identity (2 to 2^31 - 1).
+   */
+  owner: number;
+  /**
+   * The Web Lock the Worker holds while it can run kernel code; the Worker
+   * supervisor watches it (host/src/worker-life-lock.ts).
+   */
+  lifeLock: string;
+  clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
+}
+
+/** Control-arm spin budget before arming waitAsync (0 = off). */
+const CHANNEL_SPIN_NS = Number(
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    ?.KANDELO_CHANNEL_SPIN_NS ?? 0,
+);

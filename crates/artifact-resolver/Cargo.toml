@@ -1,0 +1,21 @@
+[package]
+name = "artifact-resolver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kandelo's single set of rules for finding a built artifact in a checkout"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `asm` uses the processor's SHA instructions, which on aarch64 this version
+# does not do by itself: a kernel lookup takes 13 ms with it and 36 ms without.
+sha2 = { version = "0.10", features = ["asm"] }
+rustix = { version = "1", features = ["fs"] }
+wasm-artifact = { path = "../wasm-artifact" }
+wasm-posix-shared = { path = "../shared" }
+
+[dev-dependencies]
+tempfile = "3"
+wat = "1"

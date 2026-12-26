@@ -1,0 +1,1 @@
+**An image with no terminal session boots in the browser.** An image without `/etc/kandelo/experimental-terminal-session.json` did not boot, and its saved copy failed to load. Such an image now boots with no terminal, which suits a computer that shows only a screen or runs only a service.

@@ -4,18 +4,14 @@ import { expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import type { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { installServiceActivities } from "../../images/vfs/scripts/service-activities";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../images/vfs/scripts/vfs-image-helpers";
 
-const environment = ["HOME=/root", "USER=root", "LOGNAME=root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "TMPDIR=/tmp"];
+const environment = ["HOME=/root", "USER=root", "LOGNAME=root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "TMPDIR=/tmp", "KANDELO_PREFORK_WORKERS=1"];
 
 async function computer(image: string, initial: string, prepare?: (fs: KandeloImageFs) => void) {
   const fs = createShellDerivedImageFilesystem();
   fs.loadImage(new Uint8Array(readFileSync(resolveBinary(`programs/${image}-vfs.kandelo-disk`))));
-  let pool = new TextDecoder().decode(fs.readFile("/etc/php-fpm.conf"));
-  pool = pool.replace(/pm\.max_children\s*=\s*\d+/, "pm.max_children = 1");
-  writeVfsFile(fs, "/etc/php-fpm.conf", pool);
   prepare?.(fs);
   const imageBytes = await fs.saveImage();
   let logs = "";
@@ -52,8 +48,6 @@ it.each([false, true])("web-stack-service-switch: switches websites and reports 
       writeVfsFile(fs, "/etc/dinit.d/web-php", new TextDecoder().decode(fs.readFile("/etc/dinit.d/web-php")) + "\ndepends-on = boot-gate\n");
     }
     if (targetFails) writeVfsFile(fs, "/etc/dinit.d/web-static", "type = process\ncommand = /missing/server\nrestart = false\n");
-    const services = JSON.parse(new TextDecoder().decode(fs.readFile("/etc/kandelo/services.json")));
-    installServiceActivities(fs, services.services.map((service: { id: string; port: number }) => ({ target: service.id, port: service.port })), fs.readFile("/usr/bin/kandelo-service"));
   });
   try {
     await machine.command("while [ ! -S /run/kandelo-services/dinitctl ]; do sleep 1; done");

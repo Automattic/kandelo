@@ -15,6 +15,16 @@ import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/wor
 
 const WASI = "wasi_snapshot_preview1";
 
+// WHY an empty module: these hand-built guests import no
+// kandelo.syscall-submit version, so the Worker never instantiates the submit
+// module, and this fixture also runs in browsers, where the kernel's real
+// module (host/test/support/syscall-submit-module.ts) cannot be booted from
+// Node files. The guest is not an on-demand fork program either, so the
+// Worker never instantiates the fork resume generator. The modules have no
+// exports, so any use of them would fail loudly.
+const UNUSED_MODULE = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+const UNUSED_SYSCALL_SUBMIT = { memory32: UNUSED_MODULE, memory64: UNUSED_MODULE };
+
 function nameBytes(value: string): number[] {
   const bytes = new TextEncoder().encode(value);
   return [bytes.length, ...bytes];
@@ -56,12 +66,14 @@ function guestBytes(
 export type WorkerGuest = "loader-range" | "wasi-stub" | "wasi-range" | "wasi-exit";
 
 export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false) {
-  const programBytes = {
+  const source = {
     "loader-range": () => guestBytes("env", "__wasm_dlopen_prepare", [-1, 1, 0, 0, 0], { result: true }),
     "wasi-stub": () => guestBytes("env", "missing_wasi_service", [0], { wasi: true }),
     "wasi-range": () => guestBytes(WASI, "fd_read", [0, 0, 0, 0], { result: true }),
     "wasi-exit": () => guestBytes(WASI, "proc_exit", [23], { exit: true }),
   }[mode]();
+  const programBytes = new SharedArrayBuffer(source.byteLength);
+  new Uint8Array(programBytes).set(new Uint8Array(source));
   const pid = 71;
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
   const channelOffset = 2 * 65_536;
@@ -88,7 +100,7 @@ export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false
         }
       },
     } as unknown as Parameters<typeof centralizedWorkerMain>[0], {
-      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false,
+      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT, forkResumeStatus: new SharedArrayBuffer(4),
     });
   } finally {
     Atomics.wait = wait;

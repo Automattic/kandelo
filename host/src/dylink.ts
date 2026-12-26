@@ -8,12 +8,14 @@ import type { TrapImportFailure } from "./process-import-failure";
  */
 
 import { GroupProcessAddressSpace } from "./process-address-space";
+import { compileGuestModule, retirementImports } from "./retirement-checks";
 import {
   fillProcessBytes,
   processMemoryByteLength,
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
@@ -33,14 +35,20 @@ import {
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_DYLINK_MAIN,
-  WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_SIDE_ENTRY,
+  WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
 import {
   describeWasmForkArtifactContractFailures,
+  detectPtrWidth,
   extractAbiVersion,
+  acceptedForkCapabilities,
+  forkResumeDeclarationFailure,
+  readWasmExportDescriptors,
   readWasmFunctionImports,
+  readWasmImportDescriptors,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
 } from "./constants";
@@ -49,11 +57,14 @@ import {
   FORK_UNWIND_TAG_IMPORT_NAME,
   requireForkUnwindTag,
 } from "./fork-unwind-transport";
+import { libraryFacts, libraryImageOf, ownedModuleBytes, type LibraryFacts } from "./library-image";
 import {
+  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
 } from "./wasm-module-reflection";
+import { instancesCanMissGrows, instantiateOnProcessMemory } from "./instance-memory-size";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 // The SDK's stack guard shares the executable's Wasm globals and trampoline,
@@ -135,7 +146,8 @@ function groupedSideModuleBytes(
 ): Uint8Array {
   if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
   const binding = requireGroupedSideModuleBinding(options, name);
-  if (resolvedGroupedVariants.has(wasmBytes)) return wasmBytes;
+  // The kernel worker had the kernel admit a shared image's translation.
+  if (resolvedGroupedVariants.has(wasmBytes) || libraryImageOf(wasmBytes)) return wasmBytes;
   // The process-owned loader names a mapping by its guest record; the
   // library's path is what an error should name.
   const path = options.guestModulePath?.(name) ?? name;
@@ -199,13 +211,14 @@ const WASM_DYLINK_EXPORT_INFO = 3;
 const WASM_DYLINK_IMPORT_INFO = 4;
 
 // Export/import flags
-// The export-info flags are LLVM's symbol flags (BinaryFormat/Wasm.h):
-// WASM_SYMBOL_TLS is 0x100. 0x01 is WASM_SYMBOL_BINDING_WEAK, which this
-// constant used to name, so no TLS export was recognized and a dlsym of a
-// side module's thread-local object answered memoryBase + its TLS offset
-// (slice 7 round 5, found by the fork-child case).
+// These are LLVM's symbol flags (BinaryFormat/Wasm.h): the low two bits are
+// the binding, of which 0x01 is weak and 0x02 local, and WASM_SYMBOL_TLS is
+// 0x100. The TLS constant used to be 0x01, so no TLS export was recognized
+// and a dlsym of a side module's thread-local object answered memoryBase +
+// its TLS offset (slice 7 round 5, found by the fork-child case).
 const WASM_DYLINK_FLAG_TLS = 0x100;
-const WASM_DYLINK_FLAG_WEAK = 0x02;
+const WASM_DYLINK_BINDING_MASK = 0x03;
+const WASM_DYLINK_BINDING_WEAK = 0x01;
 
 export const SIDE_MODULE_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(
   ({ name }) => name,
@@ -214,7 +227,8 @@ const SIDE_MODULE_FORK_EXPORT_SET: ReadonlySet<string> =
   new Set(SIDE_MODULE_FORK_EXPORTS);
 
 function isForkRuntimeExport(name: string): boolean {
-  return SIDE_MODULE_FORK_EXPORT_SET.has(name);
+  return SIDE_MODULE_FORK_EXPORT_SET.has(name)
+    || name === WPK_FORK_EXPORT_MODULE_TABLE_BASELINE;
 }
 
 export const FORK_CAPABILITIES_SECTION = WPK_FORK_CAPABILITIES_SECTION;
@@ -222,7 +236,6 @@ export const FORK_CAPABILITIES_VERSION = WPK_FORK_CAPABILITIES_VERSION;
 export const FORK_CAP_SIDE_ENTRY = WPK_FORK_CAP_SIDE_ENTRY;
 export const FORK_CAP_DYLINK_MAIN = WPK_FORK_CAP_DYLINK_MAIN;
 export const FORK_CAP_ACTIVATION_STATE_SAFE = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-const FORK_CAP_KNOWN_MASK = WPK_FORK_CAP_KNOWN_MASK;
 export const FORK_CAPABILITIES_REQUIRED_ABI = 17;
 
 export interface ForkInstrumentCapabilityClaim {
@@ -250,15 +263,26 @@ export function readForkInstrumentCapabilityClaim(
         `expected ${FORK_CAPABILITIES_VERSION}`,
     );
   }
-  if ((data[1]! & ~FORK_CAP_KNOWN_MASK) !== 0) {
+  const declaresForkResume = wasmModuleImports(module).some((entry) => entry.module === FORK_RESUME_MODULE);
+  if ((data[1]! & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
     throw new Error(`unknown fork-instrument capability flags 0x${data[1]!.toString(16)}`);
   }
+  const declaration = forkResumeDeclarationFailure(data[1]!, declaresForkResume);
+  if (declaration !== null) throw new Error(declaration);
   return { present: true, flags: data[1]! };
 }
 
 /** Return just the validated flags for callers that do not need presence. */
 export function readForkInstrumentCapabilities(module: WebAssembly.Module): number {
   return readForkInstrumentCapabilityClaim(module).flags;
+}
+
+/**
+ * Whether the artifact resumes saved frames through generated code rather
+ * than in-body replay (`wasm-fork-instrument --resume on-demand`).
+ */
+export function forkResumesOnDemand(module: WebAssembly.Module): boolean {
+  return (readForkInstrumentCapabilities(module) & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
 }
 
 /**
@@ -301,7 +325,10 @@ export function dylinkActivationOwnerRole(
 ): "forking" | "non-forking" | undefined {
   if (forkInstrumentRoleAvailable(claim, FORK_CAP_DYLINK_MAIN)) return "forking";
   if (!hasForkInstrumentation) return undefined;
-  const importsForkEntry = WebAssembly.Module.imports(module).some((imp) =>
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Every
+  // fork-instrumented program imports an anyref table that affected
+  // JavaScriptCore builds cannot reflect; answer from the registered bytes.
+  const importsForkEntry = wasmModuleImports(module).some((imp) =>
     imp.module === "kernel" && imp.name === "kernel_fork" && imp.kind === "function"
   );
   return importsForkEntry ? undefined : "non-forking";
@@ -326,7 +353,9 @@ export function dylinkRefusesMapping(
   hasForkInstrumentation: boolean,
 ): boolean {
   if (hasForkInstrumentation) return false;
-  return WebAssembly.Module.imports(module).some((imp) =>
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Read the
+  // registered imports, as dylinkActivationOwnerRole does.
+  return wasmModuleImports(module).some((imp) =>
     imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
   );
 }
@@ -364,7 +393,9 @@ function readVarUint(data: Uint8Array, offset: { value: number }): number {
 /** Read a UTF-8 string (length-prefixed) from a byte array. */
 function readString(data: Uint8Array, offset: { value: number }): string {
   const len = readVarUint(data, offset);
-  const bytes = data.subarray(offset.value, offset.value + len);
+  // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode a
+  // copy, because a library image is shared memory.
+  const bytes = data.slice(offset.value, offset.value + len);
   offset.value += len;
   return new TextDecoder().decode(bytes);
 }
@@ -474,6 +505,96 @@ function withoutBorrowedReplayStart(
 }
 
 /**
+ * The same module without its start section, and the export that is its start
+ * function. Undefined when the module has no start section.
+ *
+ * WHY: an engine runs a start function while it creates the instance, so an
+ * instance could not be created again without running it twice. With the two
+ * steps apart, only the instance that is kept runs it. Function indices and
+ * every other section stay as they are. wasm-ld exports its start function
+ * (`__wasm_init_memory`); one that is not exported gets a name no other
+ * export has.
+ */
+export function withDeferredStart(
+  wasmBytes: Uint8Array,
+  name: string,
+): { bytes: Uint8Array; startExport: string; addedExport: boolean } | undefined {
+  const sections: Array<{ id: number; start: number; body: number; end: number }> = [];
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const start = offset.value;
+    const id = wasmBytes[offset.value++]!;
+    const size = readVarUint(wasmBytes, offset);
+    sections.push({ id, start, body: offset.value, end: offset.value + size });
+    offset.value += size;
+  }
+  const startSection = sections.find((section) => section.id === 8);
+  if (!startSection) return undefined;
+  const startIndex = readVarUint(wasmBytes, { value: startSection.body });
+
+  const exportSection = sections.find((section) => section.id === 7);
+  const names = new Set<string>();
+  let startExport: string | undefined;
+  let count = 0;
+  let entries = wasmBytes.subarray(0, 0);
+  if (exportSection) {
+    const cursor = { value: exportSection.body };
+    count = readVarUint(wasmBytes, cursor);
+    entries = wasmBytes.subarray(cursor.value, exportSection.end);
+    for (let index = 0; index < count; index++) {
+      const exportName = readString(wasmBytes, cursor);
+      const kind = wasmBytes[cursor.value++]!;
+      const exportIndex = readVarUint(wasmBytes, cursor);
+      names.add(exportName);
+      if (kind === 0 && exportIndex === startIndex) startExport ??= exportName;
+    }
+    if (cursor.value !== exportSection.end) throw new Error(`${name}: malformed export section`);
+  }
+
+  const chunks: Uint8Array[] = [wasmBytes.subarray(0, 8)];
+  let exports: Uint8Array | undefined;
+  const addedExport = startExport === undefined;
+  if (startExport === undefined) {
+    startExport = "__kandelo_deferred_start";
+    while (names.has(startExport)) startExport += "_";
+    const encoded = new TextEncoder().encode(startExport);
+    const body = [
+      varUintBytes(count + 1), entries,
+      varUintBytes(encoded.length), encoded, Uint8Array.of(0), varUintBytes(startIndex),
+    ];
+    const size = body.reduce((total, chunk) => total + chunk.length, 0);
+    exports = concatBytes([Uint8Array.of(7), varUintBytes(size), ...body]);
+  }
+  for (const section of sections) {
+    // The export section directly precedes the start section, so a module
+    // without one gets it in the start section's place.
+    if (section === (exportSection ?? startSection) && exports) chunks.push(exports);
+    else if (section !== startSection) chunks.push(wasmBytes.subarray(section.start, section.end));
+  }
+  return { bytes: concatBytes(chunks), startExport, addedExport };
+}
+
+function varUintBytes(value: number): Uint8Array {
+  const bytes: number[] = [];
+  do {
+    const rest = value >>> 7;
+    bytes.push((value & 0x7f) | (rest === 0 ? 0 : 0x80));
+    value = rest;
+  } while (value !== 0);
+  return Uint8Array.from(bytes);
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+}
+
+/**
  * Parse the dylink.0 custom section from a Wasm binary.
  * Returns null if the section is not found.
  */
@@ -547,10 +668,10 @@ export function parseDylinkSection(wasmBytes: Uint8Array): DylinkMetadata | null
       case WASM_DYLINK_IMPORT_INFO: {
         const count = readVarUint(wasmBytes, offset);
         for (let i = 0; i < count; i++) {
-          const _module = readString(wasmBytes, offset);
+          readString(wasmBytes, offset); // The module's name, to step over it.
           const field = readString(wasmBytes, offset);
           const flags = readVarUint(wasmBytes, offset);
-          if (flags & WASM_DYLINK_FLAG_WEAK) {
+          if ((flags & WASM_DYLINK_BINDING_MASK) === WASM_DYLINK_BINDING_WEAK) {
             metadata.weakImports.add(field);
           }
         }
@@ -604,6 +725,63 @@ function readDefinedFunctionExports(
     break;
   }
   return result;
+}
+
+/**
+ * The libraries an executable was linked against, from the custom section
+ * wasm-ld writes beside the kandelo_dynlink segment (sdk/lld): each name
+ * NUL-terminated. Empty for a static program.
+ */
+export function decodeDynamicLibraries(wasmBytes: Uint8Array): string[] {
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const id = wasmBytes[offset.value++];
+    const size = readVarUint(wasmBytes, offset);
+    const end = offset.value + size;
+    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynlink") {
+      return new TextDecoder().decode(wasmBytes.slice(offset.value, end)).split("\0").filter(Boolean);
+    }
+    offset.value = end;
+  }
+  return [];
+}
+
+/** Decode once everything the loader reads from a library's bytes. */
+export function describeLibrary(wasmBytes: Uint8Array<ArrayBuffer>): LibraryFacts {
+  const metadata = parseDylinkSection(wasmBytes);
+  if (!metadata) throw new Error("not a shared library (no dylink.0 section)");
+  const buffer = wasmBytes.byteLength === wasmBytes.buffer.byteLength
+    ? wasmBytes.buffer
+    : wasmBytes.slice().buffer;
+  const imports = readWasmImportDescriptors(buffer);
+  const instrumented = readWasmExportDescriptors(buffer);
+  let index: LibraryFacts["index"] | undefined;
+  const offset = { value: 8 };
+  while (offset.value < wasmBytes.length) {
+    const id = wasmBytes[offset.value++];
+    const size = readVarUint(wasmBytes, offset);
+    const end = offset.value + size;
+    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynsym.v1") {
+      if (index) throw new Error("duplicate dynamic symbol index");
+      index = { offset: offset.value, length: end - offset.value };
+    }
+    offset.value = end;
+  }
+  if (!index) throw new Error("not a Kandelo side module (no dynamic symbol index)");
+  const complete = SIDE_MODULE_FORK_EXPORTS.every((name) =>
+    instrumented.some((entry) => entry.kind === "function" && entry.name === name));
+  return {
+    ptrWidth: detectPtrWidth(buffer),
+    metadata,
+    imports,
+    exports: instrumented,
+    functionImports: readWasmFunctionImports(buffer),
+    definedFunctionExports: readDefinedFunctionExports(
+      wasmBytes, imports.filter((entry) => entry.kind === "function").length),
+    declaredAbi: extractAbiVersion(buffer),
+    forkContractFailures: complete ? describeWasmForkArtifactContractFailures(buffer) : [],
+    index,
+  };
 }
 
 /** Align a value up to the given alignment (must be power of 2). */
@@ -819,6 +997,8 @@ export interface LoadedSharedLibrary {
 
 export interface DylinkForkActivationRequest {
   readonly name: string;
+  /** The path to name the module by in a message for the user. */
+  readonly displayName: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
   /** Exact coordinate of a replica restored from the process archive. */
@@ -837,6 +1017,11 @@ export interface DylinkForkActivationRequest {
 export interface PreparedDylinkForkActivation {
   readonly activationId: number;
   readonly env: Readonly<Record<string, WebAssembly.ImportValue>>;
+  /**
+   * This activation's imports of the owner's `activationExtensions`, merged
+   * over the loader's program extension imports.
+   */
+  readonly extensionImports?: WebAssembly.Imports;
   /**
    * Exact KFMS value for a mutable scalar whose fresh Global wrapper remains
    * owned by the loader's BaseImport provider.
@@ -863,7 +1048,10 @@ export interface PreparedDylinkForkActivation {
   /**
    * Wrap the loader's final lazy import object immediately before
    * instantiation. Imported-global/table ownership observes the engine's exact
-   * property reads, including duplicate `(module, name)` declarations.
+   * property reads, including duplicate `(module, name)` declarations. Each
+   * result serves one instantiation; when the loader has to create the
+   * instance again (instance-memory-size.ts), it wraps the imports again,
+   * which abandons what the earlier result observed.
    */
   wrapImports(imports: WebAssembly.Imports): WebAssembly.Imports;
   register(instance: WebAssembly.Instance): void;
@@ -878,10 +1066,22 @@ export interface DylinkForkActivationOwner {
    */
   readonly processForks: boolean;
   /**
+   * Whether the main program suspends guest-local continuations
+   * (`suspendsContinuations`), so a side module's functions can be on the
+   * stack of one that suspends.
+   */
+  readonly suspendsContinuations?: boolean;
+  /**
    * Required program extensions the owner serves to every activation, such
    * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
    */
   readonly programExtensionImports?: WebAssembly.Imports;
+  /**
+   * Program extensions the owner serves each activation its own imports of,
+   * through `PreparedDylinkForkActivation.extensionImports`, such as
+   * `kandelo.fork-resume.v1`, whose frame storage is per activation.
+   */
+  readonly activationExtensions?: readonly string[];
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
@@ -936,11 +1136,6 @@ export interface DylinkForkState {
   readonly libraries: readonly DylinkForkLibraryState[];
   /** Outer-to-inner loader transactions stopped in ordinary Wasm calls. */
   readonly transactions?: readonly DylinkForkTransactionState[];
-}
-
-export interface DylinkForkPublishedState extends DylinkForkState {
-  /** Monotonic archive publication observed under the process reader lock. */
-  readonly generation: number;
 }
 
 interface PendingDlopenTransaction {
@@ -1039,8 +1234,10 @@ export interface GuestLocalFunctionBinding {
 }
 
 export interface GuestModuleBindings {
-  readonly functions: ReadonlyMap<string, Function>;
-  readonly localFunctions: ReadonlyMap<string, GuestLocalFunctionBinding>;
+  /** Function bindings by import module, then name: `env`, and under
+   * `kandelo.loader.v2` each provided module such as N-API's `napi`. */
+  readonly functions: ReadonlyMap<string, ReadonlyMap<string, Function>>;
+  readonly localFunctions: ReadonlyMap<string, ReadonlyMap<string, GuestLocalFunctionBinding>>;
   readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
   readonly providers: ReadonlySet<string>;
 }
@@ -1493,11 +1690,17 @@ function* instantiateSharedLibrarySteps(
   // Compile the exact archive bytes first. Besides producing clearer engine
   // diagnostics, this makes the narrow section parser below operate only on a
   // structurally valid module.
-  const sourceModule = (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
-    new WebAssembly.Module(wasmBytes as unknown as BufferSource);
+  const image = libraryImageOf(wasmBytes);
+  const facts = image && libraryFacts(image);
+  const sourceModule = image?.module ??
+    (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
+    // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
+    // here and wherever this file calls `compileGuestModule`.
+    compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
-  registerWasmModuleReflection(sourceModule, wasmBytes);
+  if (facts) registerDecodedWasmModuleReflection(sourceModule, facts);
+  else registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
     if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
@@ -1510,13 +1713,13 @@ function* instantiateSharedLibrarySteps(
     }
     requirePassiveDataSegmentsForBorrowedReplay(wasmBytes, name);
   }
-  const borrowedModuleBytes = borrowsMemory
+  const startlessBytes = borrowsMemory
     ? withoutBorrowedReplayStart(wasmBytes, name)
     : undefined;
+  // A module without a start function runs unchanged.
+  const borrowedModuleBytes = startlessBytes === wasmBytes ? undefined : startlessBytes;
   const module = borrowedModuleBytes
-    ? new WebAssembly.Module(
-        borrowedModuleBytes as unknown as BufferSource,
-      )
+    ? compileGuestModule(borrowedModuleBytes as Uint8Array<ArrayBuffer>, name)
     : sourceModule;
   if (borrowedModuleBytes) {
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
@@ -1536,14 +1739,17 @@ function* instantiateSharedLibrarySteps(
       moduleExport.kind,
     ]),
   );
-  const functionImports = readWasmFunctionImports(
+  const functionImports = facts?.functionImports ?? readWasmFunctionImports(
     wasmBytes.buffer.slice(
       wasmBytes.byteOffset,
       wasmBytes.byteOffset + wasmBytes.byteLength,
     ) as ArrayBuffer,
   );
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
-  const supportedExtensions = new Set(Object.keys(options.programExtensionImports ?? {}));
+  const supportedExtensions = new Set([
+    ...Object.keys(options.programExtensionImports ?? {}),
+    ...options.forkActivationOwner?.activationExtensions ?? [],
+  ]);
   // The translated library imports the caller's physical memory. Those modules
   // are not process-extension host functions, so they are absent from
   // programExtensionImports and would otherwise be refused as unknown.
@@ -1596,7 +1802,7 @@ function* instantiateSharedLibrarySteps(
     FORK_CAP_SIDE_ENTRY,
   );
   const importedFunctionCount = moduleImports.filter((imp) => imp.kind === "function").length;
-  const definedFunctionExports = readDefinedFunctionExports(
+  const definedFunctionExports = facts?.definedFunctionExports ?? readDefinedFunctionExports(
     wasmBytes,
     importedFunctionCount,
   );
@@ -1655,6 +1861,15 @@ function* instantiateSharedLibrarySteps(
       + "instrumentation; rebuild the side module with wasm-fork-instrument",
     );
   }
+  // WHY refused here and not when one suspends: an uninstrumented function
+  // has no handler for the unwind, so it would vanish from the continuation's
+  // stack unseen and the program would go on with a wrong result.
+  if (options.forkActivationOwner?.suspendsContinuations && !hasCompleteForkInstrumentation) {
+    throw new Error(
+      `${name}: this program uses fibers (guest-local continuations), so it can `
+      + "only load libraries prepared with wasm-fork-instrument; rebuild the library with it",
+    );
+  }
   if (
     hasCompleteForkInstrumentation &&
     (
@@ -1668,11 +1883,11 @@ function* instantiateSharedLibrarySteps(
     );
   }
   if (hasCompleteForkInstrumentation) {
-    const artifactBytes = wasmBytes.buffer.slice(
+    const artifactBytes = facts ? undefined : wasmBytes.buffer.slice(
       wasmBytes.byteOffset,
       wasmBytes.byteOffset + wasmBytes.byteLength,
     ) as ArrayBuffer;
-    const declaredAbi = extractAbiVersion(artifactBytes);
+    const declaredAbi = facts ? facts.declaredAbi : extractAbiVersion(artifactBytes!);
     if (declaredAbi === null) {
       throw new Error(
         `${name}: ABI 43 fork-instrumented side module is missing __abi_version; ` +
@@ -1685,8 +1900,8 @@ function* instantiateSharedLibrarySteps(
           `but the host requires ABI ${ABI_VERSION}`,
       );
     }
-    const contractFailures =
-      describeWasmForkArtifactContractFailures(artifactBytes);
+    const contractFailures = facts?.forkContractFailures
+      ?? describeWasmForkArtifactContractFailures(artifactBytes!);
     if (contractFailures.length > 0) {
       throw new Error(
         `${name}: invalid ABI 43 fork reconstruction contract: ` +
@@ -1805,6 +2020,7 @@ function* instantiateSharedLibrarySteps(
     if (hasCompleteForkInstrumentation) {
       preparedActivation = options.forkActivationOwner!.prepare({
         name,
+        displayName: options.guestModulePath?.(name) ?? name,
         module,
         moduleBytes: wasmBytes,
         replayActivationId,
@@ -2180,14 +2396,25 @@ function* instantiateSharedLibrarySteps(
       }
       return fn(...args);
     };
-    const guestLocalFunctions = new Map<string, Function>();
-    for (const [importName, binding] of guestBindings?.localFunctions ?? []) {
-      if (!definedFunctionExports.has(binding.exportName) ||
-          binding.address >= metadata.tableSize) {
-        throw new Error(`${name}: invalid local definition for env.${importName}`);
+    const guestLocalFunctions = new Map<string, Map<string, Function>>();
+    for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
+      const local = new Map<string, Function>();
+      guestLocalFunctions.set(importModule, local);
+      for (const [importName, binding] of bindings) {
+        if (binding.address >= metadata.tableSize) {
+          throw new Error(`${name}: invalid local definition for ${importModule}.${importName}`);
+        }
+        // A table-bound module offers the definition in its canonical slot,
+        // not as a Wasm export.
+        local.set(importName, definedFunctionExports.has(binding.exportName)
+          ? selfFunction(binding.exportName)
+          : (...args: unknown[]) =>
+              getTableEntry(options.table, tableBase + binding.address)!(...args));
       }
-      guestLocalFunctions.set(importName, selfFunction(binding.exportName));
     }
+    const guestFunction = (importModule: string, importName: string): Function | undefined =>
+      guestBindings?.functions.get(importModule)?.get(importName)
+        ?? guestLocalFunctions.get(importModule)?.get(importName);
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -2208,6 +2435,9 @@ function* instantiateSharedLibrarySteps(
     // Construct imports
     const imports: WebAssembly.Imports = {
       ...options.programExtensionImports,
+      ...preparedActivation?.extensionImports,
+      // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+      ...retirementImports(),
       env: new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;
@@ -2266,7 +2496,7 @@ function* instantiateSharedLibrarySteps(
                 // another module's definition.
                 value = options.globalSymbols.get(prop);
               } else if (guestBindings) {
-                value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
+                value = guestFunction("env", prop);
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -2299,7 +2529,7 @@ function* instantiateSharedLibrarySteps(
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
           if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) return options.globalSymbols.has(prop);
-          if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
+          if (guestBindings) return guestFunction("env", prop) !== undefined;
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);
         },
@@ -2315,6 +2545,25 @@ function* instantiateSharedLibrarySteps(
         },
       }),
     };
+    // `kandelo.loader.v2` binds function imports from provided modules
+    // (N-API's `napi`, ...) through the same binding vector as `env`. The
+    // guest chose each provider from libraries that declare the module.
+    // Those modules are never `env`, `GOT.*` or a `kandelo.` extension
+    // (loader_v2::is_provided_module), so none replaces an entry above.
+    for (const importModule of new Set([
+      ...guestBindings?.functions.keys() ?? [],
+      ...guestLocalFunctions.keys(),
+    ])) {
+      if (importModule === "env") continue;
+      imports[importModule] = new Proxy({} as Record<string, WebAssembly.ImportValue>, {
+        get(_target, prop: string) {
+          return routeFunctionImport(importModule, prop, guestFunction(importModule, prop));
+        },
+        has(_target, prop: string) {
+          return guestFunction(importModule, prop) !== undefined;
+        },
+      });
+    }
 
     // Imported global/table identity is observable only while WebAssembly
     // lazily resolves this exact proxy graph. Give the process owner one
@@ -2327,26 +2576,59 @@ function* instantiateSharedLibrarySteps(
       };
     }
 
-    const instanceImports = preparedActivation
-      ? preparedActivation.wrapImports(imports)
-      : imports;
-    if (!instanceImports || typeof instanceImports !== "object") {
-      throw new TypeError(`${name}: activation owner returned invalid wrapped imports`);
-    }
-
     // Instantiate synchronously after validating the side-module fork contract.
+    const create = (created: WebAssembly.Module): WebAssembly.Instance => {
+      // Duplicate import declarations are told apart by the order they are read in.
+      functionImportReads.clear();
+      const instanceImports = preparedActivation
+        ? preparedActivation.wrapImports(imports)
+        : imports;
+      if (!instanceImports || typeof instanceImports !== "object") {
+        throw new TypeError(`${name}: activation owner returned invalid wrapped imports`);
+      }
+      return new WebAssembly.Instance(created, instanceImports);
+    };
+    // An export the loader added; it is not one of the module's symbols.
+    let hiddenExport: string | undefined;
+    const instantiate = (): WebAssembly.Instance => {
+      // A group's memory has its whole extent from the start on affected engines.
+      if (!(memory instanceof WebAssembly.Memory)) return create(module);
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+      // The process's other threads may grow its memory meanwhile, and the
+      // instance is then created again. That fills the module's own table
+      // slots again, now from the instance that is kept, and only that one
+      // runs the start function. Fork instrumentation and a borrowed replay
+      // leave no start section.
+      const deferred = instancesCanMissGrows
+        ? withDeferredStart(borrowedModuleBytes ?? wasmBytes, name)
+        : undefined;
+      const repeatable = deferred ? compileGuestModule(deferred.bytes as Uint8Array<ArrayBuffer>, name) : module;
+      const created = instantiateOnProcessMemory(memory, ptrWidth, () => create(repeatable));
+      if (deferred) {
+        noteProcessMemoryInstance(created);
+        if (deferred.addedExport) hiddenExport = deferred.startExport;
+        (created.exports[deferred.startExport] as () => void)();
+      }
+      return created;
+    };
     instance = options.withModuleInstantiation
-      ? options.withModuleInstantiation(() => new WebAssembly.Instance(module, instanceImports))
-      : new WebAssembly.Instance(module, instanceImports);
+      ? options.withModuleInstantiation(instantiate)
+      : instantiate();
     if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
-    const ownedModuleBytes = wasmBytes.slice();
+    if (replay && preparedActivation && preparedActivation.replayImportState !== "resolved") {
+      // Later libraries bind this one's functions through its table slots,
+      // which the fork restore fills only after every library is mapped.
+      const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
+      if (typeof tableBaseline === "function") (tableBaseline as () => void)();
+    }
+    const ownedBytes = ownedModuleBytes(wasmBytes);
     const initializationForkState = (
       tlsBase?: number,
     ): DylinkForkLibraryState => ({
       name,
-      moduleBytes: ownedModuleBytes,
+      moduleBytes: ownedBytes,
       memoryBase,
       tableBase,
       activationId: preparedActivationId,
@@ -2363,7 +2645,7 @@ function* instantiateSharedLibrarySteps(
       exports: {},
       metadata,
       name,
-      moduleBytes: ownedModuleBytes,
+      moduleBytes: ownedBytes,
       activationId: preparedActivationId,
       ownedTableEntries: [],
       gotImports: [],
@@ -2402,9 +2684,14 @@ function* instantiateSharedLibrarySteps(
     // Fork instrumentation makes the element segment passive and bootstrap
     // initializes it. Replay obtains its table entries from the fork overlay.
     if (!replay) {
-      for (const [importName, { address, exportName }] of guestBindings?.localFunctions ?? []) {
-        if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
-          throw new Error(`${name}: wrong table slot for local definition of env.${importName}`);
+      for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
+        for (const [importName, { address, exportName }] of bindings) {
+          if (definedFunctionExports.has(exportName) &&
+              getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+            throw new Error(
+              `${name}: wrong table slot for local definition of ${importModule}.${importName}`,
+            );
+          }
         }
       }
     }
@@ -2568,6 +2855,7 @@ function* instantiateSharedLibrarySteps(
     // Relocate exports: data address globals need memoryBase added
     const relocatedExports: Record<string, WebAssembly.ExportValue> = {};
     for (const [exportName, exportValue] of Object.entries(instance.exports)) {
+      if (exportName === hiddenExport) continue;
       if (exportValue instanceof WebAssembly.Global) {
         try {
           (exportValue as any).value = (exportValue as any).value;
@@ -2992,7 +3280,10 @@ function* loadSharedLibrarySyncSteps(
     return existing;
   }
 
-  const metadata = parseDylinkSection(wasmBytes);
+  const sharedImage = libraryImageOf(wasmBytes);
+  const shared = sharedImage && libraryFacts(sharedImage).metadata;
+  // The guest's dependency keys replace the names below, per process.
+  const metadata = shared ? { ...shared } : parseDylinkSection(wasmBytes);
   if (!metadata) {
     throw new Error(`${name}: not a shared library (no dylink.0 section)`);
   }
@@ -3017,7 +3308,7 @@ function* loadSharedLibrarySyncSteps(
       throw new Error(`${name}: depends on ${dep} but no resolveLibrarySync callback provided`);
     }
     const depBytes = archivedDependency
-      ? new Uint8Array(archivedDependency.moduleBytes)
+      ? ownedModuleBytes(archivedDependency.moduleBytes as Uint8Array)
       : options.resolveLibrarySync!(dep, name);
     if (!depBytes) {
       throw new Error(`${name}: dependency ${dep} not found`);
@@ -3351,7 +3642,7 @@ export class DynamicLinker {
       if (archived.initialization !== undefined) continue;
       this.loadModuleSync(
         archived.name,
-        new Uint8Array(archived.moduleBytes),
+        ownedModuleBytes(archived.moduleBytes as Uint8Array),
         {
           memoryBase: archived.memoryBase,
           tableBase: archived.tableBase,
@@ -3429,7 +3720,8 @@ export class DynamicLinker {
       right: Readonly<Uint8Array>,
     ): boolean =>
       left.length === right.length
-      && left.every((byte, index) => byte === right[index]);
+      && (left.buffer === right.buffer && left.byteOffset === right.byteOffset
+        || left.every((byte, index) => byte === right[index]));
     const clearIssuedMarker = (
       transaction: PendingDlopenTransaction,
     ): void => {
@@ -3614,7 +3906,7 @@ export class DynamicLinker {
         }
         this.loadModuleSync(
           prior.name,
-          new Uint8Array(prior.moduleBytes),
+          ownedModuleBytes(prior.moduleBytes as Uint8Array),
           {
             memoryBase: prior.memoryBase,
             tableBase: prior.tableBase,
@@ -3634,7 +3926,7 @@ export class DynamicLinker {
       const ownedLibraries = new Set<LoadedSharedLibrary>();
       const steps = loadSharedLibrarySyncSteps(
         transactionState.name,
-        new Uint8Array(transactionState.moduleBytes),
+        ownedModuleBytes(transactionState.moduleBytes as Uint8Array),
         this.options,
         undefined,
         replayModules,
@@ -3658,7 +3950,7 @@ export class DynamicLinker {
       const pending: PendingDlopenTransaction = {
         token: transactionState.token,
         name: transactionState.name,
-        moduleBytes: new Uint8Array(transactionState.moduleBytes),
+        moduleBytes: ownedModuleBytes(transactionState.moduleBytes as Uint8Array),
         globalVisibility: transactionState.globalVisibility,
         steps,
         replayModules,
@@ -3928,9 +4220,10 @@ export class DynamicLinker {
         )
       )
       || live.moduleBytes.length !== archived.moduleBytes.length
-      || !live.moduleBytes.every(
-        (byte, index) => byte === archived.moduleBytes[index],
-      )
+      || (live.moduleBytes.buffer !== archived.moduleBytes.buffer
+        && !live.moduleBytes.every(
+          (byte, index) => byte === archived.moduleBytes[index],
+        ))
     ) {
       throw new Error(
         `${archived.name}: dynamic-linker replay instance does not match its fork state`,
@@ -3964,7 +4257,7 @@ export class DynamicLinker {
         throw new RangeError(`${name}: staged dlopen token space is exhausted`);
       }
       this.pendingTokenCounter = token + 1;
-      const ownedBytes = wasmBytes.slice();
+      const ownedBytes = ownedModuleBytes(wasmBytes);
       const initialLibraries = new Set(this.options.loadedLibraries.values());
       const initialVisibility = new Map(
         Array.from(
@@ -4018,7 +4311,8 @@ export class DynamicLinker {
     return index;
   }
 
-  nextDlopenInitialization(token: number): number {
+  /** `deferConstructors`: the guest runs the module's constructors itself. */
+  nextDlopenInitialization(token: number, deferConstructors = false): number {
     const transaction = this.pendingDlopens.get(token);
     if (!transaction) {
       this.lastError = `invalid staged dlopen token ${String(token)}`;
@@ -4055,7 +4349,10 @@ export class DynamicLinker {
       ) {
         transaction.tableIndex = this.reserveInitializationSlot();
       }
-      const cursor = transaction.steps.next();
+      let cursor = transaction.steps.next();
+      if (deferConstructors && !cursor.done && cursor.value.stage === "constructors") {
+        cursor = transaction.steps.next();
+      }
       if (cursor.done) {
         transaction.loaded = cursor.value;
         if (transaction.tableIndex !== undefined) {

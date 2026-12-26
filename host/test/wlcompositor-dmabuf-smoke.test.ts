@@ -27,6 +27,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clientBin = tryResolveBinary("programs/wldmabuf-test.wasm");
@@ -80,7 +81,7 @@ describe.skip("wlcompositor — composites a zwp_linux_dmabuf_v1 client buffer",
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);

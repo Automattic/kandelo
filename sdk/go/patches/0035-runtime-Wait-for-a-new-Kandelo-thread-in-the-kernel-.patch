@@ -1,0 +1,55 @@
+runtime: Wait for a new Kandelo thread in the kernel futex
+
+newosprocKandelo waits for the child M to acknowledge the handoff
+words before releasing them. It waited in the guest, with
+memory.atomic.wait32, for up to 15 seconds. If the process execs
+before the child's Worker starts, the child never runs, and the
+parent is left waiting where the kernel cannot reach it: exec ends
+other threads only through their syscalls, so it waited out the
+host's 5 s retirement limit and then terminated the Worker.
+
+Park the parent in the kernel futex instead, as the runtime's other
+waits now do, and have the child wake it with FUTEX_WAKE. The child
+uses the raw syscall because its M has no signal state yet.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 7db469b9..4b692338 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -282,7 +282,9 @@ func kandeloThreadEntry() {
+ 		cgoKandeloThreadInit(unsafe.Pointer(&getg().m.cgoThread.tp[0]))
+ 	}
+ 	atomic.Store(&kandeloThreadHandoffAck, 1)
+-	atomicNotify(&kandeloThreadHandoffAck, 1)
++	// The parent parks in the kernel futex, so wake it there. This M has no
++	// signal state yet, so skip doSyscall6's signal checkpoint.
++	doSyscall6Raw(sysFutex, int64(uintptr(unsafe.Pointer(&kandeloThreadHandoffAck))), _FUTEX_WAKE_PRIVATE, 1, 0, 0, 0)
+ 	if getg().m.nextp == 0 && getg().m.mstartfn == nil {
+ 		const msg = "M2 alive via kernel_clone\n"
+ 		write1(2, unsafe.Pointer(unsafe.StringData(msg)), int32(len(msg)))
+@@ -334,16 +336,17 @@ func newosprocKandelo(mp *m) {
+ 	flags := uint32(_CLONE_VM | _CLONE_FS | _CLONE_FILES | _CLONE_SIGHAND | _CLONE_THREAD | _CLONE_SYSVSEM)
+ 	ret := kernel_clone(pcF, uint32(cStackHi), flags, 0, 0, cThreadPointer, 0)
+ 	if ret >= 0 {
+-		remaining := int64(15_000_000_000)
++		// Wait in the kernel futex, not in the guest: if the process execs
++		// before the child starts, the child never acknowledges, and only a
++		// thread blocked in a syscall can be ended by the exec.
++		deadline := nanotime() + 15_000_000_000
+ 		for atomic.Load(&kandeloThreadHandoffAck) == 0 {
+-			result, interval := kandeloWait32Step(&kandeloThreadHandoffAck, 0, remaining)
+-			if result == 2 {
+-				remaining -= interval
+-				if remaining <= 0 && atomic.Load(&kandeloThreadHandoffAck) == 0 {
+-					unlock(&kandeloCloneLock)
+-					throw("newosproc: child bootstrap timed out")
+-				}
++			remaining := deadline - nanotime()
++			if remaining <= 0 {
++				unlock(&kandeloCloneLock)
++				throw("newosproc: child bootstrap timed out")
+ 			}
++			futexsleep(&kandeloThreadHandoffAck, 0, remaining)
+ 		}
+ 	}
+ 	unlock(&kandeloCloneLock)

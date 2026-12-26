@@ -4,7 +4,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
-import type { VfsImageMetadata } from "../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageMetadata } from "../images/vfs/lib/vfs-image-filesystem";
 
 export function assertSourceRootfsShellMetadata(
   metadata: VfsImageMetadata | null,

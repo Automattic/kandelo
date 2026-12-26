@@ -17,6 +17,8 @@ crate-type = ["staticlib", "rlib"]
 doctest = false
 
 [features]
+# The driver as a shared library, which build-archive.sh --pic selects.
+shared = []
 # Exposes `kgpu::FakeDevice` outside this crate's own unit tests.
 fake = []
 

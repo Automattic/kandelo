@@ -27,9 +27,10 @@ pub fn compile_flags(arch: WasmArch) -> Vec<String> {
             "-mllvm",
             "-wasm-use-legacy-eh=false",
             "-fno-trapping-math",
-            // An upstream -Werror build still gets a diagnostic for this cast.
-            "-Wcast-function-type-strict",
-            "-Wno-error=cast-function-type-strict",
+            // The SDK's compiler plugin warns about function-pointer casts
+            // after which a call traps (docs/sdk-guide.md, "Function-pointer
+            // casts"), in this group; an upstream -Werror build still builds.
+            "-Wno-error=cast-function-type-mismatch",
         ]
         .map(String::from),
     );
@@ -150,8 +151,9 @@ pub enum CallTypesPlugin {
 /// vtable type metadata (-flto-unit, -fwhole-program-vtables). They go
 /// through -Xclang because the driver would demand -flto for them; the
 /// plugin's first pass deletes every test it recorded, so the optimizer and
-/// code generator see the ordinary build and the code does not change. The
-/// same library is a Clang AST plugin (kandelo-fncasts) and an LLVM pass
+/// code generator see none of them. The plugin changes code only for the
+/// `unprototyped-call` and `envp-main` workarounds (docs/sdk-workarounds.md).
+/// The same library is a Clang AST plugin (kandelo-fncasts) and an LLVM pass
 /// plugin.
 pub fn calltypes_plugin_flags(plugin: &CallTypesPlugin) -> Vec<String> {
     let mut flags: Vec<String> = [
@@ -193,6 +195,11 @@ pub fn requests_cfi(args: &[String]) -> bool {
 }
 
 pub const DEFAULT_MAIN_THREAD_STACK_SIZE: u64 = 8 * 1024 * 1024;
+/// libc links the member defining this symbol only when an executable's link
+/// requested its stack size. musl then makes that size the default for new
+/// threads, as it does on Linux with the `PT_GNU_STACK` size
+/// `-z stack-size=` writes (libc/musl-overlay/src/env/__libc_start_main.c).
+pub const STACK_SIZE_REQUESTED_SYMBOL: &str = "__kandelo_stack_size_requested";
 pub const MAX_EXECUTABLE_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -438,16 +445,25 @@ pub fn expand_response_files(
 
 /// Apply the SDK's stack-size floor when no explicit request is present, and
 /// otherwise honour the caller's explicit request verbatim — even below the
-/// floor — the same way repeated `-z stack-size=` operands resolve in
-/// wasm-ld itself: last one wins. Callers pass the exact argv emitted for
-/// wasm-ld by Clang's `-###` trace. That keeps Clang's option classification
-/// and ordering in Clang itself instead of duplicating its driver option
-/// table here.
+/// floor (see `requested_stack_size`).
 pub fn main_thread_stack_size(
     linker_args: &[String],
     read_response_file: Option<&mut ResponseFileReader<'_>>,
 ) -> Result<u64> {
-    let mut result = DEFAULT_MAIN_THREAD_STACK_SIZE;
+    Ok(requested_stack_size(linker_args, read_response_file)?
+        .unwrap_or(DEFAULT_MAIN_THREAD_STACK_SIZE))
+}
+
+/// The caller's own `-z stack-size=` request, if it made one, resolved the
+/// same way repeated operands resolve in wasm-ld itself: last one wins.
+/// Callers pass the exact argv emitted for wasm-ld by Clang's `-###` trace.
+/// That keeps Clang's option classification and ordering in Clang itself
+/// instead of duplicating its driver option table here.
+pub fn requested_stack_size(
+    linker_args: &[String],
+    read_response_file: Option<&mut ResponseFileReader<'_>>,
+) -> Result<Option<u64>> {
+    let mut result = None;
 
     let mut consider = |value: &str| -> Result<()> {
         match parse_lld_stack_size(value) {
@@ -468,7 +484,7 @@ pub fn main_thread_stack_size(
                          stack raises SIGSEGV; the stack does not grow."
                     );
                 }
-                result = requested;
+                result = Some(requested);
                 Ok(())
             }
         }
@@ -576,6 +592,7 @@ pub fn link_flags(
     _arch: WasmArch,
     host_imports_file: &str,
     main_thread_stack_size_bytes: Option<u64>,
+    stack_size_requested: bool,
     function_table_base: Option<u64>,
 ) -> Vec<String> {
     let mut flags: Vec<String> = [
@@ -604,6 +621,11 @@ pub fn link_flags(
     if let Some(size) = main_thread_stack_size_bytes {
         flags.push(format!("-Wl,-z,stack-size={size}"));
     }
+    // A requested size is also new threads' default, as on Linux; the SDK's
+    // floor is not (see STACK_SIZE_REQUESTED_SYMBOL).
+    if stack_size_requested {
+        flags.push(format!("-Wl,-u,{STACK_SIZE_REQUESTED_SYMBOL}"));
+    }
     if let Some(base) = function_table_base {
         flags.push(format!("-Wl,--table-base={base}"));
     }
@@ -626,6 +648,12 @@ pub fn link_flags(
             "-Wl,--export=__stack_check_suspend",
             "-Wl,--export=__kandelo_stack_overflow",
             "-Wl,--export=__wasm_thread_init",
+            // A program that can load modules reaches the symbols -rdynamic
+            // selects through its dynamic symbol index (table slots and
+            // addresses), so wasm-ld does not also export them. Every guest
+            // thread instantiates the program, and engines create an object
+            // per export per instance. The explicit exports above stay.
+            "-Wl,--kandelo-table-bound-dynsym",
             // `__abi_version` is exported by libc/glue/channel_syscall.c itself
             // (`export_name`, `used`, `retain`), so no linker flag is needed.
         ]
@@ -634,7 +662,22 @@ pub fn link_flags(
     flags
 }
 
-/// Link flags for building shared Wasm libraries (.so side modules).
+/// Build libraries that programs can be linked against (docs/sdk-guide.md,
+/// "Programs that share libraries"). A library's package gives it in `CC`,
+/// because the steps only work together: every compile is position-independent
+/// with Unix default visibility, and `-shared` links a library with a name and
+/// an interface.
+pub const SHARED_LIBRARIES_FLAG: &str = "-fkandelo-shared-libraries";
+
+/// `-fkandelo-link-default=shared`: programs link the library being built
+/// shared unless they say otherwise. The default for a library is `static`.
+pub const LINK_DEFAULT_PREFIX: &str = "-fkandelo-link-default=";
+
+/// `-fkandelo-link=[<library>:](shared|static)[,...]`: how a program links one
+/// library, named as in `-l`, or all of them, over the libraries' defaults.
+/// The choice for one library wins.
+pub const LINK_PREFIX: &str = "-fkandelo-link=";
+
 /// The visibility a compile gets unless the caller chooses one.
 ///
 /// Unix visibility for code that can only end up in an executable. Clang
@@ -651,19 +694,22 @@ pub fn link_flags(
 /// module's copy can win, and the loader resolves imports only against the
 /// program and other modules. Hidden, the module binds them to its own
 /// copies, as it always has. PIC code linked into an executable is
-/// therefore not exported unless it declares default visibility.
+/// therefore not exported unless it declares default visibility. A library
+/// that programs are linked against offers its default-visibility symbols, so
+/// [`SHARED_LIBRARIES_FLAG`] gives this code Unix visibility as well.
 pub fn default_visibility_flags(parsed: &ParsedArgs) -> Vec<String> {
     let position_independent =
         parsed.pic || parsed.shared || parsed.forwarded_args.iter().any(|arg| arg == "-fpic");
-    if position_independent {
+    if position_independent && !parsed.shared_libraries {
         Vec::new()
     } else {
         vec!["-fvisibility=default".to_string()]
     }
 }
 
-pub fn shared_link_flags() -> Vec<String> {
-    [
+/// Link flags for building shared Wasm libraries (.so side modules).
+pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
+    let mut flags = [
         // Side modules keep --allow-undefined: their undefined symbols are
         // resolved against the main program by the dynamic loader at dlopen,
         // a real dynamic-linking boundary.
@@ -672,13 +718,44 @@ pub fn shared_link_flags() -> Vec<String> {
         "-Wl,--shared",
         "-Wl,--shared-memory",
         "-Wl,--kandelo-side-dynsym",
-        "-Wl,--export-all",
         "-Wl,--allow-undefined",
+        // The host gives each thread its own thread-local block through these.
+        // They are the loader's, not symbols the library offers.
+        "-Wl,--export-if-defined=__wasm_init_tls",
+        "-Wl,--export-if-defined=__tls_base",
+        "-Wl,--export-if-defined=__tls_size",
+        "-Wl,--export-if-defined=__tls_align",
     ]
-    .map(String::from)
-    .to_vec()
+    .to_vec();
+    flags.extend(if parsed.shared_libraries {
+        [
+            // The library's interface, not every symbol in it: a name found
+            // here must not hide another library's.
+            "-Wl,--export-dynamic",
+            // Calls inside the library stay direct. Each function that could
+            // be replaced becomes an import the loader binds in every process.
+            "-Wl,--Bsymbolic",
+            "-Wl,--kandelo-table-bound-dynsym",
+        ]
+        .as_slice()
+    } else {
+        ["-Wl,--export-all"].as_slice()
+    });
+    let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
+    if parsed.shared_libraries {
+        let default = parsed.link_default.as_deref().unwrap_or("static");
+        flags.push(format!("-Wl,--kandelo-link-default={default}"));
+    }
+    flags
 }
 
+/// The link's choices of how to link its libraries ([`LINK_PREFIX`]).
+pub fn link_choice_flags(parsed: &ParsedArgs) -> Vec<String> {
+    parsed.link_choices.iter().map(|choice| format!("-Wl,--kandelo-link={choice}")).collect()
+}
+
+/// [SDK-WORKAROUND: elf-link-flags] Flags build systems pass for ELF, or for
+/// libraries musl keeps in libc (docs/sdk-workarounds.md).
 const IGNORED_EXACT: &[&str] = &[
     "-lpthread",
     "-fPIE",
@@ -714,15 +791,53 @@ const IGNORED_PREFIXES: &[&str] = &[
 const WARN_FLAGS: &[&str] = &["-dynamiclib"];
 
 /// Target spellings that name this SDK's own target. Configure scripts pass
-/// the Linux musl aliases. D, Swift and Zig name the Kandelo target itself;
-/// their build systems pass it to the C compiler for runtime sources.
+/// Kandelo's GNU host, its older `-unknown-kandelo` spelling or the Linux
+/// musl aliases. D, Swift and Zig name the Kandelo target itself; their build
+/// systems pass it to the C compiler for runtime sources.
 fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
     value == target_triple(arch)
         || value == arch.kandelo_host_triple()
+        || value == format!("{}-unknown-kandelo", arch.as_str())
         || value == format!("{}-unknown-linux-musl", arch.as_str())
         || value == format!("{}-linux-musl", arch.as_str())
-        || value == format!("{}-unknown-kandelo-musl", arch.as_str())
         || value == format!("{}-kandelo-musl", arch.as_str())
+}
+
+/// What is left of one `-Wl,` argument of a program link, or of a library that
+/// programs link against. A library's name and a program's run path mean what
+/// they mean on other systems. A library's own run path does not count: its
+/// dependencies are looked for beside it (libc/glue/dlopen.c).
+///
+/// Build systems put several options in one argument; zlib passes
+/// `-Wl,-soname,libz.so.1,--version-script,zlib.map`. So each option is
+/// dropped or kept by itself.
+fn shared_library_linker_options(arg: &str, library: bool) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut options = arg["-Wl,".len()..].split(',');
+    while let Some(option) = options.next() {
+        let name = option.trim_start_matches('-');
+        let (name, value) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v)));
+        let takes_value = matches!(name, "soname" | "h" | "rpath" | "rpath-link" | "version-script" | "z");
+        if !option.starts_with('-') || !takes_value {
+            if !IGNORED_EXACT.contains(&format!("-Wl,{option}").as_str()) {
+                kept.push(option);
+            }
+            continue;
+        }
+        let Some(value) = value.or_else(|| options.next()) else {
+            kept.push(option);
+            continue;
+        };
+        match name {
+            "soname" | "h" if library => kept.extend(["-soname", value]),
+            "rpath" if !library => kept.extend(["-rpath", value]),
+            "z" if !IGNORED_EXACT.contains(&format!("-Wl,-z,{value}").as_str()) => {
+                kept.extend(["-z", value]);
+            }
+            _ => {}
+        }
+    }
+    (!kept.is_empty()).then(|| format!("-Wl,{}", kept.join(",")))
 }
 
 pub struct FilterResult {
@@ -734,6 +849,9 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
     let mut filtered = Vec::new();
     let mut warnings = Vec::new();
     let prefix = tool_prefix(arch);
+    let shared = args.iter().any(|arg| arg == "-shared");
+    // A library that programs link against.
+    let library = shared && args.iter().any(|arg| arg == SHARED_LIBRARIES_FLAG);
 
     let mut i = 0;
     while i < args.len() {
@@ -749,6 +867,17 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             && is_equivalent_wasm_target(&args[i + 1], arch)
         {
             i += 2;
+            continue;
+        }
+        if (library || !shared) && arg.starts_with("-Wl,") {
+            filtered.extend(shared_library_linker_options(arg, library));
+            i += 1;
+            continue;
+        }
+        // libc and the C++ runtime are the program's. A copy inside the
+        // library would have its own heap, `errno` and exception state.
+        if library && matches!(arg.as_str(), "-lc" | "-lc++" | "-lc++abi" | "-lstdc++") {
+            i += 1;
             continue;
         }
         if IGNORED_EXACT.contains(&arg.as_str())
@@ -786,6 +915,12 @@ pub struct ParsedArgs {
     pub assembly_only: bool,
     pub shared: bool,
     pub pic: bool,
+    /// [`SHARED_LIBRARIES_FLAG`]. It implies `pic`.
+    pub shared_libraries: bool,
+    /// [`LINK_DEFAULT_PREFIX`]'s value.
+    pub link_default: Option<String>,
+    /// [`LINK_PREFIX`]'s choices, in order.
+    pub link_choices: Vec<String>,
     pub link_dl: bool,
     pub thread_slots: Option<i64>,
     /// `--kandelo-fiction` selections, unvalidated (`crate::fictions`).
@@ -800,7 +935,9 @@ pub struct ParsedArgs {
 }
 
 const SOURCE_EXTS: &[&str] = &[".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".i", ".ii"];
-const OBJECT_EXTS: &[&str] = &[".o", ".obj"];
+/// `.lo` and `.os` are the names Makefiles and SCons give the
+/// position-independent objects of a shared library.
+const OBJECT_EXTS: &[&str] = &[".o", ".obj", ".lo", ".os"];
 const ARCHIVE_EXTS: &[&str] = &[".a"];
 
 // Flags that consume the next argument as a value (not a file path).
@@ -847,6 +984,29 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.shared = true;
         } else if arg == "-fPIC" {
             result.pic = true;
+        } else if arg == SHARED_LIBRARIES_FLAG {
+            result.shared_libraries = true;
+            result.pic = true;
+        } else if let Some(value) = arg.strip_prefix(LINK_DEFAULT_PREFIX) {
+            if !matches!(value, "shared" | "static") {
+                return Err(format!("{LINK_DEFAULT_PREFIX} takes shared or static, not {value:?}"));
+            }
+            result.link_default = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix(LINK_PREFIX) {
+            for choice in value.split(',') {
+                let how = choice.rsplit_once(':').map_or(choice, |(_, how)| how);
+                if !matches!(how, "shared" | "static") {
+                    return Err(format!(
+                        "{LINK_PREFIX} takes [<library>:](shared|static), not {choice:?}"
+                    ));
+                }
+                result.link_choices.push(choice.to_string());
+            }
+        } else if arg == "-static" {
+            // Clang does not pass it on for WebAssembly.
+            result.link_choices.push("static".into());
+            result.other_args.push(arg.to_string());
+            result.forwarded_args.push(arg.to_string());
         } else if arg == "-ldl" {
             result.link_dl = true;
         } else if arg == "--kandelo-thread-slots" || arg == "--wasm-posix-thread-slots" {

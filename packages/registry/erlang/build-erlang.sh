@@ -720,8 +720,7 @@ for forbidden in "$WORK_DIR" "$REPO_ROOT" "$SYSROOT" /private/tmp/ /Users/ /home
 done
 
 # --- Pack the relocatable OTP runtime tree ---
-# The packaged runtime and the legacy erlang-vfs image both consume this exact
-# output. It carries OTP applications and release boot files; executable ERTS
+# The packaged runtime consumes this exact output. It carries OTP applications and release boot files; executable ERTS
 # helpers are admitted only when they are valid Kandelo Wasm modules.
 echo "==> Packing OTP runtime tree (erlang-otp.tar.zst)..."
 OTP_STAGE=$(mktemp -d "$WORK_DIR/otp-stage.XXXXXX")

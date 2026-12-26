@@ -61,8 +61,13 @@
 
 extern crate alloc;
 
+mod metadata;
+
 use alloc::vec::Vec;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFMT};
+use wasm_posix_shared::flags::{
+    O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_TRUNC, O_WRONLY,
+};
+use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
@@ -106,6 +111,18 @@ impl DirRef {
     }
 }
 
+/// The root handle of the mount that owns `path`, and the length of the
+/// mount's prefix. Two paths are on one mount when their root handles agree.
+fn mount_of(path: &[u8]) -> Result<(i64, usize), Errno> {
+    // A foreign mount beneath an overlay-owned `/` wins on longest prefix.
+    // Failing that, a host that serves `/` itself anchors every path at its
+    // root handle — the whole path is then components below that root.
+    match crate::rootfs::foreign_mount_root(path) {
+        Some(found) => Ok(found),
+        None => Ok((crate::rootfs::host_root_handle().ok_or(Errno::ENOSYS)?, 0)),
+    }
+}
+
 /// Split a canonical absolute path into the foreign mount that owns it and the
 /// components below that mount's root.
 ///
@@ -115,13 +132,7 @@ impl DirRef {
 /// filesystem owns, or the host declared a mount but exposed no directory
 /// capability for it. Neither is a reason to fall back to name resolution.
 fn locate(path: &[u8]) -> Result<(i64, Vec<&[u8]>), Errno> {
-    // A foreign mount beneath an overlay-owned `/` wins on longest prefix.
-    // Failing that, a host that serves `/` itself anchors every path at its
-    // root handle — the whole path is then components below that root.
-    let (root, prefix_len) = match crate::rootfs::foreign_mount_root(path) {
-        Some(found) => found,
-        None => (crate::rootfs::host_root_handle().ok_or(Errno::ENOSYS)?, 0),
-    };
+    let (root, prefix_len) = mount_of(path)?;
     let components = path[prefix_len..]
         .split(|&b| b == b'/')
         .filter(|c| !c.is_empty())
@@ -183,6 +194,11 @@ fn with_parent2<T>(
     new_path: &[u8],
     f: impl FnOnce(&mut dyn HostIO, i64, &[u8], i64, &[u8]) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
+    // Two mounts are two file systems, even where the native system keeps both
+    // directories on one disk and could link across them.
+    if mount_of(old_path)?.0 != mount_of(new_path)?.0 {
+        return Err(Errno::EXDEV);
+    }
     with_parent(host, old_path, |host, old_dir, old_name| {
         // `old_name` borrows the caller's path buffer, which outlives the inner
         // walk, so the two walks nest without copying either component.
@@ -202,9 +218,98 @@ fn with_parent2<T>(
 
 /// `open(2)` on a foreign mount.
 pub fn open(host: &mut dyn HostIO, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
-    with_parent(host, path, |host, dir, name| {
-        host.host_openat(dir, name, flags, mode)
-    })
+    open_or_create(host, path, flags, mode, flags & O_CREAT != 0).map(|(handle, _)| handle)
+}
+
+/// How often one open may find that the name appeared or went away between
+/// its two attempts.
+const OPEN_RACES: usize = 16;
+
+/// `open(2)` on a foreign mount, and whether it created the file. `missing`
+/// says whether the caller expects the name to be absent.
+///
+/// WHY: only `O_EXCL` tells which open made a file, and the new file's mode
+/// and owner must not land on one somebody else just made. So a create is an
+/// exclusive one, and an open of what exists never creates. The host does not
+/// truncate by itself: the kernel owns the mode bits that go with a change of
+/// contents. `O_APPEND` only tells the host to expect [`HostIO::host_append`];
+/// `host_pwrite` still writes where it is told.
+pub fn open_or_create(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+    missing: bool,
+) -> Result<(i64, bool), Errno> {
+    with_parent(host, path, |host, dir, name| open_in(host, dir, name, flags, mode, missing))
+}
+
+fn open_in(
+    host: &mut dyn HostIO,
+    dir: i64,
+    name: &[u8],
+    flags: u32,
+    mode: u32,
+    missing: bool,
+) -> Result<(i64, bool), Errno> {
+    let existing = flags & !(O_CREAT | O_EXCL | O_TRUNC);
+    let mut create = flags & O_CREAT != 0 && (missing || flags & O_EXCL != 0);
+    let mut raced = Errno::ENOENT;
+    for _ in 0..OPEN_RACES {
+        let attempt = if create {
+            host.host_openat(dir, name, existing | O_CREAT | O_EXCL, mode)
+        } else {
+            host.host_openat(dir, name, existing, 0)
+        };
+        match attempt {
+            Err(Errno::EEXIST) if create && flags & O_EXCL == 0 => {
+                raced = Errno::EEXIST;
+                create = false;
+            }
+            Err(Errno::ENOENT) if !create && flags & O_CREAT != 0 => {
+                raced = Errno::ENOENT;
+                create = true;
+            }
+            Err(error) => return Err(error),
+            Ok(handle) => {
+                if !create && flags & O_TRUNC != 0 {
+                    if let Err(error) = truncate_opened(host, dir, name, handle, flags) {
+                        let _ = host.host_close(handle);
+                        return Err(error);
+                    }
+                }
+                return Ok((handle, create));
+            }
+        }
+    }
+    Err(raced)
+}
+
+/// Empty the regular file just opened as `handle`. One opened for reading
+/// needs a second handle that may write, for the same file.
+fn truncate_opened(
+    host: &mut dyn HostIO,
+    dir: i64,
+    name: &[u8],
+    handle: i64,
+    flags: u32,
+) -> Result<(), Errno> {
+    let stat = host.host_fstat(handle)?;
+    if stat.st_mode & S_IFMT != S_IFREG {
+        return Ok(());
+    }
+    if flags & O_ACCMODE != O_RDONLY {
+        return ftruncate(host, handle, 0);
+    }
+    let writable = host.host_openat(dir, name, O_WRONLY | O_NOFOLLOW, 0)?;
+    let result = host.host_fstat(writable).and_then(|other| {
+        if (other.st_dev, other.st_ino) != (stat.st_dev, stat.st_ino) {
+            return Err(Errno::EIO);
+        }
+        ftruncate(host, writable, 0)
+    });
+    let _ = host.host_close(writable);
+    result
 }
 
 /// `open(2)` with `O_DIRECTORY`, for directory iteration.
@@ -227,7 +332,7 @@ pub fn opendir(host: &mut dyn HostIO, path: &[u8]) -> Result<i64, Errno> {
 
 /// `stat(2)`: metadata with the final symlink followed.
 pub fn stat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
-    with_parent(host, path, |host, dir, name| host.host_fstatat(dir, name, 0))
+    with_parent(host, path, |host, dir, name| host.host_fstatat(dir, name, 0)).map(metadata::present)
 }
 
 /// `lstat(2)`: metadata without following the final symlink.
@@ -235,6 +340,26 @@ pub fn lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
     with_parent(host, path, |host, dir, name| {
         host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)
     })
+    .map(metadata::present)
+}
+
+/// `fstat(2)` on a handle of a host file or directory.
+pub fn fstat(host: &mut dyn HostIO, handle: i64) -> Result<WasmStat, Errno> {
+    host.host_fstat(handle).map(metadata::present)
+}
+
+/// `fstat(2)` on the handle of a file just created for a guest with this mode
+/// and owner.
+pub fn fstat_created(
+    host: &mut dyn HostIO,
+    handle: i64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<WasmStat, Errno> {
+    let native = host.host_fstat(handle)?;
+    metadata::created(&native, mode, uid, gid);
+    Ok(metadata::present(native))
 }
 
 /// Where a path walk stands on a foreign mount after it looked up a
@@ -521,7 +646,7 @@ impl HostWalk {
         for (index, entry_path) in paths.into_iter().enumerate() {
             let at = ancestors + index;
             let result = if at < count {
-                Ok(stats[at])
+                Ok(metadata::present(stats[at]))
             } else if at == count {
                 match walked.stopped {
                     Some(error) => Err(error),
@@ -613,7 +738,7 @@ pub fn lstat_from(
     }
     let Some((&name, parents)) = components.split_last() else {
         // The path is the mount root itself, already open as its own cursor.
-        let stat = host.host_fstatat(root, b".", wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+        let stat = metadata::present(host.host_fstatat(root, b".", wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?);
         let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
             mount_root: root,
             dir: root,
@@ -634,7 +759,7 @@ pub fn lstat_from(
         Some(dir) => dir,
         None => walk.open_path(host, root, parents)?,
     };
-    let stat = host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+    let stat = metadata::present(host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?);
     let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
         mount_root: root,
         dir,
@@ -643,25 +768,42 @@ pub fn lstat_from(
     Ok((stat, cursor))
 }
 
-/// `mkdir(2)`.
-pub fn mkdir(host: &mut dyn HostIO, path: &[u8], mode: u32) -> Result<(), Errno> {
+/// `mkdir(2)`, for a guest with this user and group.
+pub fn mkdir(host: &mut dyn HostIO, path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_mkdirat(dir, name, mode)
+        host.host_mkdirat(dir, name, mode)?;
+        let native = host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+        metadata::created(&native, mode, uid, gid);
+        Ok(())
     })
+}
+
+/// Remove an entry, and with a file's last name what guests set on it.
+fn remove(host: &mut dyn HostIO, dir: i64, name: &[u8], flags: u32) -> Result<(), Errno> {
+    let entry = if metadata::is_empty() {
+        None
+    } else {
+        host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW).ok()
+    };
+    host.host_unlinkat(dir, name, flags)?;
+    if let Some(entry) = entry.filter(|entry| is_directory(entry) || entry.st_nlink <= 1) {
+        metadata::forget(&entry);
+    }
+    Ok(())
 }
 
 /// `rmdir(2)`, which is `unlinkat` with `AT_REMOVEDIR` — the same host
 /// operation `unlink` uses, distinguished by the flag POSIX defines for it.
 pub fn rmdir(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_unlinkat(dir, name, wasm_posix_shared::flags::AT_REMOVEDIR)
+        remove(host, dir, name, wasm_posix_shared::flags::AT_REMOVEDIR)
     })
 }
 
 /// `unlink(2)`.
 pub fn unlink(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_unlinkat(dir, name, 0)
+        remove(host, dir, name, 0)
     })
 }
 
@@ -669,7 +811,18 @@ pub fn unlink(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
 /// filesystem's atomicity is preserved.
 pub fn rename(host: &mut dyn HostIO, old_path: &[u8], new_path: &[u8]) -> Result<(), Errno> {
     with_parent2(host, old_path, new_path, |host, od, on, nd, nn| {
-        host.host_renameat(od, on, nd, nn)
+        let nofollow = wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW;
+        let replaced = if metadata::is_empty() { None } else { host.host_fstatat(nd, nn, nofollow).ok() };
+        // Both names may already be the same file, which the rename keeps.
+        let replaced = replaced.filter(|replaced| {
+            host.host_fstatat(od, on, nofollow)
+                .is_ok_and(|moved| (moved.st_dev, moved.st_ino) != (replaced.st_dev, replaced.st_ino))
+        });
+        host.host_renameat(od, on, nd, nn)?;
+        if let Some(replaced) = replaced.filter(|entry| is_directory(entry) || entry.st_nlink <= 1) {
+            metadata::forget(&replaced);
+        }
+        Ok(())
     })
 }
 
@@ -697,6 +850,15 @@ pub fn readlink(host: &mut dyn HostIO, path: &[u8], buf: &mut [u8]) -> Result<us
     })
 }
 
+/// The time of a status change the host did not record, or a placeholder.
+fn change_time(host: &mut dyn HostIO, recorded: bool) -> Result<(i64, u32), Errno> {
+    if recorded {
+        return Ok((0, 0));
+    }
+    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    Ok((sec, u32::try_from(nsec).map_err(|_| Errno::EINVAL)?))
+}
+
 /// `chmod(2)`.
 ///
 /// This is `fchmodat`, not an open followed by `fchmod`. Opening a file in
@@ -707,48 +869,108 @@ pub fn readlink(host: &mut dyn HostIO, path: &[u8], buf: &mut [u8]) -> Result<us
 /// required.
 pub fn chmod(host: &mut dyn HostIO, path: &[u8], mode: u32) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_fchmodat(dir, name, mode)
+        let recorded = host.host_fchmodat(dir, name, mode)?;
+        let native = host.host_fstatat(dir, name, 0)?;
+        let now = change_time(host, recorded)?;
+        metadata::set_mode(&native, mode, recorded, now);
+        Ok(())
     })
 }
 
-/// `chown(2)`: follows a final symlink.
+/// `fchmod(2)`.
+pub fn fchmod(host: &mut dyn HostIO, handle: i64, mode: u32) -> Result<(), Errno> {
+    let recorded = host.host_fchmod(handle, mode)?;
+    let native = host.host_fstat(handle)?;
+    let now = change_time(host, recorded)?;
+    metadata::set_mode(&native, mode, recorded, now);
+    Ok(())
+}
+
+/// `chown(2)`: follows a final symlink. `uid` and `gid` are the new owner.
 pub fn chown(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-    with_parent(host, path, |host, dir, name| {
-        host.host_fchownat(dir, name, uid, gid, 0)
-    })
+    change_owner(host, path, uid, gid, 0)
 }
 
 /// `lchown(2)`: does not follow a final symlink.
-///
-/// This is why `fchown` on an opened handle is not sufficient for the ownership
-/// family: a symlink cannot be opened without following it, so changing a
-/// symlink's own ownership requires naming it.
 pub fn lchown(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
+    change_owner(host, path, uid, gid, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)
+}
+
+fn change_owner(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32, flags: u32) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_fchownat(
-            dir,
-            name,
-            uid,
-            gid,
-            wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW,
-        )
+        let native = host.host_fstatat(dir, name, flags)?;
+        // The host has nothing to change but the change time. A mode change
+        // follows a symlink, so a symlink's own time is the kernel's.
+        let (native, recorded) = if native.st_mode & S_IFMT == S_IFLNK {
+            (native, false)
+        } else {
+            let mode = metadata::present(native).st_mode & 0o7777;
+            let recorded = host.host_fchmodat(dir, name, mode)?;
+            (host.host_fstatat(dir, name, flags)?, recorded)
+        };
+        let now = change_time(host, recorded)?;
+        metadata::set_owner(&native, uid, gid, recorded, now);
+        Ok(())
     })
 }
 
-/// `utimensat(2)`. `flags` carries `AT_SYMLINK_NOFOLLOW` when the timestamps
-/// belong to a symlink rather than to its target.
-pub fn utimensat(
+/// `fchown(2)`.
+pub fn fchown(host: &mut dyn HostIO, handle: i64, uid: u32, gid: u32) -> Result<(), Errno> {
+    let mode = fstat(host, handle)?.st_mode & 0o7777;
+    let recorded = host.host_fchmod(handle, mode)?;
+    let native = host.host_fstat(handle)?;
+    let now = change_time(host, recorded)?;
+    metadata::set_owner(&native, uid, gid, recorded, now);
+    Ok(())
+}
+
+/// Set both times of an entry. `flags` carries `AT_SYMLINK_NOFOLLOW` when
+/// they belong to a symlink rather than to its target.
+pub fn set_times(
     host: &mut dyn HostIO,
     path: &[u8],
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
+    accessed: (i64, u32),
+    modified: (i64, u32),
     flags: u32,
 ) -> Result<(), Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_utimensat(dir, name, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags)
+        host.host_utimensat(
+            dir, name, accessed.0, accessed.1.into(), modified.0, modified.1.into(), flags,
+        )?;
+        let native = host.host_fstatat(dir, name, flags)?;
+        metadata::set_times(&native, accessed, modified);
+        Ok(())
     })
+}
+
+/// `ftruncate(2)`.
+pub fn ftruncate(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), Errno> {
+    let before = fstat(host, handle)?;
+    host.host_ftruncate(handle, length)?;
+    if u64::try_from(length) != Ok(before.st_size) {
+        metadata::content_changed(before.st_dev, before.st_ino);
+    }
+    Ok(())
+}
+
+/// A guest wrote `count` bytes to the open host file `file`.
+pub fn wrote(file: Option<crate::lock::FileId>, count: usize) {
+    if let (Some(crate::lock::FileId::Host { dev, ino }), 1..) = (file, count) {
+        metadata::content_changed(dev, ino);
+    }
+}
+
+/// Give a mounted directory the mode and owner its mount asks for.
+pub fn set_root_attributes(
+    host: &mut dyn HostIO,
+    handle: i64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<(), Errno> {
+    let native = host.host_fstat(handle)?;
+    metadata::created(&native, mode, uid, gid);
+    Ok(())
 }
 
 /// Open the directory holding `path`'s final component, for the queries whose
@@ -806,3 +1028,6 @@ pub fn with_containing_dir<T>(
     dir.release(host);
     result
 }
+
+#[cfg(test)]
+mod tests;

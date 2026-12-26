@@ -11,11 +11,11 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
   const directory = mkdtempSync(join(tmpdir(), "kandelo-opfs-http-retirement-"));
   let retainFixture = false;
   try {
-    const image = await httpRetirementImage(directory);
+    const image = httpRetirementImage(directory);
     const kernelUrl = new URL("/http-retirement-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/http-retirement-base.img", baseURL).href;
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
-    await page.route(imageUrl, route => route.fulfill({ body: readFileSync(image.path) }));
+    await page.route(imageUrl, route => route.fulfill({ body: readFileSync(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async parameters => {
       const { BrowserKernel } = await import(parameters.kernelModule) as typeof import("../../../host/src/browser-kernel-host");
@@ -28,13 +28,13 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
       const response = await fetch(parameters.imageUrl);
       if (!response.ok || response.body === null) throw new Error("HTTP retirement base download failed");
       await response.body.pipeTo(await base.createWritable());
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024,
+      const kernel = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024,
         maxWorkers: 1, memoryProfile: "constrained", onStdout: bytes => transcript.append(bytes),
         onStderr: bytes => transcript.append(bytes) });
       let clean = false;
       try {
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentImageBinding: parameters.binding,
+        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
           experimentalResizablePersistenceName: name, persistentComputerName: name });
         const bytes = await kernel.readFileFromVfs("/bin/http-retirement");
         if (bytes === null) throw new Error("HTTP retirement guest missing from mounted image");
@@ -52,7 +52,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
         if (clean) await root.removeEntry(name, { recursive: true });
         else throw new Error(`Retained HTTP retirement storage after uncertain close: ${name}`);
       }
-    }, { kernelUrl, imageUrl, binding: image.binding,
+    }, { kernelUrl, imageUrl,
       kernelModule: `/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`,
       workloadModule: `/@fs/${resolve(import.meta.dirname, "../../../host/test/fixtures/http-retirement-workload.ts")}` });
     expect(result.waves).toBe(12);

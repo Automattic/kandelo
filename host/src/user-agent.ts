@@ -7,7 +7,7 @@
  * one check so every JavaScriptCore boundary follows the same detection.
  *
  * WHY its own module, with no imports: the GPU worker (`kgpu/gpu-worker.ts`)
- * reaches it through `dri/vblank-clock.ts`, and Node loads that worker
+ * reaches it through `dri/vblank-frames.ts`, and Node loads that worker
  * through type stripping, which resolves only explicit `.ts` specifiers.
  */
 export function isJavaScriptCoreUserAgent(
@@ -15,4 +15,14 @@ export function isJavaScriptCoreUserAgent(
 ): userAgent is string {
   return userAgent !== undefined && /Safari/.test(userAgent) &&
     !/Chrome|Chromium|Android|Firefox/.test(userAgent);
+}
+
+/**
+ * Whether the JavaScript engine is JavaScriptCore: a WebKit browser, or Bun.
+ * For engine defects. Browser policy, such as memory budgets, keys on
+ * `isJavaScriptCoreUserAgent` instead.
+ */
+export function isJavaScriptCoreRuntime(userAgent: string | undefined): boolean {
+  return userAgent !== undefined
+    && (/\bBun\//.test(userAgent) || isJavaScriptCoreUserAgent(userAgent));
 }

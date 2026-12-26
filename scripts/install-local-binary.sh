@@ -416,7 +416,7 @@ install_local_binary() {
     local declared_artifact="$requested_artifact"
     local declared_policy=""
     local original_artifact=""
-    local pre_optimize=none post_optimize=Os require_facts=false
+    local pre_optimize=none post_optimize=Os require_facts=false resume=on-demand
     if [ "$install_local_mirror" = "1" ] || [ -n "${WASM_POSIX_INSTALL_OUTPUT_METADATA:-}" ]; then
         if [ "$install_local_mirror" = "1" ]; then
             host_target="$(rustc -vV 2>/dev/null | awk '/^host/ {print $2}')"
@@ -463,18 +463,20 @@ install_local_binary() {
             const pre = value.fork_pre_optimize ?? "none";
             const post = value.fork_post_optimize ?? "Os";
             const requireFacts = value.fork_require_facts ?? false;
+            const resume = value.fork_resume ?? "on-demand";
             if (!["none", "O2", "Oz"].includes(pre) || !["Os", "O2", "Oz"].includes(post) ||
-                typeof requireFacts !== "boolean" || (pre !== "none" && requireFacts)) {
+                typeof requireFacts !== "boolean" || (pre !== "none" && requireFacts) ||
+                !["replay", "on-demand"].includes(resume) || (resume === "on-demand" && post !== "Os")) {
                 throw new Error("invalid fork optimization metadata");
             }
             process.stdout.write(
-              `${value.mirror_path}\t${value.fork_instrumentation}\t${value.source_artifact}\t${pre}\t${post}\t${requireFacts}\t${value.original_wasm ?? ""}`,
+              `${value.mirror_path}\t${value.fork_instrumentation}\t${value.source_artifact}\t${pre}\t${post}\t${requireFacts}\t${resume}\t${value.original_wasm ?? ""}`,
             );
           ' "$metadata")"; then
             echo "install_local_binary: invalid output metadata for '$program:$requested_artifact'" >&2
             return 1
         fi
-        IFS=$'\t' read -r mirror_path declared_policy declared_artifact pre_optimize post_optimize require_facts original_artifact <<<"$fields"
+        IFS=$'\t' read -r mirror_path declared_policy declared_artifact pre_optimize post_optimize require_facts resume original_artifact <<<"$fields"
         if ! _wasm_posix_require_portable_relative_path "$mirror_path" \
             || ! _wasm_posix_require_portable_relative_path "$declared_artifact"; then
             echo "install_local_binary: xtask returned an unsafe output path" >&2
@@ -489,7 +491,8 @@ install_local_binary() {
     fi
 
     local fork_profile=0
-    if [ "$pre_optimize" != none ] || [ "$post_optimize" != Os ] || [ "$require_facts" = true ]; then
+    if [ "$pre_optimize" != none ] || [ "$post_optimize" != Os ] || [ "$require_facts" = true ] \
+        || [ "$resume" != on-demand ]; then
         if [ "$arch" != wasm32 ] || [ "$declared_policy" != auto ]; then
             echo "install_local_binary: fork optimization requires an auto-instrumented wasm32 output" >&2
             return 1
@@ -523,7 +526,7 @@ install_local_binary() {
     case "$declared_policy" in
         auto)
             local artifact_role=executable role_status=0 imports_kernel_fork=0
-            local maps_modules=0
+            local maps_modules=0 continuations=0
             wasm_imports_kernel_fork "$src" && imports_kernel_fork=1
             # `dylink.0` is an exact Wasm custom-section name, so it is present
             # as plain bytes. Use that only as a cheap prefilter: structural
@@ -553,7 +556,14 @@ install_local_binary() {
                 && wasm_imports_module_mapper "$src"; then
                 maps_modules=1
             fi
+            # Guest-local continuations suspend through the same code, and
+            # their link symbols trap until the instrumenter replaces them.
+            if [ "$artifact_role" = executable ] && [ "$imports_kernel_fork" = 0 ] \
+                && wasm_links_local_continuations "$src"; then
+                continuations=1
+            fi
             if { [ "$imports_kernel_fork" = 1 ] || [ "$maps_modules" = 1 ] \
+                    || [ "$continuations" = 1 ] \
                     || [ "$artifact_role" = side-module ]; } \
                 && ! wasm_has_complete_fork_instrumentation "$src"; then
                 # WHY reject every partial ABI marker before reinstrumenting:
@@ -570,8 +580,10 @@ install_local_binary() {
                 if [ "$pre_optimize" != none ]; then
                     instrument_args+=(--pre-optimize "$pre_optimize")
                 fi
-                if [ "$post_optimize" != Os ]; then
-                    instrument_args+=(--post-optimize "$post_optimize")
+                # On-demand output, the default, runs no post-optimizer: its
+                # resume map names exact offsets in the instrumented code.
+                if [ "$resume" = replay ]; then
+                    instrument_args+=(--resume replay --post-optimize "$post_optimize")
                 fi
                 if [ "$require_facts" = true ]; then
                     instrument_args+=(--require-facts)
@@ -640,7 +652,7 @@ install_local_binary() {
         "$repo_root/scripts/run-wasm-fork-instrument.sh" "$src" \
             --verify-original "$WASM_POSIX_DEP_OUT_DIR/$original_artifact" || return 1
     fi
-    wasm_drop_compiler_facts "$src" || return 1
+    wasm_drop_build_only_sections "$src" || return 1
 
     if [ "$install_local_mirror" = "1" ]; then
         local source_parent

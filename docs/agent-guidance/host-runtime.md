@@ -48,11 +48,24 @@ WebKit/JavaScriptCore — Safari on every device, and Bun — a shared
 `maxByteLength` are charged against one process-wide reservation pool the
 moment the object is constructed, whether or not a single page is ever
 touched. When the pool is exhausted the constructor throws `Out of memory`
-with resident memory still low, and there is no recovery except declaring
-smaller ceilings. V8 and SpiderMonkey reserve address space lazily, so a
-ceiling that is invisible on Chrome, Firefox, and Node can still make Safari
-fail. Before adding or raising any ceiling, ask what it costs on the engine
-that charges it, and check whether the ceiling can even be reached. The
+with resident memory still low. Retired memories keep their charge until the
+collector runs, so a refusal caused by them clears after collection, and the
+allocator retries it (see "Process memory reclamation" in
+`docs/browser-support.md`). Live ceilings do not clear: only smaller
+declarations make room for them. V8 charges no ceiling, but it reserves a
+fixed 8 GiB of address space for every wasm32 memory, so a Chromium renderer
+holds about 125 live plus uncollected memories whatever their maximum.
+SpiderMonkey reserves lazily. A ceiling that is invisible on Chrome, Firefox,
+and Node can still make Safari fail. Before adding or raising any ceiling,
+ask what it costs on the engine that charges it, and check whether the
+ceiling can even be reached.
+
+Garbage-collection timing is a platform boundary here, not a mechanism to
+lean on. No JavaScript API frees a `WebAssembly.Memory`, so the allocator's
+retirement pace, its collection-pressure hook and its refusal retry all
+compensate with timers and deadlines. Keep ownership and correctness
+independent of collection; let timing decide only when a waiting allocation
+proceeds, and point each timing-based site's WHY comment at that section. The
 machine's filesystem metadata and caches live in the kernel's linear memory
 (see `docs/architecture.md`, "Filesystem"). Ephemeral rootfs/tmpfs content
 also remains resident, but experimental persistent image data uses positioned
@@ -69,6 +82,12 @@ budgets live in
 `host/src/runtime-memory-profile.ts`; when a budget forces a smaller address
 space than a caller asked for, report the reduction rather than applying it
 silently.
+
+Hold an object only for the garbage collector's sake with `keepReachable`
+(`host/src/keep-reachable.ts`), never with a variable that is only written.
+Production bundles drop such a variable and what it held, while the
+development server keeps it. A `FinalizationRegistry` lost this way never
+calls back, and an allocation made for its side effect does not happen.
 
 That budget is also visible to the guest, and must stay that way. A process
 address space is a bounded Wasm linear memory, so `getrlimit(RLIMIT_AS)`
@@ -124,9 +143,18 @@ exact old memory registration before committing an asynchronously prepared
 replacement, and check that its exec syscall channel is still pending. A
 teardown wake can complete the channel before removing the registration.
 Cancel stale work before changing Rust state. After replacement,
-retire the old image through the same generation ledger as exit, termination,
-and destroy, including failure cleanup. Direct lease release is for allocations
+retire the old image through the program driver, as exit, termination and
+destroy do, including failure cleanup. Direct lease release is for allocations
 that were never published, not an old image another teardown may also own.
+
+How a program ends is decided in Rust
+(`crates/runtime-core/src/program_control/`): the order of steps, how long to
+wait for a Worker's fence, and whether its memory counts as exactly released.
+A host reports facts through `ProgramDriver` (`host/src/program-driver.ts`)
+and performs the effects it gets back. Do not end a Worker, release a lease or
+detach a process beside it. What one engine does differently belongs in that
+host's `ProgramPlatform` record (`host/src/program-runtime.ts`). When you change a rule, extend the test
+that runs the machine through every order of events (`tests.rs` there).
 
 If a deferred Worker factory throws before returning its backing handle,
 the host has no listener that can receive an ownership fence. Proceed with
@@ -154,6 +182,11 @@ concurrent launches with a requested working directory on both hosts.
 | Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` |
 | Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
 | Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
+| Starting programs | shared `host/src/program-launcher.ts` | shared `host/src/program-launcher.ts` |
+| What an entry runs programs with | shared `host/src/program-runtime.ts` | shared `host/src/program-runtime.ts` |
+| Ending programs | shared `host/src/program-driver.ts` | shared `host/src/program-driver.ts` |
+| Events of a program's main Worker | shared `host/src/program-worker-events.ts` | shared `host/src/program-worker-events.ts` |
+| Launching and ending pthread Workers | shared `host/src/thread-workers.ts` | shared `host/src/thread-workers.ts` |
 | Kernel-worker lifecycle helpers | shared `host/src/process-lifecycle.ts` | shared `host/src/process-lifecycle.ts` |
 | Protocol types both entries declare | shared `host/src/kernel-protocol-shared.ts` | shared `host/src/kernel-protocol-shared.ts` |
 
@@ -227,7 +260,7 @@ What this means when you touch host code:
   `closedir`. A host must issue distinct handles for distinct directories (the
   kernel's walk holds several at once), keep directory ids disjoint from file
   ids (one `close` serves both), and answer `fstat`, `fstatfs`, `fpathconf`,
-  `fchmod`, `fchown`, and `fsync` on a directory handle as well as a file one.
+  `fchmod`, and `fsync` on a directory handle as well as a file one.
 - **The whole family is optional.** It is reachable only under a mount whose
   root handle the host published through
   `kernel_rootfs_set_foreign_mount_roots`. A host with no host-backed mount
@@ -236,8 +269,6 @@ What this means when you touch host code:
   and `symlink` name an entry that does not exist yet or is about to stop
   existing; `lstat`, `lchown` and an `AT_SYMLINK_NOFOLLOW` `utimensat` name an
   entry the host must not open, because opening a symlink follows it.
-- **`PlatformIO`'s remaining path methods are host-internal.** They implement
-  the `*at` methods; the kernel calls none of them.
 
 The host's other filesystem duty is to be a byte pipe for the kernel-owned
 `/`: `host_image_read` serves positioned reads of the boot image the worker
@@ -249,15 +280,13 @@ into a filesystem of its own.
 `docs/abi-versioning.md` ("ABI 49") lists the import set.
 
 The kernel decides what an exec or `posix_spawn` runs; the host instantiates
-it. `kernel_spawn_process` reads the spawn request from the caller's memory
-and refuses a target a launch could not run before any file action;
-`kernel_exec_target_admit` says whether a retained target is a `#!` script or
-a program runnable under this ABI; `kernel_exec_commit` sets the new image's
-pointer width. Do not add host code that parses a spawn request or an exec
-target to make one of those decisions. The one remaining host check is the
-fork-instrumentation contract in `describeWasmArtifactPolicyFailures`, which
-stays in TypeScript until the fork work brings its decoders into
-`crates/wasm-artifact`. `docs/abi-versioning.md` ("ABI 51") lists the exports.
+it. `kernel_launch_spawn`, `kernel_launch_exec` and `kernel_launch_first` read
+what is asked for and run the whole launch. The kernel finds the program,
+follows a `#!` script to its interpreter, says whether it can run under this
+ABI, commits it and answers the caller. The host compiles, makes the memory and
+starts the Worker when `kernel_program_report` says so. Do not add host code
+that parses a spawn request or an exec target to make one of those decisions.
+`docs/abi-versioning.md` ("Host adapter 89" and "90") lists the exports.
 
 Worker protocols are contracts. Spawn, fork, exec, clone, exit, terminate,
 thread exit, crash, syscall trace, PTY, framebuffer, audio, network, VFS, and

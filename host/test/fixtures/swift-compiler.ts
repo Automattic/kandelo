@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { extractZipEntry, parseZipCentralDirectory } from "../../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 const repoFile = (path: string) => new URL(`../../../${path}`, import.meta.url);
 

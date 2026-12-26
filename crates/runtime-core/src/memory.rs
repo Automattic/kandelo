@@ -18,7 +18,7 @@ static LAST_ADDRESS_SPACE_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_ANONYMOUS_OBJECT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn next_identity(sequence: &AtomicU64) -> Option<u64> {
-    sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    sequence.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .ok().map(|previous| previous + 1)
 }
 
@@ -277,6 +277,8 @@ pub enum MmapRefusal {
     /// memory budget or the kernel heap is exhausted. Which of the two is not
     /// known here: both surface as `ENOMEM` from the allocation.
     KernelMemoryExhausted,
+    /// The host could not make the process's memory that large.
+    HostMemoryExhausted,
 }
 
 impl MemoryManager {
@@ -331,6 +333,38 @@ impl MemoryManager {
         self.mappings
             .iter()
             .any(|m| m.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
+    }
+
+    /// Whether this process's mappings need the kernel Worker's coherence step
+    /// at a syscall boundary. `group` is its memory group, if it is in one.
+    ///
+    /// The step exists because ordinary processes have separate linear
+    /// memories: a `MAP_SHARED` region is a copy in each, and the kernel
+    /// Worker publishes one process's stores and imports its peers' at each
+    /// boundary. A mapping of the process's own group needs none. Every member
+    /// maps the same physical frames, so a store is already visible to its
+    /// peers, and no mirror of it is registered anywhere to synchronize. A
+    /// shared mapping of a leased rootfs file needs none either: no one can
+    /// write the file or the mapping while the lease lasts.
+    ///
+    /// Attached SysV segments are not in this table's flags (`shmat` maps
+    /// private memory and mirrors the segment): ask
+    /// `SharedMappingTable::sysv_mapping_count_for` as well.
+    pub fn needs_shared_mapping_step(&self, group: Option<u32>) -> bool {
+        match group {
+            None => self.has_shared_mapping(),
+            Some(group) => self.has_unsupported_group_shared_mapping(group),
+        }
+    }
+
+    /// Whether every `MAP_SHARED` mapping is anonymous. The caller can then
+    /// reconcile them without reading another process's memory
+    /// ([`SharedMappingTable::sync_anonymous_from_process`]).
+    pub fn shared_mappings_are_anonymous(&self) -> bool {
+        self.mappings
+            .iter()
+            .filter(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
+            .all(|mapping| mapping.file.is_none() && mapping.flags & wasm_posix_shared::mmap::MAP_ANONYMOUS != 0)
     }
 
     pub(crate) fn has_unsupported_group_shared_mapping(&self, group: u32) -> bool {
@@ -529,26 +563,7 @@ impl MemoryManager {
             self.munmap_prepared(hint, aligned_len);
             hint
         } else {
-            // A non-null address without MAP_FIXED is a placement hint. Wasm
-            // mappings use 64 KiB pages, so mirror mmap's page-boundary
-            // behavior by rounding the hint down and using it only when the
-            // complete range is available. An unusable hint falls back to
-            // the ordinary first-fit search without replacing anything.
-            let rounded_hint = hint & !0xFFFF;
-            let hinted_addr = if rounded_hint >= self.mmap_base.max(self.program_break)
-                && self.can_grow_at(rounded_hint, aligned_len)
-            {
-                Some(rounded_hint)
-            } else {
-                None
-            };
-
-            // Find the first gap in [mmap_base, max_addr) when the hint is
-            // absent or unusable. Mappings are kept sorted by address.
-            let addr = match hinted_addr.or_else(|| self.find_gap(aligned_len)) {
-                Some(a) => a,
-                None => return Err(MmapRefusal::AddressSpaceExhausted),
-            };
+            let addr = self.placement(hint, aligned_len).ok_or(MmapRefusal::AddressSpaceExhausted)?;
             if self.mappings.try_reserve(1).is_err() {
                 return Err(MmapRefusal::KernelMemoryExhausted);
             }
@@ -671,6 +686,34 @@ impl MemoryManager {
         mapping.file_offset = original.file_offset;
         mapping.file = original.file;
         mapping.anonymous_backing = original.anonymous_backing;
+    }
+
+    /// Where a mapping of `aligned_len` bytes without MAP_FIXED goes.
+    pub fn placement(&self, hint: usize, aligned_len: usize) -> Option<usize> {
+        // A non-null address without MAP_FIXED is a placement hint. Wasm
+        // mappings use 64 KiB pages, so mirror mmap's page-boundary
+        // behavior by rounding the hint down and using it only when the
+        // complete range is available. An unusable hint falls back to
+        // the ordinary first-fit search without replacing anything.
+        let rounded_hint = hint & !0xFFFF;
+        if rounded_hint >= self.mmap_base.max(self.program_break) && self.can_grow_at(rounded_hint, aligned_len) {
+            return Some(rounded_hint);
+        }
+        // Find the first gap in [mmap_base, max_addr) when the hint is
+        // absent or unusable. Mappings are kept sorted by address.
+        self.find_gap(aligned_len)
+    }
+
+    /// Whether every mapping in the range is private anonymous memory, so
+    /// that unmapping it releases no file, device or shared memory.
+    pub fn unmaps_private_memory(&self, addr: usize, len: usize) -> bool {
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
+        let end = addr.saturating_add(len);
+        self.mappings.iter().filter(|m| m.addr < end && m.addr.saturating_add(m.len) > addr).all(|m| {
+            m.file.is_none()
+                && m.exact_mapping.is_none()
+                && m.flags & (MAP_SHARED | MAP_ANONYMOUS) == MAP_ANONYMOUS
+        })
     }
 
     /// Find the first gap in [mmap_base, max_addr) that can fit `needed` bytes.
@@ -2301,13 +2344,20 @@ mod tests {
 pub const FILE_PAGE_SIZE: usize = 4096;
 
 /// Dirty pages a write-through publication persists together once the I/O
-/// budget is half used: one persistent-journal batch.
-const PUBLICATION_WRITEBACK_PAGES: usize =
-    crate::persistent_overlay::CACHE_BLOCKS * crate::persistent_overlay::FILE_BLOCK_BYTES / FILE_PAGE_SIZE;
+/// budget is half used.
+const PUBLICATION_WRITEBACK_PAGES: usize = 64;
 
 fn io_memory_half_used() -> bool {
     let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
     used >= limit.div_ceil(2)
+}
+
+/// Whether the I/O budget is down to the eighth a persistent journal's
+/// checkpoint needs for its own staging. Dirty pages must not take that: only
+/// the checkpoint can make a full log accept them.
+fn io_memory_nearly_used() -> bool {
+    let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
+    used >= limit - limit / 8
 }
 
 /// `st_mode` file-type mask and the regular-file type.
@@ -2447,9 +2497,8 @@ pub trait SharedMappingIo {
     fn content_generation(&mut self, _handle: i64) -> Option<u64> {
         None
     }
-    /// Backend-qualified identity for a handle, derived from the live handle
-    /// and never from a pathname. `None` means the backend cannot name the
-    /// object stably, which makes it ineligible for a shared backing.
+    /// Identity for a handle, derived from the live handle and never from a
+    /// pathname. `None` means the host cannot name the object stably, which makes it ineligible for a shared backing.
     fn handle_identity(&mut self, handle: i64, dev: u64, ino: u64) -> Option<String>;
     /// Keep the object behind a handle alive for as long as a backing
     /// references it. POSIX: `mmap` adds a reference to the file that a later
@@ -2525,15 +2574,8 @@ pub trait SharedMappingIo {
 /// The host also refuses a negative `dev`. That has no counterpart here and
 /// must not grow one: `dev` is `u64`, so the branch could never be taken.
 ///
-/// # `dev` must already be qualified
-///
-/// The host's key carries a backend qualifier (`vfs:{backendId}:{dev}:{ino}`)
-/// and this one does not. That is safe only because `VirtualFileSystem`'s
-/// `qualifyStat` keys its device map on the backend *object* and hands out
-/// globally unique device ids, so alias mounts agree and distinct backend
-/// instances cannot collide. Every `dev` reaching this function must be such a
-/// qualified device number. A backend-local `dev` read straight from a mount
-/// would let two files in two different directories alias onto one backing.
+/// `dev` is a device number as guests see it, which the kernel gives out
+/// (`hostdir::metadata`), so files of two host file systems never meet.
 pub fn file_identity_key(dev: u64, ino: u64) -> Option<String> {
     if ino == 0 {
         return None;
@@ -3723,8 +3765,7 @@ pub mod sync_force {
 ///
 /// Not fenced, deliberately: `stat`/`fstat` (a store never changes the size,
 /// and POSIX lets the timestamps lag), `close`, locks and `lseek` (no
-/// content), and file-change notifications. `mmap` of a private copy
-/// populates through `pread`, which is fenced.
+/// content), and file-change notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DescriptorFence {
     /// The syscall touches no file content.
@@ -3749,6 +3790,7 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         SYS_COPY_FILE_RANGE, SYS_FALLOCATE, SYS_PREADV, SYS_PREADV2, SYS_PWRITEV, SYS_PWRITEV2,
         SYS_SENDFILE, SYS_SPLICE,
     };
+    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
     // Named as the host names them, so the parity check can compare lists.
     const SYS_READ: u32 = S::Read as u32;
     const SYS_WRITE: u32 = S::Write as u32;
@@ -3762,6 +3804,7 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
     const SYS_TRUNCATE: u32 = S::Truncate as u32;
     const SYS_OPEN: u32 = S::Open as u32;
     const SYS_OPENAT: u32 = S::Openat as u32;
+    const SYS_MMAP: u32 = S::Mmap as u32;
     let fd = |index: usize| Some(args[index] as i32);
     match nr {
         SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_READV | SYS_WRITEV
@@ -3772,6 +3815,9 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         // splice / copy_file_range (fd_in, off_in, fd_out, off_out, ...).
         SYS_SPLICE | SYS_COPY_FILE_RANGE => DescriptorFence::Fds([fd(0), fd(2)]),
         SYS_FSYNC | SYS_FDATASYNC | SYS_TRUNCATE => DescriptorFence::InExport,
+        // A private mapping is filled from its file. One that is shared pulls
+        // the others when it joins them.
+        SYS_MMAP if (args[3] as u32) & (MAP_SHARED | MAP_ANONYMOUS) == 0 => DescriptorFence::Fds([fd(4), None]),
         SYS_OPEN if (args[1] as u32) & wasm_posix_shared::flags::O_TRUNC != 0 => {
             DescriptorFence::AllMappedFiles
         }
@@ -3864,17 +3910,20 @@ impl SharedMappingFailures {
 /// | SysV segment | the kernel (`crate::ipc::IpcTable`) | this table (`sysv`) |
 /// | regular file the kernel owns: rootfs, tmpfs (including `/dev/shm`), memfd | the kernel | this table (`mappings`, `file_backings`) |
 /// | regular file on a host-mounted directory | the host | `host/src/kernel-worker.ts` |
-/// | anonymous `MAP_SHARED` region | the host | `host/src/kernel-worker.ts` |
+/// | anonymous `MAP_SHARED` region | the kernel | this table (`mappings`, `anon_backings`) |
 ///
 /// The host drives the kernel halves through `kernel_shared_mapping_*` entry
 /// points in `crates/kernel/src/wasm_api.rs`, at the same points it drives its
 /// own: after `mmap`, at `msync`, `munmap`, `mremap` and `mprotect`, at every
 /// syscall boundary of a process that holds such a mapping, across `fork`, and
-/// at `exec` and teardown. The anonymous-region code below
-/// ([`SharedMappingTable::track_anonymous_mapping`] and its peers) is the
-/// same protocol for the host-owned half and is exercised only by the unit
-/// tests here; the host keeps that half, and host-file mappings, in
-/// TypeScript.
+/// at `exec` and teardown. The host keeps only mappings of files on
+/// host-mounted directories, in TypeScript.
+///
+/// An anonymous region's bytes and snapshots are charged to the I/O budget
+/// like a file mapping's, so `mmap` of one that does not fit fails with
+/// `ENOMEM`. A call that runs in the process's own Worker
+/// (`docs/in-thread-kernel.md`) reconciles the process's anonymous regions
+/// itself: that touches only its own memory and this table.
 ///
 /// # How a kernel-owned file stays coherent with descriptor I/O
 ///
@@ -4069,8 +4118,8 @@ impl SharedMappingTable {
 
     // -- anonymous MAP_SHARED --------------------------------------------
 
-    /// Track a new anonymous `MAP_SHARED` interval, seeding its host-owned byte
-    /// store from the region's current contents.
+    /// Track a new anonymous `MAP_SHARED` interval, seeding its byte store
+    /// from the region's current contents.
     pub fn track_anonymous_mapping(
         &mut self,
         pid: u32,
@@ -4108,8 +4157,8 @@ impl SharedMappingTable {
         Ok(())
     }
 
-    /// Merge this process's anonymous `MAP_SHARED` writes into the host-owned
-    /// backings, then import the complete authoritative result.
+    /// Merge this process's anonymous `MAP_SHARED` writes into the
+    /// authoritative backings, then import the complete authoritative result.
     ///
     /// `seen_version` advances only after *both* steps, so a stale process that
     /// publishes a disjoint write cannot mark unseen peer bytes as observed.
@@ -4167,7 +4216,11 @@ impl SharedMappingTable {
             let snapshot = mapping.snapshot.as_mut().expect("checked above");
             let mut current = [0u8; FILE_PAGE_SIZE];
             let mut changed = false;
-            if mapping.writable {
+            // One comparison in place, where the environment has one, answers
+            // the common case of a region nobody stored to.
+            let compare = mapping.writable
+                && io.process_differs_from_snapshot(pid, map_addr, mapping.len, snapshot)? != Some(false);
+            if compare {
                 for offset in (0..mapping.len).step_by(FILE_PAGE_SIZE) {
                     let chunk = FILE_PAGE_SIZE.min(mapping.len - offset);
                     io.read_process(pid, map_addr + offset as u64, &mut current[..chunk])?;
@@ -4956,6 +5009,12 @@ impl SharedMappingTable {
                             backing.settle();
                             backing.merge_changed_runs(src, snap, mapping.file_offset + offset as u64, io)
                         }
+                        // A full journal awaiting its checkpoint: nothing is
+                        // lost, and the memory comes back once the log is
+                        // empty. EAGAIN makes the caller wait for that and
+                        // run again, resuming at the unaccepted tail. ENOMEM
+                        // here would fail a mapping too large to keep dirty.
+                        Err(Errno::EAGAIN) => Err(Errno::EAGAIN),
                         Err(_) => {
                             // The unaccepted tail still lacks admission. Keep
                             // ENOMEM, retain dirty custody, and report the real
@@ -4977,13 +5036,20 @@ impl SharedMappingTable {
                     // for the refusal below leaves no room to flush. Once the
                     // budget is half used, persist each journal-sized batch as
                     // it fills, as Linux starts writeback at its dirty limit.
-                    // A refused flush keeps its pages dirty for that path.
+                    // A refused flush keeps its pages dirty for that path,
+                    // except when a full journal refused it and memory is
+                    // nearly gone: then stop here with EAGAIN, so the
+                    // checkpoint the caller waits for still has room to run.
                     if backing.writes_through()
                         && backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
                         && io_memory_half_used()
                     {
-                        let _ = backing.flush_all(io);
+                        let flushed = backing.flush_all(io);
                         backing.settle();
+                        if flushed == Err(Errno::EAGAIN) && io_memory_nearly_used() {
+                            failure = Some(Errno::EAGAIN);
+                            break;
+                        }
                     }
                 }
                 Ok(false) => {}
@@ -4998,6 +5064,14 @@ impl SharedMappingTable {
         // freshly read range here would hide unmerged bytes after a refusal.
         mapping.snapshot = Some(snapshot);
         mapping.clean = if failure.is_none() { observed } else { None };
+        // Only this mapping's own runs advanced the backing, and the snapshot
+        // holds each accepted one, so a mapping that was current still is,
+        // even after a partial publication. Leaving it stale would make the
+        // next boundary refresh it, which stages a second whole copy of a
+        // mapping that has just run the budget out.
+        if was_current {
+            mapping.seen_version = backing.version;
+        }
         if let Some(err) = failure {
             if pressure_writeback_failed {
                 self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
@@ -5007,9 +5081,6 @@ impl SharedMappingTable {
         #[cfg(feature = "shared-mapping-proof-verify")]
         if proved { PROOFS_VERIFIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
         if !changed { return Ok(PullOutcome::Unchanged); }
-        if was_current {
-            mapping.seen_version = backing.version;
-        }
         // A write-through backing persists the publication now, so a
         // descriptor `read` sees it.
         if backing.writes_through() {
@@ -5193,21 +5264,21 @@ impl SharedMappingTable {
 
     /// Track a new SysV attachment. The kernel owns the segment's identity,
     /// lifetime and bytes; this records what the attachment last observed.
-    pub fn track_sysv_mapping(
+    pub(crate) fn track_sysv_mapping(
         &mut self,
         pid: u32,
         map_addr: u64,
         seg_id: i32,
         size: usize,
         read_only: bool,
-        io: &mut dyn SharedMappingIo,
+        io: &mut (impl SysvMappingIo + ?Sized),
     ) -> Result<(), Errno> {
         if self.sysv_mapping(pid, map_addr).is_some() { return Err(Errno::EEXIST); }
         let version = if self.sysv_versions.contains_key(&seg_id) { None } else {
             Some(self.sysv_versions.prepare_io(seg_id, 0)?)
         };
         let mut snapshot = IoBuffer::try_filled(size, 0)?;
-        io.shm_read(seg_id, 0, &mut snapshot)?;
+        io.read_sysv_segment(seg_id, 0, &mut snapshot)?;
         let seen_version = self.sysv_segment_version(seg_id);
         let process = if self.sysv.contains_key(&pid) { None } else {
             Some(self.sysv.prepare_io(pid, ProcessMappings::new(PreparedMap::new()))?)
@@ -5225,7 +5296,7 @@ impl SharedMappingTable {
                 segment_offset: 0,
             },
         )?;
-        io.write_process(pid, map_addr, &prepared.value().snapshot)?;
+        io.write_sysv_process(pid, map_addr, &prepared.value().snapshot)?;
         if let Some(version) = version { self.sysv_versions.publish_io(version); }
         if let Some(process) = process { self.sysv.publish_io(process); }
         self.sysv.get_mut(&pid).expect("prepared process missing").publish_io(prepared);
@@ -7261,7 +7332,7 @@ mod shared_mapping_tests {
         assert_eq!(&snapshot[..accepted], &alloc::vec![b'A'; accepted]);
         assert_eq!(&snapshot[accepted..], &alloc::vec![b'.'; len - accepted]);
         assert!(table.file_backing(&key).unwrap().version > 0);
-        assert_eq!(table.mapping(1, 0).unwrap().seen_version, 0);
+        assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
         assert!(table.mapping(1, 0).unwrap().clean.is_none());
         assert_eq!(&io.files[&10][offset..offset + 3], b"AAA");
         assert_eq!(&io.files[&10][offset + 3..], &alloc::vec![b'.'; len - 3]);
@@ -7276,6 +7347,51 @@ mod shared_mapping_tests {
         table.pull_backing(&key, None, &mut io).unwrap();
         assert_eq!(io.files[&10][offset], b'B');
         assert_eq!(&io.files[&10][offset + 1..], &alloc::vec![b'A'; len - 1]);
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+    }
+
+    #[test]
+    fn pull_pressure_on_a_full_journal_waits_for_its_checkpoint_and_resumes() {
+        // A mapping larger than the I/O budget has room to keep dirty, on a
+        // journaled root whose log fills partway: the publication must ask
+        // its caller to wait (EAGAIN), not report ENOMEM or a lost write.
+        let len = 4 * FILE_PAGE_SIZE;
+        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
+        io.poke(1, 0, &alloc::vec![b'A'; len]);
+        // Room for some dirty pages and the call's own lists, not for all four.
+        let _limit = crate::io_buffer::test_budget(held + 2 * one_page);
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
+        assert!(io.losses.is_empty());
+        assert!(!table.take_writeback_error(1, 0, len as u64));
+        // The accepted prefix is this mapping's own, so it is still current
+        // and the next boundary has nothing to refresh.
+        assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
+        // The checkpoint emptied the log: the same call finishes the rest.
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
+        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+        assert!(io.losses.is_empty());
+    }
+
+    #[test]
+    fn pull_on_a_full_journal_leaves_memory_for_its_checkpoint() {
+        let len = 4 * PUBLICATION_WRITEBACK_PAGES * FILE_PAGE_SIZE;
+        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
+        io.poke(1, 0, &alloc::vec![b'A'; len]);
+        // Room for more than one batch of dirty pages, but an eighth of the
+        // budget is gone once the first batch is dirty.
+        let limit = held + (PUBLICATION_WRITEBACK_PAGES + 32) * one_page;
+        let _limit = crate::io_buffer::test_budget(limit);
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), PUBLICATION_WRITEBACK_PAGES);
+        assert!(limit - crate::io_buffer::IO_MEMORY.usage().0 >= 31 * one_page);
+        assert!(io.losses.is_empty());
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
+        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
         assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
     }
 
@@ -9501,9 +9617,14 @@ mod shared_mapping_tests {
         assert_eq!(descriptor_fence_for(S::Open as u32, &args(0, rdwr, 0)), DescriptorFence::None);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, trunc)), DescriptorFence::AllMappedFiles);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, rdwr)), DescriptorFence::None);
-        for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32, S::Mmap as u32] {
+        for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32] {
             assert_eq!(descriptor_fence_for(nr, &args(3, 0, 0)), DescriptorFence::None);
         }
+        let map = |flags: u32| descriptor_fence_for(S::Mmap as u32, &[0, 4096, 1, flags as i64, 9, 0]);
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED};
+        assert_eq!(map(MAP_PRIVATE), one(9));
+        assert_eq!(map(MAP_SHARED), DescriptorFence::None);
+        assert_eq!(map(MAP_PRIVATE | MAP_ANONYMOUS), DescriptorFence::None);
     }
 
     /// Hazard 1: a newcomer's join used to refresh every existing observer

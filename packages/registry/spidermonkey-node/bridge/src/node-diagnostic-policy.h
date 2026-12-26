@@ -30,6 +30,15 @@ inline constexpr Format kInvalidRepeatCount{
     "Invalid count value: {0}", 1, ErrorKind::Range};
 inline constexpr Format kInvalidStringLength{
     "Invalid string length", 0, ErrorKind::Range};
+// {1} is the object that owns the accessor, formatted as V8 formats objects
+// in messages: "#<Constructor>", "[object Tag]" or an error's own summary.
+inline constexpr Format kGetterOnly{
+    "Cannot set property {0} of {1} which has only a getter", 2,
+    ErrorKind::Type};
+inline constexpr Format kInvalidArrayBufferLength{
+    "Invalid array buffer length", 0, ErrorKind::Range};
+inline constexpr Format kInvalidArrayBufferMaxLength{
+    "Invalid array buffer max length", 0, ErrorKind::Range};
 
 inline bool IsInvalidRepeatCount(double count) {
   return count < 0 || !std::isfinite(count);

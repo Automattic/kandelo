@@ -308,7 +308,7 @@ normal static archive resolution.
 ### With dynamic loading (dlopen)
 
 ```bash
-# Build the main program; -rdynamic exports its symbols to the modules it loads
+# Build the main program; -rdynamic makes its symbols visible to the modules it loads
 wasm32posix-cc -rdynamic main.c -o main.wasm
 
 # Build a shared library (a side module)
@@ -322,8 +322,10 @@ table imports, pointer globals, and GOT entries are width-specific.
 `dlopen`, `dlsym`, `dlclose` and `dlerror` come from libc, with or without
 `-ldl`. The SDK requires its matching wasm-ld to link programs that use
 the loader and to build side modules. Rebuild both sides when moving to
-this SDK. Already-built ABI-56 executables that use the old loader imports
-can still run with their existing side modules. Go's internal linker
+this SDK. New executables import loader version 3
+([side module mapping](program-extensions.md#side-module-mapping-version-3)).
+Already-built executables that import loader version 1 or 2, or the ABI-56 loader
+imports, can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 
 A program running in a memory group (a grouped program, such as ScummVM on
@@ -348,14 +350,193 @@ library installed beside its variant is refused. A
 library built inside Kandelo with its own clang has no variant, so only
 ordinary processes can load it.
 
+### Programs that share libraries
+
+A program can be linked against `.so` files, as on macOS, Linux and the BSDs.
+All programs that use such a library share one copy of its file and of its
+compiled code. Each process still has its own copy of the library's writable
+data. A library is linked statically unless its package or the program says
+otherwise.
+
+**Build the library** with `-fkandelo-shared-libraries` in `CC`, for every
+compile and link of its package. Compiles are then position-independent and
+have Unix default visibility, so the library offers every symbol its code does
+not mark hidden. `-shared` records the library's `-soname`. Ship the `.a` as
+well, so programs keep the choice.
+
+```bash
+CC="wasm32posix-cc -fkandelo-shared-libraries -fkandelo-link-default=shared"
+$CC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
+ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
+```
+
+**Set the library's default** with `-fkandelo-link-default=shared` or `static`
+(the default) on that `-shared` link. The `.so` file records it. Programs that
+use the library then follow it without changes:
+
+```bash
+wasm32posix-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
+```
+
+**Override it in a program** for one library or for all of them:
+
+```bash
+-fkandelo-link=static                      # every library
+-fkandelo-link=greet:static,gtk-3:shared   # these two
+```
+
+The most specific setting wins: the program's choice for that library, its
+choice for all libraries, the library's default. `-static` means
+`-fkandelo-link=static`. `-Wl,-Bstatic` and `-Wl,-Bdynamic` choose for the
+libraries after them. All of this also applies when a build system passes a
+library as a path, such as `/usr/lib/libgreet.so` or
+`/usr/lib/libgreet.so.1.0`. A `.so` that was not built with the option is a
+plugin, and no program can be linked against it.
+
+A program file that reads a library's *variables*, or takes the address of one
+of its functions, needs `-fPIC`; calling functions does not. The linker names
+the symbol when it is missing. A library
+whose variables are part of its interface can add `-fPIC` to `Cflags` in its
+pkg-config file, so that programs get it without changes. Such a program also
+takes its run path from `-Wl,-rpath`.
+
+Both programs and libraries need the fork instrumenter, like every program
+that loads modules. Package builds use `scripts/run-wasm-fork-instrument.sh`,
+with `--entry env.fork` for a library. `cc` inside Kandelo does it itself.
+
+**Which default to set** is the porter's judgment;
+[the package guide](agent-guidance/packages-and-builds.md#static-or-shared-by-default)
+has hints.
+
+**At start,** libc finds, loads and binds all libraries. Then it runs the
+libraries' constructors with dependencies first, and the program's after
+them. The C++ runtime is ready before any of them. libc looks for a library in
+`LD_LIBRARY_PATH` (not for set-ID programs), the program's run path, `/lib`,
+`/usr/local/lib` and `/usr/lib`. It first looks for a library's own
+dependencies beside that library. If a library or symbol is missing, the
+program prints the reason and exits with status 127:
+
+```
+main: error while loading shared libraries: symbol not found: greet
+```
+
+**Differences from other systems:**
+
+- libc is part of each program, not a library. The link includes the libc
+  functions the libraries need and fails if one does not exist. A library
+  updated later to need another libc function stops the program at start until
+  the program is linked again.
+- The link must name every library of the process, also those that only
+  another library uses, because it takes the libc functions they need from
+  them. So a library's pkg-config file lists the libraries it uses in
+  `Requires`, not `Requires.private`. A program that misses one stops at start
+  with "unresolved side module binding".
+- A library calls its own ordinary functions, even when the program has one of
+  the same name. A program can replace only a function that the library
+  declares weak (`__attribute__((weak))`) and exports. If the library takes the
+  address of such a function, it still gets its own.
+- A program cannot name a library's thread-local variable. The library must
+  offer a function for it. `errno` works.
+- Libraries cannot depend on each other in a cycle.
+- `-Wl,--version-script` hides no symbols.
+
+**C++ libraries** take the C++ runtime from the program, so exceptions,
+`dynamic_cast` and `typeid` work across the boundary, and a type or an inline
+variable that several modules define is one object. Link C++ programs with
+`wasm32posix-c++` as usual. A C program that uses a C++ library adds
+`-lc++ -lc++abi`. Two limits remain. The SDK inside Kandelo cannot build C++
+libraries for this yet, because it does not carry `libunwind-module.a`. And a
+C++ library that is opened with `dlopen` and shares template types with its
+own dependency has its own copy of them.
+
+#### The GL driver as a shared library
+
+`-lEGL -lGLESv2` links the driver into the program, from the archives in the
+sysroot. A `.so` cannot use those archives: they are not position-independent,
+and a driver in each library would give one process several, each with its own
+current context. The `kandelo-gl` package builds the same driver as one shared
+library, `libkandelo-gl.so.1`. Its `libEGL.so` and `libGLESv2.so` are that file
+under other names, so `-lEGL -lGLESv2` against the package adds one library.
+
+- **A shared library that calls EGL or GLES** depends on `kandelo-gl` and links
+  `-lEGL -lGLESv2` from it. Images then install the driver with the library.
+- **A program linked against such a library** depends on `kandelo-gl` too and
+  links `-lEGL -lGLESv2` from it, even if it makes no GL call itself.
+- **Any other program** needs nothing and keeps the static driver.
+- **A program that takes the address of a GL function,** as some GL loaders do
+  for their tables, needs `-fPIC` with the shared driver.
+- **A process has one driver.** If a program has the driver linked in all the
+  same and is linked against the shared one too, its own copy serves its
+  libraries and the shared one stays unused. This cannot work for a library
+  that a program opens with `dlopen`, because the link does not know what it
+  needs: link a program whose plugins draw against the shared driver.
+- **Fork** works as with the static driver. The child has none of the parent's
+  contexts and calls `eglInitialize` again. The shared driver stays loaded
+  after the last `dlclose` once EGL was initialized, as Mesa's does.
+
+**Static stays the default for programs.** The driver has about 1,800
+functions, well below the size at which sharing makes a program start faster
+or measurably saves memory. What sharing saves is file size, from the second
+program on:
+
+| Bytes | Ordinary | Memory-group variant |
+|---|---:|---:|
+| Shared driver | 2,020,220 | 2,237,088 |
+| Test program linked shared | 136,345 | 170,868 |
+| The same program linked static | 1,346,528 | 1,534,817 |
+
+An image carries both builds of a GL program and of the driver. The driver
+therefore adds 4.3 MB, or about 1 MB compressed, and this program takes 2.6 MB
+less when it is linked shared.
+
+| Median, static / shared | Node | Chromium | Firefox | WebKit |
+|---|---:|---:|---:|---:|
+| First start on a machine, ms | 101 / 155 | 59 / 102 | 112 / 154 | 119 / 189 |
+| Later starts, ms | 21 / 31 | 19 / 32 | 29 / 39 | 40 / 61 |
+| Later start to a first frame, ms | 190 / 168 | 85 / 81 | 56 / 60 | 63 / 74 |
+| `glGetError`, ns | 134 / 109 | 128 / 107 | 104 / 121 | 140 / 117 |
+| `glUniform4f`, ns | 360 / 287 | 326 / 293 | 249 / 278 | 360 / 320 |
+| `glDrawArrays`, µs | 14.0 / 12.6 | 23.4 / 23.4 | 16.8 / 18.6 | 12.3 / 12.7 |
+| Memory with four programs, MiB | 610 / 606 | 524 / 532 | 737 / 742 | 585 / 619 |
+
+These are five rounds with `benchmarks/shared-libraries/measure-gl.ts` on an
+Apple M5 Max that other work kept busy (load average 13 to 30), on 2026-12-25.
+The shared start loads two libraries, the driver and a small one that draws.
+Node draws on the tests' WebGL 2 double. The later starts differ in every
+engine, though the ranges touch in WebKit. The frame times overlap, and so do
+WebKit's call times. A call into the shared driver is therefore not
+consistently dearer or cheaper.
+
+The memory is what the whole engine holds, machine included, while four
+different programs that drew one frame stay open. It is the least of 20
+readings, because engines keep garbage for long. The ranges overlap in every
+engine, by far more than the medians differ, so sharing neither saves nor
+costs a measurable amount here. The one exact number is guest memory: 10.39 MiB
+for each program linked shared and 10.14 MiB for each linked static. A program
+that uses much more of the driver was not measured.
+
 #### Plugin modules and the programs that load them
 
 A side module carries no libc. The process resolves the module's imports
 against the executable, its global scope and the module's dependencies.
 `dlerror()` reports an unresolved required symbol. A program that loads
-plugins uses `-rdynamic` (or `-Wl,--export-dynamic`, `-Wl,-E`) to export
-the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
-`export_dynamic: true` and Libtool's `-export-dynamic` request this.
+plugins uses `-rdynamic` (or `-Wl,--export-dynamic`, `-Wl,-E`) to make
+the symbols the plugins need visible to them. CMake's `ENABLE_EXPORTS`,
+Meson's `export_dynamic: true` and Libtool's `-export-dynamic` request this.
+
+A symbol that only `-rdynamic` or `-Wl,--export-all` selects gets a row in
+the program's dynamic symbol index (a table slot or an address) and is not
+also a Wasm export. To check that a program provides what its plugins
+need, compare against its rows and exports with
+`cargo xtask side-module-imports --missing <program> <plugin>...`, not
+against its Wasm exports alone.
+The loader binds plugins through those rows. Every guest thread
+instantiates its program, and engines create an object per export per
+instance, so exports the loader does not use would cost memory in every
+thread. A symbol that something outside the guest loader must find as a
+Wasm export (a host, an embedder or a test reading the module's exports)
+needs `-Wl,--export=<symbol>`. An explicit export keeps its index row,
+except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
 
 - **The program has a symbol index and canonical function pointers.**
   The linker emits the index and table entries in a single link. Looking
@@ -384,19 +565,19 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   `dylink.0` carries dependencies for side modules. Cyclic dependencies
   and side TLS exports remain unsupported by this loader.
 
-- **`-rdynamic` exports.** Unix build systems add `-rdynamic` for the same
-  reason, so a program's modules can call it; bash's configure and
-  NetHack's Linux hints do. It now exports every default-visibility symbol
-  the program links, and each export is kept and instrumented (bash had
-  3,700). A package that loads no modules drops it.
+- **`-rdynamic` selects symbols.** Unix build systems add `-rdynamic` for
+  the same reason, so a program's modules can call it; bash's configure
+  and NetHack's Linux hints do. It selects every default-visibility symbol
+  the program links, and each one is kept, given an index row and
+  instrumented (bash had 3,700). A package that loads no modules drops it.
 - **Executable code has Unix visibility.** Clang gives WebAssembly symbols
   hidden visibility unless told otherwise, which left `--export-dynamic`,
-  which exports default-visibility symbols, nothing to export. The SDK
+  which selects default-visibility symbols, nothing to select. The SDK
   compiles code that is not position-independent with
   `-fvisibility=default` (a caller's own `-fvisibility` still wins), and
   musl's `libc.a` is built the same way, with musl's internals hidden by
   musl's own annotations. An executable's code is the same either way; only
-  the export set under `--export-dynamic` changes.
+  the symbol set under `--export-dynamic` changes.
 - **Module code keeps hidden visibility.** A compile with `-fPIC`, `-fpic`
   or `-shared` may become a side module, and wasm-ld imports a side
   module's own weak default-visibility definitions (inline functions,
@@ -404,18 +585,19 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   module's definition can preempt them. Hidden visibility keeps private
   functions and C++ implementation details local. The cost: PIC code
   linked into an executable (a Libtool convenience library, a Meson static
-  library under its default `b_staticpic`) is not exported by `-rdynamic`
+  library under its default `b_staticpic`) is not selected by `-rdynamic`
   unless it declares default visibility.
 - **Exporting does not make the program fork-capable.** The SDK's glue
   (the syscall channel, the `fork` entry, compiler builtins) is compiled
-  hidden, so `--export-dynamic` neither exports it nor keeps `fork`, and
+  hidden, so `--export-dynamic` neither selects it nor keeps `fork`, and
   with it the kernel's fork import, in a program that never calls `fork`.
   The loader's four public functions are default, so a plugin can call
-  `dlopen` too. `-Wl,--export-all` is different: it exports and keeps
-  every symbol of every linked object, the glue's `fork` included, so the
-  program must then be fork-instrumented.
+  `dlopen` too. `-Wl,--export-all` is different: it keeps every symbol of
+  every linked object, the glue's `fork` included, so the program must
+  then be fork-instrumented. In a program, the symbols it selects are
+  index rows like `-rdynamic`'s, not Wasm exports.
 
-What `-rdynamic` exports is what the program links. A plugin that calls a
+What `-rdynamic` selects is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
 with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
@@ -423,6 +605,20 @@ likewise needs a program that links `fork` and is fork-instrumented. For
 executables that open named modules, pass `-ldl` to retain that support
 explicitly. A lookup-only executable can still use `-ldl` without
 retaining it.
+
+A plugin's imports normally come from `env`. Some headers name another
+Wasm import module: Node's declare every N-API function in `napi`, so an
+addon built with them imports `napi.*`. The loader binds such an import
+only from a module whose dynamic symbol index declares that it provides
+that import module; with none, `dlopen()` fails with
+`unresolved side module binding: napi.<name>: <addon path>`. Declare it on the link of
+the program or library that defines the functions, with
+`-Wl,--kandelo-provide-import-module=<name>` (repeatable). The
+`spidermonkey-node` executable declares `napi`, so node-gyp addons built
+with stock Node headers load unchanged. `env`, `GOT.*` and `kandelo.*`
+cannot be declared, and wasm-ld refuses the flag on a link that writes no
+dynamic symbol index (a program that cannot `dlopen`, or a side module
+built without the SDK's `-shared`).
 
 A library that programs open by name at run time, rather than a program's
 own plugins, comes with its list. libudev-zero ships `libudev.so`, which SDL
@@ -472,6 +668,10 @@ that needs a libc function the program does not link.
 
 ## What the SDK Does
 
+[SDK workarounds](sdk-workarounds.md) lists everything the SDK does to make
+software written for other systems work, and what it does about compiler
+bugs. This section covers the rest.
+
 ### Compiler flags injected automatically
 
 ```
@@ -488,8 +688,9 @@ that needs a libc function the program does not link.
                                    # __stack_pointer before writing its frame,
                                    # so the overflow check sees it (clang's
                                    # -mno-red-zone is x86-only)
--Wcast-function-type-strict        # Warn about incompatible function pointer casts
--Wno-error=cast-function-type-strict # Keep the warning nonfatal under -Werror
+-Wno-error=cast-function-type-mismatch # Keep the SDK's function-pointer
+                                   # cast warning (below) nonfatal under
+                                   # -Werror
 -fvisibility=default               # Non-PIC compiles only: Unix symbol
                                    # visibility (see "Plugin modules");
                                    # the caller's -fvisibility wins
@@ -505,6 +706,13 @@ that needs a libc function the program does not link.
 # clang's resource directory, as reported by `clang -print-resource-dir`,
 # the same three ways to /usr/lib/llvm/lib/clang/<major>, where Kandelo
 # installs it.
+-include stdc-predef.h             # When <sysroot>/include has it, unless
+                                   # -nostdinc, -nostdlibinc or -ffreestanding
+
+# Builds for a Kandelo guest only (see "Default search directories"):
+-isystem /usr/local/include        # After the caller's -I and -isystem
+-nostdinc++                        # C++ only: the SDK names libc++'s
+-isystem <sysroot>/include/c++/v1  # headers itself, ahead of /usr/local
 ```
 
 The generic LLVM Wasm triple does not imply an operating system. The SDK
@@ -512,6 +720,15 @@ defines the conventional reserved Unix macros because Kandelo supplies a Unix
 and POSIX userspace; it deliberately does not define Linux, FreeBSD, WASI, or
 Emscripten platform macros. This lets upstream source choose generic Unix
 interfaces such as OSS without misrepresenting the kernel it will run on.
+
+musl's `<stdc-predef.h>` is read before every translation unit, as GCC
+reads it for glibc and musl targets and clang reads it on Linux. It
+defines `__STDC_ISO_10646__`, which tells programs that `wchar_t` holds
+Unicode code points, and `__STDC_IEC_559__`, `__STDC_UTF_16__` and
+`__STDC_UTF_32__`. Without it, gnulib, for one, took Kandelo's `wchar_t`
+for an unknown encoding and classified wide characters with its own
+tables instead of musl's `isw*` functions. The SDK names it by its bare
+name, so clang finds the sysroot's copy as a system header.
 
 The file, debug, and macro prefix maps cover paths owned and injected by the
 SDK. Linked Wasm debug information and `__FILE__` strings therefore do not
@@ -528,31 +745,74 @@ The musl objects in the SDK sysroot are compiled with the same Wasm exception
 handling and SjLj lowering flags, so libc calls to `setjmp`/`longjmp` do not
 leave unresolved host imports in linked programs.
 
-A direct cast between incompatible callback types gets a Clang warning.
-A cast through `void *` can erase the information Clang needs. Give callback
-parameters their actual function-pointer types so Clang can also check callers.
-Some C type differences, such as two different pointer parameter types, have
-the same Wasm representation. A warning alone does not establish that the
-program will trap.
+#### Function-pointer casts that trap
 
-In the completed supported-registry run at `d4b37e705b`, the compiler emitted
-this warning in 55 of 338 package names, across 58 package/architecture
-builds. Of 359 scheduled nodes, 329 succeeded, 29 used cached source packages
-or composed products, and one failed. The failed package, `graphics-cts`,
-emitted warnings during compilation and reached its fork-instrumentation
-budget after linking.
-Repeated header and generated-code diagnostics can dominate the output.
-For example, wasm32 libffi emitted 6,289 warnings in its generated dispatch
-code, where a runtime signature selects the typed call.
+A WebAssembly call through a function pointer traps when the called
+function's Wasm signature, the number and value types of its parameters and
+results, differs from the one the call uses. The guest then gets SIGILL,
+and `dmesg` records the engine's reason. macOS, Linux and the BSDs have no
+such check: there a call that passes an unused extra argument usually
+works, so ports carry mismatches that only Kandelo exposes. The SDK makes
+one of these mismatches work: an extra argument at a call through a pointer
+without a prototype ([`unprototyped-call`](sdk-workarounds.md#unprototyped-call)).
 
-A source review of 61 distinct wasm32 diagnostics across basu, Bison, FBDoom,
-gperf, nano, SDL2 and SDL3 found one call with a mismatched Wasm signature.
-SDL2's test timeout registers a no-argument function with a timer API that
-invokes it with two arguments and expects an integer result. Of the other
-60 diagnostics, 53 retained the same Wasm signature and seven involved
-callback identity checks or storage for those checks. These seven packages
-were selected for source review. Their counts do not estimate a registry-wide
-defect rate.
+The SDK's compiler plugin (see below) warns where a function-pointer cast
+makes such a call possible. The warning is in Clang's
+`-Wcast-function-type-mismatch` group, so `-Wno-cast-function-type-mismatch`,
+`-Werror=cast-function-type-mismatch` and `#pragma clang diagnostic` control
+it as usual. The SDK passes `-Wno-error=cast-function-type-mismatch`, so a
+project's `-Werror` doesn't make it fatal:
+
+```
+harness.c:16:39: warning: calling 'bail_out' through 'timer_cb' (aka
+'unsigned int (*)(unsigned int, void *)') traps on WebAssembly:
+'set_timeout' calls this parameter as 'timer_cb', but 'bail_out' has
+signature () -> () and the call uses (i32, i32) -> i32
+[-Wcast-function-type-mismatch]
+harness.c:14:24: note: the parameter is called as 'timer_cb' here
+```
+
+The plugin compares the signatures Clang itself lowers the two function
+types to for the target, so it warns only about casts that change the call.
+On wasm32 every pointer, `int` and `long` is an `i32`, a struct is passed by
+pointer unless it has a single scalar member, and variable arguments pass
+through one pointer. It warns when:
+
+- a cast names a function, through `&`, parentheses or other casts such as
+  `(sig_fn)(void *)f`, and the function's own signature differs from the
+  destination's;
+- a cast converts between two other function-pointer types whose
+  signatures differ; or
+- a function takes a `void (*)(void)` parameter and casts it to one
+  function type, and a call in the same file passes it a function whose
+  signature differs from that type's.
+
+Otherwise a cast to or from `void (*)(void)` or an unprototyped type such as
+`void (*)()` does not warn, except when the function is variadic: called
+without a prototype, it would read a wrong argument list. C programs store
+functions as those types and cast them back to the right type before
+calling, as OpenSSL's provider tables and libffi's dispatch do; whether a
+later cast restores the right type can't be told from one cast. A function
+passed through a plain `void *` loses its type entirely, so give callback
+parameters their actual function-pointer types.
+
+Until 2026-12 the SDK enabled Clang's `-Wcast-function-type-strict`
+instead. It compares C types, so it also warned on casts that keep the Wasm
+signature, such as `void (*)(X509 *)` to `void (*)(void *)`, and on every
+cast back from `void (*)(void)`. It fired in 55 of 338 registry packages. A
+source review of 61 distinct wasm32 diagnostics across basu, Bison, FBDoom,
+gperf, nano, SDL2 and SDL3 found one call with a mismatched Wasm signature:
+SDL2's test harness registers its no-argument `SDLTest_BailOut` as a timer
+callback, which is called with two arguments and expected to return an
+integer. The plugin's warning reports that call. It reports nothing in
+OpenSSL 4.1, whose build emitted about 686,000 strict warnings (99% of a
+525 MB build log), or in Kandelo's libffi port, which emitted 6,289.
+
+Clang's strict warning is still there for a project that asks for it.
+`-Wcast-function-type-strict`, or `-Wcast-function-type`, which includes
+it, reports every cast between incompatible C function types, as it does
+with Clang on macOS, Linux and the BSDs, and `-Werror` makes it fatal. A
+cast that traps then gets both warnings.
 
 ### Compiler facts for fork instrumentation
 
@@ -590,13 +850,18 @@ frames, trailing bytes, size mismatches, invalid text, chunks expanding
 beyond 512 MiB, and sections expanding beyond 16 GiB. This is storage for
 compile-time facts; it changes no guest instructions or runtime ABI.
 
-The CFI flags only produce type information: the plugin records clang's
-type tests and deletes them before optimization, so the generated code is
-the code of an ordinary build. One known exception: when an indirect call
-comes before the first use of a string equal to the file's unmapped name
-(typically `__FILE__` or `assert()` in a file compiled by a relative path),
-the string shares the CFI check's copy, which changes the order and names
-of that object's string data and drops the string's DWARF variable.
+The CFI flags only produce type information: the plugin records clang's type
+tests and deletes them before optimization, so they add nothing to the
+generated code. One known exception: when an indirect call comes before the
+first use of a string equal to the file's unmapped name (typically
+`__FILE__` or `assert()` in a file compiled by a relative path), the string
+shares the CFI check's copy, which changes the order and names of that
+object's string data and drops the string's DWARF variable.
+
+The plugin makes two deliberate changes to the code that ships, because it
+is in every compile: the SDK workarounds
+[`unprototyped-call`](sdk-workarounds.md#unprototyped-call) and
+[`envp-main`](sdk-workarounds.md#envp-main).
 
 The facts carry no build paths when the compile maps them away with
 `-ffile-prefix-map` or `-fmacro-prefix-map`: file names are remapped the
@@ -633,22 +898,46 @@ unit compiled from its own includes: some template-related flow facts are
 missing and others are added. The LLVM-side facts match. Missing flow facts
 could make fork analysis unsound, so builds whose objects feed fork
 instrumentation should not use precompiled headers until the plugin handles
-them. The `clang` package disables LLVM's default PCH for this reason.
+them. The `clang` and `rust-llvm` packages disable LLVM's default PCH for
+this reason.
 
-**Links.** clang runs Binaryen's `wasm-opt` after wasm-ld when it finds it
-and an optimization level is set. Binaryen inlines and merges functions,
+**Links.** The SDK optimizes every program that cannot fork with Binaryen's
+`wasm-opt` after wasm-ld, unless the build asks for no optimization. The
+level is the link command's `-O` option. A command that only links and names
+no level gets `-Os`, since many build systems pass `-O2` just to compiles.
+A program is left as linked if its link names `-O0` or `-g`, if it holds
+DWARF and the link names no level, or if one command compiles and links it
+without a level, which means `-O0` to a C compiler. In a package build `-g`
+and DWARF do not count, because installing a package discards its DWARF.
+`rustc` passes its
+`opt-level`, or `-O0` for a build that keeps source lines.
+
+Binaryen inlines and merges functions,
 which would move call sites to other functions and make per-function facts
 describe the wrong code. So the SDK holds that step back and inspects the
 linked module:
 
 - A module that imports `kernel.kernel_fork` (it can fork) keeps its
-  `kandelo.calltypes` section and is left as wasm-ld wrote it. It must be
-  fork-instrumented next; the instrumenter runs `wasm-opt -Os` itself after
-  instrumenting.
+  `kandelo.calltypes` section and reaches the fork instrumenter as wasm-ld
+  wrote it: in the same link inside Kandelo, and afterwards on the build
+  machine (see [Where instrumentation runs](#where-instrumentation-runs)).
+  No `wasm-opt` runs after instrumenting, because the instrumented
+  program's resume map names exact offsets; a package that wants Binaryen's
+  optimizations asks for them before
+  ([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
 - Any other module loses the section and then gets the `wasm-opt` command
-  clang scheduled, plus `--skip-pass=constraint-analysis`.
+  clang scheduled, plus `--skip-pass=constraint-analysis`. Inside Kandelo,
+  that includes a program that loads plugins and cannot fork, before the link
+  prepares it for them.
 
-Both `wasm-opt` runs skip Binaryen's `constraint-analysis` pass, which
+At `-Os` and `-Oz` the SDK also stops Binaryen from inlining a large function
+into its only caller (`--one-caller-inline-max-function-size=20`), which
+saves almost nothing unpacked and makes downloads larger. A link with
+`-Wl,--keep-section=name`, which the Rust SDK passes, keeps its function names
+and gets no Binaryen inlining at all, so that backtraces show every call.
+
+That run, and the one the instrumenter makes when asked for `--resume
+replay`, skip Binaryen's `constraint-analysis` pass, which
 Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133. In 133 the
 pass aborts on some LLVM 23 output; 134, which the SDK pins, fixes that.
 It measured no worthwhile size or speed win on Kandelo's programs, so it
@@ -667,12 +956,15 @@ running kernel's before it runs the program
 and `strip` keep the section. A link whose output already carries another
 digest fails rather than restamping it.
 
-Facts never ship. `install_local_binary` removes `kandelo.calltypes` and
-`kandelo.calltypes.code-sha256` from every artifact it installs, because a
-module can reach installation without passing through the instrumenter: a
-recipe's own `wasm-opt` can delete an unused `kernel.kernel_fork` import
-while keeping the section, and a recipe that links with clang or `wasm-ld`
-directly bypasses the SDK driver.
+Facts and debug information never ship. `install_local_binary` removes
+`kandelo.calltypes`, `kandelo.calltypes.code-sha256` and the DWARF
+`.debug_*` sections from every artifact it installs. The instrumenter drops
+them too, but a module can reach installation without passing through it: a
+program that cannot fork is not instrumented, a recipe's own `wasm-opt` can
+delete an unused `kernel.kernel_fork` import while keeping the sections, and
+a recipe that links with clang or `wasm-ld` directly bypasses the SDK
+driver. Function names stay. To debug with DWARF, use the raw link in the
+package's build tree.
 
 ### Linker flags injected automatically
 
@@ -697,6 +989,9 @@ directly bypasses the SDK driver.
 -Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
+-L/usr/local/lib                   # Builds for a Kandelo guest only, after
+                                   # the caller's -L (see "Default search
+                                   # directories")
 ```
 
 Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
@@ -740,13 +1035,17 @@ package that accepts the boundary names them explicitly.
 | `-lkandelo-mprotect` | `mprotect` | Accepts a request that keeps read and write access (`PROT_READ\|PROT_WRITE`, with or without `PROT_EXEC`) and fails with `ENOTSUP` for one that would remove read or write access; `EINVAL` for unknown protection bits. |
 
 ucontext is unsupported (see `docs/posix-status.md`), so by default a program
-that calls it fails to link. PHP opts in because Zend always compiles Fibers on
-`<ucontext.h>` when the target has no Fiber assembly: PHP code that never starts
-a Fiber runs normally, and starting one stops with the diagnostic above. The
-stand-ins abort instead of returning `-1`/`ENOSYS` because PHP ignores those
-return values, so an error return would let a Fiber run on an uninitialized
-context. Do not link these libraries to make a link error go away unless the
-program is known not to depend on the API.
+that calls it fails to link. Opt in for a program that refers to these
+functions only on a path it never takes. The stand-ins abort instead of
+returning `-1`/`ENOSYS` because callers such as Zend's ucontext fiber backend
+ignore those return values, and would go on to run on an uninitialized context.
+A program that needs to switch between stacks can use the SDK's
+[guest-local continuations](../sdk/kandelo/continuation/README.md) instead, as
+PHP's and Ruby's fibers do. A paused continuation can only resume on the thread
+that last ran it
+([known limitation](future-improvements.md#let-fibers-move-between-threads)).
+Do not link these libraries to make a link error go away unless the program is
+known not to depend on the API.
 
 WebAssembly memory has no page protection, so libc.a defines no public
 `mprotect` and a program that calls it fails to link; the SDK driver adds a
@@ -792,7 +1091,7 @@ cannot push a signal frame. Each pthread has its own window. A side module
 (`-shared`) gets the same check: it imports `__stack_limit`, `__stack_base`,
 `__stack_check_suspend` and `__kandelo_stack_overflow` from `env`, and the
 loader takes them from the program's exports on the calling thread
-(`loader_v1::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
+(`loader_v2::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
 program's dynamic symbol index, which leaves `__kandelo_` names out. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
@@ -804,7 +1103,7 @@ The kernel accepts stacks of at least `MINSIGSTKSZ` (2 KiB).
 The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
 check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
-(`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
+(`scripts/run-wasm-fork-instrument.sh`, or the link itself inside Kandelo). An assignment that already has the
 check keeps it, so a program that passes through both steps, such as every
 Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
@@ -846,10 +1145,16 @@ within those bounds. Because a WebAssembly shadow stack cannot grow at runtime,
 the reservation is fixed at link time.
 
 Scope and cost:
-- **Main thread only.** This flag sizes the process's initial shadow stack.
-  Threads created via `pthread_create` get their own stacks from musl's
-  `__default_stacksize` (128 KiB by default), independent of this flag — an
-  8 MiB main stack does **not** multiply per thread.
+- **Main thread only.** This default sizes the process's initial shadow
+  stack. Threads created via `pthread_create` get their own stacks from
+  musl's `__default_stacksize` (128 KiB by default), so the 8 MiB default
+  does **not** multiply per thread. A link that requests a size with
+  `-z stack-size=` sizes new threads too, up to 8 MiB, as musl does on Linux
+  from the `PT_GNU_STACK` header that option writes. Kandelo programs have
+  no program headers, so the SDK links `__kandelo_stack_size_requested`
+  from libc for such a link, and libc's startup then raises
+  `__default_stacksize` to the main thread's size. A thread created with an
+  explicit `pthread_attr_setstacksize` keeps that size.
 - **At least ~8 MiB of initial linear memory per process.** A larger stack raises
   `__heap_base` 1:1, so each process instance reserves the extra space up front.
   This is per-process; a `fork()`ed child is a separate address space with the
@@ -1031,7 +1336,8 @@ with no further step and a program needs no package dependency for them.
 `crates/kandelo-gl/build-archive.sh` and installs it under both names: a
 program's ordinary `-lEGL -lGLESv2` (from `egl.pc` and `glesv2.pc`) takes
 every member from one copy, because wasm-ld keeps the first archive that
-names a symbol.
+names a symbol. Shared libraries use the driver through the `kandelo-gl`
+package instead ([the GL driver as a shared library](#the-gl-driver-as-a-shared-library)).
 
 The driver is a sysroot layer of its own, not part of the musl core. Its
 freshness stamp, `sysroot/.kandelo-gl.input-hash`, covers the driver's
@@ -1115,16 +1421,22 @@ Executable builds also declare the process's pthread concurrency limit through t
 - If the flag is omitted, the SDK emits `0` only when it can conservatively prove the link has no thread creation, dynamic libraries, `dlopen`, or uncertain runtime pthread use.
 - Otherwise the SDK emits `-1`, so the host uses its configured default. The built-in default is 1024, an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it by creating the kernel worker with `defaultThreadSlots`.
 
-The count is a resource limit, not a static memory slab reservation. The host dynamically reserves each four-page pthread control slot when `pthread_create()` succeeds and reuses exited slots within the same process.
+The count is a resource limit, not a static memory slab reservation. The kernel reserves each pthread control slot when a thread is created and reuses the slots of exited threads within the same process. Beyond the limit `pthread_create()` fails with `EAGAIN`.
+
+### How system calls reach the kernel
+
+An executable's syscall glue, wasm32 or wasm64, writes each request into the thread's channel and hands it to the host through the `kandelo.syscall-submit.v2` import ([program extensions](program-extensions.md)). The host decides how it travels: over the channel to the kernel Worker, or, by default for a wasm32 program, through the Worker's own [in-thread kernel](in-thread-kernel.md). Nothing in the build selects the path.
 
 ### Flags silently ignored
 
-These flags are common in build systems but irrelevant for Wasm:
+These flags are common in build systems but irrelevant for Wasm (the
+[`elf-link-flags`](sdk-workarounds.md#elf-link-flags) workaround):
 - `-lpthread` (pthread symbols are provided by musl's `libc.a`)
 - `-fPIE`, `-pie` (no position-independent executables in Wasm)
 - `-lrt`, `-lresolv`, `-lm`, `-lcrypt`, `-lutil` (all in musl libc.a)
-- `-Wl,-Bsymbolic`
-- `-Wl,-rpath,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
+- `-Wl,-Bsymbolic`, `-Wl,-z,noexecstack`, `-Wl,-z,text`, `-Wl,-z,relro`,
+  `-Wl,-z,now`, `-Wl,-z,nocopyreloc`
+- `-Wl,-rpath,*`, `-Wl,-rpath-link,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
 - `-Wl,--start-group`, `-Wl,--end-group` (wasm-ld rejects them; like ELF lld it
   resolves archive members regardless of command-line order)
 - `-lgcc_s` (no shared libgcc; intrinsics come from the compiler runtime)
@@ -1151,7 +1463,7 @@ This sets:
 - `RANLIB=wasm32posix-ranlib`
 - `NM=wasm32posix-nm`
 - `STRIP=wasm32posix-strip`
-- `--host=wasm32-unknown-kandelo`
+- `--host=wasm32-unknown-kandelo-musl`
 - `--build` (auto-detected from host system)
 
 It leaves `CFLAGS`, `CXXFLAGS` and `LDFLAGS` as you set them. As in any
@@ -1162,11 +1474,21 @@ project that doesn't use autoconf, set the level yourself, for example
 `-DCMAKE_BUILD_TYPE=Release` for CMake, `--buildtype=release` for Meson,
 or `-O2` in `CFLAGS` for a plain Makefile.
 
-The wasm64 wrapper selects `wasm64-unknown-kandelo`. For a project that
-invokes `configure` directly, `wasm32posix-configure --print-host` reports
-the same host name without running configure. Bash's normal `host_os`
-configuration supplies `$OSTYPE`. Both architectures use the Kandelo musl
-sysroot and their corresponding LLVM Wasm code-generation target.
+The wasm64 wrapper selects `wasm64-unknown-kandelo-musl`. For a project
+that invokes `configure` directly, `wasm32posix-configure --print-host`
+reports the same host name without running configure. Bash's normal
+`host_os` configuration supplies `$OSTYPE`. Both architectures use the
+Kandelo musl sysroot and their corresponding LLVM Wasm code-generation
+target.
+
+The host name gives the kernel and the C library, `kandelo-musl`, as GNU
+config names Linux systems `linux-gnu` and `linux-musl`. Autoconf and
+gnulib tell a musl C library only from a host matching `*-musl*`, so
+gnulib's musl-specific code and test expectations apply on Kandelo. A
+host case written for the kernel alone should match `*-kandelo*`.
+`config.sub` also accepts the older `wasm32-unknown-kandelo` and
+`wasm32-kandelo` spellings and writes them in full as
+`wasm32-unknown-kandelo-musl`.
 
 The package source staging helper adds Kandelo recognition to bundled
 GNU `config.guess` and `config.sub` in the private source copy. For other
@@ -1190,11 +1512,11 @@ OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
 according to the selected address width.
 
 The driver replaces a caller's `--target` when it names this same target:
-the `wasm32-unknown-kandelo` host name, the `wasm32-unknown-linux-musl` and
+the `wasm32-unknown-kandelo-musl` host name and its older
+`wasm32-unknown-kandelo` spelling, the `wasm32-unknown-linux-musl` and
 `wasm32-linux-musl` musl compatibility tuples from configure scripts, and
-`wasm32-unknown-kandelo-musl` or `wasm32-kandelo-musl`, the Kandelo target name
-that the D, Swift and Zig toolchains pass when they compile C and C++ runtime
-sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
+`wasm32-kandelo-musl`, the short Kandelo target name that the D, Swift and
+Zig toolchains pass when they compile C and C++ runtime sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
@@ -1465,6 +1787,40 @@ This step is mandatory for fork-using programs. Do not use Binaryen Asyncify,
 do not tolerate missing instrumentation, and do not publish binaries that
 export legacy `asyncify_*` symbols.
 
+### Where instrumentation runs
+
+**Inside Kandelo,** the SDK instruments a fork-capable executable as it
+links it, so a build can link a program that forks and run it straight
+away, as `make` does with its test and helper programs. It does the same
+for a program that uses [guest-local continuations](../sdk/kandelo/continuation/README.md)
+but cannot fork, because they suspend through the same code. The result is
+the same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes
+with its default options: the driver and that command run one library pipeline
+(`fork_instrument::pipeline::prepare_executable`). A link the build
+machine runs for the guest ([Running SDK tools natively](#running-sdk-tools-natively))
+does the same in the native driver, to the same bytes. Shared modules, and
+executables that can load them, are also prepared at link inside Kandelo,
+with the settings a plugin host needs rather than the command's defaults
+(`prepare_dynamic_link` in `crates/kandelo-cc/src/driver.rs`; see
+[With dynamic loading](#with-dynamic-loading-dlopen)).
+
+`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1` leaves a fork-capable executable
+as wasm-ld wrote it instead, as the build machine's SDK does; the program
+cannot run until something instruments it. A value other than `1` or empty
+is an error. Package builds inside Kandelo set it
+([Building inside Kandelo](package-management.md#building-inside-kandelo)),
+because `install_local_binary` instruments their programs with the
+recipe's fork settings and needs raw programs for
+[fork optimization profiles](package-management.md#fork-optimization-profiles). The
+SDK's rustc sets it too, because it instruments the programs it links itself,
+keeping their names and source lines.
+
+**On the build machine,** the SDK leaves a fork-capable program as wasm-ld
+wrote it: a package recipe may run passes before instrumentation (local-root
+spills, shared-memory derivation, fork profiles), and `install_local_binary`
+instruments the result. Outside the package system, run the instrumenter
+yourself:
+
 ```bash
 # Compile normally
 wasm32posix-cc program.c -o program.wasm
@@ -1475,16 +1831,19 @@ wasm32posix-cc program.c -o program.wasm
 
 # Apply fork instrumentation. Auto-discovers fork-path functions via
 # call-graph analysis from the kernel.kernel_fork import — no onlylist
-# file needed — then runs wasm-opt -Os over the result. The wrapper builds
-# the tool on demand if tools/bin is absent.
+# file needed. The wrapper builds the tool if tools/bin is absent.
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" program.wasm -o program.wasm.instr
 mv program.wasm.instr program.wasm
 ```
 
-The tool emits seven `wpk_fork_*` exports that the host runtime drives during
-fork. Programs that don't use fork can skip this step entirely, but a program
-that reaches `kernel_fork` without complete `wpk_fork_*` instrumentation is
-invalid.
+Do not run `wasm-opt` on the result: the code that resumes a fork is
+generated from exact offsets the tool recorded
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
+
+In a program that can fork, the tool emits seven `wpk_fork_*` exports that
+the host runtime drives during fork. Programs that use neither fork nor guest-local continuations can skip
+this step entirely, but a program that reaches `kernel_fork` without
+complete `wpk_fork_*` instrumentation is invalid.
 
 See [`docs/fork-instrumentation.md`](fork-instrumentation.md) for the
 exported ABI, save-buffer format, and the dispatch-scheme decisions.
@@ -1574,6 +1933,7 @@ script that runs `readelf` would conclude a program has no dependencies.
 | `WASM_POSIX_GLUE_DIR` | Override glue directory (default: `<repo>/libc/glue`) |
 | `WASM_POSIX_CALLTYPES_PLUGIN` | Use this prebuilt KandeloCallTypes plugin instead of building one; it must be built for the same compiler |
 | `WASM_POSIX_SDK_ROOT` | The SDK directory the native driver keeps its plugin cache and `config.site` in (default: the `sdk/` directory holding `.build/bin/kandelo-cc`) |
+| `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | `1`: a link inside Kandelo leaves a fork-capable executable uninstrumented, for the package installer (see [Where instrumentation runs](#where-instrumentation-runs)) |
 
 ## Go Programs
 
@@ -1632,6 +1992,8 @@ under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
 `wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
 `c++`, `clang` and `clang++`. Build tools that look for the platform compiler
 as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
+The separate `gcc-aliases` package links `gcc` and `g++` to `clang` and
+`clang++`, as on macOS, for Makefiles that run GCC by name.
 The `ld` command runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
 This delivery uses the base shell's existing lazy archive mechanism and
 requires no separate compiler image.
@@ -1668,8 +2030,9 @@ link layout, the compiler facts, and clang's post-link `wasm-opt` for
 modules that do not fork, which skips the same Binaryen pass (see
 **Links** above). Only toolchain discovery differs: inside
 Kandelo the driver uses the fixed `/usr` layout above (overridable with
-the same `WASM_POSIX_*` variables), and clang has the facts plugin
-compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)).
+the same `WASM_POSIX_*` variables), clang has the facts plugin
+compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)),
+and the driver searches the guest's `/usr/local` (below).
 `host/test/guest-sdk-equivalence.test.ts` builds one set of commands with
 both SDKs and requires identical bytes. The LLVM tools receive the normal
 host-side continuation instrumentation before packaging: their linked
@@ -1719,6 +2082,62 @@ host refuses a program whose digest differs from the running kernel's.
 A program built by an SDK that predates link-time stamping lacks the
 digest; the host still accepts it with a warning during the digest
 rollout.
+
+### Default search directories
+
+Inside Kandelo, `cc` and `c++` search `/usr/local/include` and
+`/usr/local/lib` without being asked, as compilers on macOS and Linux do,
+so a program builds against what `make install` or Homebrew put under
+`/usr/local` with no `-I` or `-L`. `/usr/local` is where Kandelo's locally
+installed software goes ([Filesystem layout](filesystem-layout.md)), and
+software installed there counts on the compiler finding it: Homebrew
+passes no `-I` or `-L` for its `/usr/local` prefix. The headers are system
+headers, as with `-isystem`, so warnings in them stay quiet.
+`cc -v -E -x c /dev/null` shows the order:
+
+```
+#include <...> search starts here:
+ /usr/local/include
+ /usr/lib/llvm/lib/clang/23/include
+ /usr/lib/kandelo/wasm32posix/sysroot/include
+End of search list.
+```
+
+The caller's `-I` and `-isystem` directories come first, and `-idirafter`
+directories last. For C++, libc++'s headers
+(`/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1`) come before
+`/usr/local/include`, as a Unix C++ compiler puts its library's headers
+first. The SDK names them itself, after `-nostdinc++`, because clang would
+otherwise search them after every `-isystem` directory. A link passes
+`-L/usr/local/lib` after the caller's `-L` directories, so wasm-ld searches
+it before the sysroot's `lib`.
+
+Libraries come from `/usr/local` first, as headers do, so a program's
+header and library come from the same install. macOS and Linux search
+`/usr/local/lib` after their own libraries, though they search
+`/usr/local/include` first, so a library installed in both places can
+compile against the `/usr/local` header and link the system's library.
+There, the dynamic loader, which chooses the library a program runs with,
+and Homebrew's keg-only formulae, which keep such libraries out of
+`/usr/local` on macOS, keep that from mattering. Kandelo links statically,
+so the library linked is the one the program runs, and Homebrew applies
+its macOS keg-only reasons only on macOS. On Kandelo, libxcrypt, for one,
+installs `crypt.h` and `libcrypt.a` into `/usr/local` beside the
+sysroot's own, and the two declare different `struct crypt_data` layouts.
+
+`-nostdinc` and `-nostdlibinc` leave out `/usr/local/include`, as they
+leave out clang's own directories. `-nostdlib` and `-nodefaultlibs` keep
+`/usr/local/lib`, as clang keeps the sysroot's `lib` with them: they leave
+out libraries, not directories. A caller who chooses the C++ headers
+(`-nostdinc++`, another `-stdlib=`, or `-stdlib++-isystem`) keeps clang's
+own handling of them. `cc -print-search-dirs` lists clang's own
+directories only, so it shows neither `/usr/local` directory.
+
+Only a build for Kandelo searches them: the driver inside Kandelo, and the
+build machine's driver when it [runs a guest's tool
+natively](#running-sdk-tools-natively), which searches the guest's
+`/usr/local`. A cross build on the build machine searches neither, and
+never the build machine's own `/usr/local`.
 
 DWARF from `-g` builds records clang's resource directory, which is
 `/usr/lib/llvm/lib/clang/23` here. The build machine's driver maps its own
@@ -1815,8 +2234,9 @@ page either (`packages/registry/gettext/README.md`).
 
 **Build identity.** Inside Kandelo, `uname` reports the machine `wasm32`
 or `wasm64` and the system `Kandelo`. Automake and Libtool install the
-refreshed GNU config scripts. Their `config.guess` returns `wasm32-unknown-kandelo`
-or `wasm64-unknown-kandelo`, and their `config.sub` accepts those names.
+refreshed GNU config scripts. Their `config.guess` returns
+`wasm32-unknown-kandelo-musl` or `wasm64-unknown-kandelo-musl`, and their
+`config.sub` accepts those names and the older `-unknown-kandelo` ones.
 `autoreconf -fi` updates the auxiliary scripts in a project. With the
 same build and host identity, configure runs its probes inside Kandelo.
 For a project whose host checks still require the musl compatibility
@@ -1832,8 +2252,8 @@ package is in `/usr/lib/meson`, outside Python's own tree, and
 the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
 applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
-to shared, and a Kandelo program cannot be linked against a shared
-library, so use `static_library()` or `-Ddefault_library=static`. Meson
+to shared, and Meson inside Kandelo does not link programs against shared
+libraries yet, so use `static_library()` or `-Ddefault_library=static`. Meson
 refuses an executable's `link_with` of a shared library with a message
 that says so (a package patch); without it the link would fail with
 "attempted static link of dynamic object". `shared_module()` builds a
@@ -1844,7 +2264,8 @@ time unless told otherwise. `packages/registry/meson/README.md` and
 `packages/registry/ninja/README.md` have the detail.
 
 **Libtool** builds `dlopen` modules shared and every other library
-static. A Kandelo executable cannot be linked against a shared library
+static. It does not use
+[shared libraries for programs](#programs-that-share-libraries) yet
 (linking a program against one fails with "attempted static link of
 dynamic object"), but `dlopen()` loads the side modules `cc -shared`
 builds. The shipped `libtool.m4` and `ltmain.sh` recognize the Kandelo
@@ -1988,16 +2409,15 @@ operator can turn it on. The browser host has no such service.
 
 ### Turning it on
 
-With `NodeKernelHost`, list the guest programs and name the native driver:
+With `NodeKernelHost`, name the native driver:
 
 ```ts
-import { NodeKernelHost, SDK_DRIVER_PROGRAMS } from "wasm-posix-host";
+import { NodeKernelHost } from "wasm-posix-host";
 
 const host = new NodeKernelHost({
   rootfsImage,
-  extraMounts: [{ mountPoint: "/build", hostPath: workspace, exclusiveNativeWriters: true }],
+  extraMounts: [{ mountPoint: "/build", hostPath: workspace }],
   sdkToolDelegation: {
-    programs: SDK_DRIVER_PROGRAMS,         // /usr/bin/cc, /usr/bin/c++, /usr/bin/wasm32posix-ar, ...
     driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",
     onDecision: (decision) => log(decision), // why each run ran where it did
   },
@@ -2008,10 +2428,11 @@ const host = new NodeKernelHost({
 (`scripts/build-kandelo-cc.sh` installs it at `sdk/.build/bin/kandelo-cc`).
 Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
-SDK. `programs` may name only programs that select a delegable tool:
-`cc`, `c89`, `c99`, `clang`, `c++`, `clang++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`. The host asks the native driver to
-check the list when the machine boots, and refuses to boot otherwise. Shells, `uname`, interpreters, `git`,
+SDK. Every delegable tool in `/usr/bin` may run natively:
+`cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
+`wasm32posix-{cc,c++,ar,ranlib,nm}`. `programs` narrows that to the guest
+paths it lists. The native driver checks the list when the machine boots,
+and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
 `wasm32posix-configure`, `wasm32posix-pkg-config` and `wasm32posix-strip`.
 The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
@@ -2030,14 +2451,6 @@ compiler plugin from a bind mount of a macOS directory (`Permission
 denied`), so every delegated compile failed; the same files on the
 container's own disk worked. Keep the SDK, its compiler plugin and the
 mounts on a local Linux filesystem.
-
-`exclusiveNativeWriters` promises that nothing on the host writes the mount
-while the guest runs, so the guest's `O_APPEND` writes report exact
-outcomes. A delegated tool is a native writer of the mount, but only of the
-files its command names as outputs, and only while the guest process that
-ran it waits for it, as a guest tool would write them. The promise holds as
-long as no guest process appends to a file a delegated tool is writing at
-the same time, which a guest tool writing that file would make a race too.
 
 A guest's `chmod`, and the mode of each file it creates, normally stay in
 the kernel's memory: the native files stay owner-only and their modes never
@@ -2060,10 +2473,11 @@ reports each run that stayed in the guest and a count at the end.
 ### What decides each run
 
 Every time the guest runs a listed program, the driver asks the host before
-doing anything else. The Node host passes the request to the native
-driver's supervisor (`kandelo-cc delegate`), which makes the decision; the
-host only relays the connection and reports each decision through
-`onDecision`. The run stays in the guest, exactly as it would without
+doing anything else. The Node host starts the native driver as this
+machine's delegation service (`kandelo-cc delegate --service`), which starts
+a supervisor (`kandelo-cc delegate`) for each request to make the decision.
+The host only relays the connection, reads guest files for the service, and
+reports each decision through `onDecision`. The run stays in the guest, exactly as it would without
 delegation, when any of these is true:
 
 - The host has no delegation service (the default, and every browser): the
@@ -2078,8 +2492,9 @@ delegation, when any of these is true:
   its mount is refused.
 - The command uses something only the guest can resolve or that changes how
   the toolchain itself runs: `-fplugin=`, `-B`, `-Xclang`, `--sysroot`,
-  `-resource-dir`, `-fuse-ld=`, `-save-temps`, prefix maps, an option with
-  a path the driver does not know how to translate, an option that writes a
+  `-resource-dir`, `-fuse-ld=`, `-save-temps`, a prefix map whose old
+  prefix is relative or off the mounts, an option with a path the driver
+  does not know how to translate, an option that writes a
   file the supervisor does not rewrite (`-dependency-file`,
   `--serialize-diagnostics`), clang's long spellings of short options
   (`--output`, `--write-dependencies`), or an `ar` thin archive or plugin.
@@ -2091,6 +2506,12 @@ delegation, when any of these is true:
 - The guest environment sets a toolchain location or search path
   (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `LIBRARY_PATH`,
   `COMPILER_PATH`, `CCC_*` and similar).
+- A compile or link would search the guest's `/usr/local/include` or
+  `/usr/local/lib` (see [Default search
+  directories](#default-search-directories)), which holds files, and
+  `/usr/local` is not on a host-backed mount. The guest's driver reports
+  which of the two hold files; an empty or missing one changes nothing a
+  compile finds, so the native tool leaves it out.
 
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
@@ -2100,8 +2521,10 @@ its host path, and the guest process becomes its proxy.
 A build that compiles against software installed in the guest's own disk
 names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
 Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
-not on a host-backed mount, so every such run stays in the guest. Serve the
-tree from the host instead, with `seedFromImage`:
+not on a host-backed mount, so every such run stays in the guest. Once
+`/usr/local/include` or `/usr/local/lib` holds files, so does every compile
+and link, since `cc` searches them unasked. Serve the tree from the host
+instead, with `seedFromImage`:
 
 ```ts
 extraMounts: [
@@ -2155,7 +2578,7 @@ kernel gives `/tmp` to it instead:
 
 ```ts
 extraMounts: [
-  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000, exclusiveNativeWriters: true },
+  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000 },
 ],
 ```
 
@@ -2207,9 +2630,13 @@ umask, and with the guest's `RLIMIT_CPU` and `RLIMIT_FSIZE` where they are
 lower than the host's. They apply to the tool alone, not to the supervisor
 that relays its output; dependency files and preprocessed output that the
 supervisor rewrites after the tool ends are not held to `RLIMIT_FSIZE`. Its environment is built from the operator's, plus
-the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM` and
-`KANDELO_FICTIONS`. A host timeout that ends the guest process ends the
-native tool too.
+the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM`,
+`KANDELO_FICTIONS` and `KANDELO_CC_DEFER_FORK_INSTRUMENTATION`. The
+supervisor alone adds `KANDELO_CC_DELEGATED=1`, which makes the native
+driver link for the guest: it prepares a program for fork at link as the
+guest's driver does ([Where instrumentation runs](#where-instrumentation-runs)),
+where a cross build leaves that to the package installer. A host timeout
+that ends the guest process ends the native tool too.
 
 A compiler that a signal ends, for example SIGXFSZ when an object passes
 `ulimit -f`, fails with the same status either way, because the driver
@@ -2220,9 +2647,14 @@ guest's clang prints nothing.
 Every path the tool writes stays a guest path: diagnostics, preprocessor
 line markers, `-M` output, dependency files and `nm` listings are rewritten
 from host to guest paths, and debug info and `__FILE__` use prefix maps.
+A prefix map the command passes itself (`-ffile-prefix-map=`,
+`-fdebug-prefix-map=`, `-fmacro-prefix-map=`, as Homebrew passes
+`-ffile-prefix-map=<build directory>=.`) has its old prefix translated to
+the host path, and comes after the driver's own maps, so it wins for its
+prefix, as in the guest: clang applies the last map that matches.
 Dependency rules are then laid out again as clang lays them out, because
 clang breaks their lines by the length of the paths they name.
-The host compiles against a copy of the guest's own SDK sysroot and glue,
+The service compiles against a copy of the guest's own SDK sysroot and glue,
 taken from the guest filesystem the first time a run is delegated, and
 requires the native clang to be the guest SDK's clang version. Clang's
 resource directory is mapped to the guest's, so `-g` objects are also the
@@ -2233,7 +2665,7 @@ compiled (see [Files linked automatically](#files-linked-automatically)).
 The cache belongs to the delegation service: it is in the service's
 private directory beside the SDK copy, holds only what that machine's
 delegated links compiled, and is removed with it when the machine is
-destroyed. The supervisor names it to the native tool in a variable the
+destroyed or its host process ends. The supervisor names it to the native tool in a variable the
 tool's environment gets from the supervisor alone, so a guest can neither
 set it nor point a tool at another cache. Like the private temporary
 directory beside it, no guest path maps to it unless a mount contains the
@@ -2256,8 +2688,11 @@ pipe, a terminal on standard error and teardown. With
 `KANDELO_GNU_HELLO_TARBALL` set to the GNU hello 2.12.2 release tarball it
 also compares `./configure && make` of GNU hello.
 
+`host/test/sdk-delegation-service.test.ts` tests the service without a guest
+compiler, by playing the guest's filesystem and its `cc`.
+
 `crates/kandelo-cc/tests/delegate_sandbox.rs` tests the sandbox without a
-guest: it drives `kandelo-cc delegate` as the host service does, with the
+guest: it drives `kandelo-cc delegate` as the service does, with the
 real clang and compiler plugin, and checks that a compile succeeds under
 the policy the supervisor builds and that a symbolic link, an absolute
 `#include` and an `#embed` cannot read a host file outside the mounts.

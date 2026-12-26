@@ -98,7 +98,7 @@ describe("versioned stack capture", () => {
     // The test instantiates a freestanding module and supplies its capture import.
     execFileSync(join(llvm, "clang"), ["--target=wasm32-unknown-unknown", "-g", "-O0", "-nostdlib", `-fuse-ld=${join(llvm,"wasm-ld")}`, `-fdebug-prefix-map=${sourceRoot}=/kandelo-debug-fixture`, "-Wl,--no-entry", "-Wl,--export=outer", "-Wl,--import-memory", "inner.c", "outer.c", "-o", original], { cwd: sourceRoot });
     const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
-    execFileSync("cargo", ["run", "--quiet", "-p", "fork-instrument", "--target", host, "--bin", "wasm-fork-instrument", "--", original, "-o", prepared, "--entry", "env.capture", "--no-sinks", "--keep-names", "--debug-map"], { cwd: repo, timeout: 300000 });
+    execFileSync("cargo", ["run", "--quiet", "-p", "fork-instrument", "--target", host, "--bin", "wasm-fork-instrument", "--", original, "-o", prepared, "--entry", "env.capture", "--resume", "replay", "--no-sinks", "--keep-names", "--debug-map"], { cwd: repo, timeout: 300000 });
     const program = Uint8Array.from(readFileSync(prepared)).buffer;
     const memory = new WebAssembly.Memory({ initial: 4 });
     let capturedStack = "";

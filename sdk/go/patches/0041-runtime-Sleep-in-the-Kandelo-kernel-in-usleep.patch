@@ -1,0 +1,79 @@
+runtime: Sleep in the Kandelo kernel in usleep
+
+usleep waited on a private word with memory.atomic.wait32, outside any
+syscall, because nanosleep always went through the kernel Worker, whose
+timer cannot fire in less than a millisecond. The kernel could not see
+such a wait: exec could not end the thread until it woke, a signal did
+not wake it, and the wait counted as CPU time.
+
+The kernel now runs nanosleep in the calling thread's Worker, where the
+thread times its own sleep, so call it, as Go does on Linux and the
+BSDs. A signal can end the sleep early, which usleep's callers allow.
+
+Keep the in-program wait for a thread with no g or no syscall channel:
+needm waits for an extra M through usleep_no_g on a C thread.
+
+Drop this patch if Go gains upstream Kandelo support, or if Kandelo
+stops running nanosleep in the calling Worker.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 19b68a48..e63005b5 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -47,6 +47,7 @@ const _NSIG = 65
+ const (
+ 	sysWrite        int32 = 4
+ 	sysClockGettime int32 = 40
++	sysNanosleep    int32 = 41
+ 	sysSigaction    int32 = 36
+ 	sysRaise        int32 = 38
+ 	sysGetrandom    int32 = 120
+@@ -75,10 +76,10 @@ func kernelHeapSafepoint() int64
+ // kandeloWait32Step performs one host-bounded wait interval. A timeout may
+ // identify an intermediate checkpoint, so callers retain their condition and
+ // full timeout. The returned interval is spent only when result is timed out.
+-// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Runtime waits outside
+-// a syscall (usleep) cooperate with the host heap checkpoint that the submit
+-// import applies to syscall waits. This import allocates only in the host,
+-// not in Go's heap.
++// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The runtime's wait
++// outside a syscall (usleepInProgram) cooperates with the host heap checkpoint
++// that the submit import applies to syscall waits. This import allocates only
++// in the host, not in Go's heap.
+ //
+ //go:nosplit
+ func kandeloWait32Step(addr *uint32, expected uint32, timeout int64) (result uint32, interval int64) {
+diff --git a/src/runtime/os_kandelo.go b/src/runtime/os_kandelo.go
+index bec33087..e1c26ad5 100644
+--- a/src/runtime/os_kandelo.go
++++ b/src/runtime/os_kandelo.go
+@@ -116,10 +116,28 @@ func getCPUCount() int32 {
+ 	return n
+ }
+ 
++// usleep sleeps in the kernel's nanosleep(2), as Go does on Linux and the
++// BSDs: exec can end the thread, a signal wakes it, and the sleep does not
++// count as CPU time. A signal may end the sleep early, which callers allow.
++//
++//go:nosplit
++func usleep(usec uint32) {
++	if gp := getg(); gp == nil || gp.m == nil || gp.m.channelBase == 0 {
++		usleepInProgram(usec)
++		return
++	}
++	timespec := [2]int64{int64(usec / 1000000), int64(usec%1000000) * 1000}
++	doSyscall(sysNanosleep, int64(uintptr(unsafe.Pointer(&timespec))), 0, 0)
++}
++
+ var kandeloSleepWord uint32
+ 
++// usleepInProgram waits without a syscall, for a thread with no syscall
++// channel of its own yet: needm waits for an extra M through usleep_no_g on
++// a C thread that has no g.
++//
+ //go:nosplit
+-func usleep(usec uint32) {
++func usleepInProgram(usec uint32) {
+ 	remaining := int64(usec) * 1000
+ 	for {
+ 		result, interval := kandeloWait32Step(&kandeloSleepWord, 0, remaining)

@@ -15,7 +15,8 @@ import {
   ForkModuleStateArena,
 } from "../src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "../src/fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "../src/fork-resume-catalog";
+import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -84,7 +85,7 @@ export class SingleActivationForkRuntime {
       this.registry,
       `${label}: exception broker`,
     );
-    this.extensionImports = this.coordinator.forkTablesImports();
+    this.extensionImports = { ...this.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS };
     this.envImports = {
       [FORK_UNWIND_TAG_IMPORT_NAME]:
         this.unwindTag as unknown as WebAssembly.ImportValue,
@@ -124,7 +125,7 @@ export class SingleActivationForkRuntime {
         templateId: computeForkModuleTemplateIdSync(this.options.moduleBytes),
         exceptionProvider: this.exceptionProvider,
       }),
-      forkResumeTargetsFromInstance(this.options.module, instance),
+      forkResumeSourceFromInstance(this.options.module, instance),
     );
     if (options.bootstrap ?? true) this.registry.bootstrapActivation(0);
   }

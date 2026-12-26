@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Cross-compile two toybox applets for Kandelo with wasm32posix-cc, each as a
-# standalone program: `dmesg`, which reads the kernel log through /dev/kmsg and
-# klogctl(), and `logger`, which writes through musl's syslog(3) to /dev/log.
-# Nothing else from toybox is built.
+# Cross-compile toybox applets for Kandelo with wasm32posix-cc, each as a
+# standalone program. The list below is every toybox command the Kandelo
+# guest otherwise lacks and that works on Kandelo's interfaces: process
+# tools that read /proc (ps, pgrep, pkill, top, ...), dmesg and logger,
+# and small file and text utilities. Nothing else from toybox is built.
 #
 # toybox builds one command at a time with scripts/single.sh, which turns the
 # multiplexer and every other command off, so each binary carries only that
 # applet and the library code it actually reaches.
 #
-# A direct build writes packages/registry/toybox/bin/{dmesg,logger}.wasm.
+# A direct build writes packages/registry/toybox/bin/<applet>.wasm.
 # Resolver/Formula builds write only below their declared work and output roots.
 set -euo pipefail
 
@@ -29,13 +30,23 @@ SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
 VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC/.kandelo-toybox-source"
 
-# The applets this package produces, in output order.
-APPLETS=(dmesg logger)
+# The applets this package produces, in output order (package.toml's
+# [[outputs]] follow it).
+APPLETS=(
+    dmesg logger
+    ps pgrep pkill kill killall pidof pwdx renice setsid watch
+    xxd getopt flock cpio rev uuidgen dos2unix unix2dos hostname fallocate
+    fsync mountpoint sha3sum crc32 ts ascii count unicode
+)
 
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
+
+# The applets that start other programs, and so import kernel_fork. Each is
+# installed with fork instrumentation; every other applet stays free of it.
+# package.toml declares the same split.
+FORKING_APPLETS=" cpio setsid watch "
 
 source "$REPO_ROOT/sdk/activate.sh"
 export WASM_POSIX_SYSROOT="$SYSROOT"
@@ -125,7 +136,9 @@ for applet in "${APPLETS[@]}"; do
     out="$WORK_DIR/$applet.wasm"
     cp "$built" "$out"
     ls -la "$out"
-    # Neither applet forks; both must stay free of fork instrumentation.
-    install_local_binary toybox "$out" "$applet.wasm"
+    policy=disabled
+    case "$FORKING_APPLETS" in *" $applet "*) policy=auto ;; esac
+    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION="$policy" \
+        install_local_binary toybox "$out" "$applet.wasm"
 done
-echo "==> toybox dmesg.wasm and logger.wasm built."
+echo "==> toybox built ${#APPLETS[@]} applets."

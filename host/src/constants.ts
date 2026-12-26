@@ -1,5 +1,10 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
+import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
+  CONTINUATION_LIBRARY_GLOBALS,
+  CONTINUATION_LIBRARY_MODULE,
+  FORK_RESUME_CONTINUATION_SITES_TABLE,
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_TABLES_RESUME_TABLE_EXPORT,
@@ -9,11 +14,11 @@ import {
   ABI_VERSION,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
-  PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
   WPK_FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION,
   WPK_FORK_CAP_KNOWN_MASK,
+  WPK_FORK_CAP_ON_DEMAND_RESUME,
   WPK_FORK_CAP_REQUIRED_FLAGS,
   WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
   WPK_FORK_EXCEPTION_CODEC_SECTION,
@@ -112,8 +117,9 @@ export const DEFAULT_MAX_PAGES = PROCESS_MEMORY_DEFAULT_MAX_PAGES;
 /**
  * Default ceiling for the kernel's own wasm address space (1 GiB).
  *
- * The kernel Wasm starts at 24 pages and grows on demand; this is a host
- * budget, overridable per host via `KernelConfig.kernelMaxPages`.
+ * The kernel Wasm starts at its memory import's declared minimum and grows
+ * on demand; this is a host budget, overridable per host via
+ * `KernelConfig.kernelMaxPages`.
  */
 export const DEFAULT_KERNEL_MAX_PAGES = 16384;
 
@@ -128,7 +134,7 @@ export const PAGES_PER_THREAD = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT;
 export const PAGES_PER_THREAD_SLOT = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT;
 
 /** Return true when bytes start with a WebAssembly module header. */
-export function isWasmModuleBytes(programBytes: ArrayBuffer): boolean {
+export function isWasmModuleBytes(programBytes: ProgramBytes): boolean {
   const src = new Uint8Array(programBytes);
   return src.length >= 8 &&
     src[0] === 0x00 &&
@@ -623,7 +629,7 @@ const WASM_NAME_DECODER = new TextDecoder();
 function readName(src: Uint8Array, pos: number): [string, number] {
   const [len, lenBytes] = readULEB128(src, pos);
   pos += lenBytes;
-  const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + len));
+  const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + len));
   return [name, pos + len];
 }
 
@@ -634,6 +640,37 @@ function readName(src: Uint8Array, pos: number): [string, number] {
  * the host can unwind the parent and rewind the child at the fork point.
  */
 export const WPK_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
+
+/**
+ * The fork capability flags a program may claim: the base ABI's flags, and
+ * on-demand resume when the program declares `kandelo.fork-resume.v1`.
+ *
+ * WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
+ * part of the program digest. The bit is a property of the extension, so a
+ * program claims it only beside the declaration, and a host without the
+ * extension refuses the declaration before instantiation. These hosts resume
+ * it through the kernel's generator (host/src/fork-on-demand-resume.ts).
+ */
+export function acceptedForkCapabilities(declaresForkResume: boolean): number {
+  return declaresForkResume
+    ? WPK_FORK_CAP_KNOWN_MASK | WPK_FORK_CAP_ON_DEMAND_RESUME
+    : WPK_FORK_CAP_KNOWN_MASK;
+}
+
+/**
+ * Check that a program's on-demand capability bit and its
+ * `kandelo.fork-resume.v1` declaration agree. Returns a failure or null.
+ */
+export function forkResumeDeclarationFailure(flags: number, declaresForkResume: boolean): string | null {
+  const claims = (flags & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
+  if (claims && !declaresForkResume) {
+    return `on-demand fork resume capability requires importing ${FORK_RESUME_MODULE}`;
+  }
+  if (!claims && declaresForkResume) {
+    return `${FORK_RESUME_MODULE} requires the on-demand resume capability bit 0x${WPK_FORK_CAP_ON_DEMAND_RESUME.toString(16)}`;
+  }
+  return null;
+}
 
 export interface WasmFunctionSignature {
   readonly params: readonly number[];
@@ -823,7 +860,7 @@ function readLimits(
  * memory architecture, descriptor, and function types as one atomic contract.
  */
 function readWasmForkArtifactFacts(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   retainExportFacts = true,
 ): WasmForkArtifactFacts {
   const src = new Uint8Array(programBytes);
@@ -1141,7 +1178,7 @@ function validateLinkedFrameDescriptor(descriptor: Uint8Array): number {
   return pointerFormat.bytes;
 }
 
-function validateForkCapabilities(sections: Uint8Array[]): string[] {
+function validateForkCapabilities(sections: Uint8Array[], declaresForkResume: boolean): string[] {
   if (sections.length === 0) {
     return [`missing required ${WPK_FORK_CAPABILITIES_SECTION} capability`];
   }
@@ -1162,11 +1199,13 @@ function validateForkCapabilities(sections: Uint8Array[]): string[] {
     ];
   }
   const flags = capability[1]!;
-  if ((flags & ~WPK_FORK_CAP_KNOWN_MASK) !== 0) {
+  if ((flags & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
     return [
       `${WPK_FORK_CAPABILITIES_SECTION} has unknown flags 0x${flags.toString(16)}`,
     ];
   }
+  const declaration = forkResumeDeclarationFailure(flags, declaresForkResume);
+  if (declaration !== null) return [declaration];
   if ((flags & WPK_FORK_CAP_REQUIRED_FLAGS) !== WPK_FORK_CAP_REQUIRED_FLAGS) {
     return [
       `${WPK_FORK_CAPABILITIES_SECTION} flags 0x${flags.toString(16)} omit required activation-state safety flags 0x${WPK_FORK_CAP_REQUIRED_FLAGS.toString(16)}`,
@@ -1369,6 +1408,11 @@ interface ForkImportedGlobalRecord {
 }
 
 function importedGlobalNeedsRecipe(global: WasmGlobalImportType): boolean {
+  // The main program's, which the host hands every instance of a side module.
+  if (
+    global.module === CONTINUATION_LIBRARY_MODULE
+    && CONTINUATION_LIBRARY_GLOBALS.some(({ name }) => name === global.name)
+  ) return false;
   return !(
     global.module === WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE
     && (
@@ -1596,6 +1640,10 @@ interface ForkImportedTableRecord {
 }
 
 function importedTableNeedsRecipe(table: WasmTableImportType): boolean {
+  if (
+    table.module === CONTINUATION_LIBRARY_MODULE
+    && table.name === FORK_RESUME_CONTINUATION_SITES_TABLE
+  ) return false;
   return !WPK_FORK_REQUIRED_TABLE_IMPORTS.some(
     ({ module, name }) => table.module === module && table.name === name,
   );
@@ -2035,7 +2083,10 @@ function describeForkArtifactContractFailures(
         "rebuild and reinstrument it with the staged loader lowering",
     );
   }
-  failures.push(...validateForkCapabilities(facts.forkCapabilities));
+  failures.push(...validateForkCapabilities(
+    facts.forkCapabilities,
+    facts.functionImportEntries.some((entry) => entry.module === FORK_RESUME_MODULE),
+  ));
   failures.push(
     ...validateForkExceptionCodecDescriptor(facts.exceptionCodecDescriptors),
     ...validateForkImportedGlobalsDescriptor(facts),
@@ -2118,9 +2169,11 @@ function describeForkArtifactContractFailures(
     || facts.tagImports.has(unwindTagIdentity)
     || facts.unwindTransportDescriptors.length > 0;
   if (requiresUnwindTransport) {
+    // An on-demand program takes its frame storage from
+    // `kandelo.fork-resume.v1` instead of the `env` core.
     const hasFrames = WPK_FORK_CORE_FRAME_IMPORT_NAMES.some((name) =>
       facts.functionImports.has(`${WPK_FORK_FRAME_IMPORT_MODULE}.${name}`)
-    );
+    ) || facts.functionImportEntries.some((entry) => entry.module === FORK_RESUME_MODULE);
     failures.push(...validateForkUnwindTransport(facts, hasFrames));
   }
   if (requiresFrameImports) {
@@ -2214,9 +2267,14 @@ function describeForkArtifactContractFailures(
  * Validate the complete ABI-epoch fork contract without compiling or running
  * the artifact. This is shared by program admission and the dynamic linker so
  * a side module cannot defer a malformed reconstruction recipe until replay.
+ *
+ * `crates/wasm-artifact/src/fork_contract.rs` ports this contract and
+ * `inspectWasmArtifactPolicy` to Rust. Change both together:
+ * `host/test/artifact-policy-parity.test.ts` fails when they disagree. This
+ * copy goes when the hosts call the Rust policy.
  */
 export function describeWasmForkArtifactContractFailures(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): string[] {
   try {
     return describeForkArtifactContractFailures(
@@ -2239,7 +2297,7 @@ export function describeWasmForkArtifactContractFailures(
  * accidentally reinterpret the same scalar words under a different type.
  */
 export function readWasmFunctionImports(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly WasmFunctionImportType[] {
   return Object.freeze(
     readWasmForkArtifactFacts(programBytes, false).functionImportEntries.map(
@@ -2267,7 +2325,7 @@ export function readWasmFunctionImports(
 
 /** Return the exact parameter/result arity for one core function index. */
 export function readWasmFunctionArity(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   functionIndex: number,
 ): Readonly<{ parameters: number; results: number }> | null {
   if (!Number.isSafeInteger(functionIndex) || functionIndex < 0) return null;
@@ -2331,7 +2389,7 @@ function decodedExternalKind(
  * function/global/table contract above.
  */
 export function readWasmImportDescriptors(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly DecodedWasmImportDescriptor[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
@@ -2382,7 +2440,7 @@ export function readWasmImportDescriptors(
 }
 
 /** Return import names in `module.field` form. */
-export function readWasmImportNames(programBytes: ArrayBuffer): string[] {
+export function readWasmImportNames(programBytes: ProgramBytes): string[] {
   return readWasmImportDescriptors(programBytes).map(
     ({ module, name }) => `${module}.${name}`,
   );
@@ -2390,7 +2448,7 @@ export function readWasmImportNames(programBytes: ArrayBuffer): string[] {
 
 /** Decode every export name and kind in declaration order. */
 export function readWasmExportDescriptors(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
 ): readonly DecodedWasmExportDescriptor[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
@@ -2426,12 +2484,12 @@ export function readWasmExportDescriptors(
 }
 
 /** Return all export names from a wasm module. */
-export function readWasmExportNames(programBytes: ArrayBuffer): string[] {
+export function readWasmExportNames(programBytes: ProgramBytes): string[] {
   return readWasmExportDescriptors(programBytes).map(({ name }) => name);
 }
 
 /** Return all custom-section names from a wasm module. */
-export function readWasmCustomSectionNames(programBytes: ArrayBuffer): string[] {
+export function readWasmCustomSectionNames(programBytes: ProgramBytes): string[] {
   const src = new Uint8Array(programBytes);
   if (!hasWasmMagic(src)) return [];
 
@@ -2473,7 +2531,7 @@ export const ABI_CONTRACT_SECTION = "kandelo.abi.contract";
  * Mirrors {@link readWasmCustomSectionNames}' walker but exposes the payload.
  */
 export function readWasmCustomSectionPayload(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   name: string,
 ): Uint8Array | null {
   const src = new Uint8Array(programBytes);
@@ -2512,7 +2570,7 @@ function abiContractDigestsEqual(a: Uint8Array, b: Uint8Array): boolean {
  * scan would also match a mere mention, and the kernel itself carries the
  * word in the artifact checker it links.
  */
-export function wasmContainsLegacyAsyncify(programBytes: ArrayBuffer): boolean {
+export function wasmContainsLegacyAsyncify(programBytes: ProgramBytes): boolean {
   try {
     return readWasmExportNames(programBytes).some((name) => name.startsWith("asyncify_"));
   } catch {
@@ -2520,11 +2578,11 @@ export function wasmContainsLegacyAsyncify(programBytes: ArrayBuffer): boolean {
   }
 }
 
-export function wasmImportsKernelFork(programBytes: ArrayBuffer): boolean {
+export function wasmImportsKernelFork(programBytes: ProgramBytes): boolean {
   return readWasmImportNames(programBytes).includes("kernel.kernel_fork");
 }
 
-export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): boolean {
+export function wasmHasCompleteForkInstrumentation(programBytes: ProgramBytes): boolean {
   try {
     const facts = readWasmForkArtifactFacts(programBytes);
     const hasForkSurface = WPK_FORK_REQUIRED_EXPORTS.some(({ name }) =>
@@ -2539,7 +2597,7 @@ export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): b
   }
 }
 
-export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
+export function wasmIsRelocatableObject(programBytes: ProgramBytes): boolean {
   return hasRelocatableObjectSections(readWasmCustomSectionNames(programBytes));
 }
 
@@ -2567,7 +2625,7 @@ interface WasmArtifactPolicyOptions {
 }
 
 export function describeWasmArtifactPolicyFailures(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   options?: WasmArtifactPolicyOptions,
 ): string[] {
   return inspectWasmArtifactPolicy(programBytes, options).failures;
@@ -2583,7 +2641,7 @@ export interface WasmArtifactPolicyInspection {
 }
 
 export function inspectWasmArtifactPolicy(
-  programBytes: ArrayBuffer,
+  programBytes: ProgramBytes,
   options: WasmArtifactPolicyOptions = {},
 ): WasmArtifactPolicyInspection {
   const failures: string[] = [];
@@ -2743,166 +2801,6 @@ export function inspectWasmArtifactPolicy(
 }
 
 /**
- * Read a global's init expression. Returns the address value as bigint
- * (to handle both wasm32 i32 and wasm64 i64 uniformly), or null if the
- * init expression isn't a simple `i32.const`/`i64.const`.
- */
-function readGlobalInitAddr(src: Uint8Array, pos: number): bigint | null {
-  // valtype + mut + init expr (terminated by 0x0B)
-  pos = readWasmValueType(src, pos, "global type").next;
-  pos++; // mut
-  const opcode = src[pos++];
-  if (opcode === 0x41) {
-    // i32.const
-    const [val, width] = readSLEB128_i32(src, pos);
-    return src[pos + width] === 0x0b ? BigInt.asUintN(32, BigInt(val)) : null;
-  } else if (opcode === 0x42) {
-    // i64.const
-    const [val, width] = readSLEB128_i64(src, pos);
-    return src[pos + width] === 0x0b ? BigInt.asUintN(64, val) : null;
-  }
-  // Other init expressions (global.get, ref.func, etc.) are not used
-  // for __heap_base by current LLD output.
-  return null;
-}
-
-/**
- * Skip past a global's payload (valtype + mut + init expression). The init
- * expression ends at the first 0x0B (end) opcode.
- */
-function skipGlobalEntry(src: Uint8Array, pos: number): number {
-  pos = readWasmValueType(src, pos, "global type").next;
-  pos++; // mutability
-  for (;;) {
-    if (pos >= src.length) throw new Error("global init expression is truncated");
-    const opcode = src[pos++]!;
-    switch (opcode) {
-      case 0x0b: // end
-        return pos;
-      case 0x41: // i32.const
-        pos = skipSignedLeb128(src, pos, 5, "i32 global initializer");
-        break;
-      case 0x42: // i64.const
-        pos = skipSignedLeb128(src, pos, 10, "i64 global initializer");
-        break;
-      case 0x43: // f32.const
-        pos += 4;
-        break;
-      case 0x44: // f64.const
-        pos += 8;
-        break;
-      case 0x23: // global.get
-      case 0xd2: { // ref.func
-        const [, bytes] = readULEB128(src, pos);
-        pos += bytes;
-        break;
-      }
-      case 0xd0: // ref.null heaptype
-        pos = skipSignedLeb128(src, pos, 5, "ref.null global initializer");
-        break;
-      default:
-        throw new Error(
-          `global init expression has unsupported opcode 0x${opcode.toString(16)}`,
-        );
-    }
-    if (pos > src.length) throw new Error("global init expression is truncated");
-  }
-}
-
-/**
- * Extract the `__heap_base` export's value from a wasm binary by parsing
- * the Import + Export + Global sections. Returns the address (as bigint
- * to handle wasm64), or null if `__heap_base` is not exported or its
- * init expression isn't a plain const.
- *
- * Used by the host to call `kernel_set_brk_base` before a new program's
- * `_start` runs, so `brk(0)` returns a value above the program's data
- * and stack region (avoids heap/shadow-stack overlap for programs with
- * large data sections like mariadbd).
- */
-export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
-  return extractGlobalConstants(programBytes, ["__heap_base"]).get("__heap_base") ?? null;
-}
-
-/** A missing export is absent from the map. An unsupported definition maps to null. */
-export function extractGlobalConstants(
-  programBytes: ArrayBuffer,
-  names: readonly string[],
-  immutable = false,
-): ReadonlyMap<string, bigint | null> {
-  const src = new Uint8Array(programBytes);
-  const values = new Map<string, bigint | null>();
-  if (!hasWasmMagic(src)) return values;
-
-  let globalImports = 0;
-  const globals = new Map<number, string[]>();
-  let globalSectionContent: { offset: number; size: number } | null = null;
-
-  let offset = 8; // skip magic + version
-  while (offset < src.length) {
-    const sectionId = src[offset];
-    const [sectionSize, sizeBytes] = readULEB128(src, offset + 1);
-    const contentOffset = offset + 1 + sizeBytes;
-
-    if (sectionId === 2) {
-      // Import section — count global imports
-      const counts = { funcImports: 0, globalImports: 0 };
-      let pos = contentOffset;
-      const [importCount, countBytes] = readULEB128(src, pos);
-      pos += countBytes;
-      for (let i = 0; i < importCount; i++) {
-        pos = skipImportEntry(src, pos, counts);
-      }
-      globalImports = counts.globalImports;
-    } else if (sectionId === 6) {
-      // Global section — defer until we know the global index
-      globalSectionContent = { offset: contentOffset, size: sectionSize };
-    } else if (sectionId === 7) {
-      // Export section — collect requested locally defined globals.
-      let pos = contentOffset;
-      const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
-      for (let i = 0; i < exportCount; i++) {
-        const [nameLen, nameLenBytes] = readULEB128(src, pos); pos += nameLenBytes;
-        const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + nameLen)); pos += nameLen;
-        const kind = src[pos++];
-        const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
-        if (names.includes(name)) {
-          values.set(name, null);
-          if (kind === 3 && idx >= globalImports) {
-            const index = idx - globalImports;
-            const aliases = globals.get(index) ?? [];
-            aliases.push(name);
-            globals.set(index, aliases);
-          }
-        }
-      }
-      break;
-    }
-
-    offset = contentOffset + sectionSize;
-  }
-
-  if (globals.size === 0 || globalSectionContent === null) return values;
-
-  let pos = globalSectionContent.offset;
-  const [globalCount, countBytes] = readULEB128(src, pos); pos += countBytes;
-  for (let i = 0; i < globalCount && globals.size !== 0; i++) {
-    const aliases = globals.get(i);
-    if (aliases) {
-      const mutability = readWasmValueType(src, pos, "global type").next;
-      if (!immutable || src[mutability] === 0) {
-        const value = readGlobalInitAddr(src, pos);
-        for (const name of aliases) values.set(name, value);
-      }
-      globals.delete(i);
-      if (globals.size === 0) break;
-    }
-    pos = skipGlobalEntry(src, pos);
-  }
-  return values;
-}
-
-/**
  * Extract the constant value returned by a program's `__abi_version`
  * export, if present. The glue (`libc/glue/channel_syscall.c`) defines this
  * function as a single `i32.const N; end` (often with the standard
@@ -2913,10 +2811,7 @@ export function extractGlobalConstants(
  * Used by tests to skip cleanly when cached binaries were built against
  * a different `ABI_VERSION` than the running kernel.
  */
-function extractI32ConstFunctionExport(
-  programBytes: ArrayBuffer,
-  exportName: string,
-): number | null {
+export function extractAbiVersion(programBytes: ProgramBytes): number | null {
   const src = new Uint8Array(programBytes);
   if (src.length < 8) return null;
 
@@ -2944,10 +2839,10 @@ function extractI32ConstFunctionExport(
       const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
       for (let i = 0; i < exportCount; i++) {
         const [nameLen, nameLenBytes] = readULEB128(src, pos); pos += nameLenBytes;
-        const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + nameLen)); pos += nameLen;
+        const name = decodeProgramText(WASM_NAME_DECODER, src.subarray(pos, pos + nameLen)); pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
-        if (kind === 0 && name === exportName) {
+        if (kind === 0 && name === "__abi_version") {
           abiFuncIndex = idx;
           break;
         }
@@ -3082,31 +2977,26 @@ function extractI32ConstFunctionExport(
   return extractFromFunc(abiFuncIndex);
 }
 
-export function extractAbiVersion(programBytes: ArrayBuffer): number | null {
-  return extractI32ConstFunctionExport(programBytes, "__abi_version");
-}
-
-/**
- * Extract a process-wasm pthread slot declaration.
- *
- * The SDK emits this as a constant-return export. A missing export means the
- * binary predates the declaration and should use the host default.
- */
-export function extractThreadSlotDeclaration(programBytes: ArrayBuffer): number | null {
-  return extractI32ConstFunctionExport(
-    programBytes,
-    PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
-  );
-}
-
 /**
  * Detect whether a wasm binary is wasm32 or wasm64 by parsing the import
  * section for a memory import with the memory64 flag (bit 2 of flags byte).
  * Returns 4 for wasm32, 8 for wasm64.
  */
-export function detectPtrWidth(programBytes: ArrayBuffer): 4 | 8 {
+export function detectPtrWidth(programBytes: ProgramBytes): 4 | 8 {
+  const limits = readImportedMemoryLimits(programBytes);
+  return limits !== null && (limits.flags & 0x04) !== 0 ? 8 : 4;
+}
+
+/**
+ * The limits of a module's imported memory, or null when it imports none.
+ * A host that creates that memory must give it at least `minimum` pages,
+ * which the linker derives from the module's static data and stack.
+ */
+export function readImportedMemoryLimits(
+  programBytes: ProgramBytes,
+): { flags: number; minimum: number; maximum: number | null } | null {
   const src = new Uint8Array(programBytes);
-  if (src.length < 8) return 4;
+  if (src.length < 8) return null;
 
   // Skip magic + version (8 bytes)
   let offset = 8;
@@ -3125,9 +3015,8 @@ export function detectPtrWidth(programBytes: ArrayBuffer): 4 | 8 {
         const [fieldLen, fieldLenBytes] = readULEB128(src, pos); pos += fieldLenBytes + fieldLen;
         const kind = src[pos++];
         if (kind === 2) {
-          const limits = readLimits(src, pos);
-          if ((limits.flags & 0x04) !== 0) return 8;
-          return 4;
+          const { flags, minimum, maximum } = readLimits(src, pos);
+          return { flags, minimum, maximum };
         }
         // Skip non-memory imports
         if (kind === 0) { const [, n] = readULEB128(src, pos); pos += n; }
@@ -3150,5 +3039,5 @@ export function detectPtrWidth(programBytes: ArrayBuffer): 4 | 8 {
     offset = contentOffset + sectionSize;
   }
 
-  return 4; // default wasm32
+  return null;
 }

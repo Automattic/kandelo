@@ -1,9 +1,12 @@
-import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
+import { isSpareWorkerRetiredMessage, SPARE_WORKER_RETIRE } from "./worker-protocol";
+import type { DirectKernelPreparation } from "./kernel-worker";
 
 export class BrowserWorkerAdapter implements WorkerAdapter {
   private entryUrl: string | URL;
   private readonly spares: SpareWorkerPool<Worker>;
+  private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
 
   constructor(entryUrl: string | URL) {
     this.entryUrl = entryUrl;
@@ -13,19 +16,27 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
         const worker = this.constructWorker();
         // The taking launch's handle replaces this listener.
         worker.onerror = failed;
+        postSparePreparation(worker, this.sparePreparation);
         return worker;
       },
-      (worker) => worker.terminate(),
+      (worker, failed) => failed ? worker.terminate() : retireSpare(worker),
     );
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
-    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData);
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
+    return initializeBrowserWorker(this.spares.take() ?? this.constructWorker(), workerData, transfer);
   }
 
-  /** Terminate the spare Workers. Launched Workers keep their own owners. */
-  dispose(): void {
-    this.spares.dispose();
+  setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
+    this.sparePreparation = preparation;
+  }
+
+  /**
+   * End the spare Workers; resolves once each has ended. Launched Workers
+   * keep their own owners.
+   */
+  dispose(): Promise<void> {
+    return this.spares.dispose();
   }
 
   private constructWorker(): Worker {
@@ -36,10 +47,42 @@ export class BrowserWorkerAdapter implements WorkerAdapter {
   }
 }
 
-export function initializeBrowserWorker(worker: Worker, workerData: unknown): WorkerHandle {
+/**
+ * End a spare that no launch took, after its entry has loaded.
+ *
+ * WHY: a browser Worker fetches and evaluates its entry module graph after
+ * construction, and terminate() cancels whatever part of that load is still
+ * in flight. A launch refills the pool, so a machine destroyed soon after
+ * its last fork, exec or spawn found its new spares mid-load, and the
+ * terminate aborted their module requests (dozens per spare under Vite's
+ * unbundled development graph). The entry reads this message only from its
+ * event loop, after the load, and answers before it closes, so the
+ * terminate() that follows cancels nothing. A load failure reports an error
+ * instead. A load that never settles is bounded by the kernel Worker's own
+ * destroy, which ends this realm with its nested Workers.
+ */
+function retireSpare(worker: Worker): Promise<void> {
+  return new Promise((resolve) => {
+    const end = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+      resolve();
+    };
+    worker.onmessage = (event: MessageEvent) => {
+      if (isSpareWorkerRetiredMessage(event.data)) end();
+    };
+    worker.onerror = end;
+    worker.postMessage(SPARE_WORKER_RETIRE);
+  });
+}
+
+export function initializeBrowserWorker(
+  worker: Worker, workerData: unknown, transfer: Transferable[] = [],
+): WorkerHandle {
   // Web Workers don't have workerData — send init data via postMessage
   try {
-    worker.postMessage(workerData);
+    worker.postMessage(workerData, transfer);
   } catch (error) {
     // No handle owns this Worker yet. Terminate the exact constructed realm
     // synchronously, then preserve the structured-clone failure for the
@@ -119,11 +162,10 @@ class BrowserWorkerHandle implements WorkerHandle {
     // syscall channel (e.g. musl's post-exit_group _Exit loop, or a blocked
     // read/accept). In neither state can it observe a postMessage, so the old
     // handshake never got an ack and just stalled ~500ms per teardown before
-    // force-terminating anyway — 500ms that landed on the critical path of the
-    // *next* command via waitForProcessTeardowns(). The kernel owns all
-    // authoritative process state (kernel worker + shared memory), so hard
-    // termination loses nothing. Matches the Node host, whose
-    // NodeWorkerHandle.terminate() has always terminated immediately.
+    // force-terminating anyway. The kernel owns all authoritative process
+    // state (kernel worker + shared memory), so hard termination loses
+    // nothing. Matches the Node host, whose NodeWorkerHandle.terminate() has
+    // always terminated immediately.
     this.worker.terminate();
     if (!this.terminated) {
       this.terminated = true;

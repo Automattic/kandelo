@@ -1,0 +1,1 @@
+Go programs now install their signal handlers with `SA_RESTART`, as they do on Linux, the BSDs and macOS, so a blocking call made through package `syscall`, such as `Read` or `Accept`, continues after a signal instead of returning `EINTR`.

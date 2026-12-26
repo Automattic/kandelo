@@ -45,16 +45,12 @@ produce. `build.toml` describes how this Kandelo project currently builds,
 caches, and publishes that recipe. `build.toml.script_path` usually mirrors
 `package.toml`'s `[build].script_path`, but may override it for this project.
 
-Archive URLs belong in the per-release `index.toml` ledger, not in package
-manifests. Never hand-edit `index.toml`; publish or recover it through the
-supported scripts.
-
 Build scripts must honor the resolver contract. They install only into
 `WASM_POSIX_DEP_OUT_DIR`, verify downloaded source hashes, consume direct deps
 through `WASM_POSIX_DEP_<NAME>_DIR`, declare every dep they use, and produce
 the outputs declared in package metadata. Nested resolvers must honor the
 resolver-supplied `WASM_POSIX_BINARY_CACHE_ROOT`; it identifies the same cache
-that owns those direct dependencies, including an archive-stage override. A
+that owns those direct dependencies. A
 build script that relies on ambient host tools, global SDK links, undeclared
 transitive deps, or files outside its contract is not cache-safe.
 
@@ -91,11 +87,23 @@ build-stamp or artifact format — so that a worktree on the new format does not
 contend with worktrees on the old one at the same content-addressed key.
 Concurrency itself is safe: each build compiles in its own resolver work
 root (see the build-script rule above), and the store stages into a per-pid
-temp directory and publishes with an atomic, non-replacing `rename(2)`. The
-shared default therefore never risks corruption; the override is about
-avoiding churn, not preventing races. Do not reach for it as a routine
-default — a per-worktree cache discards the cross-worktree reuse the shared
-cache exists to provide.
+temp directory and publishes with an atomic, non-replacing `rename(2)`. A
+build also holds an exclusive `flock(2)` on its key's lock file from before
+it compiles until it publishes, so a second build of the same key, in any
+worktree, prints one line naming the key, waits, and then reuses what the
+first published instead of compiling it again (see
+[Concurrent builds of one cache key](../package-management.md#concurrent-builds-of-one-cache-key)).
+The shared default therefore never risks corruption or duplicate compiles;
+the override is about avoiding churn, not preventing races. Do not reach for
+it as a routine default — a per-worktree cache discards the cross-worktree
+reuse the shared cache exists to provide.
+
+The lock removes duplicate compiles, not the wait: a worktree that needs a
+key another worktree is building blocks until that build finishes. Build only
+the packages the task needs (`./run.sh partial <image> <pkg>...` or
+`./run.sh build <target>`). After a change that re-keys most of the world,
+such as an ABI or SDK change, let one worktree fill the cache before others
+run `prepare-browser`, `setup` or `local-build`.
 
 Because the cache is shared, per-checkout maintenance must stay scoped to the
 checkout's own keys. `xtask clean <target>` (behind `./run.sh clean` and
@@ -169,6 +177,34 @@ package READMEs or `docs/package-management.md` summarize and link to it.
 After editing a patch, check that it still applies with
 `patch --fuzz=0` to the pinned source.
 
+## Work that must be replaced
+
+Mark work the maintainer tolerates for now but does not accept as the
+design with this tag, so nobody mistakes it for the intended solution or
+builds on it:
+
+```text
+[KANDELO-MUST-REPLACE]
+```
+
+Put it in a comment at every site, in that site's comment syntax: a
+patch header line (`# [KANDELO-MUST-REPLACE] ...`), a code or test comment,
+or a docs checklist item. In the same comment, say why the work is
+tolerated, who decided that and where, and what should replace it. In a
+patch, the Exit line names the replacement. Track the replacement in the
+owning package README or the relevant reference doc.
+
+The tag marks a known design debt to migrate away from, not a temporary
+workaround for an outside defect (use `[RUNTIME-WORKAROUND: <ID>]` for
+those) and not an upstream candidate (`# @suggest-upstream`). List every
+site with:
+
+```sh
+rg -n '\[KANDELO-MUST-REPLACE\]'
+```
+
+Remove the tag together with the work it marks.
+
 ## Upstream submission candidates
 
 Mark a package patch that may be suitable for upstream review with this
@@ -192,6 +228,35 @@ rg -l '^# @suggest-upstream$' packages/registry -g '*.patch' -g '*.diff'
 After submission, record the upstream URL in the package README or patch
 preamble and remove the marker from the review queue. Keep the carried patch
 until the packaged upstream release includes the fix.
+
+## Static or shared by default
+
+A library port can offer a shared library and set how programs link it by
+default ([programs that share libraries](../sdk-guide.md#programs-that-share-libraries)).
+Packages that use it follow that default and can override it, so setting it
+well once helps everyone. Consider it for a new library port, and for an
+existing one when you work on it.
+
+These are hints. Use your judgment, and do not record who uses a library: that
+is a clue for you, not something the library should know.
+
+- **Lean towards shared** for a large library that several programs are likely
+  to run with at the same time. Each program then costs much less memory, and
+  every program after the first starts faster. In our measurements sharing
+  broke even at about 10,000 functions and clearly paid off at 90,000.
+- **Lean towards static** for a small library, or one that usually has a single
+  running user. Loading costs every process a few milliseconds.
+- **Look closer** when programs that use it start or fork very often, or make
+  very many tiny calls into it. Each fork loads the libraries again, and a call
+  into a library costs one to two nanoseconds more.
+- **When it is close,** measure both with `benchmarks/shared-libraries` or a real
+  program, or leave it static.
+
+Ship the static library too, and write a short reason next to the setting.
+
+A package that also builds for wasm64 cannot offer its shared library to images
+yet: `[[side_modules]]` needs a translation for memory groups, which only
+wasm32 has.
 
 ## Man pages for ports
 
@@ -255,6 +320,14 @@ interfaces that originated on Linux (`epoll`, `eventfd`, `/proc`), but it has
 no Linux compatibility target. Defining `__linux__` in the SDK would tell
 every package, and every agent reading the build, that it does.
 
+Write about Kandelo the same way. Docs, comments, changelog entries and PR
+descriptions describe Kandelo on its own terms. When a comparison helps,
+compare with several systems (macOS, Linux, the BSDs), not Linux alone:
+comparing only with Linux reads as though Kandelo were a Linux variant
+measured against its parent. Name Linux alone only for an interface that
+came from it, as that interface's origin: "Linux's `epoll`", not "as on
+Linux".
+
 Portable code often selects its musl or glibc path with `__linux__` (gnulib's
 locale-name lookup, LLVM's choice of `<endian.h>`, Linux UAPI headers), and
 without it falls into a BSD branch or an `#error`. When a package hits that:
@@ -292,9 +365,9 @@ Fork-using packages must run `scripts/run-wasm-fork-instrument.sh` on
 linked Wasm. Preserve linked code, names and call-type sections when the
 recipe relies on compiler facts. A recipe that checks for usable facts
 should check both the `source facts` line and a positive `bound` count in
-`--sink-report`. By default, the instrumenter optimizes the whole module
-after instrumentation. If a recipe also optimizes before instrumentation,
-document the package-specific reason and validate the resulting fork behavior.
+`--sink-report`. Nothing may rewrite the module after instrumentation: its
+fork resume map names exact code offsets. If a recipe optimizes before
+instrumentation, document the package-specific reason and validate the resulting fork behavior.
 See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
@@ -329,77 +402,6 @@ Package revisions are cache invalidation, not progress markers. Bump
 patches, build flags, SDK/sysroot/glue inputs, VFS image builder inputs, or
 instrumentation changes. Do not bump revisions for docs-only changes or to
 force stale local state to disappear.
-
-Binary materialization is not package rebuilding. Fetching, verifying,
-overlaying, or symlinking existing archives should be tested as materialization
-behavior. Rebuild package archives only when package archive inputs changed.
-
-Current `main` is the only authority that may admit package archives into
-production or mutate a durable generation, index, or
-release. Recheck its exact lowercase commit SHA immediately before each
-mutation. Normally the archives are rebuilt after their source changes land
-and record that exact `main` SHA.
-
-The ordinary versioned compatibility path may preserve archives from a
-distinct immutable producer commit `S`: `kandelo-package-generation-v2` records
-`validated_against_main` commit `M` using `identical-git-tree-v1`. The trusted
-current-`main` implementation must independently bind the source release's
-direct tag anchor `R`, require every selected archive to identify the same
-producer `S`, and freshly prove `S^{tree} == M^{tree}`. It binds the release
-and direct tag at `R`, producer and main commits and trees, the ABI snapshot,
-release assets, selected projection, expected ledger, and archive bytes into
-`generation.json`, then targets the durable release at `M`. The tag is an
-independently rechecked asset-container locator, not archive provenance, so its
-tree need not equal either `S` or `M`. Archives truthfully retain
-`[build].commit = S`; do not rewrite their provenance. The producer checkout
-is inert data and must never supply executable workflow authority. Ancestry,
-reachability, a tag, a merge method, or equality of only selected files is not
-this proof. Existing v1 generations remain readable, but new preparation uses
-v2.
-
-The bounded `identical-package-cache-projection-v1` method may admit distinct
-trees only from a public, application-sealed preserved closure. Existing v1
-preservation records one PR-staging run and keeps its direct tag at producer
-`S`. V2 preservation records one completed, successful canonical
-`force-rebuild.yml` run, requires `S` to be an ancestor of current authority
-`M`, and targets its preservation release and tag at `M`. The seal binds the
-observed source release and direct tag, run ID and attempt, event, workflow,
-exact head, the unique successful selected-root job and its log, every selected
-same-run artifact, and equality between workflow-artifact and release-archive
-bytes. A preserved release must declare `admission = "none"`; it is evidence,
-never a resolver input.
-
-At admission, trusted current-main code must revalidate that public seal and
-derive byte-identical selected projections, expected ledgers, and canonical
-selected build-input component closures from inert `S` and `M`. That closure
-binds every selected manifest, parsed recipe, declared and Git input, direct
-dependency identity, global toolchain input, fork-instrument input when used,
-architecture, and ABI. A difference in any bound input fails closed. Complete,
-non-truncated Git tree IDs and the exact regular-file identities of both
-validator sources are recorded for audit; unrelated leaves may differ because
-they cannot affect the selected closure. Global program-index consumers and
-deployment still validate the complete index rather than this selected subset.
-For v2 canonical evidence, both admission jobs also prove that `S` is an
-ancestor of preservation authority `M0` and that `M0` is an ancestor of the
-current publishing `M`; the writer repeats that chain before every mutation.
-
-The selected-input comparison proves package-input equivalence. It does not
-prove whole-tree equality, ancestry, or reproducible payload bytes at `M`.
-`identical-git-tree-v1` remains the preferred ordinary route. V1 preservation
-remains valid only with its immutable PR semantics and cannot be reinterpreted
-as canonical Force evidence. V2 canonical preservation avoids GitHub's
-historical-workflow write restriction without changing the producer recorded
-in its seal. All selected archives must still identify one coherent `S`;
-mixed producers remain invalid.
-
-For a normal exact-main rebuild under the active v2 method, the selected
-archive's transitive buildable dependencies
-must come from the same producer closure: partition it into topological levels,
-consume only same-run artifacts across dependency edges, and fail rather than
-falling back to an older cache-equivalent archive. Resolve those overlays
-through an empty job-local cache so prior runner state cannot satisfy an edge.
-Ordinary resolver/cache reuse outside this production path retains its existing
-semantics.
 
 Multi-output paths are resolver-owned. Do not hardcode
 `binaries/programs/<arch>/...`; ask

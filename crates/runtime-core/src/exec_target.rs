@@ -13,12 +13,11 @@ use wasm_posix_shared::{Errno, WasmStat, WasmStatfs, platform_limits};
 use crate::fd::OpenFileDescRef;
 use crate::lock::{AdvisoryLockManager, FileId, OfdId};
 use crate::ofd::FileType;
-use crate::process::{HostIO, Process};
+use crate::process::{HostIO, Process, ProcessStrings};
+use crate::process_layout::{Limits, ProcessLayout};
 
 mod prepared_image;
 pub(crate) use prepared_image::bind_memory_group_image;
-mod host_program;
-pub use host_program::prepare_host_program;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PreparedExecOwner {
@@ -109,6 +108,8 @@ pub struct PreparedExecTarget {
     observed_content_id: Option<NonZeroU64>,
     observed_archive: Option<crate::rootfs::VerifiedArchiveMember>,
     content_drifted: bool,
+    /// Where everything goes in the program's memory, once somebody asked.
+    layout: Option<ProcessLayout>,
     backing: PreparedExecBacking,
     retirement: TargetRetirement,
 }
@@ -182,6 +183,7 @@ impl PreparedExecTarget {
             observed_content_id: None,
             observed_archive: None,
             content_drifted: false,
+            layout: None,
             backing: PreparedExecBacking::Source,
             retirement: TargetRetirement::Live,
         })
@@ -290,7 +292,7 @@ const SHEBANG_HEADER_MAX_BYTES: usize = 4096;
 ///
 /// This is the Rust-owned replacement for the host's former `parseShebang`
 /// byte interpretation: the kernel decodes the interpreter path and its single
-/// optional argument, and the host merely assembles argv from these fields.
+/// optional argument, and `exec_request` makes the new argv from them.
 pub struct Shebang {
     pub interpreter: alloc::string::String,
     pub argument: Option<alloc::string::String>,
@@ -585,7 +587,7 @@ pub(crate) fn source_authority(
     let statfs = if crate::executable_backing::is_executable_handle(handle) {
         crate::executable_backing::source_statfs(handle, host)?
     } else if crate::rootfs::is_rootfs_file_handle(handle) {
-        crate::rootfs::statfs_for_exec(diagnostic_path)?
+        crate::rootfs::statfs(diagnostic_path)?
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
         crate::tmpfs::fstatfs(handle)?
     } else {
@@ -653,7 +655,7 @@ fn target_fstat(host: &mut dyn HostIO, host_handle: i64) -> Result<WasmStat, Err
     } else if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         crate::tmpfs::fstat(host_handle)
     } else {
-        host.host_fstat(host_handle)
+        crate::hostdir::fstat(host, host_handle)
     }
 }
 
@@ -690,8 +692,8 @@ pub fn size(proc: &Process, owner_pid: u32, token: u32) -> Result<i64, Errno> {
     i64::try_from(target.size()).map_err(|_| Errno::EOVERFLOW)
 }
 
-/// The retained target's complete bytes. `EINVAL` until the host has read
-/// the whole target, `ETXTBSY` if a re-read saw different bytes.
+/// The retained target's complete bytes. `EINVAL` until the whole target has
+/// been read (`observe`), `ETXTBSY` if a re-read saw different bytes.
 pub fn artifact_bytes(proc: &Process, owner_pid: u32, token: u32) -> Result<&[u8], Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
@@ -740,7 +742,7 @@ pub fn initial_preparation_inspected(
 // for another file version. A signed i64 carries them to the host.
 pub(crate) fn allocate_exec_content_id() -> Option<NonZeroU64> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
         (id < i64::MAX as u64).then_some(id + 1)
     }).ok().and_then(NonZeroU64::new)
 }
@@ -754,7 +756,7 @@ fn current_snapshot_version(target: &PreparedExecTarget, handle: i64) -> Option<
         .then_some(observed)
 }
 
-fn current_content_id(handle: i64) -> Option<NonZeroU64> {
+pub(crate) fn current_content_id(handle: i64) -> Option<NonZeroU64> {
     if crate::rootfs::is_rootfs_file_handle(handle) {
         crate::rootfs::exec_content_id(handle)
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
@@ -767,6 +769,12 @@ fn current_content_id(handle: i64) -> Option<NonZeroU64> {
 pub enum ExecContentIdentity {
     Archive([u8; 32]),
     FileVersion(NonZeroU64),
+}
+
+pub fn file_version(proc: &Process, owner_pid: u32, token: u32) -> Result<Option<NonZeroU64>, Errno> {
+    let target = proc.prepared_exec_targets.get(token)?;
+    owner_matches_ledger_pid(target.owner(), owner_pid)?;
+    Ok(current_content_id(retained_host_handle(proc, target)?))
 }
 
 /// Identify the complete byte observation used for admission and compilation.
@@ -824,6 +832,31 @@ pub fn read(
     Ok(read)
 }
 
+/// Read what is still unread of the retained target. `EAGAIN` means that bytes
+/// are still arriving; a later call goes on from there.
+pub fn observe(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    owner_pid: u32,
+    token: u32,
+) -> Result<(), Errno> {
+    let mut buffer = crate::IoBuffer::new();
+    loop {
+        let target = proc.prepared_exec_targets.get(token)?;
+        owner_matches_ledger_pid(target.owner(), owner_pid)?;
+        if target.is_fully_observed() {
+            return target.observed_bytes().map(|_| ());
+        }
+        let next = target.observed_ranges.first().map_or(0, |&(start, end)| if start == 0 { end } else { 0 });
+        if buffer.is_empty() {
+            buffer = crate::IoBuffer::try_filled(target.size().min(64 * 1024), 0)?;
+        }
+        if read(proc, host, owner_pid, token, next as i64, &mut buffer)? == 0 {
+            return Err(Errno::EIO);
+        }
+    }
+}
+
 /// The first `min(size, 4096)` bytes of a file, read through `handle`. That
 /// is everything `parse_shebang` inspects; a short read decodes what arrived.
 fn read_header(
@@ -858,10 +891,10 @@ pub enum Admission {
 }
 
 /// Decide what a retained target is, from the exact bytes it committed to:
-/// a `#!` script, or else a program judged by `wasm-artifact`. The host has
-/// read the whole target by now, so nothing here touches the file again.
-/// The full fork-instrumentation contract is not judged here; the host still
-/// checks it until the fork decoders move into `wasm-artifact`.
+/// a `#!` script, or else a program judged by `wasm-artifact`, including the
+/// fork-artifact contract. The whole target has been read by now, so nothing
+/// here touches the file again. A file version that passed before is not
+/// parsed again (`PASSED`).
 pub fn admit(
     proc: &Process,
     owner_pid: u32,
@@ -880,6 +913,39 @@ pub(crate) fn admit_grouped(
     admit_profile(proc, owner_pid, token, expected_abi, true)
 }
 
+/// File versions whose bytes passed `admit_profile`, so that launching an
+/// unchanged program again does not parse it again.
+///
+/// A version names exact bytes for ever (`current_snapshot_version`), and the
+/// answer depends on nothing else but the ABI version, which is this kernel's,
+/// and whether the program joins a memory group. Refusals are not kept. A
+/// version whose slot another one took is checked again.
+struct PassedVersions([AtomicU64; 256]);
+
+static PASSED: PassedVersions = PassedVersions([const { AtomicU64::new(0) }; 256]);
+
+impl PassedVersions {
+    /// Never 0, which marks an empty slot. Versions stay below `i64::MAX`.
+    fn key(version: NonZeroU64, grouped: bool) -> u64 {
+        version.get() << 1 | u64::from(grouped)
+    }
+
+    /// Versions are handed out in order, so recent ones have distinct slots.
+    fn slot(&self, key: u64) -> &AtomicU64 {
+        &self.0[(key % self.0.len() as u64) as usize]
+    }
+
+    fn contains(&self, version: NonZeroU64, grouped: bool) -> bool {
+        let key = Self::key(version, grouped);
+        self.slot(key).load(Ordering::Relaxed) == key
+    }
+
+    fn insert(&self, version: NonZeroU64, grouped: bool) {
+        let key = Self::key(version, grouped);
+        self.slot(key).store(key, Ordering::Relaxed);
+    }
+}
+
 fn admit_profile(
     proc: &Process,
     owner_pid: u32,
@@ -891,8 +957,21 @@ fn admit_profile(
     if let Some(script) = parse_shebang(&bytes[..bytes.len().min(SHEBANG_HEADER_MAX_BYTES)]) {
         return Ok(Admission::Script(script));
     }
+    // The only ABI version the kernel launches programs of.
+    let version = if expected_abi == wasm_posix_shared::ABI_VERSION {
+        let target = proc.prepared_exec_targets.get(token)?;
+        current_snapshot_version(target, retained_host_handle(proc, target)?)
+    } else {
+        None
+    };
+    if version.is_some_and(|version| PASSED.contains(version, grouped)) {
+        return Ok(Admission::Program);
+    }
     let policy = wasm_artifact::ArtifactPolicy {
         expected_abi: Some(expected_abi),
+        // An unlinked object has not been instrumented, so the contract does
+        // not apply to it; it fails as an executable for other reasons.
+        fork_contract: wasm_artifact::ForkContractCheck::UnlessRelocatableObject,
         ..wasm_artifact::ArtifactPolicy::default()
     };
     let report = if grouped {
@@ -900,13 +979,16 @@ fn admit_profile(
             Ok(facts) => wasm_artifact::grouped_memory::describe_failures(bytes, &facts, &policy),
             Err(error) => wasm_artifact::policy::ArtifactPolicyReport {
                 failures: alloc::vec![error.0],
-                warnings: Vec::new(),
+                ..Default::default()
             },
         }
     } else {
         wasm_artifact::describe_artifact_policy_failures(bytes, &policy)
     };
     if report.failures.is_empty() {
+        if let Some(version) = version {
+            PASSED.insert(version, grouped);
+        }
         Ok(Admission::Program)
     } else {
         Ok(Admission::Refused(report.failures))
@@ -977,6 +1059,8 @@ pub fn cancel(
     owner_pid: u32,
     token: u32,
 ) -> Result<(), Errno> {
+    // A request that found this target ends with it.
+    let _ = proc.exec_requests.take_for_target(token);
     let (ofd_ref, id) = {
         let target = proc
             .prepared_exec_targets
@@ -1234,6 +1318,7 @@ fn finish_commit(
     host: &mut dyn HostIO,
     target: PreparedExecTarget,
     caller_tid: Option<u32>,
+    arguments: Option<(ProcessStrings, ProcessStrings)>,
 ) -> Result<(), Errno> {
     let next_generation = proc
         .exec_generation
@@ -1270,13 +1355,25 @@ fn finish_commit(
     proc.grouped_artifact = grouped_artifact;
     proc.psync_admitted = psync_head.is_some();
     proc.psync_main_head = psync_head;
-    // The incoming image's channel is placed by the host with its layout and
-    // registered before that image runs; the outgoing one's address means
-    // nothing to it.
+    // The host registers the incoming image's channel before that image runs;
+    // the outgoing one's address means nothing to it.
     proc.main_channel_addr = 0;
+    proc.thread_slots = Default::default();
+    proc.thread_root = None;
+    if let Some(layout) = target.layout {
+        layout.install(proc);
+    }
     proc.grouped_main_entry = None;
     proc.exec_generation = next_generation;
     proc.entropy_reads.clear();
+
+    // The program gets the arguments its request ended up with. Requests of
+    // the outgoing image's other threads end with that image.
+    if let Some((argv, envp)) = arguments {
+        proc.argv = argv;
+        proc.environ = envp;
+    }
+    proc.exec_requests.clear();
 
     // A committed image cannot recover from a descriptor-sized allocation
     // failure. Pop each remaining exact target before releasing its OFD.
@@ -1312,12 +1409,14 @@ fn commit_taken_target(
     validation: Result<(), Errno>,
     caller_tid: Option<u32>,
 ) -> Result<(), Errno> {
+    // The request ends with its target, committed or refused.
+    let arguments = proc.exec_requests.take_for_target(target.token);
     if let Err(error) = validation {
         release_target(proc, locks, host, &target);
         return Err(error);
     }
     let ofd_ref = target.ofd_ref();
-    let result = finish_commit(proc, locks, host, target, caller_tid);
+    let result = finish_commit(proc, locks, host, target, caller_tid, arguments);
     // The committed image keeps the lease it was executed through, for its
     // whole life (`Process::exe`); the image it replaced gives its own up.
     // A refused commit keeps nothing.
@@ -1446,7 +1545,7 @@ pub fn attach_exe_host_handle(
     if name.is_empty() || name.len() > platform_limits::PATH_MAX_BYTES || name.contains(&0) {
         return refuse(host, Errno::EINVAL);
     }
-    let stat = match host.host_fstat(handle) {
+    let stat = match crate::hostdir::fstat(host, handle) {
         Ok(stat) => stat,
         Err(error) => return refuse(host, error),
     };
@@ -1477,6 +1576,70 @@ pub fn attach_exe_host_handle(
     Ok(())
 }
 
+/// Decide the memory layout of a target that has been read completely. Its
+/// commit installs it.
+pub fn lay_out(
+    proc: &mut Process,
+    owner_pid: u32,
+    token: u32,
+    limits: Limits,
+) -> Result<ProcessLayout, Errno> {
+    let target = proc.prepared_exec_targets.get_mut(token)?;
+    owner_matches_ledger_pid(target.owner(), owner_pid)?;
+    let layout = ProcessLayout::of(target.observed_bytes()?, limits)?;
+    target.layout = Some(layout);
+    Ok(layout)
+}
+
+/// Decide and install the memory layout of the program that
+/// [`attach_exe_host_handle`] gave a new process. Its bytes are read only for
+/// this; the host keeps the program.
+pub fn lay_out_host_program(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    limits: Limits,
+) -> Result<ProcessLayout, Errno> {
+    if proc.exec_generation != 0 || proc.main_channel_addr != 0 {
+        return Err(Errno::EBUSY);
+    }
+    let program = attached_program(proc, host)?;
+    let layout = ProcessLayout::of(&program, limits)?;
+    if wasm_artifact::program_extensions::declares_psync(&program) {
+        proc.admit_psync()?;
+    }
+    proc.pointer_width = layout.pointer_width;
+    layout.install(proc);
+    Ok(layout)
+}
+
+/// Read all of a program that the host supplied as bytes.
+///
+/// WHY not an `IoBuffer`: that budget limits data the kernel keeps for files,
+/// pipes and sockets, and charges two bytes for each. This copy is gone when
+/// the caller has read it, like the bytes of an exec target
+/// ([`PreparedExecTarget`]), so a program that can be exec'd can also be
+/// started by the host.
+fn attached_program(proc: &Process, host: &mut dyn HostIO) -> Result<Vec<u8>, Errno> {
+    let exe = proc.exe.ok_or(Errno::ENOENT)?;
+    let handle = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
+    let size = usize::try_from(target_fstat(host, handle)?.st_size).map_err(|_| Errno::EFBIG)?;
+    if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
+        return Err(Errno::EFBIG);
+    }
+    let mut program = Vec::new();
+    program.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
+    program.resize(size, 0);
+    let mut read = 0;
+    while read < size {
+        let end = size.min(read + 32 * 1024);
+        match target_pread(host, handle, &mut program[read..end], read as i64, None)? {
+            count if count == 0 || count > end - read => return Err(Errno::EIO),
+            count => read += count,
+        }
+    }
+    Ok(program)
+}
+
 /// Release the executable the ending image ran (`Process::exe`). Process exit
 /// is where an image ends without a successor; an exec commit releases the
 /// outgoing image's lease itself.
@@ -1495,6 +1658,7 @@ pub fn drain_prepared_exec_targets(
     locks: &mut AdvisoryLockManager,
     host: &mut dyn HostIO,
 ) {
+    proc.exec_requests.clear();
     let targets: Vec<_> = proc.prepared_exec_targets.drain().collect();
     for target in targets {
         release_target(proc, locks, host, &target);
@@ -1753,19 +1917,5 @@ mod tests {
 /// exec commit. Read their attached object without changing its file offset.
 pub(crate) fn attached_group_artifact(proc: &Process, host: &mut dyn HostIO) -> Result<crate::group_layout::Artifact, Errno> {
     if let Some(artifact) = proc.grouped_artifact { return Ok(artifact); }
-    let ofd = proc.ofd_table.get(proc.exe.ok_or(Errno::ENOENT)?.0).ok_or(Errno::EBADF)?;
-    let stat = target_fstat(host, ofd.host_handle)?;
-    let size = usize::try_from(stat.st_size).map_err(|_| Errno::EFBIG)?;
-    if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES { return Err(Errno::EFBIG); }
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
-    bytes.resize(size, 0);
-    let mut offset = 0;
-    while offset < size {
-        let end = size.min(offset.saturating_add(32768));
-        let count = target_pread(host, ofd.host_handle, &mut bytes[offset..end], offset as i64, None)?;
-        if count == 0 || count > end - offset { return Err(Errno::EIO); }
-        offset += count;
-    }
-    crate::group_layout::Artifact::read(&bytes)
+    crate::group_layout::Artifact::read(&attached_program(proc, host)?)
 }

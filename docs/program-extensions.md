@@ -90,11 +90,8 @@ address or a function-table index. Missing offsets, names and source locations
 remain missing; consumers must not invent substitute addresses or paths.
 
 The worker builds that metadata from the program bytes on the first capture.
-A process worker therefore keeps its program bytes for the process's
-lifetime when the main module imports `kandelo.stack.v1` or
-[`kandelo.stack.v2`](#stack-capture-version-2); every other process releases
-them before it reports ready. Rust's standard library imports v2, so every
-Rust process keeps them.
+Every worker that runs the program reads them from the kernel's one shared
+copy, so keeping them for the process's lifetime takes no extra memory.
 
 The worker captures actual VM frames, excluding JavaScript frames. Native
 stack formats and depth limits differ across engines. If an engine supplies
@@ -368,12 +365,13 @@ moves records:
   display records exist.
 - After either call, the host drains the kernel's wake events, so freed room
   or a decided wait reaches the guest.
-- `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
-  context creation answers `-19`.
-- `kernel_kgpu_reset` resets the device after the host's GPU worker dies,
-  and answers the restart delay in ms the kernel decided, or -1 to stay
-  down (see [version 2](#gpu-command-submission-version-2)).
-  The host calls it after closing the worker's session port and
+- `kernel_kgpu_attach` says at init whether the host can run an executor, and
+  whether it renders. Without a renderer, context creation answers `-19`.
+- The kernel starts and stops the host's GPU worker with device notices, and
+  `kernel_kgpu_worker_event` tells it when that worker serves or is gone.
+- When a GPU worker is gone the kernel resets the device and decides about a
+  restart (see [version 2](#gpu-command-submission-version-2)).
+  The host says so after closing the worker's session port and
   terminating it. On Node the worker's exit is observed first. In browsers
   `Worker.terminate()` returns before the worker has stopped, but the GPU
   worker never writes guest memory: its readbacks travel on the session
@@ -414,15 +412,13 @@ doorbells and, from the GPU worker, readbacks. Neither worker blocks on
 the other. The GPU worker copies each
 submit's stream bytes from the group's shared backing into executor memory
 once, before the executor reads them. It never writes guest memory: it
-posts each readback on the session port, and `KgpuHost` writes it at the
-WRITE extents of the record it forwarded before it hands the kernel the
-completion that covers it (the completion's `aux` counts the readbacks
-posted before it). When the worker exits, errors, reports a
+posts each readback on the session port, and `KgpuHost` writes it where the
+kernel says (`kernel_kgpu_readback`). A completion's `aux` counts the readbacks
+posted before it, and the kernel holds it back until those have come in. When the worker exits, errors, reports a
 fault (including the loss of its WebGL context) or breaks the protocol, the
 host terminates it, and only after
-termination completes does it call `kernel_kgpu_reset`. The same happens,
-before any further record reaches the worker, when the group backing it was
-given has been replaced (its group removed and another created): records
+termination completes does it tell the kernel, which resets the device. The
+kernel also stops the worker when the group backing it was given ends: records
 name offsets into the current backing, which that worker cannot see. The
 kernel then decides whether the device restarts (ruling G6; see
 [version 2](#gpu-command-submission-version-2), "Loss and restart"): after
@@ -510,19 +506,16 @@ also names the import's module itself
 (`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), and C code including
 `kgpu_v2.h` gets the same through its `import_module` attribute.
 
-**Loss and restart (ruling G6).** A device reset (`kernel_kgpu_reset`)
-answers the restart delay the kernel decided: 100 ms if this is at most
+**Loss and restart (ruling G6).** After a device reset the kernel starts a
+new GPU worker 100 ms later if this is at most
 the third reset in the trailing 60 s of host monotonic time
 (`RESTART_LIMIT`, `RESTART_WINDOW_NS` in `crates/runtime-core/src/dri/kgpu`),
-else -1, and the device stays down. The kernel worker's `KgpuHost` only
-obeys it: after the delay it starts a new GPU worker and sets the renderer
-once that worker is ready, and the kernel then replays the device state to
-it: every live kgpu BO is created again with zeroed contents, as VRAM is
+else the device stays down. Once the worker serves, the kernel replays the
+device state to it: every live kgpu BO is created again with zeroed contents, as VRAM is
 lost in a Linux GPU reset, then the current display state is applied.
 Contexts are not replayed: every context of the dead executor is lost, and
-a guest that wants one again creates it. Until the renderer is set again,
-context creation answers
-`-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+a guest that wants one again creates it. That waits for the restart, and
+answers `-19` if the device stays down. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
 the manual restart for a device the kernel kept down.
 
 **Guest robustness.** The driver reports a reset through
@@ -726,7 +719,7 @@ are defined.
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
 A negative result is a negated errno. `ENOEXEC` means the module is
-not a loader v1 side module for the program's pointer width.
+not a Kandelo side module for the program's pointer width.
 `EOPNOTSUPP` means the program cannot map modules: it can start threads
 but lacks the instrumenter's table barriers
 ([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
@@ -765,6 +758,152 @@ recognizes artifacts using the ABI-56 host loader imports. SDK links
 refuse those imports in new executables. Artifacts may declare one
 loader interface. The host rejects mixed interfaces before execution.
 
+New links use [version 3](#side-module-mapping-version-3); the SDK
+linker allowance no longer offers version 1 or 2. The host keeps serving
+version 1 for programs already built with it. **Removal condition:**
+remove version 1 once no supported package artifact imports
+`kandelo.loader.v1`.
+
+## Side module mapping version 2
+
+An executable that can open a named side module declares
+`kandelo.loader.v2.__kandelo_map_module_v2`. It has version 1's
+signature, actions 1 to 6, request words, results and errors. Three
+things differ.
+
+**Executable symbols come from the dynamic symbol index only.** The SDK
+links every loader-capable executable with
+`--kandelo-table-bound-dynsym`, so the symbols `-rdynamic` selects have
+rows in the program's dynamic symbol index (table slot or address) and
+no Wasm exports. The host binds a side module import that the
+executable provides to the function in that row's table slot. It never
+looks an executable symbol up by export name. Version 1 binds by export
+name, including in a fork child, so its programs keep their exports.
+
+**Inspect rows name their import module.** A version 1 row is the
+binding kind (`u32`), then the name (`u32` length plus one, bytes,
+NUL). A version 2 row is the kind, the import module in the same
+length-prefixed form, then the name. Rows cover `env` functions,
+`GOT.func` and `GOT.mem` as in version 1, plus function imports from any
+module that is neither `env`, `GOT.*` nor a `kandelo.*` extension; the
+host supplies the extension modules itself. Those provided-module rows
+always bind directly (`loader_v2::program_binding`).
+
+**Libraries can declare the import modules they provide.** The dynamic
+symbol index (custom section `kandelo.dynsym.v1`, and the copy the
+executable's lookup object reads) has two formats. Both have a 16-byte
+header (magic, total byte size, row count, fourth word) and 16-byte
+rows. In `KDS1` the fourth word is zero. In `KDS2` it is the byte
+offset, inside the index and after the rows, of a provided-module list:
+a `u32` count, then that many NUL-terminated names. Each name is an
+import module that is neither `env`, `GOT.*` nor `kandelo.*`. wasm-ld
+writes `KDS2` only for a link given
+`--kandelo-provide-import-module=<name>`, and refuses that flag on a
+link that writes no index. Every other link writes `KDS1`, which a
+version 1 libc still reads. `loader_v2::INDEX_*` holds the layout
+constants; libc reads them from the generated
+`libc/glue/kandelo-loader-wire.h`.
+
+Libc resolves an `env` row as before: the executable, then
+`RTLD_GLOBAL` modules, then the module's own dependency scope. A row
+from another module `M` is searched in the same order, but libc only
+considers modules whose index lists `M`. An unresolved strong row fails
+`dlopen()` with `unresolved side module binding: M.name: <library>`,
+where `<library>` is the path of the module that needed it. `dlsym()`
+ignores provided-module lists.
+
+N-API is the first provided module. Node's headers declare N-API
+functions in the `napi` import module, and the `spidermonkey-node`
+executable links with `--kandelo-provide-import-module=napi`, so an
+addon built with stock headers by node-gyp loads unchanged.
+
+A program imports exactly one loader version. Native admission and the
+host refuse an artifact that imports two versions, or any with the
+ABI-56 host loader imports. The host answers `-EINVAL` to a request
+through a version the program did not import.
+
+**Removal condition:** remove version 2 once no supported package artifact
+imports `kandelo.loader.v2`.
+
+## Side module mapping version 3
+
+An executable that can open a named side module declares
+`kandelo.loader.v3.__kandelo_map_module_v3`. It has version 2's
+signature, actions, rows and index formats. Three things differ.
+
+**A library the host already compiled is mapped without its bytes.** The
+kernel gives each content of a file a version, a number it never uses
+again for other content. `fcntl(fd, F_KANDELO_FILE_VERSION)` (command
+0x4b01) answers it for an open file, or 0 when the file has none to give:
+one that not everyone may read, or one on a host mount. The host keeps one
+compiled module per version and gives a new process those it holds, so
+libc asks for the version before it reads the file.
+
+| Action | Request words | Result |
+| --- | --- | --- |
+| Inspect version (7) | Version, response buffer, capacity, zero | Inspect's encoded byte count, with the buffer filled when it fits, or `-ENOENT` when this Worker holds no such module |
+| Map version (8) | Version, zero, guest mapping record, table high-water mark | As Map |
+| Name version (9) | Version, path, path length, zero | Zero, or a negative error; libc ignores both |
+
+After `-ENOENT` libc reads the file and uses Inspect and Map. If the version
+is still the same after the read, it calls Name version, so that later
+programs receive the module. The path must be absolute. The host does not
+trust the claim: the kernel worker reads the file at that path itself and
+takes the module only if it was compiled from the same bytes. A host may
+answer every Inspect version with `-ENOENT`; programs then only lose the
+sharing.
+
+In a memory group the module of a version is the library's admitted
+translation. It keeps the library's import rows and symbol index, so the
+answers are the same. Name version then only names the file: the kernel
+worker finds and compiles its translation itself.
+
+**libc runs constructors itself.** Advance takes a flag in its second word.
+With 1, it finishes the mapping without the module's constructors. A
+table-bound library lists them in its symbol index as `__wasm_call_ctors`,
+and libc calls that slot when the host is done with the module. A constructor
+may therefore start threads and fork. For the libraries a program was linked
+against, libc calls the constructors after all libraries are bound. The host
+still runs the constructors of a library without that row, as in version 2.
+
+**Side module functions bind through table slots too.** The host binds a
+row that a side module provides to its Wasm export when there is one, and
+otherwise to the function in the row's table slot. wasm-ld writes a library
+without exports for its indexed symbols when given
+`--kandelo-table-bound-dynsym` with `-shared`. Programs on version 1 or 2
+cannot load such a library.
+
+### Programs linked against libraries
+
+A program linked against shared libraries imports version 3 and nothing from
+its libraries. wasm-ld writes a `kandelo_dynlink` data segment, which libc
+reads and fills in before any library or program constructor runs:
+`__wasm_call_ctors` calls libc's `__kandelo_start_libraries` before the first
+constructor whose priority is above 100. All words are
+little-endian `u32` unless noted; offsets count from the segment's start.
+
+| Part | Content |
+| --- | --- |
+| Header | Magic `KDL1`, segment size, library count, symbol count, run path offset or 0, zero |
+| Library names | One name offset for each library, in link order |
+| Symbols, 8-byte aligned | Name offset, kind (1 function, 2 data), `u64` address |
+| Text | NUL-terminated names, then the run path's directories joined with `:` |
+
+libc stores each symbol's address in its row: a function's table slot or a
+variable's address. The program calls a library function through a stub that
+loads the row and calls that slot. It reads other addresses from Wasm globals,
+which the exported `__kandelo_set_got` loads from the rows in every instance,
+so each thread calls it once. `__wasm_apply_data_relocs` stores the addresses
+in the program's initialized data, once per process.
+
+The custom section `kandelo.dynlink` repeats the library names, each
+NUL-terminated, for hosts and tools. The kernel worker uses it to compile the
+libraries before the program starts. In a library, the custom section
+`kandelo.soname` holds the name that programs record for it, and
+`kandelo.link-default` holds `shared` or `static`: how wasm-ld links programs
+against it unless they choose. A program cannot be linked against a shared
+object without that section.
+
 ## Stat cache version 1
 
 Module `kandelo.stat-cache.v1` supplies `__kandelo_stat_cache_v1`:
@@ -795,6 +934,99 @@ The SDK adds this import to memory32 programs that link the syscall glue.
 Those builds require a host that declares this extension. Existing
 ABI-56 programs keep their original admission and syscall behavior.
 The extension does not change the filesystem disk format.
+
+## Syscall submit version 1
+
+Module `kandelo.syscall-submit.v1` supplies `__kandelo_syscall_submit_v1`:
+
+```text
+(channel: pointer, flags: i32, reserved: i32) -> i32
+```
+
+The program writes a request into its syscall channel exactly as for the
+channel path (number, arguments, request flags and any marshalled record)
+and calls the import. A return of 0 means the channel holds the result,
+as if the program had published `PENDING` and waited itself; the program
+then reads the result, stores `IDLE` and delivers signals as before.
+Version 1 defines no flags: a nonzero `flags` or `reserved` returns `-22`
+without touching the channel. The import does not return when the host
+retires the calling thread (exec, exit or teardown); the call traps
+instead.
+
+How the request reaches the kernel is the host's decision, not the
+program's. The kernel carries a small Wasm module (`crates/syscall-submit`)
+built twice, for memory32 and memory64 programs; the host instantiates the
+one of the program's width on the program's memory and passes the program
+one of its exports. That export runs an
+eligible call in the Worker's [in-thread kernel](in-thread-kernel.md) when
+the kernel has one, and otherwise publishes the request and waits on the
+channel, bounding each wait with a heap safepoint on engines that need one
+(see "JavaScriptCore garbage collection and blocked workers" in
+`docs/browser-support.md`). It never calls program code, so a fork from a
+signal handler sees an ordinary leaf import. Grouped address spaces get the
+same behavior from a JavaScript implementation, and the Wasmtime runner
+(`crates/host-native`), which runs memory32 programs, links the memory32
+module itself.
+
+Programs built with an SDK from before version 2 import this version;
+current builds import version 2. Existing ABI-56 programs, and Go programs
+built before the Go runtime imported either version, keep their own
+channel wait and their original admission.
+
+## Syscall submit version 2
+
+Module `kandelo.syscall-submit.v2` supplies `__kandelo_syscall_submit_v2`,
+with version 1's signature, flags and transport. The host gives both
+imports the same submit-module export.
+
+What version 2 changes is how a program ends a caught signal handler. A
+version 1 program calls `rt_sigreturn` with no arguments, then decides
+from the delivered action's flags and its own list of calls whether
+`SA_RESTART` applies, and restores the pre-handler mask with
+`sigprocmask`. A version 2 program leaves both to the kernel. Its
+`rt_sigreturn` says how the handler ended:
+
+```text
+rt_sigreturn(ending, nr, a1, a2, a4_nonzero) -> 0 or 1
+```
+
+| `ending` | Value | Meaning |
+|---|---|---|
+| `SIGRETURN_RETURNED` | 1 | The handler returned. The signal arrived after a call that did not complete with `EINTR`. |
+| `SIGRETURN_INTERRUPTED` | 3 | The handler returned, and the call it interrupted completed with `EINTR`. `nr`, `a1`, `a2` and `a4_nonzero` are that call's number, first and second arguments, and whether its fourth argument was nonzero. |
+| `SIGRETURN_ABANDONED` | 2 | The handler left by `longjmp`, `siglongjmp` or an exception. |
+
+For a returning handler the kernel restores the mask it recorded when it
+delivered the signal. If the handler interrupted a mask-swapping wait
+(`ppoll`, `pselect`, `sigsuspend`, `pause`) that is not restarting, the
+wait is over, and the kernel restores the mask the wait replaced. For
+`SIGRETURN_INTERRUPTED` it returns 1 (`SIGRETURN_RESTART`) when the
+delivered action has `SA_RESTART`, the operation did not suppress it (a
+timed wait, or a socket with `SO_RCVTIMEO` or `SO_SNDTIMEO`), and the call
+is one that restarts (`crates/runtime-core/src/syscall_restart.rs`). The
+program then submits the same request again; a restarted `ppoll` carries
+the time it has left. Before reporting an interrupted cancellation point,
+libc checks for a pending cancellation the request would act on; if there
+is one it reports `SIGRETURN_RETURNED`, so the request ends with `EINTR`
+and its cancellation check runs.
+
+An abandoned handler keeps the handler's mask, as on Linux, where such an exit
+skips `rt_sigreturn`; `siglongjmp` then installs the mask its
+jump buffer saved. A mask-swapping wait the abandoned handler interrupted
+is discarded without exposing the mask it replaced.
+
+The kernel tells the two protocols apart by `ending`: version 1's zero
+argument keeps version 1's behavior. A program that follows version 2
+imports it so that a host without version 2 refuses the program at
+instantiation, instead of running it on a kernel that would leave every
+handler's mask in place.
+
+The SDK adds this import to memory32 and memory64 programs that link the
+syscall glue, and the Go runtime (`sdk/go/patches`) imports it as well;
+their syscalls all travel through it. Those builds require a host that
+declares this extension. The next program ABI removes version 1
+(see "Required changes for the next program ABI" in
+[ABI versioning](abi-versioning.md)).
 
 ## Process-shared POSIX synchronization version 1
 
@@ -953,7 +1185,8 @@ The peek's argument is a diagnostic type index, as for the ABI-56
 32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
 maximum. The returned slot indexes that table. The host grows it and keeps
 every slot identical to the process-wide resume table, so a slot names the
-same thunk in every main and side module of the Worker. A thunk may belong
+same thunk in every main and side module of the Worker. The host may leave
+a slot empty until the peek first returns it. A thunk may belong
 to another module because replay can resume a side module's frame from the
 main program's transport, and the reverse. A module imports only the
 functions it calls: one without Wasm-GC state has no transit imports.
@@ -971,6 +1204,227 @@ mixes the `env` resume table, peek or transit table with this interface,
 imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
 instantiation.
+
+## Fork resume version 1
+
+Module `kandelo.fork-resume.v1` declares a program whose saved fork frames
+are resumed by code the host generates, not by replay code compiled into
+the program (`wasm-fork-instrument --resume on-demand`, the default; see
+[on-demand resume](fork-instrumentation.md#on-demand-resume)).
+The program saves its frames as a replay program does, but never reads them
+back, so it imports its frame storage from this module and none of the
+replay imports. The pointer is i32 for memory32 and i64 for memory64; a
+wide program's frame nodes hold 64-bit links, so its payload starts 32 bytes
+into the node instead of 24.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
+| `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
+| `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
+| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations and was built before [`kandelo.continuation-resume.v2`](#continuation-resume-version-2), which replaced it. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
+
+The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
+and `env.__wpk_fork_frame_commit` mean for a replay program, except for
+bit 0. The host keeps room for that last frame in every capture, so every
+module importing this interface must import the resume-in-place function.
+A fork sink, a function whose fork child never returns to its caller,
+calls it after committing its own frame instead of continuing the unwind,
+as a replay program calls `env.__wpk_fork_boundary`. The frame calls the
+stored entry, whose type is `() -> R` for its function's results `R`, and
+returns its results; the fork returns its result, `-ENOMEM` when storage
+ran out
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
+A program with sinks lists them in `kandelo.wpk_fork.boundaries`, as a
+replay program does, but has no `wpk_fork_resume_sink` entry, so each
+record's sink entry case is `0xffffffff`.
+A module importing this interface must also:
+
+- export a 32-bit funcref table named `__kandelo_fork_resume_in_place`
+  with at least one slot;
+- carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
+  `kandelo.wpk_fork.capabilities` section, which no other program may claim;
+- carry exactly one `kandelo.wpk_fork.resume_map` section, in version 6 of
+  the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`,
+  or a later version that it
+  [declares](#resume-map-version-1). It names
+  the program's three memory accessors, through which the generated code
+  reaches program memory;
+- carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
+  `WPK_FORK_RESUME_HEADER_VERSION` describes, with the largest payload of
+  any map entry. The host reads it to size frame storage, and the generator
+  refuses a program whose header and map disagree;
+- export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
+  every function the generated code may call;
+- export a growable 32-bit funcref table named `__kandelo_continuation_sites`
+  with at least one slot, if it imports `__kandelo_continuation_sites_v1`;
+- have one process memory, memory32 or memory64.
+
+It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
+`peek`, or `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`.
+Admission refuses a module that breaks any of these rules, imports an
+unknown name or signature, or claims the capability bit without importing
+this interface. A host without the interface refuses the module before
+instantiation. The resume header and map formats and the exports the generated code
+imports are part of this version: packages are built before the kernel that
+resumes them, so an incompatible change to either needs a new module
+version, or a module of its own that declares the change. The generated code
+itself is internal to the host and its kernel.
+
+## Resume map version 1
+
+Module `kandelo.resume-map.v1` declares that the module's
+`kandelo.wpk_fork.resume_map` section has the format
+`WPK_FORK_RESUME_MAP_VERSION` names, version 7, instead of version 6. It
+applies to every interface whose modules carry a map:
+`kandelo.fork-resume.v1`, the `kandelo.continuation-resume` versions and
+`kandelo.continuation-library.v1`. The instrumenter now adds it to every
+program and side module it writes a map for. Hosts keep running modules
+with version 6 maps, which do not import it.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_resume_map_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
+
+The kernel's generator reads a map only when a frame resumes, so a host that
+did not know the format would otherwise run the program until its first fork.
+It refuses the unknown module before instantiation instead. The import is a
+module of its own because the format is all that changed: a new version of
+each of those interfaces would repeat all of their names.
+
+## Continuation resume version 1
+
+Module `kandelo.continuation-resume.v1` declares a program that suspends the
+SDK's [guest-local continuations](../sdk/kandelo/continuation), cannot fork,
+and leaves the code that resumes them to the host
+(`wasm-fork-instrument --resume on-demand`). A program that can
+fork declares its continuations through `kandelo.fork-resume.v1` instead.
+The instrumenter now produces
+[version 3](#continuation-resume-version-3); hosts keep running programs
+built for this one.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v1` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1` |
+
+A module importing this interface must also:
+
+- carry exactly one `kandelo.wpk_fork.resume_header` and one
+  `kandelo.wpk_fork.resume_map` section, in the formats
+  `kandelo.fork-resume.v1` uses. The map names what the continuations resume
+  through;
+- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
+  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
+  does;
+- have one process memory, memory32 or memory64. The provider supports
+  memory32 only.
+
+It must not import `kandelo.fork-resume.v1`, and needs none of the fork
+exports, imports or sections. A separate module declares this because
+`kandelo.fork-resume.v1` requires the on-demand capability bit, which only a
+program with the whole fork interface may claim. Admission refuses a module
+that breaks these rules, and a host without the interface refuses the module
+before instantiation. As in `kandelo.fork-resume.v1`, an incompatible change
+to the header, the map or the exports that generated code imports needs a
+new module version.
+
+## Continuation resume version 2
+
+Module `kandelo.continuation-resume.v2` declares a program that suspends the
+SDK's [guest-local continuations](../sdk/kandelo/continuation) and leaves the
+code that resumes them to the host (`wasm-fork-instrument --resume on-demand`,
+the default). The instrumenter now produces
+[version 3](#continuation-resume-version-3); hosts keep running programs built
+for this one. Its resume code brings back one saved function at a time: the
+innermost one first, and each caller when control returns to it
+([on-demand resume](fork-instrumentation.md#on-demand-resume)). In version 1
+and in `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, a resume
+brings back every saved function at once.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v2` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, for functions of the kind the resume map asks for |
+
+A program that can fork imports this beside `kandelo.fork-resume.v1`. One that
+cannot imports it alone, and then needs none of the fork exports, imports or
+sections. A module importing this interface must also:
+
+- carry exactly one `kandelo.wpk_fork.resume_header` and one
+  `kandelo.wpk_fork.resume_map` section, in the formats
+  `kandelo.fork-resume.v1` uses. The map's flags are
+  `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and it names the provider
+  functions, table and tag that the generated functions use, which
+  `crates/program-abi` describes;
+- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
+  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
+  does;
+- have one process memory, memory32 or memory64. The provider supports
+  memory32 only.
+
+It must import neither `kandelo.continuation-resume.v1` nor
+`__kandelo_continuation_sites_v1`: a program has one resume map, which asks
+for one kind of resume code. Admission refuses a module that breaks these
+rules, and a host without the interface refuses the module before
+instantiation. An incompatible change to the formats or to what the map names
+needs a new module version.
+
+## Continuation resume version 3
+
+Module `kandelo.continuation-resume.v3` replaces
+[version 2](#continuation-resume-version-2) for programs instrumented now. Its
+continuations can suspend while functions of `dlopen`ed side modules are on
+their stacks, so a request says which module instance its sites belong to.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_continuation_resume_sites_v3` | `(activation: i32, sites: pointer, count: i32) -> i32` | Version 2's request for functions of one module instance. Activation 0 is the program; any other value is one the host gave a side module as `__kandelo_continuation_library_activation_v1`. The slots are always in the program's `__kandelo_continuation_sites` table |
+
+Everything version 2 requires holds here too, and a program imports only one of
+the versions. A program that can load side modules also exports what
+[continuation library version 1](#continuation-library-version-1) lets them
+import.
+
+## Continuation library version 1
+
+Module `kandelo.continuation-library.v1` declares a wasm32 side module whose
+functions a guest-local continuation of the program can suspend. Every side
+module instrumented to resume on demand declares it. The module saves its
+frames in the program's continuation storage or, for a fork, in the host's,
+and `__kandelo_continuation_library_kind_v1` says which.
+
+The program that
+declares [continuation resume version 3](#continuation-resume-version-3) and
+can load side modules exports each of these under the same name, except the
+activation, which the host defines. The host binds the imports to those
+exports as they are: some take or return an `exnref`, which JavaScript cannot
+pass on.
+
+| Import | Type | Meaning |
+|---|---|---|
+| `__kandelo_continuation_library_activation_v1` | `i32` | This instance's process-unique, non-zero ID |
+| `__kandelo_continuation_library_kind_v1` | `mut i32` | Non-zero while a continuation's frames, not a fork's, are being saved or read |
+| `__kandelo_continuation_library_record_v1` | `mut i32` | The address of the suspending continuation's record, whose first word is the address of the frame being saved |
+| `__kandelo_continuation_library_cursor_v1` | `mut i32` | The node of the saved frame that resumed code restores |
+| `__kandelo_continuation_sites` | funcref table | The program's resume functions |
+| `__kandelo_continuation_library_reserve_v1` | `(activation: i32, size: i32) -> i32` | Reserve a frame payload |
+| `__kandelo_continuation_library_commit_v1` | `(payload: i32) -> ()` | Commit it |
+| `__kandelo_continuation_library_vector_{begin,append,finish,get}_v1` | see `FUNCTIONS` in `continuation_library_v1` | The frame's vector of saved references |
+| `__kandelo_continuation_library_{encode,decode}_{funcref,externref,exnref,anyref}_v1` | `(T) -> i32`, `(i32) -> T` | Save and restore one reference |
+| `__kandelo_continuation_library_restored_v1` | `() -> ()` | A resumed function has read its frame |
+| `__kandelo_continuation_library_leave_v1` | `() -> i32` | A resumed function is done; returns its caller's slot, or 0 |
+
+The module's resume map sets `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
+and names these imports where a program's map names its own functions. The
+constants are in `crates/program-abi/src/program_extensions.rs`.
+
+A program without continuations, one built for version 1 or 2, and one built
+with `--resume replay` do not export the functions. The host then binds a
+kind that stays zero and functions that nothing calls, so the module still
+loads, and forks as before. If a continuation of such a program does suspend
+in the module, the module asks for the host's fork storage outside a fork,
+and the host ends the process with an error naming it. A program built with
+`--resume replay` exports only the kind, which tells `dlopen` that the
+program has continuations and must not load an uninstrumented module.
 
 ## Shared-memory execution and private growth
 

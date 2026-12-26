@@ -209,9 +209,15 @@ static int run_case(uint16_t port, int restart)
         return 11;
     }
 
+    /*
+     * WHY: stop the handler writing before letting the connector exit. The
+     * connector holds the pipe's only read end, so its own SIGCHLD would
+     * otherwise make the handler write to a pipe nobody reads, and SIGPIPE
+     * would end this process.
+     */
+    handled_pipe_write = -1;
     close(accepted);
     close(listener);
-    handled_pipe_write = -1;
     close(handled[1]);
 
     int status;

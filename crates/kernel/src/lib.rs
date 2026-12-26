@@ -1,6 +1,10 @@
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_main)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
+#![cfg_attr(
+    all(feature = "direct-entry", target_arch = "wasm32"),
+    feature(thread_local, stdarch_wasm_atomic_wait, asm_experimental_arch)
+)]
 
 extern crate alloc;
 extern crate wasm_posix_shared;
@@ -16,6 +20,9 @@ mod lifecycle;
 
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 pub mod wasm_api;
+
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+pub mod memory_grow;
 
 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 mod wasm {
@@ -40,14 +47,79 @@ mod wasm {
     /// from linker data and host scratch allocations.
     struct KernelAllocator {
         locked: AtomicBool,
-        allocator: UnsafeCell<Dlmalloc>,
+        allocator: UnsafeCell<Dlmalloc<KernelPages>>,
+    }
+
+    /// dlmalloc's page source: its Wasm system backend, except that pages come
+    /// from [`crate::memory_grow::grow`], the kernel's one growth path.
+    struct KernelPages;
+
+    unsafe extern "C" {
+        static __heap_base: u8;
+        static __heap_end: u8;
+    }
+
+    static LINKER_HEAP_DONATED: AtomicBool = AtomicBool::new(false);
+
+    // SAFETY: as dlmalloc's own Wasm backend: regions are fresh pages (or the
+    // linker's unused heap, handed out once) and are never released.
+    unsafe impl dlmalloc::Allocator for KernelPages {
+        fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
+            // The linker's heap between __heap_base and __heap_end is free
+            // memory the module starts with; hand it out first, once.
+            let base = unsafe { &__heap_base as *const u8 as usize };
+            let end = unsafe { &__heap_end as *const u8 as usize };
+            if size != 0 && base != 0 && end > base && end - base >= size
+                && !LINKER_HEAP_DONATED.swap(true, Ordering::Relaxed)
+            {
+                return (base as *mut u8, end - base, 0);
+            }
+            let page_size = self.page_size();
+            let pages = size.div_ceil(page_size);
+            let previous = crate::memory_grow::grow(pages);
+            if previous == usize::MAX {
+                return (core::ptr::null_mut(), 0, 0);
+            }
+            let start = previous * page_size;
+            let bytes = pages * page_size;
+            // As dlmalloc's backend: never hand out a region that ends at the
+            // top of the address space.
+            if start.wrapping_add(bytes) == 0 {
+                return (start as *mut u8, bytes - 16, 0);
+            }
+            (start as *mut u8, bytes, 0)
+        }
+
+        fn remap(&self, _ptr: *mut u8, _old: usize, _new: usize, _can_move: bool) -> *mut u8 {
+            core::ptr::null_mut()
+        }
+
+        fn free_part(&self, _ptr: *mut u8, _old: usize, _new: usize) -> bool {
+            false
+        }
+
+        fn free(&self, _ptr: *mut u8, _size: usize) -> bool {
+            false
+        }
+
+        fn can_release_part(&self, _flags: u32) -> bool {
+            false
+        }
+
+        fn allocates_zeros(&self) -> bool {
+            true
+        }
+
+        fn page_size(&self) -> usize {
+            64 * 1024
+        }
     }
 
     impl KernelAllocator {
         const fn new() -> Self {
             Self {
                 locked: AtomicBool::new(false),
-                allocator: UnsafeCell::new(Dlmalloc::new()),
+                allocator: UnsafeCell::new(Dlmalloc::new_with_allocator(KernelPages)),
             }
         }
 
@@ -172,7 +244,7 @@ mod wasm_api_source_guards {
     #[test]
     fn channel_dispatch_reports_a_final_eagain() {
         let source = include_str!("wasm_api.rs");
-        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let start = source.find("fn dispatch_request<").expect("dispatch boundary");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let take = body.find("crate::wait_park::take_eagain_final()").expect("the boundary takes the decision");
         let parked = body.find("if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO").expect("park check");
@@ -186,18 +258,28 @@ mod wasm_api_source_guards {
     #[test]
     fn channel_dispatch_queues_noted_kgpu_display_records() {
         let source = include_str!("wasm_api.rs");
-        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let start = source.find("fn dispatch_request<").expect("dispatch boundary");
         let dispatch = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let call = dispatch
-            .find("dispatch_channel_result(syscall_nr, &args, scratch_region)")
+            .find("dispatch_channel_result(syscall_nr, args, scratch_region)")
             .expect("dispatch the request");
         let finish = dispatch
-            .find("    finish_channel_dispatch(has_task_binding);\n")
-            .expect("finish dispatch for parked and completed requests");
-        let reply = dispatch
+            .find("    finish_channel_dispatch(has_task_binding);\n    outcome")
+            .expect("finish dispatch for parked and completed requests, as the last step");
+        assert!(call < finish, "finish after the call");
+
+        // Every transport answers from `dispatch_request`, so the finish runs
+        // before the reply is written: here, and in the in-thread kernel.
+        let start = source.find("fn handle_owned_channel_allocation<").expect("channel transport");
+        let transport = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let run = transport.find("dispatch_request::<GUEST_IO>(").expect("run the request");
+        let reply = transport
             .find("copy_from_slice(&outcome.channel_result.to_le_bytes())")
             .expect("write the channel reply");
-        assert!(call < finish && finish < reply, "finish between the call and its reply");
+        assert!(run < reply, "finish between the call and its reply");
+        // Its definition and `dispatch_request`'s call are the only uses.
+        assert_eq!(source.matches("dispatch_channel_result(").count(), 2);
+        assert!(!include_str!("wasm_api/direct.rs").contains("dispatch_channel_result("));
 
         let start = source.find("fn finish_channel_dispatch(").expect("dispatch cleanup");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
@@ -234,7 +316,6 @@ mod wasm_api_source_guards {
         for context in [
             "fn checked_channel_pointer(raw: i64) -> Result<usize, Errno> {",
             "checked_channel_pointer(channel_scalar::process_address_argument(",
-            "match checked_channel_pointer(args[$index]) {",
         ] {
             assert_eq!(
                 channel_dispatch_source.matches(context).count(),
@@ -246,7 +327,7 @@ mod wasm_api_source_guards {
             channel_dispatch_source
                 .matches("checked_channel_pointer(")
                 .count(),
-            3,
+            2,
             "review every new direct widened-channel pointer conversion"
         );
         // The SysV IPC control buffers used to be command-dependent SCRATCH
@@ -290,17 +371,6 @@ mod wasm_api_source_guards {
                 1,
             ),
             (
-                r#"201 => kernel_clone(
-            0,
-            conditional_process_address!(1),
-            a1 as u32,
-            0,
-            conditional_process_address!(2),
-            conditional_process_address!(3),
-            conditional_process_address!(4),"#,
-                4,
-            ),
-            (
                 "203 => kernel_set_tid_address(process_address!(0)), // SYS_SET_TID_ADDRESS",
                 1,
             ),
@@ -313,12 +383,7 @@ mod wasm_api_source_guards {
                 2,
             ),
             (
-                r#"let _shmaddr = conditional_process_address!(1);
-            kernel_ipc_shmat(a1, a2, a3)"#,
-                1,
-            ),
-            (
-                r#"let shmaddr = conditional_process_address!(0);
+                r#"let shmaddr = process_address!(0);
             kernel_ipc_shmdt_addr(shmaddr)"#,
                 1,
             ),
@@ -452,7 +517,7 @@ mod wasm_api_source_guards {
     fn channel_dispatch_never_calls_a_diverging_function() {
         let source = include_str!("wasm_api.rs");
         let start = source
-            .find("fn handle_owned_channel_allocation<")
+            .find("fn dispatch_request<")
             .expect("channel dispatcher start");
         let end = source[start..]
             .find("\n// ---------------------------------------------------------------------------\n// SysV IPC kernel exports")

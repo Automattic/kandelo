@@ -51,7 +51,7 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
       // A kgpu display machine with a memory group and the GPU worker's
       // executor; the sink end of the display stays idle.
       const display = new MessageChannel();
-      const kernel = new BrowserKernel({ kernelOwnedFs: true,
+      const kernel = new BrowserKernel({
         gpuExecutorUrl: "/__gbm_executor.wasm", displayPort: display.port1,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },

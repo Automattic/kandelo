@@ -426,7 +426,7 @@ wasm32posix-cc "${OBJS[@]}" -o "$OUT" -lcrypt
 # Fork instrumentation (master_process on requires fork children to
 # resume from the fork point rather than re-executing _start).
 # wasm-fork-instrument auto-discovers fork paths via call-graph analysis —
-# no onlylist needed. The tool also runs wasm-opt over the code it adds.
+# no onlylist needed.
 FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
 echo "  Applying fork instrumentation..."
 "$FORK_INSTRUMENT" "$OUT" -o "$OUT.instr"

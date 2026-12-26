@@ -16,9 +16,8 @@ type DeferredKernelEntry = {
   readonly dedupeKey?: object;
 };
 
-const kernelVoidIngressScopeBrand: unique symbol = Symbol(
-  "KernelVoidIngressScope",
-);
+// Type-level brand only: scopes are authenticated by their private fields.
+declare const kernelVoidIngressScopeBrand: unique symbol;
 
 /** Opaque, gate-bound authority for one synchronous void ingress. */
 export interface KernelVoidIngressScope {
@@ -50,11 +49,6 @@ type GatedInstanceRecord = {
   readonly gate: KernelEntryGate;
 };
 
-type VoidIngressScopeRecord = {
-  readonly gate: KernelEntryGate;
-  readonly invoke: <T>(operation: () => T) => T;
-  readonly invokeSerializedHostOperation: <T>(operation: () => T) => T;
-};
 
 type RawInstanceGateRecord = {
   readonly gate: KernelEntryGate;
@@ -101,8 +95,6 @@ const rawInstanceGates =
   new WeakMap<WebAssembly.Instance, RawInstanceGateRecord>();
 const scopedInstances =
   new WeakMap<WebAssembly.Instance, GatedInstanceRecord>();
-const voidIngressScopes =
-  new WeakMap<KernelVoidIngressScope, VoidIngressScopeRecord>();
 const exactKernelEntryGates = new WeakSet<KernelEntryGate>();
 // WHY: a public property, exported class, or global symbol would let ordinary
 // host/backend failures impersonate a poisoned Wasm generation. Identity in
@@ -136,12 +128,8 @@ export function invokeKernelEntryScopedOperation<T>(
   operation: () => T,
   beforeInvoke?: () => void,
 ): T {
-  const scopeRecord = intrinsicApply(
-    intrinsicWeakMapGet,
-    voidIngressScopes,
-    [scope],
-  ) as VoidIngressScopeRecord | undefined;
-  if (scopeRecord === undefined) {
+  const scopeGate = voidIngressScopeGate(scope);
+  if (scopeGate === undefined) {
     throw new IntrinsicError("unknown kernel void-ingress scope");
   }
   const instanceRecord = intrinsicApply(
@@ -151,16 +139,16 @@ export function invokeKernelEntryScopedOperation<T>(
   ) as GatedInstanceRecord | undefined;
   if (
     instanceRecord === undefined
-    || scopeRecord.gate !== instanceRecord.gate
+    || scopeGate !== instanceRecord.gate
   ) {
     throw new IntrinsicError(
       "kernel void-ingress scope does not own the supplied operation",
     );
   }
   if (beforeInvoke !== undefined) {
-    scopeRecord.invokeSerializedHostOperation(beforeInvoke);
+    invokeVoidIngressHostOperation(scope, beforeInvoke);
   }
-  return scopeRecord.invoke(operation);
+  return invokeInVoidIngressScope(scope, operation);
 }
 
 /**
@@ -177,12 +165,7 @@ export function invokeKernelEntrySerializedHostOperation<T>(
   scope: KernelVoidIngressScope,
   operation: () => T,
 ): T {
-  const scopeRecord = intrinsicApply(
-    intrinsicWeakMapGet,
-    voidIngressScopes,
-    [scope],
-  ) as VoidIngressScopeRecord | undefined;
-  if (scopeRecord === undefined) {
+  if (voidIngressScopeGate(scope) === undefined) {
     throw new IntrinsicError("unknown kernel void-ingress scope");
   }
   if (typeof operation !== "function") {
@@ -190,7 +173,7 @@ export function invokeKernelEntrySerializedHostOperation<T>(
       "serialized kernel host operation must be callable",
     );
   }
-  return scopeRecord.invokeSerializedHostOperation(operation);
+  return invokeVoidIngressHostOperation(scope, operation);
 }
 
 function normalizeCaughtFailure(message: string, cause: unknown): Error {
@@ -250,11 +233,235 @@ export class KernelReentrantEntryError extends IntrinsicError {
  * told a truthful result before the active Rust operation finishes. Every
  * queued operation uses `runOrDeferVoidIngress` and an explicit scope token.
  */
+/**
+ * The in-thread kernel's big lock as the gate takes it (experimental
+ * `direct-entry` kernels).
+ */
+export interface KernelEntryLock {
+  enter(): void;
+  exit(): void;
+  /** Why `enter` threw (a poisoned lock names the holder that died). */
+  describeEntryFailure?(): string;
+}
+
+// WHY: façade wrappers call this per export. A direct call with the argument
+// array avoids allocating an operation closure plus a Reflect.apply argument
+// list on every Wasm call. It is assigned once from the class's static block,
+// so it reaches the private entry method without a replaceable property.
+let invokeKernelExportWithArguments: <T>(
+  gate: KernelEntryGate,
+  name: string,
+  target: (...args: never[]) => T,
+  args: readonly unknown[],
+) => T;
+
+// WHY: one frozen object per void ingress is both its token and the scope
+// handed to the operation. Its state lives in private fields, which only the
+// functions below (assigned from KernelEntryGate's static block) can read or
+// change: a holder of the scope cannot forge, inspect or alter it, and no
+// replaceable prototype method sits on the authority path. This replaces a
+// separate token, scope, WeakMap record and two closures per ingress.
+let voidIngressScopeGate: (value: unknown) => KernelEntryGate | undefined;
+let invokeInVoidIngressScope: <T>(
+  scope: KernelVoidIngressScope,
+  operation: (...args: never[]) => T,
+  args?: readonly unknown[],
+) => T;
+let invokeVoidIngressHostOperation: <T>(
+  scope: KernelVoidIngressScope,
+  operation: () => T,
+) => T;
+let registerVoidIngressEffect: (
+  scope: KernelVoidIngressScope,
+  kind: KernelDetachedEffect["kind"],
+  operation: () => undefined,
+) => undefined;
+let closeVoidIngressScope: (scope: KernelVoidIngressScope) => void;
+let createVoidIngressScope: (
+  gate: KernelEntryGate,
+  label: string,
+  effects: KernelDetachedEffect[],
+) => KernelVoidIngressScope;
+
 export class KernelEntryGate {
+  static {
+    invokeKernelExportWithArguments = (gate, name, target, args) =>
+      gate.#invokeKernelExport(name, target, args);
+
+    const constructionKey = intrinsicObjectCreate(null) as object;
+    class VoidIngressScopeObject {
+      readonly #gate: KernelEntryGate;
+      readonly #label: string;
+      readonly #effects: KernelDetachedEffect[];
+      #acceptingEffects = true;
+      #runningSerializedHostOperation = false;
+
+      constructor(
+        key: object,
+        gate: KernelEntryGate,
+        label: string,
+        effects: KernelDetachedEffect[],
+      ) {
+        if (key !== constructionKey) {
+          throw new IntrinsicError("kernel void-ingress scopes are gate-issued");
+        }
+        this.#gate = gate;
+        this.#label = label;
+        this.#effects = effects;
+        intrinsicObjectFreeze(this);
+      }
+
+      static {
+        voidIngressScopeGate = (value) =>
+          typeof value === "object" && value !== null && #gate in value
+            ? (value as VoidIngressScopeObject).#gate
+            : undefined;
+
+        invokeInVoidIngressScope = <T>(
+          scopeValue: KernelVoidIngressScope,
+          operation: (...args: never[]) => T,
+          args?: readonly unknown[],
+        ): T => {
+          const scope = scopeValue as unknown as VoidIngressScopeObject;
+          const gate = scope.#gate;
+          const label = scope.#label;
+          if (
+            gate.#activeVoidIngressToken !== scope
+            || gate.#activeVoidIngressLabel === null
+          ) {
+            throw new IntrinsicError(
+              `void kernel ingress ${label} scope is no longer active`,
+            );
+          }
+          if (
+            gate.#activeExportName !== null
+            || gate.#scopedExportPermit !== null
+            || scope.#runningSerializedHostOperation
+          ) {
+            throw new KernelReentrantEntryError(
+              label,
+              gate.#activeExportName ?? "another scoped export",
+            );
+          }
+          gate.#scopedExportPermit = scope;
+          try {
+            const result = args === undefined
+              ? (operation as () => T)()
+              : intrinsicApply(operation, undefined, args) as T;
+            if (gate.#scopedExportPermit === scope) {
+              throw new IntrinsicError(
+                `void kernel ingress ${label} scope did not invoke an export`,
+              );
+            }
+            return result;
+          } finally {
+            gate.#scopedExportPermit = null;
+          }
+        };
+
+        invokeVoidIngressHostOperation = <T>(
+          scopeValue: KernelVoidIngressScope,
+          hostOperation: () => T,
+        ): T => {
+          const scope = scopeValue as unknown as VoidIngressScopeObject;
+          const gate = scope.#gate;
+          const label = scope.#label;
+          if (
+            gate.#activeVoidIngressToken !== scope
+            || gate.#activeVoidIngressLabel === null
+          ) {
+            throw new IntrinsicError(
+              `void kernel ingress ${label} scope is no longer active`,
+            );
+          }
+          if (
+            gate.#activeExportName !== null
+            || gate.#scopedExportPermit !== null
+            || scope.#runningSerializedHostOperation
+          ) {
+            throw new KernelReentrantEntryError(
+              "serialized host operation",
+              gate.#activeExportName
+                ?? (
+                  scope.#runningSerializedHostOperation
+                    ? "another serialized host operation"
+                    : "another scoped export"
+                ),
+            );
+          }
+          scope.#runningSerializedHostOperation = true;
+          try {
+            return gate.#acceptSynchronousHostOperationResult(
+              label,
+              hostOperation(),
+            );
+          } finally {
+            scope.#runningSerializedHostOperation = false;
+          }
+        };
+
+        registerVoidIngressEffect = (scopeValue, kind, effectOperation) => {
+          const scope = scopeValue as unknown as VoidIngressScopeObject;
+          const gate = scope.#gate;
+          const label = scope.#label;
+          if (
+            !scope.#acceptingEffects
+            || gate.#activeVoidIngressToken !== scope
+            || gate.#activeVoidIngressLabel === null
+            || scope.#runningSerializedHostOperation
+          ) {
+            throw new IntrinsicError(
+              `void kernel ingress ${label} effect registration is no longer active`,
+            );
+          }
+          if (typeof effectOperation !== "function") {
+            throw new IntrinsicError(
+              `void kernel ingress ${label} effect must be callable`,
+            );
+          }
+          intrinsicApply(
+            intrinsicArrayPush,
+            scope.#effects,
+            [intrinsicObjectFreeze({ kind, operation: effectOperation })],
+          );
+          return undefined;
+        };
+
+        closeVoidIngressScope = (scopeValue) => {
+          (scopeValue as unknown as VoidIngressScopeObject).#acceptingEffects = false;
+        };
+
+        createVoidIngressScope = (gate, label, effects) =>
+          new VoidIngressScopeObject(
+            constructionKey,
+            gate,
+            label,
+            effects,
+          ) as unknown as KernelVoidIngressScope;
+      }
+    }
+    intrinsicObjectFreeze(VoidIngressScopeObject.prototype);
+    intrinsicObjectFreeze(VoidIngressScopeObject);
+  }
+
   #activeExportName: string | null = null;
   #statLeaseFence?: () => void;
   setStatLeaseFence(fence: () => void): void {
     this.#statLeaseFence = fence;
+  }
+  /**
+   * The in-thread kernel's big kernel lock (`direct-entry` kernels, the
+   * shipped default). Process Workers run some syscalls in their own kernel
+   * instances on the shared kernel memory; every entry this Worker makes
+   * must hold the same lock. A whole void ingress holds it, because its
+   * exports share ambient state (the bound task) between calls. The lock
+   * is recursive for this Worker.
+   */
+  #kernelLock: KernelEntryLock | null = null;
+  /** @internal */
+  setKernelLock(lock: KernelEntryLock): void {
+    if (this.#kernelLock !== null) throw new IntrinsicError("kernel lock already installed");
+    this.#kernelLock = lock;
   }
   #fatalError: Error | null = null;
   #deferred = intrinsicObjectSetPrototypeOf(
@@ -302,6 +509,17 @@ export class KernelEntryGate {
 
   /** Whether a reviewed multi-export void ingress needs an owned snapshot. */
   get shouldDeferVoidIngress(): boolean {
+    return this.#shouldDeferVoidIngress();
+  }
+
+  /**
+   * Whether a deferrable void ingress started now may run later: the gate is
+   * owned, or a direct-entry kernel lock is installed, which a process Worker
+   * may hold. A caller that passes caller-owned buffers to such an ingress
+   * copies them when this is true, so later reuse of the buffer cannot change
+   * what the kernel receives.
+   */
+  get mayDeferVoidIngress(): boolean {
     return this.#shouldDeferVoidIngress();
   }
 
@@ -358,6 +576,14 @@ export class KernelEntryGate {
   }
 
   invokeKernelExport<T>(name: string, operation: () => T): T {
+    return this.#invokeKernelExport(name, operation, undefined);
+  }
+
+  #invokeKernelExport<T>(
+    name: string,
+    operation: (...args: never[]) => T,
+    args: readonly unknown[] | undefined,
+  ): T {
     if (this.#fatalError !== null) throw this.#fatalError;
     if (
       this.#activeExportName !== null
@@ -405,9 +631,13 @@ export class KernelEntryGate {
       );
     }
     this.#statLeaseFence?.();
+    const kernelLock = this.#kernelLock;
+    this.#enterKernelLock(kernelLock);
     this.#activeExportName = name;
     try {
-      return operation();
+      return args === undefined
+        ? (operation as () => T)()
+        : intrinsicApply(operation, undefined, args) as T;
     } catch (cause) {
       const error = normalizeCaughtFailure(
         `kernel export ${name} failed`,
@@ -422,6 +652,7 @@ export class KernelEntryGate {
       }
       throw error;
     } finally {
+      kernelLock?.exit();
       this.#activeExportName = null;
       // WHY: the fatal observer may attempt ordinary worker teardown or a
       // fresh ingress. Report only after the exact export authority is gone;
@@ -523,7 +754,8 @@ export class KernelEntryGate {
           ),
       );
     }
-    const effects = this.#runVoidIngress(label, operation);
+    // An immediate ingress must run now, so it takes the lock blocking.
+    const effects = this.#runVoidIngress(label, operation) as KernelDetachedEffect[];
     this.#runDetachedEffects(label, effects);
   }
 
@@ -538,6 +770,12 @@ export class KernelEntryGate {
    * after scope revocation. The return value is true when the operation was
    * queued or discarded after a fatal latch, and false when it completed
    * synchronously.
+   *
+   * `whenBusy: "reject"` is for callers that treat `true` as "did not run"
+   * and retry on a later host turn. Such an operation is never queued: when
+   * the gate is owned or a process Worker holds the kernel lock it returns
+   * true without retaining the operation. Queueing it would run it later as
+   * well as on the caller's retry.
    */
   runOrDeferVoidIngress(
     label: string,
@@ -546,9 +784,11 @@ export class KernelEntryGate {
       effects: KernelEntryEffectRegistrar,
     ) => undefined,
     dedupeKey?: object,
+    whenBusy: "defer" | "reject" = "defer",
   ): boolean {
     if (this.#fatalError !== null) return true;
     if (this.#shouldDeferVoidIngress()) {
+      if (whenBusy === "reject") return true;
       if (
         dedupeKey !== undefined
         && intrinsicApply(
@@ -713,140 +953,48 @@ export class KernelEntryGate {
           ?? "kernel cleanup",
       );
     }
-    const token = intrinsicObjectCreate(null) as object;
-    const scope = intrinsicObjectCreate(null) as KernelVoidIngressScope;
+    // WHY: this Worker takes the kernel lock as every holder does, sleeping
+    // until it is released. A process Worker holds it only while its own
+    // kernel instance runs one syscall's kernel code, which never waits on
+    // this Worker (a direct sleep releases the lock first), so the release
+    // always comes. A holder that fails inside kernel code poisons the lock
+    // (`poisonIfHeld` in its Worker; `releaseDirectGeneration` for a Worker
+    // that ended), and a poisoned lock makes this enter trap: the kernel
+    // fails truthfully instead of waiting. Deferring or refusing an entry
+    // because a process Worker was in the kernel would make every
+    // result-bearing entry fail intermittently.
+    const kernelLock = this.#kernelLock;
     const detachedEffects = intrinsicObjectSetPrototypeOf(
       [],
       null,
     ) as KernelDetachedEffect[];
-    let acceptingEffects = true;
-    let runningSerializedHostOperation = false;
-    intrinsicObjectDefineProperty(scope, kernelVoidIngressScopeBrand, {
-      configurable: false,
-      enumerable: false,
-      writable: false,
-      value: true,
-    });
-    const invoke = <T>(invokeOperation: () => T): T => {
-        if (
-          this.#activeVoidIngressToken !== token
-          || this.#activeVoidIngressLabel === null
-        ) {
-          throw new IntrinsicError(
-            `void kernel ingress ${label} scope is no longer active`,
-          );
-        }
-        if (
-          this.#activeExportName !== null
-          || this.#scopedExportPermit !== null
-          || runningSerializedHostOperation
-        ) {
-          throw new KernelReentrantEntryError(
-            label,
-            this.#activeExportName ?? "another scoped export",
-          );
-        }
-        this.#scopedExportPermit = token;
-        try {
-          const result = invokeOperation();
-          if (this.#scopedExportPermit === token) {
-            throw new IntrinsicError(
-              `void kernel ingress ${label} scope did not invoke an export`,
-            );
-          }
-          return result;
-        } finally {
-          this.#scopedExportPermit = null;
-        }
-      };
-    const invokeSerializedHostOperation = <T>(
-      hostOperation: () => T,
-    ): T => {
-      if (
-        this.#activeVoidIngressToken !== token
-        || this.#activeVoidIngressLabel === null
-      ) {
-        throw new IntrinsicError(
-          `void kernel ingress ${label} scope is no longer active`,
-        );
-      }
-      if (
-        this.#activeExportName !== null
-        || this.#scopedExportPermit !== null
-        || runningSerializedHostOperation
-      ) {
-        throw new KernelReentrantEntryError(
-          "serialized host operation",
-          this.#activeExportName
-            ?? (
-              runningSerializedHostOperation
-                ? "another serialized host operation"
-                : "another scoped export"
-            ),
-        );
-      }
-      runningSerializedHostOperation = true;
-      try {
-        return this.#acceptSynchronousHostOperationResult(
-          label,
-          hostOperation(),
-        );
-      } finally {
-        runningSerializedHostOperation = false;
-      }
-    };
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      voidIngressScopes,
-      [
-        scope,
-        {
-          gate: this,
-          invoke,
-          invokeSerializedHostOperation,
-        },
-      ],
-    );
-    intrinsicObjectFreeze(scope);
-    const registerEffect = (
-      kind: KernelDetachedEffect["kind"],
-      effectOperation: () => undefined,
-    ): undefined => {
-      if (
-        !acceptingEffects
-        || this.#activeVoidIngressToken !== token
-        || this.#activeVoidIngressLabel === null
-        || runningSerializedHostOperation
-      ) {
-        throw new IntrinsicError(
-          `void kernel ingress ${label} effect registration is no longer active`,
-        );
-      }
-      if (typeof effectOperation !== "function") {
-        throw new IntrinsicError(
-          `void kernel ingress ${label} effect must be callable`,
-        );
-      }
-      intrinsicApply(
-        intrinsicArrayPush,
-        detachedEffects,
-        [intrinsicObjectFreeze({ kind, operation: effectOperation })],
-      );
-      return undefined;
-    };
+    const scope = createVoidIngressScope(this, label, detachedEffects);
     const effectRegistrar = intrinsicObjectFreeze({
       deferProtocolEffect: (effectOperation: () => undefined): undefined =>
-        registerEffect("protocol", effectOperation),
+        registerVoidIngressEffect(scope, "protocol", effectOperation),
       deferProtocolTransactionStart: (
         effectOperation: () => undefined,
       ): undefined =>
-        registerEffect("protocol-transaction-start", effectOperation),
+        registerVoidIngressEffect(
+          scope,
+          "protocol-transaction-start",
+          effectOperation,
+        ),
       deferObserverEffect: (effectOperation: () => undefined): undefined =>
-        registerEffect("observer", effectOperation),
+        registerVoidIngressEffect(scope, "observer", effectOperation),
     });
-    this.#statLeaseFence?.();
+    // Taken before any gate state changes, so an enter that traps on a
+    // poisoned lock changes nothing but the failure it latches.
+    this.#enterKernelLock(kernelLock);
+    try {
+      this.#statLeaseFence?.();
+    } catch (cause) {
+      kernelLock?.exit();
+      closeVoidIngressScope(scope);
+      throw cause;
+    }
     this.#activeVoidIngressLabel = label;
-    this.#activeVoidIngressToken = token;
+    this.#activeVoidIngressToken = scope;
     try {
       const result: unknown = operation(scope, effectRegistrar);
       // WHY: a Promise would extend this authority beyond the synchronous
@@ -870,7 +1018,8 @@ export class KernelEntryGate {
       }
       throw error;
     } finally {
-      acceptingEffects = false;
+      kernelLock?.exit();
+      closeVoidIngressScope(scope);
       this.#scopedExportPermit = null;
       this.#activeVoidIngressToken = null;
       this.#activeVoidIngressLabel = null;
@@ -887,6 +1036,31 @@ export class KernelEntryGate {
    */
   fail(error: Error): boolean {
     return this.#fail(error);
+  }
+
+  /**
+   * Take the kernel lock. It traps only when poisoned: a Worker trapped or
+   * died inside kernel code (possibly while this Worker slept waiting for
+   * it, which the poison ended). No entry can run again, so latch the
+   * failure, which names the holder, and report it.
+   */
+  #enterKernelLock(kernelLock: KernelEntryLock | null): void {
+    try {
+      kernelLock?.enter();
+    } catch (cause) {
+      let message = "taking the kernel lock failed";
+      try {
+        message = kernelLock?.describeEntryFailure?.() ?? message;
+      } catch {
+        // Keep the generic message; the failure itself is what matters.
+      }
+      const error = normalizeCaughtFailure(message, cause);
+      if (this.#fail(error)) {
+        this.#pendingFatalReport = error;
+        this.#reportPendingFatalIfRevoked();
+      }
+      throw error;
+    }
   }
 
   #fail(error: Error): boolean {
@@ -1024,8 +1198,6 @@ export class KernelEntryGate {
   }
 }
 
-const intrinsicKernelEntryGateInvoke =
-  KernelEntryGate.prototype.invokeKernelExport;
 // WHY: every façade dispatches through this prototype. Freeze it before any
 // caller can construct a gate so an observer cannot replace an entry-taking
 // method for a later call.
@@ -1096,12 +1268,6 @@ export function createKernelEntryGatedInstance(
   }
 
   const safeExports = intrinsicObjectCreate(null) as Record<string, Function>;
-  const invoke = <T>(name: string, operation: () => T): T =>
-    intrinsicApply(
-      intrinsicKernelEntryGateInvoke,
-      gate,
-      [name, operation],
-    ) as T;
   const exportEntries = intrinsicObjectEntries(rawExports);
   for (let index = 0; index < exportEntries.length; index++) {
     const entry = exportEntries[index]!;
@@ -1109,9 +1275,11 @@ export function createKernelEntryGatedInstance(
     const value = entry[1];
     if (typeof value !== "function") continue;
     const wrapped = (...args: unknown[]): unknown =>
-      invoke(
+      invokeKernelExportWithArguments(
+        gate,
         name,
-        () => intrinsicApply(value, undefined, args),
+        value as (...args: never[]) => unknown,
+        args,
       );
     intrinsicObjectDefineProperty(safeExports, name, {
       enumerable: true,
@@ -1192,7 +1360,16 @@ export function validatedKernelEntryExports(
 
 export type KernelHostAdapterManifestScalarExport =
   | "kernel_host_adapter_manifest_ptr"
-  | "kernel_host_adapter_manifest_len";
+  | "kernel_host_adapter_manifest_len"
+  | "kernel_syscall_submit_module32_ptr"
+  | "kernel_syscall_submit_module32_len"
+  | "kernel_syscall_submit_module64_ptr"
+  | "kernel_syscall_submit_module64_len"
+  | "kernel_fork_resume_module32_ptr"
+  | "kernel_fork_resume_module32_len"
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] And below.
+  | "kernel_retirement_checks_module32_ptr"
+  | "kernel_retirement_checks_module32_len";
 
 /**
  * Read one exact host-adapter manifest scalar without returning a callable or
@@ -1213,6 +1390,14 @@ export function readValidatedKernelHostAdapterManifestScalar(
   if (
     exportName !== "kernel_host_adapter_manifest_ptr"
     && exportName !== "kernel_host_adapter_manifest_len"
+    && exportName !== "kernel_syscall_submit_module32_ptr"
+    && exportName !== "kernel_syscall_submit_module32_len"
+    && exportName !== "kernel_syscall_submit_module64_ptr"
+    && exportName !== "kernel_syscall_submit_module64_len"
+    && exportName !== "kernel_fork_resume_module32_ptr"
+    && exportName !== "kernel_fork_resume_module32_len"
+    && exportName !== "kernel_retirement_checks_module32_ptr"
+    && exportName !== "kernel_retirement_checks_module32_len"
   ) {
     throw new IntrinsicError(
       "kernel export is not a host-adapter manifest scalar",
@@ -1268,32 +1453,22 @@ export function hasValidatedKernelEntryExport(
       "kernel entry export name must be a primitive string",
     );
   }
-  if (
-    intrinsicApply(
-      intrinsicWeakMapGet,
-      scopedInstances,
-      [instance],
-    ) !== undefined
-  ) {
-    const descriptor = intrinsicObjectGetOwnPropertyDescriptor(
-      instance,
-      "exports",
-    );
-    if (
-      descriptor === undefined
-      || descriptor.get !== undefined
-      || descriptor.value === undefined
-    ) {
-      throw new IntrinsicError(
-        "registered scoped kernel instance lost its exports façade",
-      );
-    }
-    const exports = descriptor.value as WebAssembly.Exports;
-    return typeof intrinsicReflectGet(
-      exports,
-      exportName,
-      exports,
-    ) === "function";
+  const scopedRecord = intrinsicApply(
+    intrinsicWeakMapGet,
+    scopedInstances,
+    [instance],
+  ) as GatedInstanceRecord | undefined;
+  if (scopedRecord !== undefined) {
+    // WHY: a scoped façade exposes a wrapper exactly for each callable raw
+    // export. Asking the façade would build and cache this ingress's wrapper
+    // just to answer a presence question; the raw namespace answers it and
+    // only a boolean leaves this module.
+    const rawExports = intrinsicApply(
+      intrinsicInstanceExports,
+      scopedRecord.rawInstance,
+      [],
+    ) as WebAssembly.Exports;
+    return typeof rawExports[exportName] === "function";
   }
   return typeof validatedKernelEntryExports(instance)[exportName]
     === "function";
@@ -1319,17 +1494,13 @@ export function createKernelEntryScopedInstance(
       "scoped kernel entry requires a registered gated instance",
     );
   }
-  const scopeRecord = intrinsicApply(
-    intrinsicWeakMapGet,
-    voidIngressScopes,
-    [scope],
-  ) as VoidIngressScopeRecord | undefined;
-  if (scopeRecord === undefined) {
+  const scopeGate = voidIngressScopeGate(scope);
+  if (scopeGate === undefined) {
     throw new IntrinsicError(
       "scoped kernel entry requires a registered void-ingress scope",
     );
   }
-  if (scopeRecord.gate !== record.gate) {
+  if (scopeGate !== record.gate) {
     throw new IntrinsicError(
       "scoped kernel entry gate does not own the supplied scope",
     );
@@ -1339,14 +1510,13 @@ export function createKernelEntryScopedInstance(
     "exports",
     instance,
   ) as WebAssembly.Exports;
-  const scopedExportCache = intrinsicObjectCreate(null) as Record<
-    string,
-    Function
-  >;
+  // Parallel arrays without a prototype: an ingress touches a handful of
+  // exports, and a linear scan avoids a per-ingress dictionary object.
+  const cachedNames = intrinsicObjectSetPrototypeOf([], null) as string[];
+  const cachedWrappers = intrinsicObjectSetPrototypeOf([], null) as Function[];
   const scopedExportsTarget = intrinsicObjectFreeze(
     intrinsicObjectCreate(null) as object,
   );
-  const invoke = scopeRecord.invoke;
   // WHY: the kernel currently has hundreds of callable exports. Materializing
   // a wrapper for every one on every syscall would turn an authority check
   // into hundreds of hot-path allocations. Lazily cache only the handful this
@@ -1355,11 +1525,10 @@ export function createKernelEntryScopedInstance(
   const scopedExports = new IntrinsicProxy(scopedExportsTarget, {
     get(_target, property) {
       if (typeof property !== "string") return undefined;
-      const cached = intrinsicObjectGetOwnPropertyDescriptor(
-        scopedExportCache,
-        property,
-      )?.value as Function | undefined;
-      if (cached !== undefined) return cached;
+      const count = cachedNames.length;
+      for (let index = 0; index < count; index++) {
+        if (cachedNames[index] === property) return cachedWrappers[index];
+      }
       const gatedValue = intrinsicReflectGet(
         gatedExports,
         property,
@@ -1367,17 +1536,13 @@ export function createKernelEntryScopedInstance(
       );
       if (typeof gatedValue !== "function") return undefined;
       const wrapped = (...args: unknown[]): unknown =>
-        intrinsicApply(
-          invoke,
-          undefined,
-          [() => intrinsicApply(gatedValue, undefined, args)],
+        invokeInVoidIngressScope(
+          scope,
+          gatedValue as (...args: never[]) => unknown,
+          args,
         );
-      intrinsicObjectDefineProperty(scopedExportCache, property, {
-        enumerable: true,
-        configurable: false,
-        writable: false,
-        value: wrapped,
-      });
+      cachedNames[count] = property;
+      cachedWrappers[count] = wrapped;
       return wrapped;
     },
   }) as WebAssembly.Exports;

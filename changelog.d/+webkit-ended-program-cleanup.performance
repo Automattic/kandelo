@@ -1,0 +1,1 @@
+**Safari starts programs about twice as fast.** After each program ended, its Worker spent about half a second forcing garbage collections before it could go away, with around ten of them doing so at once in a busy shell. That cleanup now takes about 3 ms. In our tests a shell command takes 15 ms instead of about 30 ms, and a pipeline of two 58 ms instead of 107 ms.

@@ -442,8 +442,8 @@ fn kms_atomic_crtc_invalid_params_fence() {
 /// down here). Driving the vblanks through a table whose device is down
 /// needs display records, which come with slice 5 Task 8a and its named
 /// test `submit_parked_on_out_fence_completes_while_device_down`; on such
-/// a machine those vblanks come from `KgpuHost`'s timer-mode
-/// `VblankClock` while the device is down (`flip_completes_while_device_down`).
+/// a machine the device makes those vblanks itself while it is down
+/// (`a_device_that_is_down_keeps_the_displays_time`).
 #[test]
 fn out_fence_completes_from_the_vblank_pump_alone() {
     let _locks = locks();

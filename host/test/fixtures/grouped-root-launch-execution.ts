@@ -5,14 +5,17 @@ import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import type { WorkerAdapter } from '../../src/worker-adapter';
-import type { PlatformIO } from '../../src/types';
+import type { KernelConfig, PlatformIO } from '../../src/types';
 import { ERRNO } from '../../src/generated/abi';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 export async function execute(options: {
     kernelBytes: ArrayBuffer;
     imageBytes: Uint8Array;
     io: PlatformIO;
     adapter: WorkerAdapter;
+    /** Starts the generator Worker an on-demand program's fork needs. */
+    forkResumeServiceWorker: KernelConfig['forkResumeServiceWorker'];
     joins: boolean;
     stage: string;
 }) {
@@ -22,11 +25,12 @@ export async function execute(options: {
     const fatalReported = new Promise<void>(resolve => { fatalResolve = resolve; });
     const diagnostics: string[] = [], rollbacks: unknown[] = [];
     let fatalLedger: unknown;
-    const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, options.io, {
-        onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r), onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid), onKernelFatal: e => { fatal = e.message; fatalResolve(); }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
+    const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+    const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, forkResumeServiceWorker: options.forkResumeServiceWorker }, options.io, {
+        onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r), onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid), onKernelFatal: e => { fatal = e.message; fatalResolve(); }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     });
     const image = options.imageBytes;
-    kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), [], false, image.byteLength, (offset, destination) => { const n = Math.min(destination.length, Math.max(0, image.length - offset)); destination.set(image.subarray(offset, offset + n)); return n; });
+    kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), false, image.byteLength, (offset, destination) => { const n = Math.min(destination.length, Math.max(0, image.length - offset)); destination.set(image.subarray(offset, offset + n)); return n; });
     await kernel.init(options.kernelBytes);
     kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
     const adapter: WorkerAdapter = { createWorker: data => { constructionAttempts++; if (['constructor', 'stopped-constructor'].includes(options.stage))
@@ -102,15 +106,10 @@ export async function execute(options: {
         await retry(() => kernel.installHostStdinPipe(pid));
         kernel.setStdinData(pid, new Uint8Array());
         await join(pid);
-        const result = await kernel.launchInitialPath(pid, '/bin/fork-grouped', ['fork', 'grouped'], [], async (request) => ({ onCommitFailure: () => { }, startAfterCommit: async () => {
-                const secureExec = kernel.takeCommittedExecSecureExec(pid);
-                if (['stopped-destroy', 'stopped-constructor'].includes(options.stage))
-                    await retry(() => kernel.signalProcess(pid, 19));
-                await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8, secureExec, true);
-                return 0;
-            } }));
-        if (result !== 0)
-            throw Error('path commit ' + result);
+        const program = await launches.first(pid, '/bin/fork-grouped', ['fork', 'grouped']);
+        if (['stopped-destroy', 'stopped-constructor'].includes(options.stage))
+            await retry(() => kernel.signalProcess(pid, 19));
+        await session.launch(pid, program.memoryGroup!, program.targetBytes, program.targetModule, program.argv, program.envp, { maximumPages: 2048, threads: 8 }, program.secureExec, true);
         return pid;
     };
     let failure: string | undefined, code: number | undefined;

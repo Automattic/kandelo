@@ -23,3 +23,8 @@ wasm = "git.wasm"
 [[outputs]]
 name = "git-remote-http"
 wasm = "git-remote-http.wasm"
+
+# Only a few of its functions need fork instrumentation, so little is lost by
+# optimizing the link first, and the program is about 8% smaller.
+[outputs.fork_optimization]
+pre = "O2"

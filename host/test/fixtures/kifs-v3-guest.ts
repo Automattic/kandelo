@@ -1,11 +1,11 @@
 import { zipSync } from "fflate";
-import { parseZipCentralDirectory } from "../../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefined
@@ -17,11 +17,13 @@ export const kifsGuestProgram = resolve(import.meta.dirname,
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";
 
-export function buildKifsGuestFixture(directory: string) {
+/** The identity of a volume that is an image and not somebody's saved disk. */
+export const imageIdentity = new Uint8Array(32);
+
+export function buildKifsGuestFixture(directory: string, identity: Uint8Array = imageIdentity) {
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const filesystem = KandeloImageFs.createPositioned(moduleBytes);
-  const identity = Buffer.alloc(32, 0x63);
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${fixtureName}`);
+  const target = OverlayStorageFile.open(nodeStorage(directory), `${fixtureName}`);
   const body = new TextEncoder().encode("deferred KIFS guest file\n");
   const archive = zipSync({ "member": body }, { mtime: new Date(2025, 0, 1) });
   const asset = (name: string, bytes: Uint8Array) => ({
@@ -52,5 +54,5 @@ export function buildKifsGuestFixture(directory: string) {
   if (image.subarray(0, 4).toString() !== "KIFS" || ![3, 4].includes(image.readUInt32LE(4))) {
     throw new Error("The guest fixture builder did not produce KIFS v3");
   }
-  return { path, image, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };
+  return { path, image, assets, sha256: createHash("sha256").update(image).digest("hex") };
 }

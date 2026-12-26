@@ -2,7 +2,7 @@ schema = 1
 id = "fixture-shell"
 architecture = "wasm32"
 output = "fixture-shell.vfs.zst"
-builder = "images/vfs/scripts/build-shell-vfs-image.sh"
+builder = "packages/registry/shell/build-shell.sh"
 
 [[composition.repository]]
 id = "shell-config"

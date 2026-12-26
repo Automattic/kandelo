@@ -45,20 +45,12 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_clear_fork_child: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_create_process_with_stdio: {
       parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_dequeue_signal: {
       parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_drain_audio: {
-      parameters: [pointer, i32],
       result: i32,
     },
     kernel_drain_wakeup_events: {
@@ -69,6 +61,7 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
+    kernel_settle_wakeup_events: { parameters: [], result: i32 },
     kernel_take_pty_readiness_changed: {
       parameters: [],
       result: i32,
@@ -77,49 +70,21 @@ function signatures(
       parameters: [pointer, i32],
       result: i32,
     },
-    kernel_exec_commit: {
-      parameters: [i32, i32, i32],
+    kernel_exec_target_layout: {
+      parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,
     },
-    kernel_exec_target_admit: {
-      parameters: [i32, i32, i32, pointer, pointer],
+    kernel_host_program_layout: {
+      parameters: [i32, i32, i32, pointer, i32],
       result: i32,
     },
     kernel_exec_target_cancel: {
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_exec_target_prepare: {
-      parameters: [i32, i32, i32, pointer, pointer, i32],
-      result: i32,
-    },
-    kernel_exec_target_read: {
-      parameters: [i32, i32, i32, i32, pointer, pointer],
-      result: i32,
-    },
     kernel_exec_target_size: {
       parameters: [i32, i32],
       result: i64,
-    },
-    kernel_spawn_exec_commit: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_initial_exec_commit: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_spawn_exec_target_prepare: {
-      parameters: [i32, i32, pointer, pointer],
-      result: i32,
-    },
-    kernel_spawn_exec_target_prepare_handle: {
-      parameters: [i32, i32, i64, pointer, i32],
-      result: i32,
-    },
-    kernel_publish_spawn_child: {
-      parameters: [i32, i32],
-      result: i32,
     },
     kernel_fd_is_open: {
       parameters: [i32, i32],
@@ -153,24 +118,12 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_fork_process: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_fork_launch_errno: {
-      parameters: [i32, i32],
+    kernel_fork_launch: {
+      parameters: [i64, pointer, i32],
       result: i32,
     },
     kernel_ftruncate: {
       parameters: [i32, i64],
-      result: i32,
-    },
-    kernel_get_cwd: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_get_dirfd_path: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_get_fork_count: {
@@ -181,20 +134,24 @@ function signatures(
       parameters: [pointer, i32, i32, pointer, i32],
       result: i32,
     },
+    kernel_rootfs_storage_digest: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
     kernel_rootfs_take_compaction_request: {
       parameters: [],
+      result: i32,
+    },
+    kernel_disk_name: {
+      parameters: [i32, pointer, i32],
       result: i32,
     },
     kernel_resolve_data: {
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_resolve_restart: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_resolve_end: {
-      parameters: [i32, i32],
+      parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_background_step: {
@@ -204,13 +161,6 @@ function signatures(
     kernel_rootfs_lazy_resource_limits: {
       parameters: [i32, pointer, i32],
       result: i32,
-    },
-    kernel_rootfs_export_container_read: {
-      parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_rootfs_export_container_cancel: {
-      parameters: [],
     },
     kernel_get_memory_pages: {
       parameters: [],
@@ -224,16 +174,12 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_get_process_exit_published: {
-      parameters: [i32],
+    kernel_image_request: {
+      parameters: [i32, i64],
       result: i32,
     },
     kernel_get_process_exit_status: {
       parameters: [i32],
-      result: i32,
-    },
-    kernel_get_fd_path: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_get_fd_accept_wake_idx: {
@@ -271,7 +217,6 @@ function signatures(
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_configure_machine: { parameters: [i64, i32, i32], result: i32 },
     kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
-    kernel_exec_target_backend: { parameters: [i32, i32], result: i32 },
     kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_prepare_process: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_memory_group_retire_image: { parameters: [i32, i32, i32], result: i32 },
@@ -293,10 +238,6 @@ function signatures(
     },
     kernel_generate_host_signal: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_has_sa_nocldstop: {
-      parameters: [i32],
       result: i32,
     },
     kernel_getrusage: {
@@ -344,15 +285,12 @@ function signatures(
       ],
       result: i32,
     },
-    kernel_inject_mouse_event: {
-      parameters: [i32, i32, i32],
-      // The production export is void. Returning an ignored i32 keeps this
-      // compact fixture's one-result encoder simple while still exercising a
-      // genuine Wasm function and the exact gated export lookup.
+    kernel_give_back_thread_slot: {
+      parameters: [i32, i32],
       result: i32,
     },
-    kernel_input_event: {
-      parameters: [i32, i32, i32, i32],
+    kernel_input_report: {
+      parameters: [pointer, i32],
       result: i32,
     },
     kernel_ioctl: {
@@ -363,18 +301,6 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_ipc_shm_read_chunk: {
-      parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_ipc_shm_write_chunk: {
-      parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_ipc_shm_lookup_mapping_for_task: {
-      parameters: [i32, i32, pointer],
-      result: i64,
-    },
     // Kernel-owned shared mappings (SysV attachments and kernel-file
     // MAP_SHARED). The table is Rust-owned; these are the host's entry points.
     kernel_shared_mapping_process_count: { parameters: [i32], result: i32 },
@@ -384,22 +310,6 @@ function signatures(
       result: i32,
     },
     kernel_shared_mapping_inherit: { parameters: [i32, i32, i64], result: i32 },
-    kernel_shared_mapping_sysv_drop_mapping: {
-      parameters: [i32, pointer, i32, i32],
-      result: i32,
-    },
-    kernel_shared_mapping_sysv_publish_mapping: {
-      parameters: [i32, pointer, i32, i32],
-      result: i32,
-    },
-    kernel_shared_mapping_sysv_sync_segment: {
-      parameters: [i32],
-      result: i32,
-    },
-    kernel_shared_mapping_sysv_track: {
-      parameters: [i32, pointer, i32, i32, i32],
-      result: i32,
-    },
     kernel_shared_mapping_file_track: {
       parameters: [i32, i64, i32, i64, i64, i32, i64],
       result: i32,
@@ -419,47 +329,11 @@ function signatures(
       parameters: [i32, i64, i64, i32],
       result: i32,
     },
-    kernel_ipc_shm_record_mapping_for_process: {
-      parameters: [i32, pointer, i32, i32],
-      result: i32,
-    },
-    kernel_ipc_shm_record_mapping_for_task: {
-      parameters: [i32, i32, pointer, i32, i32],
-      result: i32,
-    },
-    kernel_ipc_shmat_for_process: {
-      parameters: [i32, i32, i32, i32],
-      result: i32,
-    },
-    kernel_ipc_shmat_for_task: {
-      parameters: [i32, i32, i32, i32, i32],
-      result: i32,
-    },
-    kernel_ipc_shmdt_for_process: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_ipc_shmdt_addr: {
-      parameters: [pointer],
-      result: i32,
-    },
-    kernel_ipc_shmdt_addr_for_process: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
-    kernel_ipc_shmdt_addr_for_task: {
-      parameters: [i32, i32, pointer],
-      result: i32,
-    },
-    kernel_ipc_shmdt_for_task: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
     kernel_mq_drain_notification: {
       parameters: [pointer, i32],
       result: i32,
     },
-    kernel_mark_process_signaled: {
+    kernel_mark_process_failed: {
       parameters: [i32, i32, i32],
       result: i32,
     },
@@ -507,10 +381,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_pcm_clock_update: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_pcm_reconcile: {
       parameters: [],
       result: i32,
@@ -539,8 +409,23 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_process_metadata_read: {
-      parameters: [i32, i32, i32, pointer, i32],
+    kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
+    kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
+    kernel_hold_if_stopped: {
+      parameters: [i32, i32],
+      result: i64,
+    },
+    kernel_launch_fork: {
+      parameters: [i32, i32, i32, i64, i64],
+      result: i64,
+    },
+    kernel_launch_first: { parameters: [i32, pointer, pointer], result: i32 },
+    kernel_exec_request_caller: { parameters: [i32, i32], result: i32 },
+    kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
+    kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
+    kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
+    kernel_exec_request_read: {
+      parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,
     },
     kernel_process_metadata_stage: {
@@ -575,14 +460,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_reserve_host_region: {
-      parameters: [i32, pointer],
-      result: pointer,
-    },
-    kernel_reserve_host_region_at: {
-      parameters: [i32, pointer, pointer],
-      result: pointer,
-    },
     kernel_rootfs_rename_file: {
       parameters: [pointer, i32, pointer, i32],
       result: i32,
@@ -613,14 +490,6 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_set_brk_base: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
-    kernel_set_brk_limit: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
     kernel_set_process_credentials: {
       parameters: [i32, i32, i32],
       result: i32,
@@ -629,15 +498,7 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_set_input_canvas_dims: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_set_max_addr: {
-      parameters: [i32, pointer],
-      result: i32,
-    },
-    kernel_set_mmap_base: {
       parameters: [i32, pointer],
       result: i32,
     },
@@ -645,16 +506,12 @@ function signatures(
       parameters: [i32, i64],
       result: i32,
     },
-    kernel_set_process_pointer_width: {
+    kernel_signal_suppress_restart: {
       parameters: [i32, i32],
       result: i32,
     },
     kernel_socketpair: {
       parameters: [i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_spawn_process: {
-      parameters: [i32, i32, i64, i32, i64, i32],
       result: i32,
     },
     kernel_tcgetattr: {
@@ -676,6 +533,16 @@ function signatures(
     kernel_thread_has_deliverable: {
       parameters: [i32, i32],
       result: i32,
+    },
+    kernel_trace_syscall: {
+      parameters: [i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32],
+    },
+    kernel_syscall_history: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_syscall_history_forget: {
+      parameters: [i32],
     },
     kernel_inject_connection: {
       parameters: [i32, i32, i32, i32, i32, i32, i32, i32],
@@ -699,6 +566,14 @@ function signatures(
     },
     kernel_take_process_timer_cleanup: {
       parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_thread_create: {
+      parameters: [i32, i32, i64, pointer, i32],
+      result: i32,
+    },
+    kernel_thread_launch_failed: {
+      parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_transfer_scratch_begin: {
@@ -739,19 +614,8 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_vblank: {
+    kernel_kgpu_state: {
       parameters: [],
-      // The production export is void. Returning an ignored i32 keeps this
-      // compact fixture's one-result encoder simple while exercising a
-      // genuine gated Wasm call.
-      result: i32,
-    },
-    kernel_kms_take_vblank_wake: {
-      parameters: [],
-      result: i32,
-    },
-    kernel_vblank_elapsed: {
-      parameters: [i32],
       result: i32,
     },
     kernel_set_wait_queue_enabled: {
@@ -948,6 +812,14 @@ export function createKernelScratchTestInstance(
       // Ordinary synthetic descriptors are not entropy producers. Tests for
       // entropy continuations override these exports explicitly.
       if (implementation === undefined && name === "kernel_entropy_read_cancel") return 0;
+      // Every channel syscall is reported to the kernel's syscall trace and
+      // failure history, and every process removal forgets that history.
+      // Fixtures that do not model the trace have nothing to record; a test
+      // that checks the trace still supplies these exports.
+      if (implementation === undefined
+        && (name === "kernel_trace_syscall" || name === "kernel_syscall_history_forget")) {
+        return;
+      }
       // Structural fixtures without terminal mutations have no coalesced
       // readiness to consume. Explicit mocks still support fault injection.
       if (name === "kernel_take_pty_readiness_changed" && implementation === undefined) {
@@ -961,6 +833,13 @@ export function createKernelScratchTestInstance(
         new DataView(memory.buffer).setBigUint64(Number(args[1]), 0n, true);
         return 8;
       }
+      // Have the host drain the records after every call, as it did before it
+      // could ask how many there are, unless a test counts them.
+      if (name === "kernel_settle_wakeup_events" && implementation === undefined) return 1;
+      // A fixture that does not model an exit has only live processes.
+      if (name === "kernel_get_process_exit_status" && implementation === undefined) return -1;
+      // No process of a fixture that does not model stopping is stopped.
+      if (name === "kernel_hold_if_stopped" && implementation === undefined) return 0n;
       if (typeof implementation !== "function") {
         throw new Error(`missing test implementation for ${name}`);
       }

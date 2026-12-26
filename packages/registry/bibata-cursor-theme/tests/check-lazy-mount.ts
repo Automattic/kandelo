@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ABI_VERSION } from "../../../../host/src/generated/abi";
-import { ensureDirRecursive } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { registerDeclaredShellLazyArchive, SHELL_LAZY_DATA_ARCHIVE_SPECS } from "../../../../images/vfs/scripts/shell-lazy-archives";
 

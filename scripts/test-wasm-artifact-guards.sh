@@ -23,31 +23,23 @@ wat2wasm --debug-names "$work/abi.wat" -o "$work/abi.wasm"
 
 cat >"$work/target-aware-exec.wat" <<'WAT'
 (module
-  (func (export "kernel_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
-  (func (export "kernel_exec_commit"))
-  (func (export "kernel_initial_exec_commit"))
-  (func (export "kernel_publish_spawn_child"))
-  (func (export "kernel_spawn_exec_commit")))
+  (func (export "kernel_launch_exec"))
+  (func (export "kernel_launch_first"))
+  (func (export "kernel_launch_spawn")))
 WAT
 wat2wasm "$work/target-aware-exec.wat" -o "$work/target-aware-exec.wasm"
 
 cat >"$work/hybrid-exec.wat" <<'WAT'
 (module
-  (func (export "kernel_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare"))
-  (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
-  (func (export "kernel_exec_commit"))
-  (func (export "kernel_initial_exec_commit"))
-  (func (export "kernel_publish_spawn_child"))
-  (func (export "kernel_spawn_exec_commit"))
+  (func (export "kernel_launch_exec"))
+  (func (export "kernel_launch_first"))
+  (func (export "kernel_launch_spawn"))
   (func (export "kernel_exec_prepare"))
   (func (export "kernel_exec_setup"))
   (func (export "kernel_exec_setup_for_thread"))
@@ -1302,19 +1294,74 @@ if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
     exit 1
 fi
 
-cat >"$work/mapper.wat" <<'WAT'
+for version in 1 2 3; do
+    cat >"$work/mapper.wat" <<WAT
 (module
-  (import "kandelo.loader.v1" "__kandelo_map_module_v1"
+  (import "kandelo.loader.v$version" "__kandelo_map_module_v$version"
     (func (param i32 i32 i32) (result i32))))
 WAT
-wat2wasm "$work/mapper.wat" -o "$work/mapper.wasm"
-if ! wasm_imports_module_mapper "$work/mapper.wasm"; then
-    echo "ERROR: module mapper import was not detected" >&2
-    exit 1
-fi
+    wat2wasm "$work/mapper.wat" -o "$work/mapper.wasm"
+    if ! wasm_imports_module_mapper "$work/mapper.wasm"; then
+        echo "ERROR: loader v$version module mapper import was not detected" >&2
+        exit 1
+    fi
+done
 if wasm_imports_module_mapper "$work/abi.wasm"; then
     echo "ERROR: module mapper import was invented" >&2
     exit 1
 fi
+
+# A program that uses guest-local continuations is found by its provider's
+# link exports, not by mentioning their names.
+cat >"$work/continuations.wat" <<'EOF'
+(module
+  (func (export "__kandelo_local_continuation_dispatch_v2")))
+EOF
+cat >"$work/names-continuations.wat" <<'EOF'
+(module
+  (memory 1)
+  (data (i32.const 0) "__kandelo_local_continuation_dispatch_v2")
+  (func (export "_start")))
+EOF
+wat2wasm "$work/continuations.wat" -o "$work/continuations.wasm"
+wat2wasm "$work/names-continuations.wat" -o "$work/names-continuations.wasm"
+if ! wasm_links_local_continuations "$work/continuations.wasm"; then
+    echo "ERROR: guest-local continuations were not found" >&2
+    exit 1
+fi
+for other in names-continuations abi; do
+    if wasm_links_local_continuations "$work/$other.wasm"; then
+        echo "ERROR: $other.wasm was taken for a program with continuations" >&2
+        exit 1
+    fi
+done
+
+cat >"$work/build-only.wat" <<'WAT'
+(module
+  (memory 1)
+  (data (i32.const 0) "SECTION-TEXT .debug_info")
+  (func $kept_name (export "_start"))
+  (@custom ".debug_info" "DWARF")
+  (@custom ".debug_line" "DWARF")
+  (@custom "kandelo.calltypes" "FACTS")
+  (@custom "kandelo.calltypes.code-sha256" "FACTS")
+  (@custom "kandelo.abi.contract" "CONTRACT"))
+WAT
+wat2wasm --enable-annotations --debug-names "$work/build-only.wat" -o "$work/build-only.wasm"
+chmod 0555 "$work/build-only.wasm"
+wasm_drop_build_only_sections "$work/build-only.wasm"
+sections="$(wasm-objdump -h "$work/build-only.wasm" | sed -n 's/^ *Custom .*"\(.*\)"$/\1/p' | sort | tr '\n' ' ')"
+if [ "$sections" != "kandelo.abi.contract name " ]; then
+    echo "ERROR: unexpected custom sections after dropping build-only ones: $sections" >&2
+    exit 1
+fi
+if [ ! -x "$work/build-only.wasm" ]; then
+    echo "ERROR: dropping build-only sections changed the program's mode" >&2
+    exit 1
+fi
+# The text alone, in a data segment, leaves the program as it is.
+cp "$work/build-only.wasm" "$work/build-only-again.wasm"
+wasm_drop_build_only_sections "$work/build-only-again.wasm"
+cmp "$work/build-only.wasm" "$work/build-only-again.wasm"
 
 echo "test-wasm-artifact-guards.sh: ok"

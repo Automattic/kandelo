@@ -200,7 +200,7 @@ fn has_table_with_prefix(module: &Module, prefix: &str) -> bool {
 fn top_level_carryover_uses_switch_dispatch_with_carryover_spills() {
     let wat = include_str!("fixtures/trampoline/top_level_carryover.wat");
     let input = wat::parse_str(wat).expect("wat parse");
-    let output = instrument(&input, &Options::default()).expect("instrument");
+    let output = instrument(&input, &Options::replay()).expect("instrument");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 
@@ -232,7 +232,7 @@ fn top_level_carryover_uses_switch_dispatch_with_carryover_spills() {
 fn nested_carryover_in_loop_uses_nested_switch_dispatch() {
     let wat = include_str!("fixtures/trampoline/nested_carryover_in_loop.wat");
     let input = wat::parse_str(wat).expect("wat parse");
-    let output = instrument(&input, &Options::default()).expect("instrument");
+    let output = instrument(&input, &Options::replay()).expect("instrument");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 
@@ -281,7 +281,7 @@ fn nested_multivalue_params_uses_nested_switch_dispatch() {
             return;
         }
     };
-    let output = instrument(&input, &Options::default()).expect("instrument");
+    let output = instrument(&input, &Options::replay()).expect("instrument");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 
@@ -321,7 +321,7 @@ fn nested_multivalue_params_uses_nested_switch_dispatch() {
 fn legacy_try_body_fork_uses_nested_switch_dispatch() {
     let wat = include_str!("fixtures/trampoline/legacy_try_fork.wat");
     let input = parse_legacy_wat(wat);
-    let output = instrument(&input, &Options::default()).expect("instrument");
+    let output = instrument(&input, &Options::replay()).expect("instrument");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 
@@ -335,7 +335,7 @@ fn legacy_try_body_fork_uses_nested_switch_dispatch() {
 fn legacy_catch_handler_fork_is_lowered_to_activation_owned_modern_catch() {
     let wat = include_str!("fixtures/trampoline/legacy_catch_fork.wat");
     let input = parse_legacy_wat(wat);
-    let output = instrument(&input, &Options::default()).expect("instrument legacy catch handler");
+    let output = instrument(&input, &Options::replay()).expect("instrument legacy catch handler");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 
@@ -411,7 +411,7 @@ fn legacy_catch_all_handler_fork_uses_complete_exception_recipe() {
                 call $fork))))
         "#,
     );
-    let output = instrument(&input, &Options::default()).expect("instrument legacy catch_all");
+    let output = instrument(&input, &Options::replay()).expect("instrument legacy catch_all");
     validate(&output);
     let printed = wasmprinter::print_bytes(&output).expect("print instrumented legacy catch_all");
     assert!(
@@ -446,7 +446,7 @@ fn legacy_rethrow_after_fork_uses_owned_exception_and_clears_legacy_opcode() {
               (catch $number))))
         "#,
     );
-    let output = instrument(&input, &Options::default()).expect("instrument legacy rethrow");
+    let output = instrument(&input, &Options::replay()).expect("instrument legacy rethrow");
     validate(&output);
     let module = Module::from_buffer(&output).expect("parse normalized rethrow module");
     let start = module
@@ -504,7 +504,7 @@ fn legacy_handler_br_table_exit_clears_owned_exception_through_typed_shim() {
                   br_table $done $done)))))
         "#,
     );
-    let output = instrument(&input, &Options::default()).expect("instrument legacy br_table exit");
+    let output = instrument(&input, &Options::replay()).expect("instrument legacy br_table exit");
     validate(&output);
     let printed = wasmprinter::print_bytes(&output).expect("print legacy br_table output");
     assert!(
@@ -533,7 +533,7 @@ fn legacy_handler_br_table_exit_clears_owned_exception_through_typed_shim() {
 fn today_nested_call_indirect_uses_nested_switch_dispatch() {
     let wat = include_str!("fixtures/trampoline/nested_call_indirect.wat");
     let input = wat::parse_str(wat).expect("wat parse");
-    let output = instrument(&input, &Options::default()).expect("instrument");
+    let output = instrument(&input, &Options::replay()).expect("instrument");
     validate(&output);
     let module = Module::from_buffer(&output).expect("walrus parse");
 

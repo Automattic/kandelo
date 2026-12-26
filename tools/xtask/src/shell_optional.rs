@@ -56,7 +56,6 @@ pub(crate) struct OptionalPackage {
     pub(crate) id: String,
     pub(crate) resolver_path: String,
     pub(crate) mount_prefix: String,
-    pub(crate) required_member: String,
     pub(crate) requires: BTreeSet<String>,
 }
 
@@ -107,11 +106,9 @@ impl OptionalPackages {
                 || package.role != "lazy-archive"
                 || !flat_zip
                 || !package.mount_prefix.ends_with('/')
-                || [&package.resolver_path, &package.mount_prefix, &package.required_member]
+                || [&package.resolver_path, &package.mount_prefix]
                     .iter()
                     .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
-                || package.required_member.starts_with('/')
-                || package.required_member.contains(',')
             {
                 return Err(format!("invalid optional archive for {name}"));
             }
@@ -441,7 +438,7 @@ mod tests {
         format!(
             r#"{{"name": "{name}", "role": "lazy-archive", "id": "{name}",
                 "resolverPath": "programs/wasm32/{name}.zip", "mountPrefix": "/usr/",
-                "requiredMember": "bin/{name}", "requires": {requires:?}}}"#
+                "requires": {requires:?}}}"#
         )
     }
 
@@ -476,7 +473,7 @@ mod tests {
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, entry("a", &["Not A Name"])),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("lazy-archive", "eager")),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("programs/wasm32/a.zip", "programs/a.zip")),
-            format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace("bin/a", "/bin/a")),
+            format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace(r#""requires""#, r#""requiredMember": "bin/a", "requires""#)),
             format!(r#"{{"schema": 1, "packages": [{}]}}"#, a.replace(r#""id": "a","#, "")),
             format!(r#"{{"schema": 1, "packages": [{a}], "groups": {{"g": []}}}}"#),
             format!(r#"{{"schema": 1, "packages": [{a}], "groups": {{"g": ["b"]}}}}"#),
@@ -599,5 +596,46 @@ mod tests {
                 .map(str::to_string)
                 .collect()
         );
+    }
+
+    #[test]
+    fn optional_archives_do_not_collide_with_the_shell_manifest_archives() {
+        let repo = crate::repo_root();
+        let list = OptionalPackages::read(&repo).unwrap();
+        let manifest = repo.join("images/vfs/manifests/shell/shell.kandelo-manifest");
+        let report =
+            crate::vfs_image_build::entries::report(manifest.to_str().unwrap(), Some("*")).unwrap();
+        let archives: Vec<&serde_json::Value> = report["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|stage| stage["entries"].as_array().unwrap())
+            .filter(|entry| entry["kind"] == "lazy-archive")
+            .collect();
+        assert!(
+            !archives.is_empty(),
+            "the shell manifest declares no lazy archives"
+        );
+        let field = |key: &str| -> BTreeSet<&str> {
+            archives
+                .iter()
+                .filter_map(|entry| entry[key].as_str())
+                .collect()
+        };
+        let (ids, urls) = (field("id"), field("url"));
+        for spec in &list.specs {
+            assert!(
+                !ids.contains(spec.id.as_str()),
+                "{}: id {} is also a shell archive id",
+                spec.name,
+                spec.id
+            );
+            let url = format!("kandelo-lazy:{}", spec.resolver_path);
+            assert!(
+                !urls.contains(url.as_str()),
+                "{}: {url} is also a shell archive",
+                spec.name
+            );
+        }
     }
 }

@@ -1,3 +1,4 @@
+import type { ProgramBytes } from "./program-bytes";
 import {
   type DecodedWasmExportDescriptor,
   type DecodedWasmImportDescriptor,
@@ -30,7 +31,7 @@ const registeredReflection = new WeakMap<
  */
 export function registerWasmModuleReflection(
   module: WebAssembly.Module,
-  bytes: ArrayBuffer | Uint8Array,
+  bytes: ProgramBytes | Uint8Array,
 ): void {
   const exactBytes = bytes instanceof Uint8Array
     ? bytes.buffer.slice(
@@ -50,6 +51,14 @@ export function registerWasmModuleReflection(
       ),
     ),
   });
+}
+
+/** Bind reflection that was already decoded from the module's exact bytes. */
+export function registerDecodedWasmModuleReflection(
+  module: WebAssembly.Module,
+  reflection: RegisteredModuleReflection,
+): void {
+  registeredReflection.set(module, reflection);
 }
 
 export function wasmModuleImports(

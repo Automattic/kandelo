@@ -157,7 +157,7 @@ describe("parseGalleryRoster", () => {
 });
 
 describe("resolveEntryAvailability", () => {
-  const entry = { product: "browser-nginx", profile: "nginx" };
+  const entry = { product: "browser-web-stack", profile: "nginx" };
 
   it("reports available when the product is known, served, and built", () => {
     expect(resolveEntryAvailability(entry, {
@@ -180,7 +180,7 @@ describe("resolveEntryAvailability", () => {
     expect(availability.state).toBe("unavailable-here");
     expect(availability.reason).toBeDefined();
     expect(availability.reason).not.toMatch(/^unavailable$/i);
-    expect(availability.reason).toContain("browser-nginx");
+    expect(availability.reason).toContain("browser-web-stack");
     expect(availability.reason).toMatch(/could not be resolved/);
   });
 
@@ -191,7 +191,7 @@ describe("resolveEntryAvailability", () => {
       built: false,
     });
     expect(availability.state).toBe("unavailable-here");
-    expect(availability.reason).toContain("browser-nginx");
+    expect(availability.reason).toContain("browser-web-stack");
     expect(availability.reason).toMatch(/not served by this deployment/);
   });
 
@@ -200,10 +200,10 @@ describe("resolveEntryAvailability", () => {
       known: true,
       servedHere: true,
       built: false,
-      buildCommand: "scripts/build-programs.sh browser-nginx",
+      buildCommand: "scripts/build-programs.sh browser-web-stack",
     });
     expect(availability.state).toBe("not-built");
-    expect(availability.reason).toContain("scripts/build-programs.sh browser-nginx");
+    expect(availability.reason).toContain("scripts/build-programs.sh browser-web-stack");
   });
 
   it("reports not-built with a reason even when no build command is given", () => {
@@ -214,6 +214,6 @@ describe("resolveEntryAvailability", () => {
     });
     expect(availability.state).toBe("not-built");
     expect(availability.reason).toBeDefined();
-    expect(availability.reason).toContain("browser-nginx");
+    expect(availability.reason).toContain("browser-web-stack");
   });
 });

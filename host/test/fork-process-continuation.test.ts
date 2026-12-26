@@ -192,10 +192,15 @@ function makeCoordinator(
         : {}),
     });
     const activation = fakeActivation(activationId, calls);
-    coordinator.registerActivation(activation.registration, [{
-      functionOrdinal: activationId === 0 ? 11 : activationId === 4 ? 8 : 3,
-      thunk: wasmThunk(),
-    }]);
+    const source = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+    source.set(0, wasmThunk());
+    coordinator.registerActivation(activation.registration, {
+      table: source,
+      targets: [{
+        functionOrdinal: activationId === 0 ? 11 : activationId === 4 ? 8 : 3,
+        localCatalogSlot: 0,
+      }],
+    });
   }
   return {
     coordinator,

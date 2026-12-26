@@ -5,16 +5,18 @@ import { hostFilePositionToSafeNumber } from "../file-offset";
 import { browserPersistenceDirectory } from "../browser-computer-storage";
 import { OPEN_FLAGS } from "../generated/abi";
 import type { HostFileOffset, StatResult } from "../types";
-import type { FileSystemBackend } from "./types";
-import { parseSealedGenerationSlot } from "./overlay-generation-seal";
+import type { DiskDirectory } from "./disk-files";
 import type { StorageCloseLedger } from "../storage-close-ledger";
 
-export type OverlayStorageBackend = Pick<FileSystemBackend, "open" | "close" | "fsync"> & {
+export interface OverlayStorageBackend {
+  open(name: string, flags: number, mode: number): number;
+  close(handle: number): number;
+  fsync(handle: number): void;
   read(handle: number, destination: Uint8Array, position: number, length: number): number;
   write(handle: number, source: Uint8Array, position: number, length: number): number;
   fstat(handle: number): Pick<StatResult, "size" | "nlink">;
   ftruncate(handle: number, length: number): void;
-};
+}
 
 export interface PersistentOverlayStorage {
   len(): number;
@@ -151,6 +153,46 @@ export class OverlayStorageFile implements PersistentOverlayStorage {
   }
 }
 
+/** Reads like an image reader: what there is up to the end, then 0. */
+export function overlayStorageReader(
+  storage: Pick<PersistentOverlayStorage, "len" | "readExactAt">,
+): (offset: number, destination: Uint8Array) => number {
+  const length = storage.len();
+  return (offset, destination) => {
+    const bytes = destination.subarray(0, Math.max(0, Math.min(destination.byteLength, length - offset)));
+    if (bytes.byteLength > 0) storage.readExactAt(offset, bytes);
+    return bytes.byteLength;
+  };
+}
+
+const DISK_ENTRY = /^(?:activation[01]|g(?:0|[1-9][0-9]*)\.volume(?:-seal|-redo)?)$/;
+
+function opfsDiskFile(name: string, entry: string): string {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || !DISK_ENTRY.test(entry)) throw storageError("EIO");
+  return `${name}.${entry}`;
+}
+
+/** The files of the saved computer `name`. A browser orders name changes itself. */
+export function opfsDiskDirectory(name: string, closeLedger?: StorageCloseLedger): DiskDirectory {
+  return {
+    async *list() {
+      const prefix = `${name}.`;
+      for await (const filename of (await browserPersistenceDirectory(name)).keys()) {
+        if (filename.startsWith(prefix)) yield filename.slice(prefix.length);
+      }
+    },
+    open: (entry, create) => OpfsOverlayStorageFile.openEntry(name, entry, create, closeLedger),
+    async remove(entry) {
+      const filename = opfsDiskFile(name, entry);
+      try {
+        await (await browserPersistenceDirectory(name)).removeEntry(filename);
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+      }
+    },
+  };
+}
+
 export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
   private constructor(
     private handle: FileSystemSyncAccessHandle | null,
@@ -163,66 +205,17 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
     return new OpfsOverlayStorageFile(handle, close);
   }
 
-  static async *listSlots(name: string): AsyncGenerator<string> {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name)) throw storageError("EIO");
-    const directory = await browserPersistenceDirectory(name);
-    const prefix = `${name}.`;
-    for await (const filename of directory.keys()) {
-      if (!filename.startsWith(prefix)) continue;
-      const match = /^(g[0-9]+)\.(?:journal|index|seal)$/.exec(filename.slice(prefix.length));
-      if (match !== null) {
-        if (parseSealedGenerationSlot(match[1]!) === null) {
-          throw new Error("persistent overlay generation slot is invalid");
-        }
-        yield match[1]!;
-      }
-    }
-  }
-
-  static async removeFile(
-    name: string,
-    slot: "legacy" | `g${number}`,
-    suffix: import("./overlay-generation-selection").OverlayGenerationFile,
-  ): Promise<void> {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name)
-      || (slot === "legacy" ? !["journal", "activation0", "activation1"].includes(suffix)
-        : parseSealedGenerationSlot(slot) === null || suffix === "activation0" || suffix === "activation1")) {
-      throw storageError("EIO");
-    }
-    const directory = await browserPersistenceDirectory(name);
-    try {
-      await directory.removeEntry(slot === "legacy" ? `${name}.${suffix}` : `${name}.${slot}.${suffix}`);
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
-    }
-  }
-
-  static async open(name: string): Promise<OpfsOverlayStorageFile> {
-    const storage = await OpfsOverlayStorageFile.openFile(name, "legacy", "journal", true);
-    if (storage === null) throw storageError("EIO");
-    return storage;
-  }
-
-  static async openFile(
-    name: string,
-    slot: "legacy" | `g${number}`,
-    suffix: import("./overlay-generation-selection").OverlayGenerationFile,
-    create: boolean,
-    closeLedger?: StorageCloseLedger,
+  /** `null` when there is no such file and `create` is false. */
+  static async openEntry(
+    name: string, entry: string, create: boolean, closeLedger?: StorageCloseLedger,
   ): Promise<OpfsOverlayStorageFile | null> {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name)) throw storageError("EIO");
-    if (slot !== "legacy" && parseSealedGenerationSlot(slot) === null) throw storageError("EIO");
-    if (slot === "legacy" ? !["journal", "activation0", "activation1"].includes(suffix)
-      : suffix === "activation0" || suffix === "activation1") throw storageError("EIO");
+    const filename = opfsDiskFile(name, entry);
     let stage = "root";
     try {
       stage = "directory";
       const directory = await browserPersistenceDirectory(name);
       stage = "file";
-      const file = await directory.getFileHandle(
-        `${name}${slot === "legacy" ? "" : `.${slot}`}.${suffix}`,
-        { create },
-      );
+      const file = await directory.getFileHandle(filename, { create });
       stage = "access handle";
       return await OpfsOverlayStorageFile.openHandle(file, closeLedger);
     } catch (error) {

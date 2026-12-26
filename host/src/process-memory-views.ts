@@ -1,5 +1,6 @@
 import { GroupProcessAddressSpace, NativeI32Observation, ProcessAddressFault } from './process-address-space';
 import { fillMemoryBytes } from './memory-fill';
+import { CH_REGION_SIZE, RETIREMENT_WORD_OFFSET } from './generated/abi';
 
 /** Genuine native storage or an explicit virtual root. A grouped root has no
  * native .buffer, so unadapted pointer arithmetic remains a type error.
@@ -53,6 +54,17 @@ export function fillProcessBytes(memory: ProcessMemorySource, address: number, l
   if (memory instanceof GroupProcessAddressSpace) { memory.fillBytes(address, length, value); return; }
   const buffer = nativeBuffer(memory); range(address, length, buffer.byteLength);
   fillMemoryBytes(memory, address, length, value, buffer);
+}
+/** Prepare a thread's channel before the thread uses it: clear it, and store
+ * its address in its retirement word (`wasm_posix_shared::retirement`). On
+ * JavaScriptCore a program traps at its first loop without the address.
+ *
+ * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only the address is for
+ * the workaround: a channel is cleared on every engine.
+ */
+export function prepareChannel(memory: ProcessMemorySource, channelOffset: number): void {
+  fillProcessBytes(memory, channelOffset, CH_REGION_SIZE, 0);
+  processDataView(memory).setBigUint64(channelOffset + RETIREMENT_WORD_OFFSET, BigInt(channelOffset), true);
 }
 
 /** Explicit scalar accessor, never an ArrayBuffer substitute or global proxy.

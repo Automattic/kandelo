@@ -21,7 +21,7 @@
  *
  * The source-rootfs shell image is the documented exception: its demo.json
  * is a deterministic merge of two tracked files (see
- * composeSourceRootfsDemoConfig in shell-demo-contract.ts), so no
+ * tools/xtask/src/vfs_image_build/shell_demo.rs), so no
  * single tracked file's bytes are ever baked for it. Byte-identity is a
  * single-source-image property (spec: "Authority and artifact flow" /
  * "Byte-identity, and the one exception"). `checkBakedEqualsTracked` skips
@@ -148,8 +148,7 @@ export function checkTrackedDemoConfigs(): void {
 /**
  * Tracked sources that are inputs to a COMPOSED image and therefore cannot
  * satisfy byte-identity on their own (spec: "Byte-identity, and the one
- * exception"). `composeSourceRootfsDemoConfig`
- * (xtask vfs-image build-shell) merges these two
+ * exception"). `xtask vfs-image build-shell` (shell_demo.rs) merges these two
  * files into the shell image's baked demo.json, so neither file's bytes
  * alone ever appear there. `checkBakedEqualsTracked` must skip exactly these
  * two paths, by name, and must never report success for them.
@@ -172,15 +171,8 @@ export const SINGLE_SOURCE_IMAGE_ARTIFACTS: Record<string, string> = {
   "packages/registry/web-stack-vfs/demo.json": "programs/wasm32/web-stack-vfs.kandelo-disk",
   "packages/registry/wordpress-family-vfs/demo.json":
     "programs/wasm32/wordpress-family-vfs.kandelo-disk",
-  "packages/registry/redis-vfs/redis-demo.json": "programs/wasm32/redis-vfs.kandelo-disk",
-  "packages/registry/nginx/nginx-demo.json": "programs/wasm32/nginx-vfs.kandelo-disk",
-  "packages/registry/nginx/nginx-php-demo.json": "programs/wasm32/nginx-php-vfs.kandelo-disk",
-  "packages/registry/nginx-python-vfs/nginx-python-demo.json":
-    "programs/wasm32/nginx-python-vfs.kandelo-disk",
   "packages/registry/wordpress/wordpress-demo.json": "programs/wasm32/wordpress.kandelo-disk",
   "packages/registry/wordpress/lamp-demo.json": "programs/wasm32/lamp.kandelo-disk",
-  "packages/registry/ruby/ruby-todo-demo.json": "programs/wasm32/ruby-todo-vfs.kandelo-disk",
-  "packages/registry/python-vfs/python-demo.json": "programs/wasm32/python.kandelo-disk",
 };
 
 const O_RDONLY = 0;
@@ -222,17 +214,8 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
  * has not been built. Never throws for "not built" — a fresh worktree has
  * zero `.kandelo-disk` files and this check must skip cleanly there, not fail.
  *
- * `sourceOnlyBinaryRoot() !== null` mirrors exactly how the rest of the
- * platform decides which artifact tier is live
- * (host/src/binary-resolver.ts's `sourceOnlyPolicyEnabled`,
- * apps/browser-demos/source-only-vite-assets.ts): when the dev-shell's
- * source-only-v1 policy is active, `local-binaries/source-only-v1/` is the
- * one tier that matters and `snapshotSourceOnlyBinary` is the reviewed API
- * for reading out of it — `tryResolveBinary` deliberately REJECTS that tier
- * ("a mutable source-checkout wasm tree is not an installed package
- * identity"), so calling it here instead would misreport every locally
- * built image as absent. Outside that policy, `tryResolveBinary` is the
- * ordinary installed-package/fetched-binary resolver.
+ * Under the source-only policy, `snapshotSourceOnlyBinary` also checks the
+ * bytes it returns against the build's receipt.
  */
 function readBuiltArtifactBytes(artifactRelPath: string): Uint8Array | null {
   if (sourceOnlyBinaryRoot() !== null) {

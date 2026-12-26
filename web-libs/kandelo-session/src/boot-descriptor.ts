@@ -808,18 +808,3 @@ export function shortHash(obj: unknown): string {
   return (h1 >>> 0).toString(16).padStart(8, "0")
        + (h2 >>> 0).toString(16).padStart(8, "0");
 }
-
-// ── Share-mode display metadata ────────────────────────────────────────────
-
-export const SHARE_MODE_INFO: Record<ShareMode, { label: string; blurb: string }> = {
-  preset:   { label: "Preset",   blurb: "Named base + packages + boot command. No user state." },
-  inline:   { label: "Inline",   blurb: "Full computer state encoded in the URL." },
-  delta:    { label: "Delta",    blurb: "Signed base + tiny inline overlay of your changes." },
-  manifest: { label: "Manifest", blurb: "URL is a hash; full descriptor fetched at runtime." },
-  private:  { label: "Private",  blurb: "Ciphertext on the server; decryption key in the fragment." },
-  local:    { label: "Local",    blurb: "Points at an OPFS workspace — only works in this browser." },
-  recipe:   { label: "Recipe",   blurb: "Reconstructed from package selections + setup commands." },
-  replay:   { label: "Replay",   blurb: "Clean base + replay of your command transcript." },
-  live:     { label: "Live",     blurb: "Connects to a collaborative or server-backed source." },
-  auto:     { label: "Auto",     blurb: "Kandelo picks the smallest viable mode." },
-};

@@ -92,7 +92,7 @@ fn tree<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, en
         let (kind, target): (u8, &[u8]) = match &inode.kind {
             InodeKind::Dir(_) => (EXPORT_KIND_DIR, b""),
             InodeKind::BaseRegular { .. } => (EXPORT_KIND_BASE_REGULAR, b""),
-            InodeKind::Regular(_) | InodeKind::PersistentRegular => (EXPORT_KIND_COW_REGULAR, b""),
+            InodeKind::Regular(_) | InodeKind::VolumeRegular => (EXPORT_KIND_COW_REGULAR, b""),
             InodeKind::Symlink(target) => (EXPORT_KIND_SYMLINK, target),
             InodeKind::Special(_) => (EXPORT_KIND_SPECIAL, b""),
             InodeKind::LazyMember { .. } => (EXPORT_KIND_LAZY_MEMBER, b""),

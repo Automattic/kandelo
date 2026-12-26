@@ -23,7 +23,7 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary, withProgramIndexFreshness } from "../host/src/binary-resolver";
+import { resolveBinary } from "../host/src/binary-resolver";
 import { prepareDefaultRunExampleRootfs } from "../examples/run-example-rootfs";
 
 interface Entry {
@@ -49,10 +49,8 @@ const WRAPPER_IN_VFS = "/tmp/.autoconf-probe-wrap";
 const PROBE_UID = 1000;
 const PROBE_GID = 1000;
 
-const { rootfs, kernel } = withProgramIndexFreshness(() => ({
-  rootfs: prepareDefaultRunExampleRootfs(),
-  kernel: readFileSync(resolveBinary("kernel.wasm")),
-}));
+const rootfs = prepareDefaultRunExampleRootfs();
+const kernel = readFileSync(resolveBinary("kernel.wasm"));
 
 let stdout: Buffer[] = [];
 let stderr: Buffer[] = [];

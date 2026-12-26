@@ -1,0 +1,36 @@
+runtime: Keep the P across Kandelo syscalls
+
+syscall.Syscall on Kandelo called entersyscallblock, which hands the
+P to another M before every call. For a short syscall that M wakes,
+finds nothing to run and parks again, so each call also cost a futex
+wake, a futex wait and extra clock reads.
+
+Use entersyscall, as syscall.Syscall does on Linux, the BSDs and
+Darwin, and as Kandelo's cgo path already does through cgocall. If
+the call blocks, sysmon retakes the P. Solaris and AIX are the
+upstream ports that still hand off on every call.
+
+The cost is the one Linux pays: with one P, a goroutine that becomes
+runnable while another blocks in read waits for sysmon to retake the
+P, about 250 us at the median instead of about 100 us.
+
+This belongs to the Kandelo port of the runtime and goes upstream
+with it.
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index b031bd4a..7db469b9 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -142,7 +142,11 @@ func syscall_kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret in
+ 		cgocall(_cgo_kandelo_syscall, unsafe.Pointer(&call))
+ 		return call.result, call.errno
+ 	}
+-	entersyscallblock()
++	// Like syscall.Syscall on Linux, the BSDs and Darwin, keep the P and let
++	// sysmon retake it if the call blocks. Handing it off up front, as
++	// entersyscallblock does, wakes another M for each short syscall, and
++	// that M finds no work and parks again.
++	entersyscall()
+ 	ret, errno = doSyscall6(number, a0, a1, a2, a3, a4, a5)
+ 	exitsyscall()
+ 	return ret, errno

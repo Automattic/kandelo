@@ -20,7 +20,7 @@
 +  ;;
 +esac
 +case $host_cpu-$host_os in
-+wasm32-kandelo | wasm64-kandelo | wasm32-linux-musl* | wasm64-linux-musl*)
++wasm32-kandelo* | wasm64-kandelo* | wasm32-linux-musl* | wasm64-linux-musl*)
 +  # Kandelo's dlopen(3) loads WebAssembly side modules built by
 +  # `cc -shared`. Keep matching the Linux-musl compatibility identity.
 +  # The modules take libc and every other undefined
@@ -83,7 +83,7 @@
 +      # link asks for -shared, and static otherwise.  Convenience libraries
 +      # (no -rpath) keep their PIC objects for the modules that use them.
 +      case $host in
-+      wasm32-*-kandelo | wasm64-*-kandelo | wasm32-*-linux-musl* | wasm64-*-linux-musl*)
++      wasm32-*-kandelo* | wasm64-*-kandelo* | wasm32-*-linux-musl* | wasm64-*-linux-musl*)
 +	if test yes = "$build_libtool_libs" && test no = "$module" \
 +	   && test yes != "$shared_only_requested" && test -n "$rpath"; then
 +	  build_libtool_libs=no

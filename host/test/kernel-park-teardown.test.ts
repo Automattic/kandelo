@@ -7,8 +7,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 import { installKernelWorkerTestScratch, emptyProcessTimerCleanup } from './kernel-worker-test-scratch';
-import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, PROCESS_STATE_EXITED, CH_STATUS, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_REQUEST_FLAGS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, KERNEL_WAIT_PARKED_ERRNO, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_TYPES } from '../src/generated/abi';
+import { ABI_SYSCALLS, HOST_INTERCEPTED_SYSCALLS, IMAGE_REQUEST_CURRENT, IMAGE_REQUEST_EXEC_RETIRED, PROCESS_STATE_EXITED, CH_STATUS, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_REQUEST_FLAGS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, KERNEL_WAIT_PARKED_ERRNO, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_TYPES } from '../src/generated/abi';
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from '../src/worker-protocol';
+import { reportEnds } from "./support/ended-processes";
 afterEach(() => vi.restoreAllMocks());
 function harness(width: 4 | 8, cleanupResult: {
     ret: bigint;
@@ -20,11 +21,12 @@ function harness(width: 4 | 8, cleanupResult: {
     let queued = false, wakeQueued = false, drainCount = 0, dequeued = 0, dispatches = 0, cancelled = 0, completionFlags = 0, execGeneration = 1n, exited = false, cancelMarker = -1, drainedFlags = -1;
     const exports: Record<string, any> = {
         kernel_get_process_exec_generation: (_pid: number, p: number | bigint) => { new DataView(kernelMemory.buffer).setBigUint64(Number(p), execGeneration, true); return 8; },
+        kernel_image_request: (_pid: number, generation: bigint) => generation < execGeneration ? IMAGE_REQUEST_EXEC_RETIRED : generation === execGeneration ? IMAGE_REQUEST_CURRENT : -3,
         kernel_get_process_state: () => exited ? PROCESS_STATE_EXITED : 0, kernel_get_process_exit_signal: () => exited ? 0 : -1, kernel_get_process_exit_status: () => exited ? 137 : -1,
         kernel_commit_process_exit: (status: number) => { exited = true; return status & 0xff; },
         kernel_get_parent_pid: () => 0,
         kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-        kernel_set_current_tid: () => 0, kernel_drain_wakeup_events: (p: number | bigint) => {
+        kernel_hold_if_stopped: () => 0n, kernel_set_current_tid: () => 0, kernel_trace_syscall: () => undefined, kernel_drain_wakeup_events: (p: number | bigint) => {
             if (!wakeQueued)
                 return 0;
             wakeQueued = false;
@@ -71,6 +73,7 @@ function harness(width: 4 | 8, cleanupResult: {
             return 1;
         },
     };
+    reportEnds(exports, kernelMemory, () => 0);
     const errors = vi.spyOn(console, 'error');
     const fatal = vi.fn(), worker: any = createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal: fatal } });
     installKernelWorkerTestScratch(worker, kernelMemory, 4096, width, { kernelExports: exports, kernelExportNames: Object.keys(exports) });
@@ -237,7 +240,7 @@ for (const width of [4, 8] as const) {
         expect(h.snapshot()).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, park: 701, return: '-1' });
         h.request(ABI_SYSCALLS.Exit, [7n]);
         h.worker.handleSyscall(h.channel);
-        expect(h.worker.hostReaped.has(h.pid)).toBe(true);
+        expect(h.worker.processes.get(h.pid).ended).toBe(7);
         expect(h.snapshot()).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, return: '0', errno: 0, cancelled: 0 });
         const publications = h.snapshot().publications;
         h.queueAndDrain();

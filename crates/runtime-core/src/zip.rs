@@ -1,4 +1,4 @@
-//! Read-only ZIP archive reader. Ported from host/src/vfs/zip.ts.
+//! Read-only ZIP archive reader. Ported from images/vfs/lib/zip.ts.
 //! no_std + alloc. Parses ZIP central-directory metadata and extracts
 //! member bytes in stored, Deflate, and Zstandard archives.
 
@@ -65,7 +65,7 @@ fn r32(b: &[u8], off: usize) -> Option<u32> {
 /// Locate the End Of Central Directory record by scanning backward from
 /// `len - EOCD_MIN` down to `max(0, len - EOCD_MAX_SEARCH)` for `EOCD_SIG`.
 ///
-/// Mirrors `findEOCD` in `host/src/vfs/zip.ts`.
+/// Mirrors `findEOCD` in `images/vfs/lib/zip.ts`.
 pub fn find_eocd(data: &[u8]) -> Result<usize, Errno> {
     if data.len() < EOCD_MIN {
         return Err(Errno::EINVAL);
@@ -86,7 +86,7 @@ pub fn find_eocd(data: &[u8]) -> Result<usize, Errno> {
 
 /// Walk the central directory and return every member entry.
 ///
-/// Mirrors `parseZipCentralDirectory` in `host/src/vfs/zip.ts`.
+/// Mirrors `parseZipCentralDirectory` in `images/vfs/lib/zip.ts`.
 pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, Errno> {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -173,7 +173,7 @@ pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, 
 /// local header's).
 ///
 /// Re-validates the local header's method and filename against the central
-/// directory entry, mirroring `zipCompressedData` in `host/src/vfs/zip.ts`.
+/// directory entry, mirroring `zipCompressedData` in `images/vfs/lib/zip.ts`.
 fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno> {
     let local_offset = usize::try_from(e.local_offset).map_err(|_| Errno::EINVAL)?;
 
@@ -216,7 +216,7 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// bytes.
 ///
 /// Mirrors `extractZipEntry`/`extractZipEntryBounded` in
-/// `host/src/vfs/zip.ts`. Method 0 (stored) copies the raw compressed range
+/// `images/vfs/lib/zip.ts`. Method 0 (stored) copies the raw compressed range
 /// verbatim. Method 8 (deflate) raw-inflates via `miniz_oxide` and requires
 /// the decompressed length to match the declared `uncompressed_size`.
 ///
@@ -227,15 +227,10 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// kernel instance. The declared size is the most this may produce, so one
 /// fallible reservation of it is the whole allocation.
 pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> {
-    extract_with_offset(data, e).map(|(decoded, _)| decoded)
-}
-
-/// Decode a member and return the start of the validated compressed extent.
-pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::vec::Vec<u8>, usize), Errno> {
     let (start, end) = member_data_range(data, e)?;
     let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
 
-    let decoded = match e.method {
+    match e.method {
         METHOD_STORE => {
             if e.compressed_size != e.uncompressed_size {
                 return Err(Errno::EINVAL);
@@ -251,7 +246,7 @@ pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::v
             out.resize(expected, 0);
             // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper), so
             // `zlib_header` is false, matching fflate's `inflateSync` used by
-            // `extractZipEntryBounded` (host/src/vfs/zip.ts:224-267). The
+            // `extractZipEntryBounded` (images/vfs/lib/zip.ts:224-267). The
             // output slice is exactly the declared size: a stream that would
             // write more stops with `HasMoreOutput`, mirroring the bounded JS
             // path's rejection of output beyond the declared size, and one
@@ -270,8 +265,7 @@ pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::v
         }
         METHOD_ZSTD => crate::zstd::decompress(&data[start..end], e.uncompressed_size as usize),
         _ => Err(Errno::EINVAL),
-    }?;
-    Ok((decoded, start))
+    }
 }
 
 /// Mode bits shared with `host/src/generated/abi.ts` `FILE_MODES`.
@@ -799,20 +793,11 @@ mod tests {
             other => panic!("expected Regular for bin/mandoc, got {other:?}"),
         }
 
-        let man_conf = find_entry(&entries, "etc/man.conf");
-        assert_eq!(
-            man_conf.method, METHOD_ZSTD,
-            "etc/man.conf should be a Zstandard member",
+        // The shell image installs /etc/man.conf (docs/filesystem-layout.md);
+        // the man archive carries only the mandoc programs.
+        assert!(
+            entries.iter().all(|e| !e.name.starts_with(b"etc/")),
+            "man.zip must not carry /etc files; the shell image owns /etc/man.conf",
         );
-        let (path_out, node) = derive_entry(&data, man_conf).expect("etc/man.conf should classify");
-        assert_eq!(path_out, b"etc/man.conf".to_vec());
-        match node {
-            ZipNode::Regular { bytes, .. } => assert_eq!(
-                bytes.len(),
-                man_conf.uncompressed_size as usize,
-                "decoded length must match the central directory's uncompressed_size",
-            ),
-            other => panic!("expected Regular for etc/man.conf, got {other:?}"),
-        }
     }
 }

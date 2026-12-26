@@ -393,13 +393,17 @@
 extern crate alloc;
 
 pub mod backend;
+pub mod clock;
 mod depth_stencil;
 mod images;
+pub mod intake;
 mod presenter;
 pub mod replay;
 pub mod scanout;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
+#[cfg(all(target_arch = "wasm32", feature = "standalone"))]
+mod webgl;
 
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2203,7 +2207,7 @@ struct Run {
 }
 
 /// The version of the executor's interface to its shell: the `ge_*`
-/// exports' signatures and meanings and the `kgpu_backend` imports'. The
+/// exports' signatures and meanings and the `gl` and `shell` imports'. The
 /// kernel-executor protocol (`KGPU_PROTOCOL_VERSION`, `ge_version`) can
 /// stay the same while this changes, so the shell checks both at its
 /// handshake and a stale executor fails naming the mismatch rather than
@@ -2251,7 +2255,18 @@ struct Run {
 /// storage, sampler objects, framebuffer layers, draw buffers, blits,
 /// multisampled renderbuffers, transform feedback and occlusion queries
 /// (`build-wasm.sh` lists every import).
-pub const GE_INTERFACE_VERSION: u32 = 15;
+/// 16: the executor finds the records in the forwarded bytes (`ge_submissions`,
+/// `ge_next`), and decides when the display has a vblank (`ge_clock`, `ge_frame`,
+/// `ge_timer`).
+/// 17: the renderer is in the executor (`webgl`): the imports are WebGL 2's own
+/// calls (`gl`) and a few host services (`shell`), and `ge_open` says there is
+/// a WebGL 2 context.
+pub const GE_INTERFACE_VERSION: u32 = 17;
+
+/// The oldest interface whose replays (`replay`) still run. A replay holds calls of
+/// `Executor`, so only a change to what those mean raises this. 16 changed how the
+/// shell hands over records, not the calls they become.
+pub const REPLAY_MIN_INTERFACE: u32 = 15;
 
 /// A texture image description (a pair, `type_` nonzero) in WebGL 2's
 /// spelling: the internal format to give it, and the format and type it is

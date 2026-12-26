@@ -2,6 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildContinuationArchive,
+  CONTINUATION_INCLUDE,
+} from "./support/local-continuation-fixtures";
 import { stampFixtureAbiContract } from "./support/stamp-abi-contract";
 
 /**
@@ -20,6 +24,15 @@ export interface NoForkDlopenFixture {
    * never fork.
    */
   readonly declaredPath: string;
+  /** Threaded, with guest-local continuations: no-fork-dlopen-continuation.c. */
+  readonly continuationPath: string;
+  /** The same program linked with -ldl, which keeps its fork entry. */
+  readonly forkingContinuationPath: string;
+  /**
+   * The same program resumed by replay (`--resume=replay`), which cannot
+   * suspend a side module's functions.
+   */
+  readonly replayContinuationPath: string;
   /** no-fork-dlopen-threads.c left uninstrumented. */
   readonly threadsRawPath: string;
   /** Guest path -> host path of each side module. */
@@ -37,6 +50,8 @@ export interface NoForkDlopenFixture {
 export const NO_FORK_DLOPEN_PLAIN = "/lib/libplain.so";
 /** Fork-instrumented as a package install instruments it, never forks. */
 export const NO_FORK_DLOPEN_INSTRUMENTED = "/lib/libinstrumented.so";
+/** Fork-instrumented with `--resume=replay`, never forks. */
+export const NO_FORK_DLOPEN_REPLAY = "/lib/libreplay.so";
 /** Fork-instrumented, calls fork. */
 export const NO_FORK_DLOPEN_FORKS = "/lib/libforks.so";
 /** Uninstrumented, calls fork. */
@@ -72,6 +87,7 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
     const libraries = new Map([
       [NO_FORK_DLOPEN_PLAIN, side("libplain.so", [], null)],
       [NO_FORK_DLOPEN_INSTRUMENTED, side("libinstrumented.so", [], [])],
+      [NO_FORK_DLOPEN_REPLAY, side("libreplay.so", [], ["--resume=replay"])],
       [NO_FORK_DLOPEN_FORKS, side("libforks.so", ["-DPLUGIN_FORKS"], ["--entry", "env.fork"])],
       [NO_FORK_DLOPEN_FORKS_RAW, side("libforks-raw.so", ["-DPLUGIN_FORKS"], null)],
     ]);
@@ -80,18 +96,18 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       source: string,
       flags: string[],
       name = source,
-      instrumented = true,
+      entry: string[] | null = [],
     ): { path: string; report: string } => {
       const path = join(buildDir, `${name}.wasm`);
-      execFileSync(cc, ["-O2", ...flags, join(testDir, "fixtures", `${source}.c`), "-o", path], {
+      execFileSync(cc, ["-O2", join(testDir, "fixtures", `${source}.c`), ...flags, "-o", path], {
         stdio: "pipe",
       });
       const report = execFileSync(instrument, [path, "--sink-report"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
-      if (instrumented) {
-        execFileSync(instrument, [path, "-o", `${path}.out`], { stdio: "pipe" });
+      if (entry !== null) {
+        execFileSync(instrument, [...entry, path, "-o", `${path}.out`], { stdio: "pipe" });
         renameSync(`${path}.out`, path);
       }
       stampFixtureAbiContract(path);
@@ -104,11 +120,29 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       ["-ldl", "-Wl,--no-kandelo-fork-for-plugins"],
       "no-fork-dlopen-declared",
     );
-    const threadsRaw = main("no-fork-dlopen-threads", ["-pthread"], "no-fork-dlopen-threads-raw", false);
+    const threadsRaw = main("no-fork-dlopen-threads", ["-pthread"], "no-fork-dlopen-threads-raw", null);
+    const continuationArchive = join(buildDir, "libkandelo-continuation.a");
+    buildContinuationArchive(continuationArchive);
+    const continuationFlags = ["-pthread", `-I${CONTINUATION_INCLUDE}`, continuationArchive];
+    const continuation = main("no-fork-dlopen-continuation", continuationFlags);
+    const forkingContinuation = main(
+      "no-fork-dlopen-continuation",
+      [...continuationFlags, "-ldl"],
+      "fork-dlopen-continuation",
+    );
+    const replayContinuation = main(
+      "no-fork-dlopen-continuation",
+      continuationFlags,
+      "replay-dlopen-continuation",
+      ["--resume=replay"],
+    );
     return {
       programPath: program.path,
       threadsPath: threads.path,
       declaredPath: declared.path,
+      continuationPath: continuation.path,
+      forkingContinuationPath: forkingContinuation.path,
+      replayContinuationPath: replayContinuation.path,
       threadsRawPath: threadsRaw.path,
       libraries,
       sinkReports: {

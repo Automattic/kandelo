@@ -1,7 +1,7 @@
 kind = "program"
 # Runtime backing for `/?demo=sdl2`. The browser app imports the output
 # through `@binaries`, so it needs a registry owner like every other
-# product artifact — see scripts/browser-binary-package-roots.mjs. The
+# product artifact — see scripts/check-browser-binary-supply.ts. The
 # sources stay in programs/sdl2/ so scripts/build-programs.sh keeps
 # building the local test fixture, the same split modeset uses.
 name = "sdl2-demo"

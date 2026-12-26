@@ -29,8 +29,7 @@ async function main() {
     const beamWasm = tryResolveBinary("programs/erlang/erlang.wasm");
     if (!beamWasm) {
         console.error(
-            "erlang.wasm not found. Run: scripts/fetch-binaries.sh " +
-            "(or bash packages/registry/erlang/build-erlang.sh to build locally).",
+            "erlang.wasm not found. Run: ./run.sh build erlang",
         );
         process.exit(1);
     }

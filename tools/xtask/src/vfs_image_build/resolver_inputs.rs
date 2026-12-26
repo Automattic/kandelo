@@ -413,4 +413,280 @@ mod tests {
                 .contains("differs from the resolver digest")
         );
     }
+
+    #[test]
+    fn resolver_files_name_one_canonical_wasm32_artifact() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let file = root.join("artifact.zip");
+        fs::write(&file, b"fixture").unwrap();
+        let sha256 = format!("{:x}", Sha256::digest(b"fixture"));
+        let identity = |path: &Path, resolver_path: &str, bytes: usize, sha256: &str| {
+            ResolverFile {
+                path: path.to_owned(),
+                resolver_path: resolver_path.into(),
+                bytes,
+                sha256: sha256.into(),
+            }
+            .identity()
+            .map(|(resolver_path, digest)| (resolver_path.to_owned(), digest))
+        };
+        let good = "programs/wasm32/producer/artifact.zip";
+        assert_eq!(
+            identity(&file, good, 7, &sha256).unwrap(),
+            (good.to_owned(), Sha256::digest(b"fixture").into())
+        );
+        for resolver_path in [
+            "programs/wasm32/../wasm64/artifact.zip",
+            "programs/wasm32/producer/../artifact.zip",
+            "../programs/wasm32/artifact.zip",
+            "/programs/wasm32/artifact.zip",
+            "programs//wasm32/artifact.zip",
+            "programs\\wasm32\\artifact.zip",
+            "https://example.invalid/programs/wasm32/artifact.zip",
+            "kandelo-lazy:programs/wasm32/artifact.zip",
+            "programs/wasm64/producer/artifact.zip",
+            "programs/producer/artifact.zip",
+            "programs/wasm32",
+            "programs/wasm32/artifact%20one.zip",
+            "programs/wasm32/artifact.zip?v=1",
+            "programs/wasm32/artifact.zip#fragment",
+        ] {
+            assert!(
+                identity(&file, resolver_path, 7, &sha256).is_err(),
+                "{resolver_path}"
+            );
+        }
+        assert!(identity(&file, good, 0, &sha256).is_err());
+        assert!(identity(&file, good, rootfs_packages::MAX_ARTIFACT + 1, &sha256).is_err());
+        assert!(identity(&file, good, 7, &sha256.to_uppercase()).is_err());
+        assert!(identity(&file, good, 7, &sha256[1..]).is_err());
+        assert!(identity(Path::new("artifact.zip"), good, 7, &sha256).is_err());
+        std::os::unix::fs::symlink(&file, root.join("link.zip")).unwrap();
+        assert!(identity(&root.join("link.zip"), good, 7, &sha256).is_err());
+        assert!(identity(&root.join("missing.zip"), good, 7, &sha256).is_err());
+    }
+
+    #[test]
+    fn handoffs_reject_unknown_fields_and_oversized_documents() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let file = root.join("artifact.zip");
+        fs::write(&file, b"fixture").unwrap();
+        let resolver_file = serde_json::json!({
+            "path": file,
+            "resolverPath": "programs/wasm32/producer/artifact.zip",
+            "bytes": 7,
+            "sha256": format!("{:x}", Sha256::digest(b"fixture")),
+        });
+        let shared = serde_json::json!({
+            "schema": 1,
+            "kind": "kandelo-dependency-shared-memory-outputs",
+            "consumerPackage": "shell",
+            "outputs": [{
+                "packageName": "producer",
+                "sourceSha256": "a".repeat(64),
+                "archive": resolver_file,
+            }],
+        });
+        let side = serde_json::json!({
+            "schema": 1,
+            "kind": "kandelo-dependency-runtime-side-modules",
+            "consumerPackage": "shell",
+            "modules": [{
+                "packageName": "producer",
+                "guestPath": "/usr/lib/libfixture.so",
+                "library": resolver_file,
+                "variant": resolver_file,
+            }],
+        });
+        let handoff = root.join("handoff.json");
+        let shared_memory = |document: &[u8]| {
+            fs::write(&handoff, document).unwrap();
+            shared_memory_entries(&handoff, "shell").map(|entries| entries.len())
+        };
+        let side_modules = |document: &[u8]| {
+            fs::write(&handoff, document).unwrap();
+            runtime_side_module_entries(&handoff, "shell").map(|entries| entries.len())
+        };
+        assert_eq!(
+            shared_memory(&serde_json::to_vec(&shared).unwrap()).unwrap(),
+            1
+        );
+        assert_eq!(
+            side_modules(&serde_json::to_vec(&side).unwrap()).unwrap(),
+            2
+        );
+
+        for pointer in ["", "/outputs/0", "/outputs/0/archive"] {
+            let mut document = shared.clone();
+            document.pointer_mut(pointer).unwrap()["extra"] = true.into();
+            let error = shared_memory(&serde_json::to_vec(&document).unwrap()).unwrap_err();
+            assert!(
+                error.contains("unknown field `extra`"),
+                "{pointer}: {error}"
+            );
+        }
+        for pointer in ["", "/modules/0", "/modules/0/library", "/modules/0/variant"] {
+            let mut document = side.clone();
+            document.pointer_mut(pointer).unwrap()["extra"] = true.into();
+            let error = side_modules(&serde_json::to_vec(&document).unwrap()).unwrap_err();
+            assert!(
+                error.contains("unknown field `extra`"),
+                "{pointer}: {error}"
+            );
+        }
+
+        // Both handoffs are bounded at 4 MiB.
+        const LIMIT: usize = 4 << 20;
+        let limit = format!("must contain 1 through {LIMIT} bytes");
+        let mut padded = serde_json::to_vec(&shared).unwrap();
+        padded.resize(LIMIT, b' ');
+        assert_eq!(shared_memory(&padded).unwrap(), 1);
+        padded.push(b' ');
+        let error = shared_memory(&padded).unwrap_err();
+        assert!(error.contains(&limit), "{error}");
+        let mut padded = serde_json::to_vec(&side).unwrap();
+        padded.resize(LIMIT, b' ');
+        assert_eq!(side_modules(&padded).unwrap(), 2);
+        padded.push(b' ');
+        let error = side_modules(&padded).unwrap_err();
+        assert!(error.contains(&limit), "{error}");
+    }
+
+    #[test]
+    fn refuses_conflicting_shared_memory_variants_of_one_source() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let source = "b".repeat(64);
+        let output = |name: &str, bytes: &[u8]| {
+            let path = root.join(name);
+            fs::write(&path, bytes).unwrap();
+            serde_json::json!({
+                "packageName": "producer",
+                "sourceSha256": source,
+                "archive": {
+                    "path": path,
+                    "resolverPath": format!("programs/wasm32/producer/{name}"),
+                    "bytes": bytes.len(),
+                    "sha256": format!("{:x}", Sha256::digest(bytes)),
+                },
+            })
+        };
+        let handoff = root.join("handoff.json");
+        let entries = |outputs: &[serde_json::Value]| {
+            fs::write(
+                &handoff,
+                serde_json::to_vec(&serde_json::json!({
+                    "schema": 1,
+                    "kind": "kandelo-dependency-shared-memory-outputs",
+                    "consumerPackage": "shell",
+                    "outputs": outputs,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            shared_memory_entries(&handoff, "shell").map(|entries| entries.len())
+        };
+        let first = output("first.zip", b"first variant");
+        // The same variant under another resolver path is one install.
+        assert_eq!(
+            entries(&[first.clone(), output("same.zip", b"first variant")]).unwrap(),
+            1
+        );
+        for other in [
+            output("other.zip", b"other variant"),
+            output("longer.zip", b"first variant, longer"),
+        ] {
+            let error = entries(&[first.clone(), other]).unwrap_err();
+            assert_eq!(
+                error,
+                format!("conflicting shared-memory variants for {source}")
+            );
+        }
+    }
+
+    #[test]
+    fn side_modules_need_a_canonical_guest_path_and_wasm32_resolver_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let library = root.join("libfixture.so");
+        fs::write(&library, b"fixture").unwrap();
+        let file = |resolver_path: &str| {
+            serde_json::json!({
+                "path": library,
+                "resolverPath": resolver_path,
+                "bytes": 7,
+                "sha256": format!("{:x}", Sha256::digest(b"fixture")),
+            })
+        };
+        let handoff = root.join("handoff.json");
+        let entries = |package: &str, guest_path: &str, library: &str, variant: &str| {
+            fs::write(
+                &handoff,
+                serde_json::to_vec(&serde_json::json!({
+                    "schema": 1,
+                    "kind": "kandelo-dependency-runtime-side-modules",
+                    "consumerPackage": "shell",
+                    "modules": [{
+                        "packageName": package,
+                        "guestPath": guest_path,
+                        "library": file(library),
+                        "variant": file(variant),
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            runtime_side_module_entries(&handoff, "shell").map(|entries| entries.len())
+        };
+        let library_path = "programs/wasm32/producer/lib/libfixture.so";
+        let variant_path = "programs/wasm32/producer/lib/libfixture-shared.wasm";
+        assert_eq!(
+            entries(
+                "producer",
+                "/usr/lib/libfixture.so.1",
+                library_path,
+                variant_path
+            )
+            .unwrap(),
+            2
+        );
+        for (package, guest_path) in [
+            ("producer", "usr/lib/libfixture.so.1"),
+            ("producer", "/"),
+            ("producer", ""),
+            ("producer", "/usr/lib/../libfixture.so.1"),
+            ("producer", "/usr/lib/./libfixture.so.1"),
+            ("producer", "/usr//lib/libfixture.so.1"),
+            ("producer", "/usr/lib/"),
+            ("producer", "/usr/lib/libfixture\\so"),
+            ("producer", "/usr/lib/libfixture.so\u{7}"),
+            ("producer", "/usr/lib/libfixture.so\n"),
+            ("Producer", "/usr/lib/libfixture.so.1"),
+        ] {
+            let error = entries(package, guest_path, library_path, variant_path).unwrap_err();
+            assert_eq!(
+                error,
+                format!("invalid runtime side module for {package}"),
+                "{guest_path:?}"
+            );
+        }
+        for (library, variant) in [
+            ("programs/wasm64/producer/lib/libfixture.so", variant_path),
+            (
+                library_path,
+                "programs/wasm64/producer/lib/libfixture-shared.wasm",
+            ),
+            ("lib/libfixture.so", variant_path),
+            (library_path, "programs/producer/libfixture-shared.wasm"),
+        ] {
+            let error =
+                entries("producer", "/usr/lib/libfixture.so.1", library, variant).unwrap_err();
+            assert!(
+                error.contains("invalid resolver file"),
+                "{library} {variant}: {error}"
+            );
+        }
+    }
 }

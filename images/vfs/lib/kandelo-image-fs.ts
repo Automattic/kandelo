@@ -1,17 +1,16 @@
 
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 import { ERRNO, OPEN_FLAGS } from "../../../host/src/generated/abi";
-import { createStorageHasher } from "../../../host/src/vfs/overlay-seal-codec";
-import type { VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
-import type { ZipEntry } from "../../../host/src/vfs/zip";
-import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../host/src/vfs/image-integrity";
+import type { FilesystemLayoutScope, VfsImageMetadata } from "./vfs-image-filesystem";
+import type { ZipEntry } from "./zip";
+import { sha256Words } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
 import { ImageManifestMemoryScope, imageJsonOperationMemory } from "../../../host/src/vfs/image-manifest-memory";
 import { storageMetadataError } from "../../../host/src/vfs/storage-memory-budget";
 import {
   normalizeLazyArchiveMountPrefix,
   planLazyArchiveEntries,
-} from "../../../host/src/vfs/lazy-archive-paths";
+} from "./lazy-archive-paths";
 
 /**
  * Builder-facing filesystem backed by the Rust image module.
@@ -49,55 +48,17 @@ export interface KandeloImageStat {
   archiveId: number;
 }
 
-interface PersistentWriterExports {
-  sm_stage_kifs_v3(target: number, capacityBlocks: bigint, identity: number): bigint;
-  sm_persistent_image_begin(target: number, lengthLo: number, lengthHi: number): number;
-  sm_persistent_image_push(pointer: number, length: number): number;
-  sm_persistent_image_finish(): number;
-  sm_persistent_image_check_step(): number;
-  sm_persistent_image_identity_word(index: number): bigint;
-  sm_persistent_image_cancel(): number;
-  sm_persistent_image_inspect(lengthLo: number, lengthHi: number, ...binding: number[]): bigint;
-}
-
-export interface PersistentImageWriteResult {
-  readonly identitySha256: string;
-  readonly payloadLength: number;
-  readonly physicalLength: number;
-}
-export interface PersistentImageWriteOptions {
-  readonly signal?: AbortSignal;
-  readonly onProgress?: (progress: { phase: "write" | "verify"; bytes: number; total: number }) => void | Promise<void>;
-}
-
-function imageStep<Value>(value: Value | PromiseLike<Value>, signal?: AbortSignal): Promise<Value> {
-  if (signal === undefined) return Promise.resolve(value);
-  return new Promise<Value>((resolve, reject) => {
-    let active = true;
-    const finish = (failed: boolean, result: unknown): void => {
-      if (!active) return;
-      active = false;
-      signal.removeEventListener("abort", abort);
-      if (failed) reject(result);
-      else resolve(result as Value);
-    };
-    const abort = (): void => finish(true, signal.reason ?? new DOMException("Image operation aborted", "AbortError"));
-    signal.addEventListener("abort", abort, { once: true });
-    Promise.resolve(value).then(result => finish(false, result), error => finish(true, error));
-    if (signal.aborted) abort();
-  });
-}
-
-interface ModuleExports extends Partial<PersistentWriterExports> {
+interface ModuleExports {
   memory: WebAssembly.Memory;
   sm_alloc(len: number): number;
   sm_free(ptr: number, len: number): void;
-  sm_overlay_activation_codec?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
+  sm_stage_kifs_v3?: (target: number, capacityBlocks: bigint, identity: number) => bigint;
+  sm_check_image_positioned?: (lengthLo: number, lengthHi: number, ...sha256Words: number[]) => number;
+  sm_image_policy?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
   sm_original_program_reference?: (program: number, length: number, originalLength: bigint, digest: number) => number;
   sm_reset(rootMode: number, uid: number, gid: number): number;
   sm_image_metadata(out: number, outLen: number): number;
   sm_loaded_image_capacity(): bigint;
-  sm_set_export_inode_capacity(inodes: number): number;
   sm_mkdir(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_mkdir_parents(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_symlink(t: number, tl: number, l: number, ll: number, uid: number, gid: number): number;
@@ -113,15 +74,13 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_set_io_budget_bytes(limit: number): number;
   sm_metadata_used_bytes(): number;
   sm_load_image_positioned?: (lengthLo: number, lengthHi: number) => number;
-  sm_load_persistent_image?: (lengthLo: number, lengthHi: number, ...binding: number[]) => number;
-  sm_export_image_length?: () => bigint;
   sm_lstat(p: number, pl: number, o: number, ol: number): number;
   sm_readlink(p: number, pl: number, o: number, ol: number): number;
   sm_read_file(p: number, pl: number, offset: bigint, o: number, ol: number): number;
   sm_read_dir(p: number, pl: number, o: number, ol: number): number;
   sm_register_lazy_file(
     p: number, pl: number, archiveId: number, s: number, sl: number,
-    size: bigint, mode: number, uid: number, gid: number, ino: bigint,
+    size: bigint, mode: number, uid: number, gid: number,
     archiveBytes: bigint,
     archivePayload: number, archivePayloadLen: number,
     archiveUri: number, archiveUriLen: number,
@@ -135,7 +94,9 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
     normalizeTimestampsMs: bigint,
   ): number;
   sm_check_headroom(minBytes: bigint, minInodes: bigint, o: number, ol: number): number;
+  sm_layout_violations(o: number, ol: number, generalPurpose: number): number;
   sm_lazy_entries(o: number, ol: number): number;
+  sm_export_image(): bigint;
   sm_export_image_read(offset: bigint, o: number, ol: number): number;
   sm_image_read(offset: bigint, o: number, ol: number): number;
 }
@@ -209,13 +170,16 @@ function canonicalize(path: string): string {
 
 export class KandeloImageFs {
   private exportOwner: object | null = null;
-  private persistentWriteActive = false;
+  private staging = false;
 
   getMemoryPages(): number {
     return this.exports.memory.buffer.byteLength / 65536;
   }
 
-  private constructor(private readonly exports: ModuleExports, private readonly targets?: PositionedImageTargets) {
+  private constructor(
+    private readonly exports: ModuleExports,
+    private readonly targets?: PositionedImageTargets,
+  ) {
     if (typeof exports.sm_loaded_image_capacity !== "function") {
       throw new Error("Kandelo image module lacks its loaded-capacity export; rebuild the image modules");
     }
@@ -287,40 +251,25 @@ export class KandeloImageFs {
     moduleBytes: Uint8Array,
     imageLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
-    persistentBinding?: PersistentImageReadBinding,
     sourceSha256?: string,
   ): KandeloImageFs {
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("positioned VFS image length is invalid");
     }
-    const binding = persistentBinding === undefined ? undefined : snapshotPersistentImageReadBinding(persistentBinding);
-    if (sourceSha256 !== undefined && (binding !== undefined || !/^[0-9a-f]{64}$/.test(sourceSha256))) {
-      throw new Error("Positioned source digest requires a raw image and a valid SHA-256 identity");
+    if (sourceSha256 !== undefined && !/^[0-9a-f]{64}$/.test(sourceSha256)) {
+      throw new Error("Positioned source digest requires a valid SHA-256 identity");
     }
     const fs = this.instantiatePositioned(moduleBytes, readAt);
-    if (sourceSha256 !== undefined) {
-      const hasher = createStorageHasher((operation, bytes) => fs.overlayActivationCodecCall(operation, bytes));
-      const scratch = new Uint8Array(65536);
-      for (let offset = 0; offset < imageLength;) {
-        const destination = scratch.subarray(0, Math.min(scratch.length, imageLength - offset));
-        const count = fs.check(readAt(offset, destination), "verifyPositionedSource", "");
-        if (!Number.isInteger(count) || count <= 0 || count > destination.length) {
-          throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
-        }
-        hasher.update(destination.subarray(0, count));
-        offset += count;
-      }
-      const digest = Array.from(hasher.finish(), byte => byte.toString(16).padStart(2, "0")).join("");
-      if (digest !== sourceSha256) throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
-    }
-    const load: ((lengthLo: number, lengthHi: number, ...words: number[]) => number) | undefined =
-      binding === undefined ? fs.exports.sm_load_image_positioned : fs.exports.sm_load_persistent_image;
-    if (typeof load !== "function") throw new Error("positioned VFS image module lacks its load export");
     const lengthLo = imageLength >>> 0;
     const lengthHi = Math.floor(imageLength / 0x1_0000_0000);
-    fs.check(binding === undefined ? load(lengthLo, lengthHi) : load(lengthLo, lengthHi,
-      ...persistentImageIdentityWords(binding.identitySha256), binding.dataCachePages, binding.indexCachePages),
-    "loadImagePositioned", "");
+    if (sourceSha256 !== undefined) {
+      const intact = fs.check(fs.exports.sm_check_image_positioned?.(lengthLo, lengthHi, ...sha256Words(sourceSha256))
+        ?? -ERRNO.ENOSYS, "verifyPositionedSource", "");
+      if (intact !== 1) throw new KandeloImageError(ERRNO.EIO, "verifyPositionedSource", "");
+    }
+    const load = fs.exports.sm_load_image_positioned;
+    if (typeof load !== "function") throw new Error("positioned VFS image module lacks its load export");
+    fs.check(load(lengthLo, lengthHi), "loadImagePositioned", "");
     fs.refreshLoadedImageState();
     return fs;
   }
@@ -329,72 +278,6 @@ export class KandeloImageFs {
     const fs = this.instantiatePositioned(moduleBytes, () => -ERRNO.ENOSYS);
     fs.check(fs.exports.sm_reset(rootMode, 0, 0), "reset", "/");
     return fs;
-  }
-
-  static inspectPersistentImage(
-    moduleBytes: Uint8Array,
-    physicalLength: number,
-    readAt: (offset: number, destination: Uint8Array) => number,
-    identitySha256: string,
-  ): number {
-    return this.inspectPersistentImageState(moduleBytes, physicalLength, readAt, identitySha256).payloadLength;
-  }
-
-  static inspectPersistentImageState(
-    moduleBytes: Uint8Array,
-    physicalLength: number,
-    readAt: (offset: number, destination: Uint8Array) => number,
-    identitySha256: string,
-  ): { payloadLength: number; memoryPages: number } {
-    const { filesystem, payloadLength } = this.openPersistentImageInspector(moduleBytes, physicalLength, readAt, identitySha256);
-    return { payloadLength, memoryPages: filesystem.getMemoryPages() };
-  }
-
-  static openPersistentImageInspector(
-    moduleBytes: Uint8Array, physicalLength: number,
-    readAt: (offset: number, destination: Uint8Array) => number,
-    identitySha256: string,
-  ): { filesystem: KandeloImageFs; payloadLength: number } {
-    if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0) {
-      throw new Error("Persistent image length is invalid");
-    }
-    const words = persistentImageIdentityWords(identitySha256);
-    const filesystem = this.instantiatePositioned(moduleBytes, readAt);
-    const inspect = filesystem.exports.sm_persistent_image_inspect;
-    if (typeof inspect !== "function") throw new Error("Image module lacks its persistent header inspector; rebuild the positioned image module");
-    const length = inspect(physicalLength >>> 0, Math.floor(physicalLength / 0x1_0000_0000), ...words);
-    if (length === -BigInt(ERRNO.EOPNOTSUPP)) {
-      // The SHA-256 page-checking policy was an opt-in experiment and is
-      // retired; only CRC32C images can be opened.
-      throw new KandeloImageError(ERRNO.EOPNOTSUPP, "inspectPersistentImage",
-        "image uses the retired SHA-256 checking option");
-    }
-    if (length < 0n) throw new KandeloImageError(Number(-length), "inspectPersistentImage", "");
-    const payloadLength = Number(length);
-    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || payloadLength >= physicalLength) {
-      throw new KandeloImageError(ERRNO.EOVERFLOW, "inspectPersistentImage", "");
-    }
-    return { filesystem, payloadLength };
-  }
-
-  exportImageLength(): number {
-    if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
-    if (this.exportOwner !== null) throw new Error("Image export is busy");
-    if (typeof this.exports.sm_export_image_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
-    const owner = {};
-    this.exportOwner = owner;
-    try {
-      const length = this.exports.sm_export_image_length();
-      if (length < 0n) throw new KandeloImageError(Number(-length), "exportImageLength", "");
-      const value = Number(length);
-      if (!Number.isSafeInteger(value) || value <= 0) throw new KandeloImageError(ERRNO.EOVERFLOW, "exportImageLength", "");
-      return value;
-    } finally {
-      if (this.exportOwner === owner) {
-        this.exportOwner = null;
-        this.exports.sm_export_image_cancel();
-      }
-    }
   }
 
   private static instantiatePositioned(
@@ -409,7 +292,7 @@ export class KandeloImageFs {
     );
     const imports = WebAssembly.Module.imports(module);
     const expected = ["host_image_read", "host_image_target_size", "host_image_target_read",
-      "host_image_target_write", "host_image_target_truncate", "host_image_target_flush"].sort();
+      "host_image_target_write", "host_image_target_flush"].sort();
     if (
       imports.length !== expected.length ||
       imports.some(item => item.module !== "env" || item.kind !== "function") ||
@@ -513,19 +396,17 @@ export class KandeloImageFs {
       this.check(inspect(pointer, length, BigInt(original.size), digest), "check original-program reference", "")));
   }
 
-  overlayActivationCodecCall(operation: number, input: Uint8Array): Uint8Array | number {
-    if (input.length > 61552) throw new RangeError("Overlay control codec input exceeds its transport bound");
-    const outputCapacity = operation <= 3 ? 128 : 144;
-    const codec = this.exports.sm_overlay_activation_codec;
-    if (codec === undefined) throw new Error("Image module lacks native activation policy; rebuild it");
+  /** Digest bytes in pieces. */
+  imagePolicyCall(operation: number, input: Uint8Array): Uint8Array | number {
+    const outputCapacity = 144;
+    const policy = this.exports.sm_image_policy;
+    if (policy === undefined) throw new Error("Image module lacks its image policy; rebuild the image modules");
     return this.withBytes(input, (pointer, length) => {
       const output = this.exports.sm_alloc(outputCapacity);
-      if (output === 0) throw new Error("Activation codec output allocation failed");
+      if (output === 0) throw new Error("kandelo-image-module: allocation failed");
       try {
-        const count = codec(operation, pointer, length, output, outputCapacity);
-        if (count < 0) return count;
-        if (!Number.isInteger(count) || count > outputCapacity) throw new Error("Native overlay codec returned an invalid byte count");
-        return this.mem.slice(output, output + count);
+        const count = policy(operation, pointer, length, output, outputCapacity);
+        return count < 0 ? count : this.mem.slice(output, output + count);
       } finally { this.exports.sm_free(output, outputCapacity); }
     });
   }
@@ -758,17 +639,33 @@ export class KandeloImageFs {
     try {
       const n = this.withPath(path, (p, pl) =>
         this.check(this.exports.sm_read_dir(p, pl, out, required), "readdir", path));
-      const bytes = this.mem.subarray(out, out + n);
-      const names: string[] = [];
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      let at = 0;
-      while (at + 4 <= bytes.byteLength) {
-        const len = view.getUint32(at, true);
-        at += 4;
-        names.push(decoder.decode(bytes.subarray(at, at + len)));
-        at += len;
-      }
-      return names;
+      return lengthPrefixedStrings(this.mem.subarray(out, out + n));
+    } finally {
+      this.exports.sm_free(out, required);
+    }
+  }
+
+  /**
+   * Where this tree breaks the Kandelo filesystem layout
+   * (docs/filesystem-layout.md), one message per violation.
+   *
+   * The rule is `layout_violations` in `crates/runtime-core/src/image_policy.rs`,
+   * the same function the build tools run over finished images. It reads
+   * names and metadata only, so deferred files are never fetched.
+   */
+  layoutViolations(scope: FilesystemLayoutScope = "product"): string[] {
+    const inspect = this.exports.sm_layout_violations;
+    if (typeof inspect !== "function" || inspect.length !== 3) {
+      throw new Error("Image module lacks the scoped filesystem layout audit; rebuild the image module");
+    }
+    const generalPurpose = Number(scope === "general-purpose");
+    const required = this.check(inspect(0, 0, generalPurpose), "layoutViolations", "/");
+    if (required === 0) return [];
+    const out = this.exports.sm_alloc(required);
+    if (out === 0) throw new Error("kandelo-image-module: allocation failed");
+    try {
+      const n = this.check(inspect(out, required, generalPurpose), "layoutViolations", "/");
+      return lengthPrefixedStrings(this.mem.subarray(out, out + n));
     } finally {
       this.exports.sm_free(out, required);
     }
@@ -1003,7 +900,6 @@ export class KandeloImageFs {
       sourcePath: "",
       size,
       mode,
-      ino: this.nextStandaloneIno(),
       archiveBytes: 0,
       archiveDescriptor: encoder.encode(url),
       // The address, typed. The descriptor above still carries the same URL,
@@ -1020,22 +916,6 @@ export class KandeloImageFs {
       archiveDigest: digestHex === undefined ? undefined : sha256HexToBytes(digestHex),
     });
     return 0;
-  }
-
-  /**
-   * Inode numbers for standalone registrations, which the positional
-   * `registerLazyFile` does not take one for — recipes call it without one, so
-   * a bridge that demanded one would not be answering the same call.
-   *
-   * Counts UP from a high value so it cannot collide with the inodes a
-   * builder assigns explicitly through {@link registerArchiveMember}, which are
-   * small and come from a manifest. (The comment said "down" while the code
-   * incremented; the behaviour was always safe and the words were not.)
-   */
-  private standaloneIno = 0x7fff_0000;
-  private nextStandaloneIno(): number {
-    this.standaloneIno += 1;
-    return this.standaloneIno;
   }
 
   /**
@@ -1062,7 +942,7 @@ export class KandeloImageFs {
     uid?: number;
     gid?: number;
     directoryMode?: number;
-    integrity?: { sha256: string; bytes: number };
+    integrity: { sha256?: string; bytes: number };
   }): number {
     this.refreshArchiveIds();
     const planned = planLazyArchiveEntries(
@@ -1100,14 +980,14 @@ export class KandeloImageFs {
     const descriptor = encoder.encode(JSON.stringify({
       mountPrefix: normalizeLazyArchiveMountPrefix(args.mountPrefix),
     }));
-    const archiveBytes = args.integrity?.bytes ?? 0;
+    const archiveBytes = args.integrity.bytes;
     // Raw bytes, not the hex the builders carry: a digest is a value, and the
     // module is not in the business of parsing one. Decoding here also means a
     // malformed hex string fails at the producer that wrote it rather than
     // arriving as a plausible-looking wrong digest.
-    const archiveDigest = args.integrity
-      ? sha256HexToBytes(args.integrity.sha256)
-      : undefined;
+    const archiveDigest = args.integrity.sha256 === undefined
+      ? undefined
+      : sha256HexToBytes(args.integrity.sha256);
 
     // Directories first, so a member never arrives before its parent.
     //
@@ -1145,7 +1025,6 @@ export class KandeloImageFs {
         mode: entry.mode & 0o7777,
         uid: args.uid,
         gid: args.gid,
-        ino: this.nextStandaloneIno(),
         archiveBytes,
         archiveDescriptor: descriptor,
         archiveUri: args.url,
@@ -1181,7 +1060,6 @@ export class KandeloImageFs {
       mode: args.mode,
       uid: args.uid,
       gid: args.gid,
-      ino: this.nextStandaloneIno(),
       archiveBytes: args.integrity.bytes,
       archiveUri: args.url,
       archiveDigest,
@@ -1209,7 +1087,6 @@ export class KandeloImageFs {
     mode: number;
     uid?: number;
     gid?: number;
-    ino: number;
     /**
      * The archive's total length. Pass `0` with `archiveId: 0` for a file
      * fetched standalone — there is no archive to bound a read of.
@@ -1317,7 +1194,7 @@ export class KandeloImageFs {
                   this.check(
                     this.exports.sm_register_lazy_file(
                       p, pl, args.archiveId, s, sl,
-                      BigInt(args.size), args.mode, args.uid ?? 0, args.gid ?? 0, BigInt(args.ino),
+                      BigInt(args.size), args.mode, args.uid ?? 0, args.gid ?? 0,
                       BigInt(args.archiveBytes),
                       dl === 0 ? 0 : d, dl,
                       ul === 0 ? 0 : u, ul,
@@ -1422,7 +1299,7 @@ export class KandeloImageFs {
    * The growth ceiling the exported image will declare.
    *
    * Asked of the producer rather than parsed out of the finished bytes: the
-   * ceiling lives in the container header and the KIFS superblock, and reading
+   * ceiling lives in the image's superblock, and reading
    * it here would put format parsing back on this side over an artifact the
    * module just produced.
    */
@@ -1591,17 +1468,6 @@ export class KandeloImageFs {
     catch (error) { this.requestedCapacityBytes = previous; throw error; }
   }
 
-  /** Set the exported inode floor independently of the byte ceiling. */
-  setExportInodeCapacity(inodes: number): void {
-    if (!Number.isInteger(inodes) || inodes < 0 || inodes > 0xffff_ffff) {
-      throw new RangeError("Invalid exported inode capacity");
-    }
-    if (typeof this.exports.sm_set_export_inode_capacity !== "function") {
-      throw new Error("Kandelo image module lacks its inode capacity export; rebuild the image modules");
-    }
-    this.check(this.exports.sm_set_export_inode_capacity(inodes), "setExportInodeCapacity", "");
-  }
-
   private lastMetadata: unknown | null = null;
 
   private imageOptionsMetadata(): unknown | null {
@@ -1667,26 +1533,16 @@ export class KandeloImageFs {
   }
 
   /**
-   * The finished image: a whole VFSI container, ready to compress and write.
-   *
-   * Streamed out of the module a chunk at a time rather than materialised
-   * inside it, because the module's linear memory is not where a 249 MiB image
-   * should live — and because the export is offset-addressable for exactly
-   * this. Compression and the file write stay here: those are host
-   * facilities, not image-format knowledge.
-   */
-  /**
    * Read the metadata an image declares, without keeping the image.
    *
    * A static form, for callers that hold image BYTES and want to know what they say about themselves — a
    * publication gate checking an artifact's ABI, for instance — rather than
    * callers building a tree.
    *
-   * It loads the image to read it, because the metadata lives inside the
-   * container and the loader is what knows the layout. That is heavier than
-   * parsing the header host-side, and deliberately so: a second reader of the
-   * container format in TypeScript would drift from the kernel's, and this runs
-   * at build time where the cost is a few milliseconds.
+   * It loads the image to read it, because the loader is what knows the
+   * layout. That is heavier than finding the metadata host-side, and
+   * deliberately so: a second reader of the format in TypeScript would drift
+   * from the kernel's.
    */
   static readImageMetadata(image: Uint8Array): VfsImageMetadata | null {
     // `loadImage` decompresses, so this reads a `.kandelo-disk` too.
@@ -1889,10 +1745,10 @@ export class KandeloImageFs {
    *
    * This is the window the in-kernel rootfs overlay reads base-file content
    * through for the life of a session. It is NOT
-   * `exportImage`: that one builds an image from the current tree and streams
-   * it in order, so using it here would rebuild the whole image on every
-   * base-file read — and, because the export seals cohorts at offset 0, would
-   * make a read mutate the tree it is reading.
+   * `exportImage`: that one writes a new image from the current tree, so using
+   * it here would rebuild the whole image on every base-file read — and,
+   * because an export seals cohorts, would make a read mutate the tree it is
+   * reading.
    */
   imageRead(offset: bigint, dest: Uint8Array): number {
     const ptr = this.exports.sm_alloc(dest.length);
@@ -1914,17 +1770,9 @@ export class KandeloImageFs {
     }
   }
 
-  private persistentWriterExports(): PersistentWriterExports {
-    for (const name of ["sm_persistent_image_begin", "sm_persistent_image_push", "sm_persistent_image_finish",
-      "sm_persistent_image_check_step", "sm_persistent_image_identity_word", "sm_persistent_image_cancel"] as const) {
-      if (typeof this.exports[name] !== "function") throw new Error("Image module lacks its persistent writer; rebuild the positioned image module");
-    }
-    return this.exports as ModuleExports & PersistentWriterExports;
-  }
-
   /** Stage and verify a standalone KIFS v3 volume in an empty positioned target. */
   stageKifsV3To(target: PositionedImageTarget, capacityBlocks: number, identity: Uint8Array): number {
-    if (this.persistentWriteActive || this.targets === undefined) {
+    if (this.staging || this.targets === undefined) {
       throw new Error("KIFS v3 staging requires an idle positioned image module");
     }
     const stage = this.exports.sm_stage_kifs_v3;
@@ -1932,7 +1780,7 @@ export class KandeloImageFs {
     if (!Number.isSafeInteger(capacityBlocks) || capacityBlocks < 2 || identity.length !== 32) {
       throw new KandeloImageError(ERRNO.EINVAL, "stageKifsV3", "");
     }
-    this.persistentWriteActive = true;
+    this.staging = true;
     let token: number | undefined;
     let pointer = 0;
     try {
@@ -1949,160 +1797,33 @@ export class KandeloImageFs {
     } finally {
       if (pointer !== 0) this.exports.sm_free(pointer, identity.length);
       if (token !== undefined) this.targets.detach(token);
-      this.persistentWriteActive = false;
+      this.staging = false;
     }
   }
 
-  async writePersistentImageTo(
-    target: PositionedImageTarget,
-    payloadLength: number,
-    chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
-    options: PersistentImageWriteOptions = {},
-  ): Promise<PersistentImageWriteResult> {
-    if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
-    if (this.targets === undefined) throw new Error("Persistent image writing requires the positioned image module");
-    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0) {
-      throw new Error("Persistent image length is invalid");
-    }
-    const writer = this.persistentWriterExports();
-    this.persistentWriteActive = true;
-    let token: number | undefined;
-    let pointer = 0;
-    let cancelRequired = false;
-    let primaryFailure: unknown;
-    let failed = false;
-    let iterator: Iterator<Uint8Array> | AsyncIterator<Uint8Array> | undefined;
-    let sourceComplete = false;
-    try {
-      options.signal?.throwIfAborted();
-      token = this.targets.attach(target);
-      const begun = writer.sm_persistent_image_begin(token, payloadLength >>> 0,
-        Math.floor(payloadLength / 0x1_0000_0000));
-      cancelRequired = begun !== -ERRNO.EBUSY;
-      this.check(begun, "beginPersistentImage", "");
-      pointer = this.exports.sm_alloc(65536);
-      if (pointer === 0) throw new KandeloImageError(ERRNO.ENOMEM, "persistentImageScratch", "");
-      let accepted = 0;
-      let steps = 0;
-      const progress = async (phase: "write" | "verify", bytes: number): Promise<void> => {
-        options.signal?.throwIfAborted();
-        await imageStep(options.onProgress?.({ phase, bytes, total: payloadLength }), options.signal);
-        if (++steps % 16 === 0) await imageStep(new Promise<void>(resolve => setTimeout(resolve, 0)), options.signal);
-        options.signal?.throwIfAborted();
-      };
-      await progress("write", 0);
-      options.signal?.throwIfAborted();
-      iterator = Symbol.asyncIterator in chunks
-        ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
-      for (;;) {
-        options.signal?.throwIfAborted();
-        const next = await imageStep(iterator.next(), options.signal);
-        options.signal?.throwIfAborted();
-        if (next.done) { sourceComplete = true; break; }
-        const chunk = next.value;
-        options.signal?.throwIfAborted();
-        if (!(chunk instanceof Uint8Array) || chunk.length > payloadLength - accepted) {
-          throw new KandeloImageError(ERRNO.EINVAL, "persistentImageInput", "");
-        }
-        for (let offset = 0; offset < chunk.length; offset += 65536) {
-          const count = Math.min(65536, chunk.length - offset);
-          this.mem.set(chunk.subarray(offset, offset + count), pointer);
-          options.signal?.throwIfAborted();
-          this.check(writer.sm_persistent_image_push(pointer, count), "writePersistentImage", "");
-          accepted += count;
-          await progress("write", accepted);
-          options.signal?.throwIfAborted();
-        }
-      }
-      if (accepted !== payloadLength) throw new KandeloImageError(ERRNO.EINVAL, "incompletePersistentImage", "");
-      this.check(writer.sm_persistent_image_finish(), "finishPersistentImage", "");
-      let checked = 0;
-      await progress("verify", 0);
-      options.signal?.throwIfAborted();
-      for (;;) {
-        const count = this.check(writer.sm_persistent_image_check_step(), "verifyStoredPersistentImage", "");
-        if (count === 0) break;
-        checked += count;
-        await progress("verify", checked);
-        options.signal?.throwIfAborted();
-      }
-      if (checked !== payloadLength) throw new KandeloImageError(ERRNO.EIO, "incompletePersistentImageReadback", "");
-      const word = (index: number): number => {
-        const value = writer.sm_persistent_image_identity_word(index);
-        if (value < 0n) throw new KandeloImageError(Number(-value), "persistentImageIdentity", "");
-        if (value > 0xffff_ffffn) throw new KandeloImageError(ERRNO.EIO, "persistentImageIdentity", "");
-        return Number(value);
-      };
-      let identitySha256 = "";
-      for (let index = 0; index < 8; index++) {
-        const value = word(index);
-        for (let byte = 0; byte < 4; byte++) identitySha256 += ((value >>> (byte * 8)) & 255).toString(16).padStart(2, "0");
-      }
-      const actualPayload = word(8) + word(9) * 0x1_0000_0000;
-      const physicalLength = word(10) + word(11) * 0x1_0000_0000;
-      if (actualPayload !== payloadLength || !Number.isSafeInteger(physicalLength) || physicalLength <= payloadLength) {
-        throw new KandeloImageError(ERRNO.EIO, "persistentImageGeometry", "");
-      }
-      options.signal?.throwIfAborted();
-      return Object.freeze({ identitySha256, payloadLength, physicalLength });
-    } catch (error) {
-      primaryFailure = error;
-      failed = true;
-      throw error;
-    } finally {
-      let sourceCleanupFailure: { error: unknown } | undefined;
-      if (iterator !== undefined && !sourceComplete) {
-        try {
-          const cleanup = iterator.return?.();
-          if (cleanup !== undefined) void Promise.resolve(cleanup).catch(error => {
-            console.warn("Persistent image input cleanup did not complete successfully", error);
-          });
-        } catch (error) { sourceCleanupFailure = { error }; }
-      }
-      if (pointer !== 0) this.exports.sm_free(pointer, 65536);
-      try {
-        if (cancelRequired) this.check(writer.sm_persistent_image_cancel(), "cancelPersistentImage", "");
-        if (token !== undefined) this.targets.detach(token);
-        this.persistentWriteActive = false;
-      } catch (cleanupFailure) {
-        if (failed) throw new AggregateError([primaryFailure, cleanupFailure], "Persistent image operation and cleanup failed");
-        throw cleanupFailure;
-      }
-      if (sourceCleanupFailure !== undefined) {
-        throw new AggregateError(failed ? [primaryFailure, sourceCleanupFailure.error] : [sourceCleanupFailure.error],
-          "Persistent image input cleanup failed");
-      }
-    }
-  }
-
-  async exportPersistentImageTo(
-    target: PositionedImageTarget,
-    options: PersistentImageWriteOptions = {},
-  ): Promise<PersistentImageWriteResult> {
-    if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
-    if (typeof this.exports.sm_export_image_length !== "function") throw new Error("Image module lacks its export geometry; rebuild the positioned image module");
-    const owner = {};
-    this.exportOwner = owner;
-    try {
-      const length = this.exports.sm_export_image_length();
-      if (length < 0n) throw new KandeloImageError(Number(-length), "persistentExportLength", "");
-      return await this.writePersistentImageTo(target, Number(length), this.ownedExportImageChunks(65536, owner), options);
-    } finally {
-      if (this.exportOwner === owner) {
-        this.exportOwner = null;
-        this.exports.sm_export_image_cancel();
-      }
-    }
-  }
-
+  /** The tree as an image, in pieces. The first one writes the whole image. */
   *exportImageChunks(chunkBytes = 1 << 20): IterableIterator<Uint8Array> {
+    this.writeImage();
+    yield* this.exportChunks(chunkBytes);
+  }
+
+  /** Have the module write the image. Returns its length. */
+  private writeImage(): number {
+    // The image belongs to the last export that began, like a read.
+    this.exportOwner = null;
+    const length = this.exports.sm_export_image();
+    if (length < 0n) throw new KandeloImageError(Number(-length), "exportImage", "");
+    return Number(length);
+  }
+
+  private *exportChunks(chunkBytes: number): IterableIterator<Uint8Array> {
     if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
       throw new Error("kandelo-image-module: invalid export chunk size");
     }
     const owner = {};
     this.exportOwner = owner;
     try {
-      yield* this.ownedExportImageChunks(chunkBytes, owner);
+      yield* this.ownedExportChunks(chunkBytes, owner);
     } finally {
       if (this.exportOwner === owner) {
         this.exportOwner = null;
@@ -2111,7 +1832,7 @@ export class KandeloImageFs {
     }
   }
 
-  private *ownedExportImageChunks(chunkBytes: number, owner: object): IterableIterator<Uint8Array> {
+  private *ownedExportChunks(chunkBytes: number, owner: object): IterableIterator<Uint8Array> {
     if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0) {
       throw new Error("kandelo-image-module: invalid export chunk size");
     }
@@ -2142,25 +1863,38 @@ export class KandeloImageFs {
     }
   }
 
+  /** The tree as an image, ready to compress and publish. */
   exportImage(chunkBytes = 1 << 20): Uint8Array {
-    const parts: Uint8Array[] = [];
-    let total = 0;
-    for (const part of this.exportImageChunks(chunkBytes)) {
-      parts.push(part);
-      total += part.byteLength;
-    }
-    const out = new Uint8Array(total);
+    // One output of the final size. An image can be hundreds of megabytes, and
+    // the module holds a copy of it until this returns.
+    const image = new Uint8Array(this.writeImage());
     let at = 0;
-    for (const part of parts) {
-      out.set(part, at);
-      at += part.byteLength;
+    for (const chunk of this.exportChunks(chunkBytes)) {
+      image.set(chunk, at);
+      at += chunk.byteLength;
     }
-    return out;
+    if (at !== image.byteLength) throw new KandeloImageError(ERRNO.EIO, "exportImage", "");
+    return image;
   }
+
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+/** Decode the module's `u32` length-prefixed UTF-8 records. */
+function lengthPrefixedStrings(bytes: Uint8Array): string[] {
+  const records: string[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0;
+  while (at + 4 <= bytes.byteLength) {
+    const len = view.getUint32(at, true);
+    at += 4;
+    records.push(decoder.decode(bytes.subarray(at, at + len)));
+    at += len;
+  }
+  return records;
+}
 
 /**
  * Field order of the module's stat record: eight little-endian `u64`s.

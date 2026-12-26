@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Wasm throw cost grows with the module's exception handlers</title>
+<pre id="log">running...</pre>
+<script type="module">
+// Throws a Wasm exception through FRAMES functions that have no handler, to a
+// catch in the function above them. The throwing code is the same in every
+// module. Only FILLERS functions, which never run, differ: `handlers` of them
+// contain a try_table, and the rest have an equal-shaped plain block. A throw
+// should cost the same in all of them. If the engine searches every handler in
+// the module for each frame, the cost grows with `handlers`.
+const FILLERS = 100_000;
+const HANDLERS = [0, 25_000, 50_000, 100_000];
+const FRAMES = 10;
+const THROWS = 50;   // per batch
+const BATCHES = 9;   // the first three decide; see measure()
+
+const leb = (n) => { const out = []; do { const b = n & 0x7f; n >>>= 7; out.push(n ? b | 0x80 : b); } while (n); return out; };
+const section = (id, body) => [[id, ...leb(body.reduce((n, part) => n + part.length, 0))], ...body];
+const func = (...code) => [...leb(code.length + 2), 0x00, ...code, 0x0b];
+
+function moduleBytes(handlers) {
+  const RUN = FRAMES + 1, EMPTY = FRAMES + 2, count = FRAMES + 3 + FILLERS;
+  const types = new Array(count).fill(0); types[RUN] = 1;
+  const code = [func(0x08, 0x00)];                                   // 0: throw $tag
+  for (let i = 1; i <= FRAMES; i++) code.push(func(0x10, ...leb(i - 1))); // call the one below
+  const run = [0x01, 0x01, 0x7f,                                     // (local $caught i32)
+    0x03, 0x40,                                                      // loop
+    0x02, 0x40, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00,                  //   block; try_table (catch $tag 0)
+    0x10, ...leb(FRAMES), 0x0b, 0x00, 0x0b,                          //   call; end; unreachable; end
+    0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01,                        //   caught += 1
+    0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b,      //   br_if (n -= 1); end
+    0x20, 0x01, 0x0b];                                               // caught
+  code.push([...leb(run.length), ...run], func());                   // RUN, EMPTY
+  const call = [0x10, ...leb(EMPTY), 0x0b, 0x0b];
+  const handler = func(0x02, 0x40, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, ...call);
+  const plain = func(0x02, 0x40, 0x02, 0x40, ...call);
+  for (let i = 0; i < FILLERS; i++) code.push(i < handlers ? handler : plain);
+  const parts = [
+    [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    ...section(1, [[0x02, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f]]), // []->[], [i32]->[i32]
+    ...section(3, [leb(count), types]),
+    ...section(13, [[0x01, 0x00, 0x00]]),                            // the tag
+    ...section(7, [[0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, ...leb(RUN)]]), // export "run"
+    ...section(10, [leb(count), ...code]),
+  ];
+  const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let at = 0; for (const part of parts) { bytes.set(part, at); at += part.length; }
+  return bytes;
+}
+
+const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+async function measure(handlers) {
+  const { instance } = await WebAssembly.instantiate(moduleBytes(handlers));
+  const batches = [];
+  for (let i = 0; i < BATCHES; i++) {
+    const start = performance.now();
+    const caught = instance.exports.run(THROWS);
+    batches.push((performance.now() - start) * 1000 / THROWS);
+    if (caught !== THROWS) throw new Error(`caught ${caught} of ${THROWS}`);
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+  // Judge the first batches: an engine may later recompile the throwing
+  // functions into code of their own, away from the module's other handlers.
+  return { handlers, microseconds: +median(batches.slice(0, 3)).toFixed(1), batches: batches.map((v) => +v.toFixed(1)) };
+}
+
+let result;
+try {
+  const series = [];
+  for (const handlers of HANDLERS) series.push(await measure(handlers));
+  const cost = series.map((s) => s.microseconds);
+  const added = cost[3] - cost[0];
+  const grows = cost[0] < cost[1] && cost[1] < cost[2] && cost[2] < cost[3];
+  // A constant-cost engine stays near `cost[0]`; 100 us is far above timer
+  // resolution and scheduling noise, and far below a full search's cost.
+  const verdict = grows && added >= 100 && cost[3] >= 4 * cost[0] ? "reproduced"
+    : added < 25 ? "not-reproduced" : "inconclusive";
+  result = { verdict, details: JSON.stringify({ frames: FRAMES + 1, series }) };
+} catch (error) {
+  result = { verdict: "inconclusive", details: String(error) };
+}
+document.getElementById("log").textContent = `${result.verdict}\n${result.details}`;
+window.__reproVerdict = result;
+</script>

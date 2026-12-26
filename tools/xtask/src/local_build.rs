@@ -3,7 +3,7 @@ use crate::vfs_products::product_manifest::{
     CatalogWriteMode, VfsArchitectureV1, VfsProductCatalogEntryV1, VfsProductManifestV1,
     parse_product_manifest_bytes, validate_product_catalog_entries, write_or_check_product_catalog,
 };
-use crate::archive_extract_member::rename_no_replace;
+use crate::rename_no_replace::rename_no_replace;
 use crate::build_deps::{
     LocalBuildDisposition, MaterializedProgramMemberV1, PackageNodeReceiptV1,
     ProgramPackageIndex, Registry, ResolvedDependencyGraph, ResolvedDependencyNode,
@@ -23,6 +23,9 @@ use crate::local_build_executor::{
 };
 use crate::pkg_manifest::{BuildToml, DepsManifest, ManifestKind, SourceProvider, TargetArch};
 use crate::shell_optional::OptionalPackageFlags;
+use artifact_resolver::receipt::{
+    MEMBER_LIMIT, RECEIPT_FORMAT, RECEIPT_LIMIT, ReceiptNode, ReceiptNodeIdentity, SourceOnlyReceipt,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,10 +51,6 @@ const SOURCE_ONLY_OUTPUT_REL: &str = "local-binaries/source-only-v1";
 const MAX_SET_BYTES: usize = 1024 * 1024;
 const MAX_GRAPH_MANIFEST_BYTES: usize = 1024 * 1024;
 const GRAPH_AUTHORITY_DOMAIN: &[u8] = b"kandelo-local-build-graph-authority-v1\0";
-const SOURCE_ONLY_PROGRAM_PROJECTION_FORMAT: &str =
-    "kandelo-source-only-program-projection-v1";
-const SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT: usize = 16 * 1024 * 1024;
-const SOURCE_ONLY_PROGRAM_MEMBER_LIMIT: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,33 +215,6 @@ pub(crate) struct NodeExecutionResultV1 {
     pub(crate) result: NodeRunResultV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) package_receipt: Option<PackageNodeReceiptV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramProjectionV1 {
-    format: &'static str,
-    projection: ProgramPackageIndex,
-    graph_authority_sha256: String,
-    nodes: Vec<SourceOnlyProgramNodeV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramNodeV1 {
-    node: SourceOnlyProgramNodeIdentityV1,
-    manifest_sha256: String,
-    cache_key_sha256: String,
-    cache_receipt_sha256: String,
-    members: Vec<MaterializedProgramMemberV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramNodeIdentityV1 {
-    kind: &'static str,
-    name: String,
-    target_arch: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1040,9 +1012,8 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
 
 /// `xtask verify-fresh` — a pre-test freshness check, not a divergence guard.
 /// Stage 2 converged Node and browser binary resolution onto the one
-/// hermetic tier `local-binaries/source-only-v1/` (see `binaryCandidateTiers`
-/// in `host/src/binary-resolver.ts`), so there is exactly one kernel copy to
-/// go stale, not two copies that could diverge from each other. This closes
+/// hermetic tier `local-binaries/source-only-v1/` (see
+/// `crates/artifact-resolver`), so there is exactly one kernel copy to go stale, not two copies that could diverge from each other. This closes
 /// the documented hazard that Vitest/conformance can silently exercise a
 /// kernel built before the last source change
 /// (`docs/plans/2026-08-25-rust-first-runtime-design.md`): `./run.sh test`
@@ -1068,8 +1039,7 @@ pub(crate) fn run_verify_fresh(args: Vec<String>) -> Result<(), String> {
 /// `local-binaries/source-only-v1/` that carries an `__abi_version` export
 /// (`crates/kernel/src/wasm_api.rs`'s `__abi_version() -> u32`). That is the
 /// literal filename the local-build engine writes and the resolver's
-/// `source-only-v1` tier requests (`candidatesFor` in `binary-resolver.ts`
-/// resolves the raw `kernel.wasm` relPath, unadjusted) — `kandelo-kernel.wasm`
+/// `source-only-v1` tier is asked for — `kandelo-kernel.wasm`
 /// was the old `build.sh`-era name in the ambient `local-binaries/` tier,
 /// which Stage 1 stopped producing. The other artifacts the tier's
 /// default-policy priority now covers — everything under `programs/` — are
@@ -2017,20 +1987,14 @@ fn run_plan_status(args: LocalBuildPlanStatusArgsV1) -> Result<(), String> {
     let optional = resolve_optional_packages(&repo, &args.optional_packages)?;
     let registry = engine_registry(&repo, &optional)?;
     let graph = load_and_plan(&repo, &set, &registry)?;
-    // A dry run writes nothing: the demanded selection reads the program
-    // index and root node_modules a build already provisioned.
+    // A dry run writes nothing: the demanded selection reads the root
+    // node_modules a build already provisioned.
     let demanded = if args.products.iter().any(|product| product == DEMANDED_SELECTION) {
-        Some(check_browser_binary_supply(&repo).map_err(|error| {
-            format!(
-                "{error}\npreviewing the default selection needs the root node_modules and the \
-                 program index a build provisions: run `./run.sh local-build` once, or preview \
-                 every package with `./run.sh local-build --plan --all`"
-            )
-        })?)
+        Some(check_browser_binary_supply(&repo, &registry, &graph)?)
     } else {
         None
     };
-    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_deref())?;
+    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_ref())?;
     let selected = select_graph_dependencies(&graph, &product_filters)?;
     let planned_cache = plan_canonical_source_only_cache_roots(&args.source_cache_root, None)?;
     // Not materialized: materializing would create cache directories, which a
@@ -2757,7 +2721,7 @@ fn is_supported_tree_run(repo: &Path, set: &Path, output_root: &Path, products: 
 fn expand_product_filters(
     graph: &PlannedGraphV1,
     products: &[String],
-    demanded_packages: Option<&[String]>,
+    demanded_packages: Option<&BTreeSet<PlanNodeV1>>,
 ) -> Result<Vec<String>, String> {
     if !products.iter().any(|product| product == DEMANDED_SELECTION) {
         return Ok(products.to_vec());
@@ -2776,16 +2740,11 @@ fn expand_product_filters(
     let demanded_packages = demanded_packages.ok_or_else(|| {
         "the demanded selection needs the browser binary check's package list".to_string()
     })?;
-    for line in demanded_packages {
-        let (name, arch) = line
-            .split_once('/')
-            .ok_or_else(|| format!("invalid demanded package {line:?}"))?;
-        if !graph.dependencies.contains_key(&PlanNodeV1::package(name, arch)) {
-            return Err(format!(
-                "the browser app imports an output of {line}, which the supported set does not build"
-            ));
-        }
-        let filter = match arch {
+    for node in demanded_packages {
+        let PlanNodeV1::Package { name, target_arch } = node else {
+            return Err(format!("demanded node {node:?} is not a package"));
+        };
+        let filter = match target_arch.as_str() {
             "wasm32" => name.to_string(),
             "wasm64" => {
                 let filter = format!("{name}64");
@@ -2794,7 +2753,7 @@ fn expand_product_filters(
                     .contains_key(&PlanNodeV1::package(&filter, "wasm32"))
                 {
                     return Err(format!(
-                        "cannot select {line}: package {filter} also names a wasm32 node"
+                        "cannot select {name}/wasm64: package {filter} also names a wasm32 node"
                     ));
                 }
                 filter
@@ -2806,30 +2765,95 @@ fn expand_product_filters(
     Ok(filters.into_iter().collect())
 }
 
-/// Run `scripts/check-browser-binary-supply.ts` against the package graph:
-/// every binary the browser app imports must be an output of a package the
-/// supported set builds. Returns `name/arch` of the package owning each
-/// import, which a default build selects beside the products. What images
+/// A built file the browser app or the Node CLI names directly.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostBinaryDemand {
+    /// Such as `programs/wasm32/bash/bash.wasm`.
+    binary: String,
+    consumers: Vec<String>,
+}
+
+/// The package a default build must select for each file in `demands`. Every
+/// file must be an output of a package the supported set builds.
+fn demanded_packages(
+    demands: &[HostBinaryDemand],
+    owners: &BTreeMap<String, PlanNodeV1>,
+    graph: &PlannedGraphV1,
+) -> Result<BTreeSet<PlanNodeV1>, String> {
+    let mut demanded = BTreeSet::new();
+    let mut problems = Vec::new();
+    for HostBinaryDemand { binary, consumers } in demands {
+        let problem = match owners.get(binary) {
+            None => "no registry package declares this output".to_string(),
+            Some(owner)
+                if !graph.dependencies.contains_key(owner) || graph.explicit_only.contains(owner) =>
+            {
+                let PlanNodeV1::Package { name, target_arch } = owner else {
+                    return Err(format!("{binary}: owner {owner:?} is not a package"));
+                };
+                format!("produced by {name}/{target_arch}, which {SUPPORTED_SET_REL} does not build")
+            }
+            Some(owner) => {
+                demanded.insert(owner.clone());
+                continue;
+            }
+        };
+        problems.push(format!("  {binary}: {problem} (needed by {})", consumers.join("; ")));
+    }
+    if problems.is_empty() {
+        return Ok(demanded);
+    }
+    Err(format!(
+        "Binaries a host consumer names that no supported package produces:\n{}\n\
+         Add the producing package to {SUPPORTED_SET_REL}, or remove the import.",
+        problems.join("\n")
+    ))
+}
+
+/// The packages owning the files the browser app and the Node CLI name
+/// directly, which a default build selects beside the products. What images
 /// need is their products' dependency closure, which the planner enforces.
-/// The script's report goes to stderr.
-fn check_browser_binary_supply(repo: &Path) -> Result<Vec<String>, String> {
+///
+/// WHY a script lists the files: finding them means parsing TypeScript and
+/// following the browser app's module graph.
+fn check_browser_binary_supply(
+    repo: &Path,
+    registry: &Registry,
+    graph: &PlannedGraphV1,
+) -> Result<BTreeSet<PlanNodeV1>, String> {
     let output = Command::new("node")
         .arg(repo.join("node_modules/tsx/dist/cli.mjs"))
         .arg(repo.join("scripts/check-browser-binary-supply.ts"))
+        .arg("--demands")
         .current_dir(repo)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("spawn check-browser-binary-supply.ts: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "the browser binary check failed ({}); a binary the browser app imports \
-             has no supported producer, or the check could not run (see above)",
+            "could not list the binaries the browser app imports ({}); see above. This needs \
+             the root node_modules, which `./run.sh local-build` installs",
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|_| "check-browser-binary-supply.ts printed non-UTF-8".to_string())?;
-    Ok(stdout.lines().map(str::to_string).filter(|line| !line.is_empty()).collect())
+    let demands: Vec<HostBinaryDemand> = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("read check-browser-binary-supply.ts: {error}"))?;
+    let packages = crate::build_deps::program_registry(Registry { roots: registry.roots.clone() })?;
+    let owners = packages
+        .roots
+        .first()
+        .into_iter()
+        .flat_map(|root| &root.packages)
+        .flat_map(|(name, package)| {
+            package.arches.iter().flat_map(move |arch| {
+                package.members.iter().map(move |member| {
+                    (format!("programs/{arch}/{}", member.mirror_path), PlanNodeV1::package(name, arch))
+                })
+            })
+        })
+        .collect();
+    demanded_packages(&demands, &owners, graph)
 }
 
 /// Run `scripts/check-browser-binary-supply.ts --published <output_root>`:
@@ -2899,19 +2923,18 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
     let output_root = exact_canonical_directory(&output_intended, "local-build output root")?;
     validate_run_roots(&repo, &set, &cache_roots.base, &output_root)?;
     let supported_tree = is_supported_tree_run(&repo, &set, &output_root, &args.products);
-    // Needs only checked-in metadata and the program index generated above, so
-    // a consumer nothing in the supported set produces fails before any node
+    // Needs only checked-in metadata, so a consumer nothing in the supported set produces fails before any node
     // builds rather than at the end of a long build.
     let wants_demanded = args.products.iter().any(|product| product == DEMANDED_SELECTION);
     let demanded = if supported_tree || wants_demanded {
         Some(report_phase(
             "Checking that the supported packages produce every needed binary",
-            || check_browser_binary_supply(&repo),
+            || check_browser_binary_supply(&repo, &registry, &graph),
         )?)
     } else {
         None
     };
-    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_deref())?;
+    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_ref())?;
     let selected = select_graph_dependencies(&graph, &product_filters)?;
     // The first event carries the node total, so a reader such as
     // `scripts/agent-job status` can report "N of M done" from the file alone.
@@ -3738,6 +3761,17 @@ pub(crate) const CORESIDENT_SIDE_MODULES: &[CoresidentSideModule] = &[Coresident
                           workspace dependencies",
 }];
 
+/// The files the resolver may serve from the tree's root for these modules.
+pub(crate) fn standalone_modules() -> Vec<artifact_resolver::receipt::StandaloneModule> {
+    CORESIDENT_SIDE_MODULES
+        .iter()
+        .map(|module| artifact_resolver::receipt::StandaloneModule {
+            name: module.node_name.to_string(),
+            artifacts: module.artifacts.iter().map(|(file, _, _)| file.to_string()).collect(),
+        })
+        .collect()
+}
+
 /// Whether a projection node name belongs to a co-resident side module rather
 /// than a registry package. Those nodes are not package-graph members: they
 /// carry no package receipt and are re-derived by every finalization, so the
@@ -3849,7 +3883,7 @@ fn coresident_side_module_projection(
 fn coresident_side_module_nodes(
     module: &CoresidentSideModule,
     projection: &CoresidentSideModuleProjection,
-) -> Vec<SourceOnlyProgramNodeV1> {
+) -> Vec<ReceiptNode> {
     let mut by_arch: BTreeMap<&str, Vec<MaterializedProgramMemberV1>> = BTreeMap::new();
     for member in &projection.members {
         let target_arch = module
@@ -3878,9 +3912,9 @@ fn coresident_side_module_nodes(
                 receipt.update((member.mode as u64).to_le_bytes());
             }
             let cache_receipt_sha256 = crate::util::hex(&receipt.finalize());
-            SourceOnlyProgramNodeV1 {
-                node: SourceOnlyProgramNodeIdentityV1 {
-                    kind: "package",
+            ReceiptNode {
+                node: ReceiptNodeIdentity {
+                    kind: "package".to_string(),
                     name: module.node_name.to_string(),
                     target_arch: target_arch.to_string(),
                 },
@@ -3909,7 +3943,7 @@ fn coresident_side_module_projections(
 /// receipt validation is untouched. Shared by the whole-graph and the partial
 /// finalizers, so both describe the same side modules.
 fn append_coresident_side_module_nodes(
-    authority: &mut SourceOnlyProgramProjectionV1,
+    authority: &mut SourceOnlyReceipt,
     projections: &[(&'static CoresidentSideModule, CoresidentSideModuleProjection)],
 ) -> Result<(), String> {
     for (module, projection) in projections {
@@ -6429,7 +6463,7 @@ fn source_only_program_projection_candidate(
     graph_authority_sha256: &str,
     receipts: &BTreeMap<PlanNodeV1, PackageNodeReceiptV1>,
     root_mirror_nodes: &BTreeSet<PlanNodeV1>,
-) -> Result<SourceOnlyProgramProjectionV1, String> {
+) -> Result<SourceOnlyReceipt, String> {
     require_lowercase_sha256(graph_authority_sha256, "graph authority")?;
     if projection.format != "kandelo-program-packages-v2" {
         return Err(format!(
@@ -6543,7 +6577,7 @@ fn source_only_program_projection_candidate(
             let mut receipt_members = BTreeMap::new();
             for member in &sorted_members {
                 require_lowercase_sha256(&member.sha256, "materialized member digest")?;
-                if member.size > SOURCE_ONLY_PROGRAM_MEMBER_LIMIT {
+                if member.size > MEMBER_LIMIT {
                     return Err(format!(
                         "source-only program {name:?}/{target_arch} exceeds the 512 MiB member limit at {:?}",
                         member.mirror_path
@@ -6585,9 +6619,9 @@ fn source_only_program_projection_candidate(
                 }
             }
 
-            nodes.push(SourceOnlyProgramNodeV1 {
-                node: SourceOnlyProgramNodeIdentityV1 {
-                    kind: "package",
+            nodes.push(ReceiptNode {
+                node: ReceiptNodeIdentity {
+                    kind: "package".to_string(),
                     name: name.clone(),
                     target_arch: target_arch.clone(),
                 },
@@ -6667,7 +6701,7 @@ fn source_only_program_projection_candidate(
                 "source-only root-mirror source artifact",
             )?;
             require_lowercase_sha256(&member.sha256, "root-mirror materialized digest")?;
-            if member.size > SOURCE_ONLY_PROGRAM_MEMBER_LIMIT {
+            if member.size > MEMBER_LIMIT {
                 return Err(format!(
                     "source-only root-mirror package {name:?}/{target_arch} exceeds the 512 MiB member limit at {:?}",
                     member.mirror_path
@@ -6679,9 +6713,9 @@ fn source_only_program_projection_candidate(
                 ));
             }
         }
-        nodes.push(SourceOnlyProgramNodeV1 {
-            node: SourceOnlyProgramNodeIdentityV1 {
-                kind: "package",
+        nodes.push(ReceiptNode {
+            node: ReceiptNodeIdentity {
+                kind: "package".to_string(),
                 name: name.clone(),
                 target_arch: target_arch.clone(),
             },
@@ -6698,8 +6732,8 @@ fn source_only_program_projection_candidate(
         ))
     });
 
-    Ok(SourceOnlyProgramProjectionV1 {
-        format: SOURCE_ONLY_PROGRAM_PROJECTION_FORMAT,
+    Ok(SourceOnlyReceipt {
+        format: RECEIPT_FORMAT.to_string(),
         projection,
         graph_authority_sha256: graph_authority_sha256.to_string(),
         nodes,
@@ -6707,16 +6741,16 @@ fn source_only_program_projection_candidate(
 }
 
 fn source_only_program_projection_bytes(
-    authority: &SourceOnlyProgramProjectionV1,
+    authority: &SourceOnlyReceipt,
 ) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec_pretty(authority)
         .map_err(|error| format!("serialize source-only program projection authority: {error}"))?;
     bytes.push(b'\n');
-    if bytes.len() > SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT {
+    if bytes.len() as u64 > RECEIPT_LIMIT {
         return Err(format!(
             "source-only program projection authority is {} bytes, exceeding the {}-byte limit",
             bytes.len(),
-            SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT,
+            RECEIPT_LIMIT,
         ));
     }
     Ok(bytes)
@@ -7936,8 +7970,8 @@ mod tests {
 
     /// Whether `body` contains a real `bootstrap_target <id>` call — not
     /// just `id` as a substring of a longer, differently-named id (so a
-    /// `browser-nginx-php` body doesn't falsely satisfy an expectation of
-    /// `browser-nginx`).
+    /// `browser-wordpress-family` body doesn't falsely satisfy an expectation
+    /// of `browser-wordpress`).
     fn body_calls_bootstrap_target(body: &str, id: &str) -> bool {
         let needle = format!("bootstrap_target {id}");
         let mut search_from = 0;
@@ -8030,10 +8064,13 @@ mod tests {
             ("build_shell_vfs", Expectation::FoldedProduct("browser-main-shell")),
             ("build_wp_vfs", Expectation::FoldedProduct("browser-wordpress")),
             ("build_lamp_vfs", Expectation::FoldedProduct("browser-lamp")),
-            ("build_nginx_vfs", Expectation::FoldedProduct("browser-nginx")),
             (
-                "build_nginx_php_vfs",
-                Expectation::FoldedProduct("browser-nginx-php"),
+                "build_web_stack_vfs",
+                Expectation::FoldedProduct("browser-web-stack"),
+            ),
+            (
+                "build_wordpress_family_vfs",
+                Expectation::FoldedProduct("browser-wordpress-family"),
             ),
             // MariaDB test images are packages without active browser products.
             // NOTE: keep this table's folded (fn, id) pairs and the
@@ -8064,10 +8101,6 @@ mod tests {
                     target: "mariadb-vfs64",
                 },
             ),
-            ("build_erlang_vfs", Expectation::DormantOrExcluded("erlang-vfs")),
-            ("build_python_vfs", Expectation::DormantOrExcluded("python-vfs")),
-            ("build_perl_vfs", Expectation::DormantOrExcluded("perl-vfs")),
-            ("build_redis_vfs", Expectation::FoldedProduct("browser-redis")),
             // texlive-vfs has no `[[products]]`/`[[packages]]` entry AND no
             // manifest under images/vfs/products at all (unlike the other
             // dormant composites, which at least have a written manifest);
@@ -8111,12 +8144,12 @@ mod tests {
         }
 
         // images/vfs/products/*.toml manifests exist for these composites,
-        // including promoted Redis and the retired standalone MariaDB recipes.
+        // including the retired standalone MariaDB recipes.
         // There is no manifest for texlive (confirming Stage 4 left it bash for a
         // different, more fundamental reason: no manifest, no product/package
         // declaration, and its bash builder has a host-tool-availability
         // skip that isn't itself expressible as a manifest dependency).
-        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64", "browser-erlang", "browser-python", "browser-perl", "browser-redis"] {
+        for id in ["browser-mariadb-wasm32", "browser-mariadb-wasm64"] {
             let manifest = repo.join("images/vfs/products").join(format!("{id}.toml"));
             assert!(manifest.is_file(), "expected product manifest at {}", manifest.display());
         }
@@ -8804,20 +8837,70 @@ materialization = "lazy"
             expand_product_filters(
                 &graph,
                 &[DEMANDED_SELECTION.to_string()],
-                Some(&["base-a/wasm32".to_string()]),
+                Some(&BTreeSet::from([PlanNodeV1::package("base-a", "wasm32")])),
             )
             .unwrap(),
             vec!["base-a".to_string(), "first".to_string()],
         );
-        assert!(
-            expand_product_filters(
-                &graph,
-                &[DEMANDED_SELECTION.to_string()],
-                Some(&["missing/wasm32".to_string()]),
-            )
-            .unwrap_err()
-            .contains("does not build"),
+    }
+
+    #[test]
+    fn demanded_files_select_their_supported_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        package(root, "git", &[], &[]);
+        package(root, "dual", &["wasm32", "wasm64"], &[]);
+        package(root, "left-out", &[], &[]);
+        let first = product(root, "first", &[]);
+        let set = authority(
+            root,
+            &[("git", "platform"), ("dual", "platform")],
+            &[("first", "git", first.as_path())],
+            &[("left-out", "deferred")],
+            &[],
         );
+        let graph = load_and_plan(root, &set, &registry(root)).unwrap();
+        let owners = BTreeMap::from([
+            ("programs/wasm32/git/git.wasm".to_string(), PlanNodeV1::package("git", "wasm32")),
+            ("programs/wasm32/git/remote.wasm".to_string(), PlanNodeV1::package("git", "wasm32")),
+            ("programs/wasm32/dual.wasm".to_string(), PlanNodeV1::package("dual", "wasm32")),
+            ("programs/wasm64/dual.wasm".to_string(), PlanNodeV1::package("dual", "wasm64")),
+            ("programs/wasm32/left-out.wasm".to_string(), PlanNodeV1::package("left-out", "wasm32")),
+        ]);
+        let demanded = |binaries: &[&str]| {
+            let demands: Vec<_> = binaries
+                .iter()
+                .map(|binary| HostBinaryDemand {
+                    binary: binary.to_string(),
+                    consumers: vec!["browser import".to_string()],
+                })
+                .collect();
+            demanded_packages(&demands, &owners, &graph)
+        };
+        // A wasm64 import does not select the package's wasm32 build.
+        assert_eq!(
+            demanded(&[
+                "programs/wasm32/git/git.wasm",
+                "programs/wasm32/git/remote.wasm",
+                "programs/wasm64/dual.wasm",
+            ])
+            .unwrap(),
+            [PlanNodeV1::package("git", "wasm32"), PlanNodeV1::package("dual", "wasm64")].into(),
+        );
+        let error = demanded(&[
+            "programs/wasm32/git/git.wasm",
+            "programs/wasm32/left-out.wasm",
+            "programs/wasm32/ghost.wasm",
+        ])
+        .unwrap_err();
+        for problem in [
+            "programs/wasm32/left-out.wasm: produced by left-out/wasm32, which \
+             packages/sets/local-supported.toml does not build (needed by browser import)",
+            "programs/wasm32/ghost.wasm: no registry package declares this output",
+        ] {
+            assert!(error.contains(problem), "{error}");
+        }
+        assert!(!error.contains("git.wasm"), "{error}");
     }
 
     /// The published-binary check runs only for the whole supported tree
@@ -9956,7 +10039,7 @@ materialization = "lazy"
         let cache_receipt_sha256 = "44".repeat(32);
         let member_sha256 = "55".repeat(32);
         let projection = ProgramPackageIndex {
-            format: "kandelo-program-packages-v2",
+            format: "kandelo-program-packages-v2".to_string(),
             identities: BTreeMap::from([
                 (
                     "app".to_string(),
@@ -9997,11 +10080,11 @@ materialization = "lazy"
                         }],
                     )]),
                     members: vec![ProgramPackageProjectionMember {
-                        kind: "output",
+                        kind: crate::build_deps::MemberKind::Output,
                         source_artifact: "app.wasm".to_string(),
                         mirror_path: "app.wasm".to_string(),
                         output_name: Some("app".to_string()),
-                        fork_instrumentation: Some("auto".to_string()),
+                        fork_instrumentation: Some(crate::build_deps::ForkInstrumentation::Auto),
                         original_wasm: None,
                         guest_path: None,
                         mode: None,
@@ -10228,7 +10311,7 @@ materialization = "lazy"
 
         let mut oversized_receipt = receipt.clone();
         oversized_receipt.materialized_members[0].size =
-            SOURCE_ONLY_PROGRAM_MEMBER_LIMIT + 1;
+            MEMBER_LIMIT + 1;
         let error = source_only_program_projection_candidate(
             authority.projection.clone(),
             &"66".repeat(32),
@@ -10243,7 +10326,7 @@ materialization = "lazy"
 
         let mut oversized_kernel_receipt = kernel_receipt.clone();
         oversized_kernel_receipt.materialized_members[0].size =
-            SOURCE_ONLY_PROGRAM_MEMBER_LIMIT + 1;
+            MEMBER_LIMIT + 1;
         let error = source_only_program_projection_candidate(
             authority.projection.clone(),
             &"66".repeat(32),

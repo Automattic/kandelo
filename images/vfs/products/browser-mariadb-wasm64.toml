@@ -17,7 +17,7 @@ source_roles = ["system-tables"]
 role = "runtime"
 materialization = "embedded"
 
-# bash is /bin/sh in every Kandelo image (see installBashAsPosixShell).
+# bash is /bin/sh: the image manifest links /bin/sh to /bin/bash.
 [[software.package]]
 name = "bash"
 outputs = ["bash"]
@@ -60,7 +60,7 @@ gid = 0
 ephemeral = true
 
 [boot]
-argv = ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "aria-mariadb"]
+argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "aria-mariadb"]
 cwd = "/root"
 uid = 0
 gid = 0

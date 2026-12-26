@@ -1,0 +1,1 @@
+Switching from a desktop computer such as Sway or Cage to another computer no longer fails with "persistent kernel storage quiescence is unconfirmed" when a program on the old desktop was starting a system call as it shut down. The new computer boots.

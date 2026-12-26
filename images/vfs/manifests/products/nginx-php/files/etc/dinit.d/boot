@@ -1,4 +1,0 @@
-type = internal
-depends-on = php-fpm
-depends-on = nginx
-restart = false

@@ -61,11 +61,11 @@ pub(super) struct Cli {
     pub(super) retain_uninstrumented: bool,
 
     /// Maximum bytes in the private immutable input snapshot.
-    #[arg(long, default_value_t = 8_u64 * 1024 * 1024 * 1024)]
+    #[arg(long, default_value_t = fork_instrument::pipeline::DEFAULT_ARTIFACT_BYTES)]
     pub(super) max_input_bytes: u64,
 
     /// Maximum bytes in an instrumenter output or validated optimizer result.
-    #[arg(long, default_value_t = 8_u64 * 1024 * 1024 * 1024)]
+    #[arg(long, default_value_t = fork_instrument::pipeline::DEFAULT_ARTIFACT_BYTES)]
     pub(super) max_output_bytes: u64,
 
     /// The fully-qualified name of the import that triggers unwind.
@@ -117,10 +117,18 @@ pub(super) struct Cli {
     ///
     /// Runs only when instrumentation changed the module; a module outside
     /// any fork transaction is written back byte-for-byte. The name section
-    /// is dropped unless `--keep-names` is given. `none` exists for
-    /// inspecting the instrumenter's raw output, not for shipping.
-    #[arg(long, default_value = "Os", value_parser = ["O1", "O2", "O3", "Os", "Oz", "none"])]
-    pub(super) post_optimize: String,
+    /// is dropped unless `--keep-names` is given. Only `--resume=replay`
+    /// runs it, at `Os` by default; `none` there is for inspecting the
+    /// instrumenter's raw output, not for shipping. On-demand output accepts
+    /// only `none`: its resume map names exact offsets in the output.
+    #[arg(long, value_parser = ["O1", "O2", "O3", "Os", "Oz", "none"])]
+    pub(super) post_optimize: Option<String>,
+
+    /// How saved frames are resumed: `on-demand` emits capture code only and
+    /// a resume map, and the host generates resume code when needed; `replay`
+    /// compiles replay code into every fork-capable function.
+    #[arg(long, default_value = "on-demand", value_parser = ["replay", "on-demand"])]
+    pub(super) resume: String,
 
     /// Optimize a raw wasm32 fork executable before planning, using its rewritten Wasm.
     #[arg(long, value_parser = ["O2", "Oz"], conflicts_with_all = [
@@ -135,8 +143,8 @@ pub(super) struct Cli {
     #[arg(long, requires = "output", conflicts_with_all = ["no_facts", "no_sinks", "retain_uninstrumented"])]
     pub(super) require_facts: bool,
 
-    /// Debugging: keep the name section through the post-optimize pass
-    /// (`wasm-opt -g`), so traps and profiles show function names.
+    /// Debugging: keep the name section, so traps and profiles show function
+    /// names.
     #[arg(long)]
     pub(super) keep_names: bool,
 

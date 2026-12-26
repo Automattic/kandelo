@@ -1,4 +1,0 @@
-type = internal
-depends-on = notes-app
-depends-on = nginx
-restart = false

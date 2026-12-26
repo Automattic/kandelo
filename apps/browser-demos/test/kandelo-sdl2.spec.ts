@@ -251,11 +251,14 @@ test("an SDL program started from the terminal reads its keys through udev", asy
   await expect.poll(() => terminal.innerText()).toMatch(/^TERMINAL_SDL2_EXIT=0$/m);
 
   // Select the automatic Terminal fallback before another display owner
-  // arrives. Relaunch in the existing display terminal to exercise owner
-  // discovery without asking the page to switch to Graphics.
+  // arrives. Relaunch from the same terminal to exercise owner discovery
+  // without asking the page to switch to Graphics. The display terminal
+  // started only its command in the GPU's memory group, and kgpu serves
+  // no other process, so the shell starts the program in that group
+  // itself, as `kandelo-memgroup` lets any terminal do.
   await terminalButton.click();
   await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-helper-textarea").focus();
-  await page.keyboard.insertText("/usr/bin/sdl2");
+  await page.keyboard.insertText("kandelo-memgroup --name display --create --memory 512M --gpu -- /usr/bin/sdl2");
   await page.keyboard.press("Enter");
   await expect(graphicsButton).toBeEnabled({ timeout: 60_000 });
   await expect(terminalButton).toHaveAttribute("aria-current", "true");

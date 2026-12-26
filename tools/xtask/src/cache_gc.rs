@@ -21,6 +21,11 @@
 //!   exclusive and non-blocking, and skips when a build holds it. Entries are
 //!   renamed into a trash directory under the cache root while the lock is
 //!   held, then deleted after it is released.
+//! * **Build locks.** Each build of a cache key holds an exclusive `flock`
+//!   on `.<generation>.kandelo-build-lock` (see `cache_key_lock`). These
+//!   empty files are not debris: one stays while its generation does, and
+//!   once the generation is gone for a day collection moves it only after
+//!   taking that lock itself without waiting.
 //! * **ABI.** `--below-abi N` / `--above-abi N` also collect unprotected
 //!   generations built for a kernel ABI below / above `N`. The upper bound
 //!   supports retiring unpublished development ABIs after consolidation.
@@ -390,6 +395,9 @@ pub(crate) enum Category {
     Diagnostic,
     DeadRoot,
     StaleTrash,
+    /// An idle per-key build lock (`cache_key_lock`) whose generation is
+    /// gone. Moved only while collection itself holds that lock.
+    BuildLock,
 }
 
 impl Category {
@@ -401,6 +409,7 @@ impl Category {
             Category::Diagnostic => "rebuild-mismatch diagnostic",
             Category::DeadRoot => "dead checkout root",
             Category::StaleTrash => "stale gc trash",
+            Category::BuildLock => "build lock of an uncached key",
         }
     }
 }
@@ -725,6 +734,7 @@ fn plan_with_layout(
     // Compiled entries.
     let mut generations = Vec::<ScannedGeneration>::new();
     let mut sidecars = Vec::<ScannedSidecar>::new();
+    let mut build_locks = Vec::<(PathBuf, PathBuf, fs::Metadata)>::new();
     let mut diagnostics = Vec::<(PathBuf, String, SystemTime)>::new();
     for kind in KIND_DIRS {
         let dir = compiled.join(kind);
@@ -805,6 +815,10 @@ fn plan_with_layout(
             }
             match split_generation_dotfile(&name) {
                 Some((basename, key, rest)) => {
+                    if rest == crate::cache_key_lock::BUILD_LOCK_SUFFIX {
+                        build_locks.push((path, dir.join(basename), metadata));
+                        continue;
+                    }
                     let pid = debris_pid(rest, "work-")
                         .or_else(|| debris_pid(rest, "build-stage-"))
                         .or_else(|| debris_pid(rest, "git-inputs-"));
@@ -979,6 +993,32 @@ fn plan_with_layout(
             });
         } else {
             surviving_keys.insert(&generation.key);
+        }
+    }
+    // A build lock stays while its generation does. Once the generation is
+    // gone (or goes in this pass) and the lock has sat a day, it may go too;
+    // the apply step moves it only if no build holds it.
+    let surviving_paths: BTreeSet<&Path> = generations
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !evicted.contains(index))
+        .map(|(_, generation)| generation.path.as_path())
+        .collect();
+    for (path, canonical, metadata) in build_locks {
+        if surviving_paths.contains(canonical.as_path()) {
+            continue;
+        }
+        if !metadata.is_file() {
+            plan.unrecognized_entries += 1;
+            continue;
+        }
+        if age(now, mtime(&metadata)) >= policy.debris_min_age {
+            plan.candidates.push(Candidate {
+                path,
+                category: Category::BuildLock,
+                reason: "build lock of a cache key that is no longer cached".to_string(),
+                bytes: metadata.blocks() * 512,
+            });
         }
     }
     for sidecar in sidecars {
@@ -1207,6 +1247,24 @@ fn collect_with_layout(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // A build lock is moved only while collection holds it itself, so
+        // a build that holds or is waiting on it keeps it; the builder's
+        // own check sees a moved file and relocks the path.
+        let _held_build_lock = if candidate.category == Category::BuildLock {
+            match crate::cache_key_lock::try_hold_for_removal(&candidate.path) {
+                Ok(Some(file)) => Some(file),
+                Ok(None) => continue,
+                Err(error) => {
+                    warnings.push(format!(
+                        "kept {}: could not lock it for removal: {error}",
+                        candidate.path.display()
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let target = trash_run.join(format!("{index}-{name}"));
         match fs::rename(&candidate.path, &target) {
             Ok(()) => trashed.push((index, target)),

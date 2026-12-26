@@ -65,7 +65,7 @@ function importsOf(
 }
 
 describe("host storage and resolution import seams", () => {
-  it.each([4, 8] as const)("shares one isolated image/journal/index/compaction staging backing and recovers from storage detachment for width %s", width => {
+  it.each([4, 8] as const)("shares one isolated image and disk staging backing and recovers from storage detachment for width %s", width => {
     const { kernel, memory } = kernelHarness({}, width);
     const imports = importsOf(kernel, memory);
     const buffers = new Set<ArrayBufferLike>();
@@ -76,26 +76,22 @@ describe("host storage and resolution import seams", () => {
     });
     expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(4);
     try {
-      for (const [setter, imported] of [
-        ["setPersistentOverlayStorage", "host_overlay_read"],
-        ["setPersistentOverlayTargetStorage", "host_overlay_target_read"],
-        ["setPersistentOverlayCompactionStorage", "host_overlay_compaction_read"],
-      ]) {
-        kernel[setter!]({ readExactAt(_offset: bigint, bytes: Uint8Array) {
+      for (let file = 0; file < 3; file++) {
+        const handle = kernel.openFiles.add({ readExactAt(_offset: bigint, bytes: Uint8Array) {
           buffers.add(bytes.buffer);
           expect(new Uint8Array(bytes.buffer).every(value => value === 0)).toBe(true);
           expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(-EIO);
           bytes.fill(0x5a);
         } });
-        expect(imports.env[imported!]!(17n, pointer, 4)).toBe(0);
+        expect(imports.env.host_disk_read(handle, 17n, pointer, 4)).toBe(0);
         expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x5a));
       }
       expect(buffers.size).toBe(1);
-      kernel.setPersistentOverlayStorage({ readExactAt(_offset: bigint, bytes: Uint8Array) {
+      const detaching = kernel.openFiles.add({ readExactAt(_offset: bigint, bytes: Uint8Array) {
         const backing = bytes.buffer as ArrayBuffer;
         structuredClone(backing, { transfer: [backing] });
       }, len: () => 0, writeAllAt: () => {}, flush: () => {}, truncate: () => {}, close: () => {} });
-      expect(imports.env.host_overlay_read(17n, pointer, 4)).toBe(-EIO);
+      expect(imports.env.host_disk_read(detaching, 17n, pointer, 4)).toBe(-EIO);
       expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x5a));
       expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(4);
       expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual(Array(4).fill(0x39));
@@ -164,25 +160,21 @@ describe("host storage and resolution import seams", () => {
     expect([...new Uint8Array(memory.buffer, 8192, 4)]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
   });
 
-  it.each([4, 8] as const)("keeps storage-read failures atomic and diagnostics bounded across slots for pointer width %s", width => {
+  it.each([4, 8] as const)("keeps storage-read failures atomic and diagnostics bounded across files for pointer width %s", width => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      for (const [setter, imported] of [
-        ["setPersistentOverlayStorage", "host_overlay_read"],
-        ["setPersistentOverlayTargetStorage", "host_overlay_target_read"],
-        ["setPersistentOverlayCompactionStorage", "host_overlay_compaction_read"],
-      ]) {
+      for (let file = 0; file < 3; file++) {
         const { kernel, memory } = kernelHarness({}, width);
         const imports = importsOf(kernel, memory);
         const destination = new Uint8Array(memory.buffer, 4096, 4);
         destination.fill(0x5a);
-        kernel[setter!]({ readExactAt(_offset: bigint, staged: Uint8Array) {
+        const handle = kernel.openFiles.add({ readExactAt(_offset: bigint, staged: Uint8Array) {
           staged.fill(0xff);
           throw Object.assign(new Error("storage read failed"), { code: "EIO" });
         } });
         const pointer = width === 8 ? 4096n : 4096;
-        expect(imports.env[imported!]!(17n, pointer, 4)).toBe(-EIO);
-        expect(imports.env[imported!]!(18n, pointer, 4)).toBe(-EIO);
+        expect(imports.env.host_disk_read(handle, 17n, pointer, 4)).toBe(-EIO);
+        expect(imports.env.host_disk_read(handle, 18n, pointer, 4)).toBe(-EIO);
         expect([...destination]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
       }
       expect(warning).toHaveBeenCalledTimes(3);
@@ -213,10 +205,10 @@ describe("host storage and resolution import seams", () => {
     const onHostDiagnostic = vi.fn();
     const { kernel, memory } = kernelHarness({}, 4, { onHostDiagnostic });
     const fail = () => { throw Object.assign(new Error("fixture storage failure"), { code }); };
-    kernel.setPersistentOverlayStorage({ len: () => 0, readExactAt: fail, writeAllAt: fail, flush: fail, truncate: fail, close() {} });
+    const handle = kernel.openFiles.add({ len: () => 0, readExactAt: fail, writeAllAt: fail, flush: fail, truncate: fail, close() {} });
     const imports = importsOf(kernel, memory);
-    expect(imports.env.host_overlay_write(0n, 4096, 1)).toBe(-28);
-    expect(imports.env.host_overlay_flush()).toBe(-28);
+    expect(imports.env.host_disk_write(handle, 0n, 4096, 1)).toBe(-28);
+    expect(imports.env.host_disk_flush(handle)).toBe(-28);
     expect(onHostDiagnostic).toHaveBeenCalledOnce();
     expect(onHostDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ source: "storage-capacity" }));
   });
@@ -236,7 +228,7 @@ describe("host storage and resolution import seams", () => {
     const imports = importsOf(kernel, memory);
     const resolve = vi.fn(() => 0);
     const cancel = vi.fn();
-    kernel.setRootfsResolution({ resolve, cancel, rejected: vi.fn() }, { readAt: () => 0, writeAt: () => 0, close() {} });
+    kernel.setRootfsResolution({ resolve, cancel, failed: vi.fn() }, { readAt: () => 0, writeAt: () => 0, close() {} });
     const uri = "https://example.invalid/a.zip?q=1#x";
     const [uriPtr, uriLen] = writeUri(memory, uri);
     expect(imports.env.host_resolve_resource(9, uriPtr, uriLen, 0x14, 1, 1)).toBe(0);
@@ -254,7 +246,10 @@ describe("host storage and resolution import seams", () => {
     const imports = importsOf(kernel, memory);
     expect(() => imports.env.host_kernel_wake(3)).not.toThrow();
     const wake = vi.fn();
-    kernel.setKernelWake(wake);
+    const alarm = vi.fn();
+    kernel.setKernelWake(wake, alarm);
+    imports.env.host_kernel_alarm(250);
+    expect(alarm).toHaveBeenCalledWith(250);
     imports.env.host_kernel_wake(1);
     imports.env.host_kernel_wake(2);
     expect(wake.mock.calls).toEqual([[1], [2]]);
@@ -276,7 +271,7 @@ describe("host storage and resolution import seams", () => {
       dest.set([0x41, 0x42]);
       return 2;
     });
-    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, rejected() {} }, { readAt, writeAt: () => 0, close() {} });
+    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, failed() {} }, { readAt, writeAt: () => 0, close() {} });
     expect(imports.env.host_resolved_store_read(3, 1, 4096, 4)).toBe(2);
     expect(new Uint8Array(memory.buffer, 4096, 4)).toEqual(new Uint8Array([0x41, 0x42, 0, 0]));
     retained![0] = 0x7f;
@@ -286,7 +281,7 @@ describe("host storage and resolution import seams", () => {
   it("refuses a store read larger than its destination without publishing bytes", () => {
     const { kernel, memory } = kernelHarness();
     const imports = importsOf(kernel, memory);
-    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, rejected() {} }, {
+    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, failed() {} }, {
       readAt: (_offset: number, dest: Uint8Array) => { dest.fill(0x6b); return dest.byteLength + 1; },
       writeAt: () => 0, close() {},
     });
@@ -301,7 +296,7 @@ describe("host storage and resolution import seams", () => {
     const imports = importsOf(kernel, memory);
     const written: Array<[number, number[]]> = [];
     let full = false;
-    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, rejected() {} }, {
+    kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, failed() {} }, {
       readAt: () => 0,
       writeAt: (offset: number, bytes: Uint8Array) => {
         if (full) throw Object.assign(new Error("quota"), { code: "ENOSPC" });
@@ -322,12 +317,16 @@ describe("host storage and resolution import seams", () => {
 it("reports native lazy-asset integrity rejection independently of a guest fallback", () => {
   const onHostDiagnostic = vi.fn();
   const { kernel, memory } = kernelHarness({}, 4, { onHostDiagnostic });
-  const rejected = vi.fn();
-  kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, rejected }, { readAt: () => 0, writeAt: () => 0, close() {} });
+  const failed = vi.fn();
+  kernel.setRootfsResolution({ resolve: () => 0, cancel() {}, failed }, { readAt: () => 0, writeAt: () => 0, close() {} });
   const uri = "https://fixture.invalid/font.ttf?private-token=secret";
   const [ptr, len] = writeUri(memory, uri);
-  importsOf(kernel, memory).env.host_resolution_rejected(ptr, len);
-  expect(rejected).toHaveBeenCalledWith(uri);
+  const { env } = importsOf(kernel, memory);
+  env.host_resolution_failed(ptr, len, 110);
+  expect(failed).toHaveBeenCalledWith(uri, 110);
+  expect(onHostDiagnostic).not.toHaveBeenCalled();
+  env.host_resolution_failed(ptr, len, 0);
+  expect(failed).toHaveBeenCalledWith(uri, 0);
   expect(onHostDiagnostic).toHaveBeenCalledWith({ pid: 0, source: "vfs-integrity",
     message: expect.stringMatching(/size or SHA-256 mismatch.*font.ttf;.*EIO/) });
   expect(onHostDiagnostic.mock.calls[0][0].message).not.toContain("secret");

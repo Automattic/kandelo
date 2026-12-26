@@ -56,7 +56,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, args, env }) => {
       const { BrowserKernel } = await import(moduleUrl);
-      const createHost = () => new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const createHost = () => new BrowserKernel({ maxWorkers: 8 });
       let host = createHost();
       const results: Array<{ exitCode: number; stdout: string; stderr: string }> = [];
       let sequence = 0;
@@ -94,8 +94,8 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
         }
       }
       const name = `rustc-${crypto.randomUUID()}`;
-      // Toolchain files belong on disk: an ephemeral rootfs retains every
-      // hydrated archive member in the kernel's linear memory.
+      // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
+      // archive members in kernel memory, up to a quarter of it.
       const bootOptions = {
         kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,
@@ -120,9 +120,9 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
       } finally { await host.destroy(); }
     }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl, lazyUrlMap,
       args: rustCompilerArgs, env: rustCompilerEnv });
-    expect(results[0]!.stdout).toContain("rustc 1.97.0-nightly");
+    expect(results[0]!.stdout).toContain("rustc 1.102.0-nightly");
     expect(results[0]!.stdout).toContain("host: wasm32-unknown-kandelo-std");
-    expect(results[0]!.stdout).toContain("LLVM version: 22.1.2");
+    expect(results[0]!.stdout).toContain("LLVM version: 23.1.8");
     expect(results[3]).toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });
     expect(results[4]!.stderr).toContain("E0308");
     expect(results[5]).toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });

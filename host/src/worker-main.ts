@@ -1,7 +1,18 @@
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { decodeProgramText, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
-import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
+import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
+import { syscallSubmitImports } from "./syscall-submit";
+import {
+  GROUPED_WORKER_EXTENSIONS,
+  isProvidedImportModule,
+  programLoaderVersion,
+  type LoaderVersion,
+  RESUME_MAP_IMPORTS,
+  resumesContinuationsAlone,
+  suspendsContinuations,
+} from './program-extensions';
 /**
  * Kernel worker entry points.
  *
@@ -31,6 +42,7 @@ import {
   dylinkActivationOwnerRole,
   dylinkRefusesMapping,
   parseDylinkSection,
+  forkResumesOnDemand,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
   requireLongjmpTag,
@@ -38,8 +50,17 @@ import {
   type DylinkForkActivationOwner,
   type DylinkForkState,
   type GuestLocalFunctionBinding,
+  type DylinkMetadata,
   type LoadedSharedLibrary,
 } from "./dylink";
+import {
+  createLibraryImage,
+  installLibraryImages,
+  libraryFacts,
+  libraryImageByVersion,
+  libraryImageOf,
+  type LibraryImage,
+} from "./library-image";
 import {
   DylinkForkArchive,
   DylinkForkTableReplica,
@@ -56,8 +77,7 @@ import {
 } from "./constants";
 import {
   ABI_SYSCALLS,
-  CHANNEL_STATUS_IDLE,
-  CHANNEL_STATUS_PENDING,
+  CHANNEL_STATUS_TEARDOWN,
   CH_ARG_SIZE,
   CH_ARGS,
   CH_DATA,
@@ -69,7 +89,10 @@ import {
   CH_SIG_SIGNUM,
   CH_STATUS,
   CH_SYSCALL,
-  CH_TOTAL_SIZE,
+  RETIREMENT_IMAGE_REPLACED,
+  RETIREMENT_PROCESS_ENDED,
+  RETIREMENT_REASON_OFFSET,
+  RETIREMENT_WORD_OFFSET,
   EXTENSION_REQUEST_KGPU_V2,
   EXTENSION_REQUEST_MEMGROUP_V1,
   EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
@@ -87,10 +110,8 @@ import {
   PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
+  WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
-  WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_BOUNDARY_IMPORT,
@@ -105,6 +126,7 @@ import {
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
+  WPK_FORK_FRAME_IMPORT_RESERVE,
 } from "./generated/abi";
 import { assertDeclaredEnvImports } from "./env-imports";
 import {
@@ -113,7 +135,6 @@ import {
 } from "./process-memory";
 import {
   ContinuationAllocationError,
-  invokeForkContinuationBegin,
   LinkedForkContinuation,
   readLinkedFrameFormat,
   writeForkContinuationAnchor,
@@ -161,17 +182,33 @@ import {
   readForkGcCodecDescriptor,
   type ForkGcCodecProvider,
 } from "./fork-gc-codec";
+import { continuationLibraryImports } from "./continuation-library";
 import {
   ForkProcessContinuationCoordinator,
+  programContinuationSites,
+  type ContinuationSitesImport,
   type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "./fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
+import { ForkResumeServiceClient } from "./fork-resume-service";
+import {
+  ForkResumeCode,
+  ForkResumePrograms,
+  type ForkResumeSavedFrame,
+  forkResumeLargestPayload,
+  forkResumeProgramKey,
+  prepareOnDemandResume,
+  resolveContinuationSites,
+  resumeOnDemand,
+} from "./fork-on-demand-resume";
 import {
   ForkExternrefTokenCache,
   ForkExternrefTokenRecipeProvider,
 } from "./fork-reference-broker";
 import { ForkHostImportWorkerRuntime } from "./fork-host-import-runtime";
+import { GroupProcessAddressSpace } from "./process-address-space";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
+import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
@@ -179,6 +216,13 @@ import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
 import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_IN_PLACE,
+  FORK_RESUME_IN_PLACE_TABLE,
+  CONTINUATION_LIBRARY_MODULE,
+  CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
+  CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SITES,
+  CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
 } from "./generated/program-extensions";
 import {
   KGPU2_IMPORT,
@@ -207,6 +251,14 @@ import {
   LOADER_MODULE,
   LOADER_REASON,
   LOADER_TLS_BASE,
+  LOADER2_IMPORT,
+  LOADER2_MODULE,
+  LOADER3_DEFER_CONSTRUCTORS,
+  LOADER3_IMPORT,
+  LOADER3_INSPECT_VERSION,
+  LOADER3_MAP_VERSION,
+  LOADER3_MODULE,
+  LOADER3_NAME_VERSION,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -229,6 +281,7 @@ import {
   FORK_TABLES_GC_TRANSIT_GET,
   FORK_TABLES_GC_TRANSIT_SET,
   FORK_TABLES_MODULE,
+  FORK_RESUME_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
@@ -256,7 +309,9 @@ import { isWasiModule, wasiModuleDefinesMemory } from "./wasi-detect";
 import { observeWasmIndirectCallTrap } from "./trap-signals";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
+import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
+  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
@@ -290,9 +345,24 @@ function isExecRetirementTrap(
   error: unknown,
   memory: ProcessMemorySource,
   channelOffset: number,
+  exited = false,
 ): boolean {
   return error instanceof WebAssembly.RuntimeError
-    && isExecRetirementMarker(processDataView(memory), channelOffset);
+    && (isExecRetirementMarker(processDataView(memory), channelOffset)
+      || (!exited && isWasmUnreachableTrap(error)
+        && retirementReason(memory, channelOffset) === RETIREMENT_IMAGE_REPLACED));
+}
+
+/** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Why the host retired
+ * this thread, or 0 (docs/in-thread-kernel.md, "Ending
+ * Workers on JavaScriptCore"). A memory group stops its threads its own way. */
+function retirementReason(memory: ProcessMemorySource, channelOffset: number): number {
+  if (memory instanceof GroupProcessAddressSpace) return 0;
+  // The host stores the reason, then clears the word. The program's checks
+  // read the word with ordinary loads, so read it again in order.
+  const word = new BigInt64Array(memory.buffer, channelOffset + RETIREMENT_WORD_OFFSET, 1);
+  if (Atomics.load(word, 0) !== 0n) return 0;
+  return Atomics.load(new Int32Array(memory.buffer, channelOffset + RETIREMENT_REASON_OFFSET, 1), 0);
 }
 
 function processImportFailures(
@@ -307,6 +377,7 @@ function processImportFailures(
     try {
       return (didExit() && isWasmUnreachableTrap(error))
         || isExecRetirementTrap(error, memory, channelOffset)
+        || isTornDownChannelTrap(error, memory, channelOffset)
         || isExitedWorkerRetirement(memory, channelOffset);
     } catch (readError) {
       // The group stop can land after the check above. The marker read then
@@ -327,6 +398,46 @@ function isExitedWorkerRetirement(
     && view.getUint32(channelOffset + CH_SIG_SI_CODE, true) === EXIT_RETIRE_SIGNAL_CODE;
 }
 
+/**
+ * Process teardown retired this Worker's idle channel while the program ran
+ * (`Teardown`; host/src/kernel-worker.ts, `#retireIdleChannelForTeardown`):
+ * its process had ended, typically while this thread slept in an in-thread
+ * kernel call. The submit module (crates/syscall-submit) then leaves Wasm
+ * with an `unreachable` trap. A program with retirement checks does the same
+ * at its next check once the host retired it because its process ended
+ * (host/src/retirement-checks.ts). That is the Worker's retirement, not a guest
+ * failure: Rust already recorded the exit, and the wrapper's fence follows.
+ *
+ * `exited` says the thread's own exit call returned before it trapped. The
+ * trap is then that exit's, whatever the reason says since, and the Worker
+ * reports the exit.
+ */
+function isTornDownChannelTrap(
+  error: unknown,
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  exited = false,
+): boolean {
+  return isWasmUnreachableTrap(error)
+    && ((!exited && retirementReason(memory, channelOffset) === RETIREMENT_PROCESS_ENDED)
+      || processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN);
+}
+
+/**
+ * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+ * Whether the kernel's module for this program has no retirement checks
+ * because it does not import its channel's address, as a WASI module does
+ * not. This Worker then compiles it again with the address in its checks.
+ */
+function needsOwnRetirementChecks(module: WebAssembly.Module, bytes: ProgramBytes): boolean {
+  if (!addsRetirementChecks()) return false;
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Answer from the
+  // program's bytes, which JavaScriptCore may be unable to reflect.
+  registerWasmModuleReflection(module, bytes);
+  return !wasmModuleImports(module).some((entry) =>
+    entry.module === "env" && entry.name === "__channel_base" && entry.kind === "global");
+}
+
 /** @internal Exported so the teardown decision is tested without a live channel. */
 export function isProcessTeardownInterrupt(
   view: ProcessDataView,
@@ -335,6 +446,12 @@ export function isProcessTeardownInterrupt(
 ): boolean {
   return errno === EINTR_ERRNO
     && view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL;
+}
+
+/** The process ended while the host prepared a library for a new thread. The
+ * thread has not run, and no failure is to be reported. */
+class ProcessTeardownInterrupt extends Error {
+  constructor() { super("the process ended while a library was mapped"); }
 }
 
 function clearWorkerRetirementMarker(
@@ -372,6 +489,179 @@ function clearDeferredSignalDelivery(
   channelOffset: number,
 ): void {
   view.setUint32(channelOffset + CH_REQUEST_FLAGS, 0, true);
+}
+
+/**
+ * Resume an on-demand fork program's saved stack in this Worker, from the
+ * process's main entry or a pthread's start function alike: take the frames
+ * and run the generated code, which reads them where the committed chain
+ * holds them. `fork` is the leaf, the fork import replay would have reached.
+ * Returns what the outermost frame's function returns.
+ */
+function resumeOnDemandInWorker(options: {
+  readonly label: string;
+  readonly code: ForkResumeCode;
+  readonly continuation: { takeOnDemandFrames(): ForkResumeSavedFrame[] };
+  readonly programs: ForkResumePrograms;
+  readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
+  readonly fork: () => unknown;
+}): unknown {
+  return resumeOnDemand({
+    label: options.label,
+    code: options.code,
+    memory: options.memory,
+    ptrWidth: options.ptrWidth,
+    frames: options.programs.frames(options.continuation.takeOnDemandFrames(), options.label),
+    leaf: options.fork,
+  });
+}
+
+/**
+ * The `kandelo.fork-resume.v1` in-place resume import: the capture ends at
+ * the frame just committed. Either its storage ran out there, and the fork
+ * fails, or the frame is a sink (docs/plans/2026-10-02-fork-sinks.md), whose
+ * callers never unwind, and `completeCapturedFork` forks now, as replay's
+ * `env.__wpk_fork_boundary` does. Then put the function that resumes the
+ * frame and the frames below it, the fork returning its result through
+ * `fork` (the leaf), in slot 0 of the in-place table of `program`, the
+ * program that committed the frame, which calls it next.
+ */
+function resumeInPlace(options: {
+  readonly label: string;
+  readonly code: ForkResumeCode | undefined;
+  readonly coordinator: ForkProcessContinuationCoordinator;
+  readonly programs: ForkResumePrograms;
+  readonly program: WebAssembly.Instance | null | undefined;
+  readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
+  readonly completeCapturedFork: () => void;
+  readonly fork: () => unknown;
+}): void {
+  const { label, code, coordinator, program } = options;
+  if (!code || !program) {
+    throw new Error(
+      `${label}: in-place fork resume without on-demand resume code; `
+      + "the main program has not started or resumes by replay",
+    );
+  }
+  const table = program.exports[FORK_RESUME_IN_PLACE_TABLE];
+  if (!(table instanceof WebAssembly.Table)) {
+    throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_IN_PLACE_TABLE} table`);
+  }
+  if (coordinator.captureStorageExhausted()) {
+    coordinator.beginInPlaceAbort();
+  } else {
+    options.completeCapturedFork();
+  }
+  table.set(0, prepareOnDemandResume({
+    label,
+    code,
+    memory: options.memory,
+    ptrWidth: options.ptrWidth,
+    frames: options.programs.frames(coordinator.takeOnDemandFrames(), label),
+    leaf: options.fork,
+  }));
+}
+
+/**
+ * This Worker's connection to the kernel's fork resume generator, made at
+ * its first use: the generator's end of a new channel goes to the kernel
+ * worker, which hands it on (`fork-resume-service.ts`).
+ */
+function forkResumeServiceClient(
+  port: MessagePort,
+  pid: number,
+  status: SharedArrayBuffer,
+): ForkResumeServiceClient {
+  return new ForkResumeServiceClient((generator, response) => {
+    port.postMessage(
+      { type: "fork_resume_connect", pid, port: generator, response } satisfies WorkerToHostMessage,
+      [generator],
+    );
+  }, status);
+}
+
+/** Give a resume module this Worker compiled to the kernel worker's cache. */
+function reportResumeModule(
+  port: MessagePort,
+  pid: number,
+): (shape: string, module: WebAssembly.Module) => void {
+  return (shape, module) => {
+    port.postMessage({ type: "fork_resume_module", pid, shape, module } satisfies WorkerToHostMessage);
+  };
+}
+
+/** What a Worker supplies to a program that suspends continuations but cannot fork. */
+interface ContinuationResume {
+  /** The program's `kandelo.continuation-resume` imports, of any version. */
+  readonly imports: WebAssembly.Imports;
+  /** Name the instance whose site table the import fills. */
+  bind(instance: WebAssembly.Instance): void;
+}
+
+/**
+ * The generated resume code of a program that suspends guest-local
+ * continuations but cannot fork, for one Worker of its process, or
+ * undefined for any other program. A program that can fork gets the same
+ * code through the imports of its fork coordinator.
+ */
+async function continuationResumeAlone(options: {
+  readonly label: string;
+  readonly module: WebAssembly.Module;
+  /** The original program, not a thread variant, whose code offsets move. */
+  readonly programBytes: ProgramBytes;
+  readonly templateId: Uint8Array | undefined;
+  readonly memory: ProcessMemorySource;
+  readonly ptrWidth: 4 | 8;
+  readonly code: ForkResumeCode;
+}): Promise<ContinuationResume | undefined> {
+  const { label, module, programBytes, memory, ptrWidth, code } = options;
+  if (!resumesContinuationsAlone(module)) return undefined;
+  const key = forkResumeProgramKey(
+    options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
+  );
+  const programs = new ForkResumePrograms();
+  const resolve: ContinuationSitesImport = (activation, sites, count) =>
+    resolveContinuationSites({ label, code, programs, memory, ptrWidth, activation, sites, count });
+  const resolveOwn = programContinuationSites(resolve);
+  return {
+    imports: {
+      [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolveOwn },
+      [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: resolveOwn },
+      [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: resolve },
+    },
+    bind(instance) {
+      programs.add(0, { key, module, bytes: new Uint8Array(programBytes), instance }, label);
+    },
+  };
+}
+
+/**
+ * Send a sealed capture's sites to the generator before the fork syscall,
+ * so the module is ready, or nearly, when the parent and its child resume.
+ * Only a head start: whatever fails here fails again, and is reported, at
+ * the resume.
+ */
+function prepareOnDemandModule(
+  code: ForkResumeCode | undefined,
+  programs: ForkResumePrograms,
+  continuation: ForkProcessContinuationCoordinator,
+  label: string,
+): void {
+  if (code === undefined) return;
+  try {
+    const captured = continuation.capturedOnDemandSites();
+    if (captured !== undefined) code.prepare(programs.sites(captured, label), label);
+  } catch {
+    // The resume generates and reports.
+  }
+}
+
+/** `read` once, when first asked. */
+function once(read: () => number): () => number {
+  let value: number | undefined;
+  return () => (value ??= read());
 }
 
 function continuationMmap(
@@ -620,7 +910,8 @@ function buildKernelImports(
     kernel_get_secure_exec: (): number => secureExec ? 1 : 0,
 
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Called by the
-    // syscall wait after a bounded wait times out; lets a JavaScriptCore VM
+    // channel wait of a program linked before kandelo.syscall-submit, after
+    // a bounded wait times out; lets a JavaScriptCore VM
     // finish a collection begun before the thread blocked (suspected cause;
     // see docs/browser-support.md).
     kernel_heap_safepoint: createHeapSafepointImport(),
@@ -845,14 +1136,68 @@ interface ProcessDylinkActivationOwnerOptions {
   readonly isForkChild: boolean;
   /** See `DylinkForkActivationOwner.processForks`. */
   readonly processForks: boolean;
+  /** See `DylinkForkActivationOwner.suspendsContinuations`. */
+  readonly suspendsContinuations: boolean;
   readonly invokeProcessFork: () => number;
+  /** How side modules built with `--resume on-demand` resume. */
+  readonly onDemand: ProcessDylinkOnDemandResume;
   readonly label: string;
+}
+
+/**
+ * The Worker's on-demand resume state that side-module activations join: an
+ * on-demand side module adds its program while it is loaded, so a resume
+ * crossing its frames can generate code for them.
+ */
+interface ProcessDylinkOnDemandResume {
+  readonly programs: ForkResumePrograms;
+  /** The main program, which exists before any side module does. */
+  mainInstance(): WebAssembly.Instance | null | undefined;
+  /**
+   * The `kandelo.fork-resume.v1` in-place resume import of one activation,
+   * whose instance `program` returns once registered.
+   */
+  resumeInPlace(program: () => WebAssembly.Instance | undefined): () => void;
+  /** Drop the resume code that crosses program `key`, which was closed. */
+  forget(key: string): void;
 }
 
 interface ProcessReferenceReplayImports
   extends
     ForkActivationReferenceReplayImports,
     ForkExceptionReferenceReplayImports {}
+
+/**
+ * A side module's fork frame storage, refusing a frame no fork is saving.
+ *
+ * WHY: a side module saves the frames of a guest-local continuation in the
+ * program's storage, but only if both were built for that
+ * (`continuation-library.ts`). Otherwise its functions unwind when one
+ * suspends and ask for fork storage. The refusal must end the process with
+ * its reason: a plain exception would reach the continuation's dispatcher,
+ * which catches it and aborts without one.
+ */
+function forkOnlyFrameStorage<T extends Record<string, WebAssembly.ImportValue>>(
+  imports: T,
+  reserveName: string,
+  library: string,
+  coordinator: ForkProcessContinuationCoordinator,
+): T {
+  const reserve = imports[reserveName] as (size: number | bigint) => number | bigint;
+  return {
+    ...imports,
+    [reserveName]: (size: number | bigint) => {
+      if (coordinator.phaseName() === "idle") {
+        throw new Error(
+          `${library}: a fiber (guest-local continuation) was suspended while a function `
+          + "of this library was running on it, which the program or the library was not built for. "
+          + "Rebuild both with the current SDK, without wasm-fork-instrument's --resume=replay",
+        );
+      }
+      return reserve(size);
+    },
+  };
+}
 
 /**
  * Bind every instrumented side-module instance to the one process
@@ -897,9 +1242,17 @@ function createProcessDylinkActivationOwner(
     return activationId;
   };
 
+  const requireMainInstance = (): WebAssembly.Instance => {
+    const main = options.onDemand.mainInstance();
+    if (!main) throw new Error(`${options.label}: a side module was loaded before the program started`);
+    return main;
+  };
+
   return {
     processForks: options.processForks,
-    programExtensionImports: options.coordinator.forkTablesImports(),
+    suspendsContinuations: options.suspendsContinuations,
+    programExtensionImports: { ...options.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS },
+    activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -965,11 +1318,19 @@ function createProcessDylinkActivationOwner(
         );
       }
       const templateId = computeForkModuleTemplateIdSync(request.moduleBytes);
+      const resumesOnDemand = forkResumesOnDemand(request.module);
+      let resumeInstance: WebAssembly.Instance | undefined;
+      if (resumesOnDemand) {
+        continuation.keepRoomForInPlaceResume(
+          once(() => forkResumeLargestPayload(request.module, `${options.label}: ${request.name}`)),
+        );
+      }
 
       try {
         options.coordinator.prepareActivation({
           activationId,
           continuation,
+          resumesOnDemand,
         });
         prepared = true;
       } catch (error) {
@@ -984,8 +1345,13 @@ function createProcessDylinkActivationOwner(
           `${request.name}: fork activation`,
         ) as unknown as WebAssembly.ImportValue,
         ...options.importFailures.wrapModule({
-          ...options.coordinator.continuationImports(activationId, (errno) =>
-            options.coordinator.beginCaptureAbort(errno),
+          ...forkOnlyFrameStorage(
+            options.coordinator.continuationImports(activationId, (errno) =>
+              options.coordinator.beginCaptureAbort(errno),
+            ),
+            WPK_FORK_FRAME_IMPORT_RESERVE,
+            request.displayName,
+            options.coordinator,
           ),
           ...buildForkActivationStateImports(
             activationId,
@@ -1015,6 +1381,26 @@ function createProcessDylinkActivationOwner(
       return {
         activationId,
         env,
+        extensionImports: resumesOnDemand
+          ? {
+              ...continuationLibraryImports(requireMainInstance(), activationId),
+              // The in-place resume runs guest code, whose exceptions must
+              // stay catchable; frame storage throws only on a failure.
+              [FORK_RESUME_MODULE]: options.importFailures.wrapModule(
+                forkOnlyFrameStorage(
+                  options.coordinator.forkResumeImports(
+                    activationId,
+                    (errno) => options.coordinator.beginCaptureAbort(errno),
+                    options.onDemand.resumeInPlace(() => resumeInstance),
+                  )[FORK_RESUME_MODULE]!,
+                  FORK_RESUME_FRAME_RESERVE,
+                  request.displayName,
+                  options.coordinator,
+                ),
+                (name) => name === FORK_RESUME_IN_PLACE,
+              ),
+            }
+          : undefined,
         // Only a fork child has a capture-time snapshot. Every other Worker
         // shares the live process and rebuilds GOT cells deterministically.
         replayImportState: restoreSnapshot ? "saved" : "resolved",
@@ -1033,11 +1419,17 @@ function createProcessDylinkActivationOwner(
           );
         },
         wrapImports: (imports) => {
-          if (importsWrapped) {
+          if (released || registered) {
             throw new Error(
-              `${request.name}: activation ${activationId} wrapped its imports twice`,
+              `${request.name}: activation ${activationId} wrapped its imports `
+              + "after its instance was registered or released",
             );
           }
+          // The loader creates the instance again when the process's memory
+          // grew meanwhile (instance-memory-size.ts). Only the last
+          // instantiation's reads count.
+          importedStatePreparation?.abort();
+          importedStatePreparation = null;
           importsWrapped = true;
           let resolvedImports = imports;
           if (childPlanner) {
@@ -1095,9 +1487,20 @@ function createProcessDylinkActivationOwner(
           });
           options.coordinator.registerActivation(
             registration,
-            forkResumeTargetsFromInstance(request.module, instance),
+            resumesOnDemand ? undefined : forkResumeSourceFromInstance(request.module, instance),
           );
           registered = true;
+          if (resumesOnDemand) {
+            // The key is the SHA-256 of the side module's bytes, so it names
+            // them in every Worker of the kernel.
+            options.onDemand.programs.add(activationId, {
+              key: forkResumeProgramKey(templateId),
+              module: request.module,
+              bytes: request.moduleBytes,
+              instance,
+            }, `${options.label}: ${request.name}`);
+            resumeInstance = instance;
+          }
           prepared = false;
           if (childPlanner) {
             childPlanner.registerInstance(activationId, instance);
@@ -1142,19 +1545,28 @@ function createProcessDylinkActivationOwner(
           }
           released = true;
           let failure: unknown;
+          const program = options.onDemand.programs.remove(activationId);
+          resumeInstance = undefined;
           try {
+            if (program !== undefined) {
+              try {
+                options.onDemand.forget(program.key);
+              } catch (error) {
+                failure = error;
+              }
+            }
             if (registered) {
               try {
                 options.coordinator.unregisterActivation(activationId);
               } catch (error) {
-                failure = error;
+                failure ??= error;
               }
             } else if (prepared) {
               try {
                 options.coordinator.discardPreparedActivation(activationId);
                 exceptionProvider?.abort();
               } catch (error) {
-                failure = error;
+                failure ??= error;
               }
             }
             if (importedStateRegistered) {
@@ -1286,6 +1698,18 @@ function installedGroupedSideModule(
   };
 }
 
+/** How this Worker gives the kernel worker a library it compiled. */
+let shareLibrary: ((path: string, image?: LibraryImage) => void) | undefined;
+
+function connectLibraries(port: MessagePort, images: readonly LibraryImage[] | undefined): void {
+  installLibraryImages(images);
+  shareLibrary = (path, image) => {
+    port.postMessage((image
+      ? { type: "library_compiled", path, image }
+      : { type: "library_requested", path }) satisfies WorkerToHostMessage);
+  };
+}
+
 export function buildDlopenImports(
   memory: ProcessMemorySource,
   channelOffset: number,
@@ -1308,7 +1732,7 @@ export function buildDlopenImports(
   workerIdentity = 1,
   memoryOwnership: "copied" | "borrowed" = "copied",
   forkSideModuleContract?: ForkSideModuleContract,
-  stackProgramBytes?: ArrayBuffer | (() => ArrayBuffer),
+  stackProgramBytes?: ProgramBytes | (() => ProgramBytes),
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
@@ -1316,6 +1740,10 @@ export function buildDlopenImports(
   /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
+  /** The process-owned loader the program imports
+   * (`programLoaderVersion`). Without it, the first mapping request fixes
+   * the version. */
+  programLoaderVersion?: LoaderVersion,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1398,7 +1826,21 @@ export function buildDlopenImports(
     // Without a coordinator the namespace is absent and a module requiring
     // it is refused as unsupported.
     ...forkActivationOwner?.programExtensionImports,
-    [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
+    // Every loader version is served; a program imports one (admission
+    // refuses one that imports two), and that version fixes how every
+    // side module it maps binds (`loaderVersion` below).
+    [LOADER_MODULE]: {
+      [LOADER_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(1, packet, length, action),
+    },
+    [LOADER2_MODULE]: {
+      [LOADER2_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(2, packet, length, action),
+    },
+    [LOADER3_MODULE]: {
+      [LOADER3_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
+        mapGuestModule(3, packet, length, action),
+    },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
     [MEMGROUP_MODULE]: { [MEMGROUP_IMPORT]: memgroupImport },
@@ -1751,6 +2193,7 @@ export function buildDlopenImports(
     clearDeferredSignalDelivery(view, base);
     channel.resetStatus();
 
+    if (isProcessTeardownInterrupt(view, base, err || -result)) throw new ProcessTeardownInterrupt();
     if (err || result < 0) {
       throw new Error(
         `dlopen: mmap(${requested}) failed errno=${err || -result}`,
@@ -2086,7 +2529,9 @@ export function buildDlopenImports(
   };
   // The archive identity includes a guest generation. A later load may
   // reuse the address without matching a pthread's old engine instance.
-  const guestMappingPrefix = `\0${LOADER_MODULE}/`;
+  // The prefix names no loader version: both versions map through it.
+  const guestMappingPrefix = "\0kandelo.loader/";
+  const guestMappingKeyPattern = /\0kandelo\.loader\/\d+\/\d+/g;
   const guestGenerationOffset = 2 * ptrWidth + 8;
   const guestRecordSize = guestGenerationOffset + 4;
   const guestPathOffset = guestRecordSize + 4;
@@ -2103,23 +2548,35 @@ export function buildDlopenImports(
     if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
     return processDataView(memory, address, guestRecordSize);
   };
+  // The loader version the program imports. Loader v1 binds an
+  // executable symbol by export name; v2 binds it through its index row's
+  // table slot (the executable has no Wasm export for it), and its Inspect
+  // rows name their import module.
+  let loaderVersion = programLoaderVersion;
   // The imports a side module takes from its program: the loader binding
-  // rule `loader_v1::program_binding` (crates/program-abi), whose name
-  // lists are generated here. The build's export check calls the same rule,
-  // so a program that passes it binds every row this answers.
+  // rule `loader_v1::program_binding`, or under v2 `loader_v2::
+  // program_binding` (crates/program-abi), whose name lists are generated
+  // here. v2 adds every function import from a module other than `env`,
+  // `GOT.*` and the `kandelo.` extensions the host supplies itself
+  // (`loader_v2::is_provided_module`), such as N-API's `napi`. The build's
+  // export check calls the same rule, so a program that passes it binds
+  // every row this answers. INSPECT and the binding vector use this one
+  // list, so their positions match.
   const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
-    const bindings: { name: string; kind: number }[] = [];
+    const bindings: { module: string; name: string; kind: number }[] = [];
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
           !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
           !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
           !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
-        bindings.push({ name, kind: LOADER_BIND_DIRECT });
+        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
-        bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
+        bindings.push({ module, name, kind: LOADER_BIND_FUNCTION_POINTER });
       } else if (module === "GOT.mem" && kind === "global" &&
                  !(LOADER_DATA as readonly string[]).includes(name)) {
-        bindings.push({ name, kind: LOADER_BIND_DATA });
+        bindings.push({ module, name, kind: LOADER_BIND_DATA });
+      } else if (loaderVersion !== 1 && kind === "function" && isProvidedImportModule(module)) {
+        bindings.push({ module, name, kind: LOADER_BIND_DIRECT });
       }
     }
     return bindings;
@@ -2143,14 +2600,67 @@ export function buildDlopenImports(
   let guestRefusal: string | undefined;
   const recordGuestRefusal = (message: string | null | undefined): void => {
     if (!message) return;
-    guestRefusal = message.replace(/\0kandelo\.loader\.v1\/\d+\/\d+/g, (key) => {
+    guestRefusal = message.replace(guestMappingKeyPattern, (key) => {
       try { return guestModulePath(key) ?? key; } catch { return key; }
     });
   };
-  let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
+  let inspected: { source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
+  /** libc's module metadata: counts, dependency names, import rows, index. */
+  const encodeModuleMetadata = (
+    metadata: DylinkMetadata,
+    imports: readonly WebAssembly.ModuleImportDescriptor[],
+    symtab: Uint8Array,
+  ): { size: number; write: (dest: Uint8Array) => void } | undefined => {
+    // A v2 row is the kind, the import module, then the name; a v1 row
+    // has no module (libc/glue/dlopen.c, bind_imports).
+    const rows = guestBindingImports(imports).map(({ module, name, kind }) => ({
+      module: loaderVersion !== 1 ? encoder.encode(module) : undefined,
+      name: encoder.encode(name),
+      kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
+    }));
+    if (rows.length > LOADER_MAX_IMPORTS) return undefined;
+    const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
+    const size = 12
+      + rows.reduce((size, { module, name }) =>
+        size + 8 + name.length + 1 + (module ? 4 + module.length + 1 : 0), 0)
+      + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
+    return {
+      size,
+      write: (dest) => {
+        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
+        view.setUint32(0, rows.length, true);
+        view.setUint32(4, symtab.byteLength, true);
+        view.setUint32(8, dependencies.length, true);
+        let offset = 12;
+        const writeName = (name: Uint8Array): void => {
+          view.setUint32(offset, name.length + 1, true);
+          dest.set(name, offset + 4);
+          offset += 4 + name.length + 1;
+          dest[offset - 1] = 0;
+        };
+        for (const dependency of dependencies) writeName(dependency);
+        for (const { module, name, kind } of rows) {
+          view.setUint32(offset, kind, true);
+          offset += 4;
+          if (module) writeName(module);
+          writeName(name);
+        }
+        dest.set(symtab, offset);
+      },
+    };
+  };
 
-  function mapGuestModule(packetPtr: WasmGuestPointer, packetLength: number, action: number): number {
+  function mapGuestModule(
+    version: LoaderVersion,
+    packetPtr: WasmGuestPointer,
+    packetLength: number,
+    action: number,
+  ): number {
+    // A program imports one loader version; a request through the other is
+    // not a program admission let through, so refuse it.
+    loaderVersion ??= version;
+    if (loaderVersion !== version) return -22;
     // libc's dlopen() reports this code as a threaded program that needs
     // table barriers (libc/glue/dlopen.c).
     if (refusesMapping) return -ERRNO.EOPNOTSUPP;
@@ -2164,6 +2674,44 @@ export function buildDlopenImports(
       if (packet.length !== 4 * ptrWidth) return -22;
       const request = processDataView(memory, packet.offset, packet.length);
       const readField = (index: number): number => readGuestWord(request, index);
+      if (action === LOADER3_INSPECT_VERSION && version === 3) {
+        // A program in a memory group holds images of translated libraries,
+        // which keep the ordinary library's symbol index and import rows.
+        const image = libraryImageByVersion(readField(0));
+        if (!image) return -ERRNO.ENOENT;
+        const { index, metadata, imports, ptrWidth: width } = libraryFacts(image);
+        if (width !== ptrWidth) return -ERRNO.ENOEXEC;
+        const encoded = encodeModuleMetadata(
+          metadata, imports, new Uint8Array(image.bytes, index.offset, index.length));
+        if (!encoded) return -22;
+        if (encoded.size > readField(2)) return encoded.size;
+        const output = guestRange(readField(1), encoded.size, "guest module metadata");
+        if (memory instanceof WebAssembly.Memory) {
+          encoded.write(new Uint8Array(memory.buffer, output.offset, encoded.size));
+        } else {
+          const staged = new Uint8Array(encoded.size);
+          encoded.write(staged);
+          writeProcessBytes(memory, output.offset, staged);
+        }
+        return encoded.size;
+      }
+      if (action === LOADER3_MAP_VERSION && version === 3) {
+        const image = libraryImageByVersion(readField(0));
+        const name = guestMappingName(readField(2));
+        if (!image || preparedGuestModule || loadedLibraries.has(name)) return -22;
+        const linker = getLinker();
+        linker.guestTableHighWater(readField(3));
+        claimLoaderOwnership();
+        guestRefusal = undefined;
+        transaction = linker.beginDlopenSync(name, new Uint8Array(image.bytes), false);
+        if (transaction <= 0) {
+          recordGuestRefusal(linker.dlerror());
+          releaseLoaderOwnershipIfIdle();
+          return -22;
+        }
+        ownedDlopenTransactions.add(transaction);
+        return transaction;
+      }
       if (action === LOADER_INSPECT) {
         inspected = undefined;
         if (readField(1) > 64 * 1024 * 1024) return -22;
@@ -2185,44 +2733,34 @@ export function buildDlopenImports(
         // thread_local that loaded before.
         if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
-        const compiled = new WebAssembly.Module(bytes);
+        // libc may name the file next, and then other Workers run this module.
+        const compiled = compileGuestModule(
+          bytes as Uint8Array<ArrayBuffer>, "a side module", version === 3 && shareLibrary !== undefined);
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
         if (!symtab) return -ERRNO.ENOEXEC;
         if (duplicate) return -ERRNO.EINVAL;
         // Decode the same ordered descriptors used during attachment, even
         // on engines that cannot reflect all supported Wasm reference types.
         const imports = readWasmImportDescriptors(bytes.buffer);
-        const rows = guestBindingImports(imports).map(({ name, kind }) => ({
-          name: encoder.encode(name),
-          kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
-        }));
-        if (rows.length > LOADER_MAX_IMPORTS) return -22;
-        const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
-        const size = 12 + rows.reduce((size, { name }) => size + 8 + name.length + 1, 0)
-          + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
-        if (size > output.length) return -105;
-        const dest = new Uint8Array(size);
-        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
-        view.setUint32(0, rows.length, true);
-        view.setUint32(4, symtab.byteLength, true);
-        view.setUint32(8, dependencies.length, true);
-        let offset = 12;
-        const writeName = (name: Uint8Array): void => {
-          view.setUint32(offset, name.length + 1, true);
-          dest.set(name, offset + 4);
-          offset += 4 + name.length + 1;
-          dest[offset - 1] = 0;
-        };
-        for (const dependency of dependencies) writeName(dependency);
-        for (const { name, kind } of rows) {
-          view.setUint32(offset, kind, true);
-          offset += 4;
-          writeName(name);
-        }
-        dest.set(new Uint8Array(symtab), offset);
+        const encoded = encodeModuleMetadata(metadata, imports, new Uint8Array(symtab));
+        if (!encoded) return -22;
+        if (encoded.size > output.length) return -105;
+        const dest = new Uint8Array(encoded.size);
+        encoded.write(dest);
         writeProcessBytes(memory, output.offset, dest);
         inspected = { source: source.offset, bytes, module: compiled };
-        return size;
+        return encoded.size;
+      }
+      if (action === LOADER3_NAME_VERSION && version === 3) {
+        const path = guestRange(readField(1), readField(2), "guest library path");
+        if (!inspected || path.length > 4096) return -22;
+        shareLibrary?.(
+          new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)),
+          // A group compiled the translation, not the bytes inspected.
+          memory instanceof WebAssembly.Memory
+            ? createLibraryImage(readField(0), inspected.module, inspected.bytes) : undefined,
+        );
+        return 0;
       }
       if (action === LOADER_REASON) {
         const output = guestRange(readField(0), readField(1), "guest loader reason");
@@ -2289,7 +2827,8 @@ export function buildDlopenImports(
       if (action !== LOADER_ADVANCE) return -22;
       transaction = readField(0);
       if (!ownedDlopenTransactions.has(transaction)) return -22;
-      const entry = linker.nextDlopenInitialization(transaction);
+      const entry = linker.nextDlopenInitialization(
+        transaction, version === 3 && readField(1) === LOADER3_DEFER_CONSTRUCTORS);
       const result = processDataView(memory, packet.offset, packet.length);
       writeGuestWord(result, 3, linker.guestTableHighWater());
       if (entry > 0) {
@@ -2421,11 +2960,20 @@ export function buildDlopenImports(
           throw new Error("guest mapping import count differs from its binding vector");
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
         const view = processDataView(memory, range.offset, range.length);
-        const functions = new Map<string, Function>();
-        const localFunctions = new Map<string, GuestLocalFunctionBinding>();
+        // Function bindings by import module, then name: `env`, and under
+        // loader v2 each provided module (`napi`, ...). A module's import
+        // object is built from these, so a provided module's functions
+        // bind exactly as its rows resolved in the guest.
+        const functions = new Map<string, Map<string, Function>>();
+        const localFunctions = new Map<string, Map<string, GuestLocalFunctionBinding>>();
+        const inModule = <T>(byModule: Map<string, Map<string, T>>, module: string) => {
+          let entries = byModule.get(module);
+          if (!entries) byModule.set(module, entries = new Map());
+          return entries;
+        };
         const globals = new Map<string, { address: number; relative: boolean }>();
         const providers = new Set<string>();
-        names.forEach(({ name, kind }, index) => {
+        names.forEach(({ module, name, kind }, index) => {
           const address = readGuestWord(view, index * 3);
           const provider = readGuestWord(view, index * 3 + 2);
           const providerName = provider ? guestMappingName(provider) : undefined;
@@ -2445,10 +2993,12 @@ export function buildDlopenImports(
             globals.set(key, { address, relative });
             return;
           }
+          const moduleFunctions = inModule(functions, module);
+          const moduleLocalFunctions = inModule(localFunctions, module);
           const nameAddress = readGuestWord(view, index * 3 + 1);
           if (!address && !nameAddress && !provider && weakImports.has(name)) {
-            functions.set(name, () => {
-              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${name}`);
+            moduleFunctions.set(name, () => {
+              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${module}.${name}`);
               if (importFailures) return importFailures.trap(error);
               throw error;
             });
@@ -2456,26 +3006,39 @@ export function buildDlopenImports(
           }
           const memoryLength = processMemoryByteLength(memory);
           if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
-            throw new Error(`guest mapping import ${name} has an invalid binding`);
+            throw new Error(`guest mapping import ${module}.${name} has an invalid binding`);
           const exportName = readGuestExportName(nameAddress, name);
           if (relative) {
-            const prior = localFunctions.get(name);
-            if (functions.has(name) || (prior &&
+            const prior = moduleLocalFunctions.get(name);
+            if (moduleFunctions.has(name) || (prior &&
                 (prior.address !== address || prior.exportName !== exportName)))
-              throw new Error(`guest mapping import ${name} has inconsistent bindings`);
-            localFunctions.set(name, { address, exportName });
+              throw new Error(`guest mapping import ${module}.${name} has inconsistent bindings`);
+            moduleLocalFunctions.set(name, { address, exportName });
             return;
           }
-          const target = exports?.[exportName];
-          // Fork reconstructs dependencies first and applies the table overlay
-          // later. Use the already-attached provider's fresh engine reference.
-          if (typeof target !== "function" || (!replaying &&
-              (address >= tableLength(table) || getTableEntry(table, address) !== target)))
-            throw new Error(`guest mapping import ${name} has no callable provider`);
-          const prior = functions.get(name);
-          if (localFunctions.has(name) || (prior && prior !== target))
-            throw new Error(`guest mapping import ${name} has inconsistent bindings`);
-          functions.set(name, target);
+          // Under loader v2 the executable's row names its canonical table
+          // slot, and its dynamic symbols are not Wasm exports (sdk/lld,
+          // --kandelo-table-bound-dynsym). Its slots come from its own
+          // element segment: bootstrap installs them before any module is
+          // mapped, and in a fork child the table-baseline export does
+          // (WPK_FORK_EXPORT_MODULE_TABLE_BASELINE), so the slot's
+          // function is the provider in a fork replay too. A side
+          // provider's slot is applied after its dependents reattach in a
+          // fork replay, so use its fresh export there. A loader v1
+          // executable exports every dynamic symbol, and in a fork child
+          // its slots are still empty here, so v1 binds by export name.
+          const slotTarget = address < tableLength(table) ? getTableEntry(table, address) : null;
+          // A table-bound side provider has no export either; its baseline
+          // fills its slots when a fork replay instantiates it.
+          const target = !providerName && loaderVersion !== 1
+            ? slotTarget
+            : exports?.[exportName] ?? (loaderVersion === 3 ? slotTarget : undefined);
+          if (typeof target !== "function" || (!replaying && slotTarget !== target))
+            throw new Error(`guest mapping import ${module}.${name} has no callable provider`);
+          const prior = moduleFunctions.get(name);
+          if (moduleLocalFunctions.has(name) || (prior && prior !== target))
+            throw new Error(`guest mapping import ${module}.${name} has inconsistent bindings`);
+          moduleFunctions.set(name, target);
         });
         return { functions, localFunctions, globals, providers };
       },
@@ -3063,9 +3626,6 @@ function buildImportObject(
   /** Convert wasm64 BigInt pointer to number (safe since addresses < 4GB) */
   const n = (v: number | bigint): number =>
     typeof v === "bigint" ? Number(v) : v;
-  /** Wrap a number as the correct return type for pointer-returning imports */
-  const retPtr = (v: number): number | bigint =>
-    ptrWidth === 8 ? BigInt(v) : v;
 
   // Provide __channel_base as a mutable wasm global if the module imports it.
   // Each instance gets its own global, immune to cross-thread shared memory corruption.
@@ -3217,6 +3777,7 @@ function buildImportObject(
   }
 
   const importObject: WebAssembly.Imports = {
+    ...RESUME_MAP_IMPORTS,
     ...programExtensionImports,
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };
@@ -3635,24 +4196,18 @@ export async function centralizedWorkerMain(
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
+  // In-thread kernel: kept here so the failure path below can
+  // tell a trap inside kernel code from a guest trap.
+  let directKernelForFaults: DirectKernel | null = null;
   const importFailures = processImportFailures(
     grouped?.source ?? initData.memory, initData.channelOffset, grouped,
     () => kernelExitStatus !== null,
   );
   try {
+    connectLibraries(port, initData.libraries);
     const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
-    // WHY: the kernel keeps its own copy of the program bytes, and a running
-    // process never reads them again. Detaching frees them at once: an idle
-    // process worker waits in Atomics.wait and rarely collects garbage.
-    // The one exception is a program that imports a stack-capture
-    // extension (v1 or v2): its import reads these bytes for debug metadata on the
-    // first capture, so they are kept for the process's lifetime.
-    let retainProgramBytes = false;
-    const releaseProgramBytes = () => {
-      if (!retainProgramBytes) programBytes.transfer(0);
-    };
     const ptrWidth = initData.ptrWidth ?? 4;
     // The kernel host's check covers ordinary launch; a grouped Worker
     // admits extensions that launch refuses, so it checks for itself.
@@ -3668,13 +4223,16 @@ export async function centralizedWorkerMain(
           artifactPolicy.failures.join("; "),
       );
     }
+    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, physicalMemory);
     const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
-    const module = prepared ?? await WebAssembly.compile(programBytes);
+    const module = prepared && !needsOwnRetirementChecks(prepared, programBytes)
+      ? prepared
+      : addsRetirementChecks()
+        ? compileGuestModule(new Uint8Array(privateProgramBytes(programBytes)), `pid=${pid}`)
+        : await WebAssembly.compile(privateProgramBytes(programBytes));
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
-    retainProgramBytes = wasmModuleImports(module)
-      .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE);
     grouped?.validate(module, programBytes, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---
@@ -3742,12 +4300,13 @@ export async function centralizedWorkerMain(
 
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, importObject);
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      noteProcessMemoryInstance(instance);
 
       // Initialize preopened directories
       wasiShim.init();
 
       // Signal ready
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       // Run _start
@@ -3787,11 +4346,28 @@ export async function centralizedWorkerMain(
       },
       grouped?.wait32,
     );
+    // In-thread kernel, which the submit module below calls.
+    // Its entry is the kernel instance's own export, so the call stays
+    // inside Wasm. A grouped Worker's guest addresses are virtual: its
+    // in-thread kernel gets the group's memory and this image's page table.
+    const directKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
+    if (directKernel) directKernelForFaults = directKernel;
+    // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
+    // module on this memory, trying the direct kernel first when there is
+    // one (host/src/syscall-submit.ts).
+    const submitImports = syscallSubmitImports(module, {
+      modules: initData.syscallSubmit,
+      memory,
+      ptrWidth,
+      direct: directKernel?.syscall,
+      grouped,
+    });
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
     // and reject stale legacy fork artifacts before they can run.
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
+    const resumesOnDemand = forkResumesOnDemand(module);
     const dylinkOwnerRole = dylinkActivationOwnerRole(
       module,
       forkCapabilityClaim,
@@ -3894,7 +4470,7 @@ export async function centralizedWorkerMain(
         );
       }
       const mainTemplateId = initData.programTemplateId
-        ?? await computeForkModuleTemplateId(programBytes);
+        ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes));
       const forkContinuation = new LinkedForkContinuation(
         memory,
         linkedFrameFormat,
@@ -3904,6 +4480,30 @@ export async function centralizedWorkerMain(
         `pid=${pid}`,
       );
       let processInstance: WebAssembly.Instance | null = null;
+      // Set when the program runs; the in-place resume imports use it.
+      let onDemandResumeCode: ForkResumeCode | undefined;
+      // Connects to the kernel's generator only when a resume first needs it.
+      const forkResumeClient = forkResumeServiceClient(port, pid, initData.forkResumeStatus);
+      // The on-demand programs whose frames a resume may cross: the main
+      // program once it runs, and side modules while they are loaded.
+      const resumePrograms = new ForkResumePrograms();
+      const mainResumeInPlace = (program: () => WebAssembly.Instance | null | undefined) =>
+        () => resumeInPlace({
+          label: `pid=${pid}: in-place fork resume`,
+          code: onDemandResumeCode,
+          coordinator: processContinuation,
+          programs: resumePrograms,
+          program: program(),
+          memory,
+          ptrWidth,
+          completeCapturedFork,
+          fork: () => kernelImports.kernel_fork(Number(forkMode)),
+        });
+      if (resumesOnDemand) {
+        forkContinuation.keepRoomForInPlaceResume(
+          once(() => forkResumeLargestPayload(module, `pid=${pid}`)),
+        );
+      }
 
       // WHY: a vfork child replays from its parked parent's module-state
       // arena and must never free it. Once running, it may fork (an ordinary
@@ -4189,6 +4789,7 @@ export async function centralizedWorkerMain(
       processContinuation.prepareActivation({
         activationId: 0,
         continuation: forkContinuation,
+        resumesOnDemand,
         ...(borrowedForkChild
           ? {
               publishProcessLaunchRoot: (address: number) => {
@@ -4265,6 +4866,7 @@ export async function centralizedWorkerMain(
       // The parent is parked inside sendForkSyscall either way.
       completeCapturedFork = (): void => {
         processContinuation.sealCapture();
+        prepareOnDemandModule(onDemandResumeCode, resumePrograms, processContinuation, `pid=${pid}: fork resume`);
         const borrowedReplay = Number(forkMode) === PROCESS_FORK_MODE_VFORK
           ? processContinuation.borrowedReplayWorkspaceRequirements()
           : undefined;
@@ -4376,6 +4978,7 @@ export async function centralizedWorkerMain(
       const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
+            suspendsContinuations: suspendsContinuations(module),
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -4403,6 +5006,12 @@ export async function centralizedWorkerMain(
                 ));
               }
               return Number((fork as () => number)());
+            },
+            onDemand: {
+              programs: resumePrograms,
+              mainInstance: () => processInstance,
+              resumeInPlace: mainResumeInPlace,
+              forget: (key) => onDemandResumeCode?.forget(key),
             },
             label: `pid=${pid}: dylink activations`,
           })
@@ -4442,6 +5051,7 @@ export async function centralizedWorkerMain(
         importFailures,
         false,
         initData.realtimeClock,
+        programLoaderVersion(module),
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4495,15 +5105,14 @@ export async function centralizedWorkerMain(
                 "is duplicated or aliases the main activation",
             );
           }
-          const activationModule = new WebAssembly.Module(
+          const image = libraryImageOf(library.moduleBytes);
+          const activationModule = image?.module ?? new WebAssembly.Module(
             library.moduleBytes as unknown as BufferSource,
           );
           // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
           // JavaScriptCore cannot reflect a module with an anyref table.
-          registerWasmModuleReflection(
-            activationModule,
-            library.moduleBytes,
-          );
+          if (image) registerDecodedWasmModuleReflection(activationModule, libraryFacts(image));
+          else registerWasmModuleReflection(activationModule, library.moduleBytes);
           modules.set(library.activationId, activationModule);
         }
         const declarations = [...modules]
@@ -4639,6 +5248,24 @@ export async function centralizedWorkerMain(
         {
           ...dlopenSupport.extensionImports,
           ...processContinuation.forkTablesImports(),
+          ...processContinuation.forkResumeImports(
+            0,
+            (errno) => {
+              processContinuation.beginCaptureAbort(errno);
+            },
+            mainResumeInPlace(() => processInstance),
+            importFailures.wrap((activation, sites, count) => resolveContinuationSites({
+              label: `pid=${pid}: continuation resume`,
+              code: onDemandResumeCode,
+              programs: resumePrograms,
+              memory,
+              ptrWidth,
+              activation,
+              sites,
+              count,
+            })),
+          ),
+          ...submitImports,
         },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
@@ -4647,12 +5274,6 @@ export async function centralizedWorkerMain(
         artifactPolicy.functionImports,
       );
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
-      const reconstructedMainImports = importedStatePlanner
-        ? importedStatePlanner.importsForActivation(
-            0,
-            guardedMainImports as unknown as ForkWasmImports,
-          )
-        : guardedMainImports;
       // WHY: reconstruction supplies copied identities; capture wraps that
       // resolved view so this child can safely become the parent of another
       // fresh instance without retaining the previous fork arena.
@@ -4660,19 +5281,33 @@ export async function centralizedWorkerMain(
         processHostImportRuntime.clear();
         return;
       }
-      const mainImportedStatePreparation =
-        importedStateCapture.prepareActivation(
-          0,
-          module,
-          reconstructedMainImports,
-        );
-      const mainInstantiationImports = mainImportedStatePreparation.imports;
+      let mainImportedStatePreparation: PreparedForkParentActivation | undefined;
       let instance: WebAssembly.Instance;
       try {
-        instance = await WebAssembly.instantiate(
-          module,
-          mainInstantiationImports as unknown as WebAssembly.Imports,
-        );
+        // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+        // A vfork child runs on its parent's memory, which the parent's
+        // other threads may grow meanwhile. Each prepared import object
+        // serves one instantiation, so a repeat prepares its own.
+        instance = await instantiateOnProcessMemoryAsync(physicalMemory, ptrWidth, () => {
+          mainImportedStatePreparation?.abort();
+          mainImportedStatePreparation = undefined;
+          const reconstructedMainImports = importedStatePlanner
+            ? importedStatePlanner.importsForActivation(
+                0,
+                guardedMainImports as unknown as ForkWasmImports,
+              )
+            : guardedMainImports;
+          mainImportedStatePreparation = importedStateCapture.prepareActivation(
+            0,
+            module,
+            reconstructedMainImports,
+          );
+          return WebAssembly.instantiate(
+            module,
+            mainImportedStatePreparation.imports as unknown as WebAssembly.Imports,
+          );
+        });
+        noteProcessMemoryInstance(instance);
       } catch (error) {
         mainImportedStatePreparation?.abort();
         if (earlyChildReferences) {
@@ -4706,7 +5341,7 @@ export async function centralizedWorkerMain(
       });
       processContinuation.registerActivation(
         mainRegistration,
-        forkResumeTargetsFromInstance(module, instance),
+        resumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       importedStatePlanner?.registerInstance(0, instance);
       if (initData.isForkChild) {
@@ -4748,7 +5383,7 @@ export async function centralizedWorkerMain(
           module,
           memory,
           channelOffset,
-          programBytes as ArrayBuffer,
+          programBytes,
           ptrWidth,
         );
       } else {
@@ -4759,6 +5394,12 @@ export async function centralizedWorkerMain(
           if (!childDylinkState) {
             throw new Error("inherited dynamic-linker state was not prepared");
           }
+          // Side modules bind executable symbols through the executable's
+          // table slots (sdk/lld --kandelo-table-bound-dynsym). The fork
+          // restore applies that baseline only after they are mapped, so
+          // apply it now; the restore's own call is then a no-op.
+          const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
+          if (typeof tableBaseline === "function") (tableBaseline as () => void)();
           dlopenSupport.replayDlopens(childDylinkState, {
             memoryOwnership: forkMemoryOwnership,
             threadLocalStorage: "inherit",
@@ -4808,6 +5449,7 @@ export async function centralizedWorkerMain(
             adoptEarlyReferences,
             decodedChildReferences ?? undefined,
           );
+          activationRegistry.currentReferences().releaseIdleScratch();
           borrowedWorkspace.assertAttachComplete();
           borrowedReplayAttached = true;
         } else {
@@ -4833,13 +5475,12 @@ export async function centralizedWorkerMain(
           module,
           memory,
           channelOffset,
-          programBytes as ArrayBuffer,
+          programBytes,
           ptrWidth,
         );
       }
 
       // Signal ready
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       // Run with wpk_fork_* instrumentation
@@ -4869,7 +5510,7 @@ export async function centralizedWorkerMain(
         const sinkSignature = replayRoot && replayRoot.activationId === 0
           ? forkBoundaries.get(replayRoot.functionOrdinal)
           : undefined;
-        if (sinkSignature !== undefined) {
+        if (sinkSignature !== undefined && !resumesOnDemand) {
           // The continuation is rooted at a fork boundary: the frames above
           // the sink (including _start or the pthread entry) were never
           // captured, and the sink cannot return. It stays the root for any
@@ -4896,7 +5537,7 @@ export async function centralizedWorkerMain(
                 "above it were never captured",
             );
           };
-        } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null) {
+        } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null && !resumesOnDemand) {
           const fnIdx = initData.forkChildThreadFnPtr;
           const childArgPtr = initData.forkChildThreadArgPtr ?? 0;
           const threadArg = ptrWidth === 8 ? BigInt(childArgPtr) : childArgPtr;
@@ -4918,6 +5559,55 @@ export async function centralizedWorkerMain(
           };
           replayEntry = () => {
             resumeThread(fnIdx, threadArg);
+          };
+        } else if (resumesOnDemand) {
+          // A child forked from a pthread resumes the same way: its outermost
+          // saved frame is the thread's start function instead of the main
+          // entry, and its return ends the process as replay's does.
+          lexicalEntry = initData.isForkChild && initData.forkChildThreadFnPtr != null
+            ? () => {
+                throw new Error("Fork-from-thread child entered lexical thread path");
+              }
+            : start;
+          // The parent resumes here after each of its forks, so the
+          // compiled modules are kept for this program's life in the
+          // Worker. It starts with the modules the kernel worker collected
+          // for this program, and reports each it compiles so later
+          // launches, its fork children first, can skip generating. On a
+          // miss it asks the kernel's generator, which reads the retained
+          // program bytes: the kernel's shared image, not a copy.
+          resumePrograms.add(0, {
+            key: forkResumeProgramKey(mainTemplateId),
+            module,
+            bytes: new Uint8Array(programBytes),
+            instance,
+          }, `pid=${pid}`);
+          const code = new ForkResumeCode(
+            forkResumeClient,
+            initData.forkResumeModules,
+            reportResumeModule(port, pid),
+          );
+          onDemandResumeCode = code;
+          replayEntry = () => {
+            resumeOnDemandInWorker({
+              label: `pid=${pid}: fork resume`,
+              code,
+              continuation: processContinuation,
+              programs: resumePrograms,
+              memory,
+              ptrWidth,
+              fork: () => kernelImports.kernel_fork(Number(forkMode)),
+            });
+            if (sinkSignature !== undefined) {
+              // A child rooted at a sink resumes from the sink's frame, whose
+              // callers were never captured: like replay's sink entry, it
+              // has nothing to return to.
+              throw new Error(
+                `pid=${pid}: fork child returned through its sink frame ` +
+                  `(function ordinal ${replayRoot!.functionOrdinal}); the frames ` +
+                  "above it were never captured",
+              );
+            }
           };
         } else {
           lexicalEntry = start;
@@ -4968,6 +5658,7 @@ export async function centralizedWorkerMain(
         // guest cleanup/deallocators that could publish another syscall.
         if (isExitedWorkerRetirement(memory, channelOffset)
           || isExecRetirementTrap(e, memory, channelOffset)
+          || isTornDownChannelTrap(e, memory, channelOffset)
           || (kernelExitStatus !== null && isWasmUnreachableTrap(e))) throw e;
         processTableReplication.abortActiveMutations();
         releaseProcessForkArchiveReader();
@@ -5032,7 +5723,21 @@ export async function centralizedWorkerMain(
         importFailures,
         dylinkRefusesMapping(module, false),
         initData.realtimeClock,
+        programLoaderVersion(module),
       );
+      const continuationResume = await continuationResumeAlone({
+        label: `pid=${pid}: continuation resume`,
+        module,
+        programBytes,
+        templateId: initData.programTemplateId,
+        memory,
+        ptrWidth,
+        code: new ForkResumeCode(
+          forkResumeServiceClient(port, pid, initData.forkResumeStatus),
+          initData.forkResumeModules,
+          reportResumeModule(port, pid),
+        ),
+      });
       const importObject = buildImportObject(
         importFailures,
         module,
@@ -5054,11 +5759,13 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         undefined,
-        dlopenSupport.extensionImports,
+        { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports },
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
+      continuationResume?.bind(instance);
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
@@ -5067,11 +5774,10 @@ export async function centralizedWorkerMain(
         module,
         memory,
         channelOffset,
-        programBytes as ArrayBuffer,
+        programBytes,
         ptrWidth,
       );
 
-      releaseProgramBytes();
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       let exitCode = 0;
@@ -5104,7 +5810,22 @@ export async function centralizedWorkerMain(
       } satisfies WorkerToHostMessage);
     }
   } catch (err) {
+    // First, before any cleanup: a thread that trapped while holding the
+    // kernel lock died inside kernel code. Poisoning the lock makes every
+    // other entry, the kernel Worker's included, fail truthfully instead of
+    // waiting forever; the kernel Worker then fails the generation.
+    const kernelFault = directKernelForFaults?.poisonIfHeld() === true;
     try {
+      if (kernelFault) {
+        port.postMessage({
+          type: "error",
+          pid: initData.pid,
+          message: `Kernel fault: a direct syscall trapped inside kernel code; the kernel lock is poisoned: ${
+            err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
+          }`,
+        } satisfies WorkerToHostMessage);
+        return;
+      }
       processHostImportRuntime?.clear();
       const failure = importFailures.diagnostic;
       if (failure) {
@@ -5117,7 +5838,9 @@ export async function centralizedWorkerMain(
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           return;
         }
-        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
+        const exited = kernelExitStatus !== null;
+        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) return;
+        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) {
           clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
           port.postMessage({
             type: "exec_retired",
@@ -5190,7 +5913,7 @@ const EXPORT_NAME_DECODER = new TextDecoder();
  * We find this function by looking at the export wrapper's call target.
  * Returns the i32.const value, or -1 if detection fails.
  */
-function detectChannelBaseTlsOffset(programBytes: ArrayBuffer): number {
+function detectChannelBaseTlsOffset(programBytes: ProgramBytes): number {
   const src = new Uint8Array(programBytes);
   if (src.length < 8) return -1;
 
@@ -5279,7 +6002,7 @@ function detectChannelBaseTlsOffset(programBytes: ArrayBuffer): number {
       for (let i = 0; i < exportCount; i++) {
         const [nameLen, nameLenBytes] = readLEB128(src, pos);
         pos += nameLenBytes;
-        const name = EXPORT_NAME_DECODER.decode(src.subarray(pos, pos + nameLen));
+        const name = decodeProgramText(EXPORT_NAME_DECODER, src.subarray(pos, pos + nameLen));
         pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readLEB128(src, pos);
@@ -5389,7 +6112,7 @@ function setupChannelBase(
   module: WebAssembly.Module,
   memory: ProcessMemorySource,
   channelOffset: number,
-  programBytes?: ArrayBuffer,
+  programBytes?: ProgramBytes,
   ptrWidth: 4 | 8 = 4,
 ): void {
   // If the module imports env.__channel_base as a global, the channel offset was
@@ -5431,7 +6154,8 @@ function setupChannelBase(
  */
 /**
  * Boundary functions of a fork-instrumented module (`kandelo.wpk_fork.boundaries`):
- * function ordinal -> index of its `wpk_fork_resume_sink` signature case.
+ * function ordinal -> index of its `wpk_fork_resume_sink` signature case
+ * (0xffffffff in an on-demand program, which has no sink entry).
  *
  * A boundary is a sink (docs/plans/2026-10-02-fork-sinks.md): the child can
  * never return through it, so the parent's unwind stops there and the frames
@@ -5885,7 +6609,7 @@ export function patchWasmForThread(bytes: ArrayBuffer): ArrayBuffer {
     if (sec.id === 10 && ctorCodeEntry >= 0) {
       // Code section: replace constructor function body with no-op
       let pos = sec.contentOffset;
-      const [funcCount, funcCountBytes] = readLEB128(src, pos);
+      const [, funcCountBytes] = readLEB128(src, pos);
       pos += funcCountBytes;
 
       // Locate the constructor function body
@@ -5989,6 +6713,7 @@ export async function centralizedThreadWorkerMain(
   initData: CentralizedThreadInitMessage,
   grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
+  connectLibraries(port, initData.libraries);
   const {
     memory: physicalMemory,
     processChannelOffset,
@@ -5999,7 +6724,6 @@ export async function centralizedThreadWorkerMain(
     argPtr,
     stackPtr,
     tlsPtr,
-    ctidPtr,
   } = initData;
   const { startupPermit } = initData;
   if (isProcessWorkerStartupCanceled(startupPermit)) return;
@@ -6021,6 +6745,9 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // In-thread kernel: this thread's own kernel instance, if it
+  // runs direct syscalls (see the process Worker's `directKernelForFaults`).
+  let threadDirectKernel: DirectKernel | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are
   // unmapped through this thread's channel before the thread exits.
   // Maintainer-approved host-runtime exception (docs/agent-guidance/
@@ -6105,15 +6832,17 @@ export async function centralizedThreadWorkerMain(
 
   try {
     if (grouped) assertDeferredGroupedStart(initData.programBytes);
+    useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, initData.memory);
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
-    let programBytes: ArrayBuffer | null = null;
-    if (grouped || !initData.programModule) {
-      programBytes = patchWasmForThread(initData.programBytes);
-    }
+    // A prepared module was compiled from bytes the kernel patched the same way.
     const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
-    const module = prepared ?? new WebAssembly.Module(programBytes!);
+    const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(prepared, initData.programBytes);
+    const programBytes = usesPrepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
+    const module = usesPrepared
+      ? prepared
+      : compileGuestModule(new Uint8Array(programBytes!), `pid=${pid} tid=${tid}`);
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(
@@ -6124,6 +6853,7 @@ export async function centralizedThreadWorkerMain(
     grouped?.validate(module, programBytes ?? initData.programBytes, pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
+    const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);
     if (hasForkInstrumentation) {
       if (
         initData.forkHostImports === undefined ||
@@ -6157,7 +6887,6 @@ export async function centralizedThreadWorkerMain(
       threadForkCapabilityClaim,
       hasForkInstrumentation,
     );
-    let forkBufAddr = 0;
     const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
     const threadForkContinuation = hasForkInstrumentation
       ? new LinkedForkContinuation(
@@ -6183,8 +6912,13 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}`,
         )
       : null;
+    if (threadResumesOnDemand) {
+      threadForkContinuation!.keepRoomForInPlaceResume(
+        once(() => forkResumeLargestPayload(module, `pid=${pid} tid=${tid}`)),
+      );
+    }
     const threadTemplateId = hasForkInstrumentation
-      ? initData.programTemplateId ?? await computeForkModuleTemplateId(initData.programBytes)
+      ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
     const newThreadModuleStateArena = (): ForkModuleStateArena =>
       new ForkModuleStateArena(
@@ -6267,6 +7001,7 @@ export async function centralizedThreadWorkerMain(
       threadProcessContinuation.prepareActivation({
         activationId: 0,
         continuation: threadForkContinuation,
+        resumesOnDemand: threadResumesOnDemand,
         publishProcessLaunchRoot: (address) => {
           writeForkContinuationAnchor(
             memory,
@@ -6274,7 +7009,6 @@ export async function centralizedThreadWorkerMain(
             ptrWidth,
             address,
           );
-          forkBufAddr = address;
         },
         readProcessLaunchRoot: () => {
           const view = processDataView(memory);
@@ -6350,6 +7084,12 @@ export async function centralizedThreadWorkerMain(
         throw new Error(`pid=${pid} tid=${tid}: fork capture without a continuation`);
       }
       threadProcessContinuation.sealCapture();
+      prepareOnDemandModule(
+        threadResumeCode,
+        threadResumePrograms,
+        threadProcessContinuation,
+        `pid=${pid} tid=${tid}: fork resume`,
+      );
       const borrowedReplay = Number(forkMode) === PROCESS_FORK_MODE_VFORK
         ? threadProcessContinuation.borrowedReplayWorkspaceRequirements()
         : undefined;
@@ -6380,6 +7120,16 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
+    // As in the process Worker: this thread's own kernel instance under its
+    // own owner id, which the submit module below calls.
+    threadDirectKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
+    const threadSubmitImports = syscallSubmitImports(module, {
+      modules: initData.syscallSubmit,
+      memory,
+      ptrWidth,
+      direct: threadDirectKernel?.syscall,
+      grouped,
+    });
     // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
     // thread's channel: unmap its side-module TLS blocks first. A normal
     // return does the same before sendThreadExit below.
@@ -6478,6 +7228,20 @@ export async function centralizedThreadWorkerMain(
     const threadLongjmpTag = createLongjmpTag(ptrWidth);
     const threadCppExceptionTag = createCppExceptionTag(ptrWidth);
     const threadForkUnwindTag = createForkUnwindTag();
+    // See the process worker's resumePrograms.
+    const threadResumePrograms = new ForkResumePrograms();
+    const threadResumeInPlace = (program: () => WebAssembly.Instance | undefined) =>
+      () => resumeInPlace({
+        label: `pid=${pid} tid=${tid}: in-place fork resume`,
+        code: threadResumeCode,
+        coordinator: threadProcessContinuation!,
+        programs: threadResumePrograms,
+        program: program(),
+        memory,
+        ptrWidth,
+        completeCapturedFork: completeThreadCapturedFork,
+        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+      });
     const replicaActivationOwner =
       dylinkOwnerRole &&
       threadProcessContinuation &&
@@ -6485,6 +7249,7 @@ export async function centralizedThreadWorkerMain(
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
+            suspendsContinuations: suspendsContinuations(module),
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -6506,6 +7271,12 @@ export async function centralizedThreadWorkerMain(
                 ));
               }
               return Number((fork as () => number)());
+            },
+            onDemand: {
+              programs: threadResumePrograms,
+              mainInstance: () => threadInstance,
+              resumeInPlace: threadResumeInPlace,
+              forget: (key) => threadResumeCode?.forget(key),
             },
             label: `pid=${pid} tid=${tid}: dylink table activations`,
           })
@@ -6536,13 +7307,14 @@ export async function centralizedThreadWorkerMain(
       tid,
       undefined,
       readForkSideModuleContract(module),
-      () => programBytes ?? patchWasmForThread(initData.programBytes),
+      () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes)),
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),
       importFailures,
       dylinkRefusesMapping(module, hasForkInstrumentation),
       initData.realtimeClock,
+      programLoaderVersion(module),
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
@@ -6599,6 +7371,17 @@ export async function centralizedThreadWorkerMain(
             }),
           }
         : undefined;
+    const threadContinuationResume = hasForkInstrumentation
+      ? undefined
+      : await continuationResumeAlone({
+          label: `pid=${pid} tid=${tid}: continuation resume`,
+          module,
+          programBytes: initData.programBytes,
+          templateId: initData.programTemplateId,
+          memory,
+          ptrWidth,
+          code: new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus)),
+        });
     const importObject = buildImportObject(
       importFailures,
       module,
@@ -6623,6 +7406,25 @@ export async function centralizedThreadWorkerMain(
       {
         ...threadDlopenSupport.extensionImports,
         ...threadCoordinator?.forkTablesImports(),
+        ...threadCoordinator?.forkResumeImports(
+          0,
+          (errno) => {
+            threadCoordinator.beginCaptureAbort(errno);
+          },
+          threadResumeInPlace(() => threadInstance),
+          importFailures.wrap((activation, sites, count) => resolveContinuationSites({
+            label: `pid=${pid} tid=${tid}: continuation resume`,
+            code: threadResumeCode,
+            programs: threadResumePrograms,
+            memory,
+            ptrWidth,
+            activation,
+            sites,
+            count,
+          })),
+        ),
+        ...threadContinuationResume?.imports,
+        ...threadSubmitImports,
       },
     );
     const routedThreadImportObject = threadHostImportRuntime
@@ -6632,17 +7434,25 @@ export async function centralizedThreadWorkerMain(
         )
       : importObject;
     const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
-    const threadMainImportedState =
-      threadImportedStateCapture?.prepareActivation(
+    let threadMainImportedState: PreparedForkParentActivation | undefined;
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+    // The process's other threads run and may grow its memory while this one
+    // starts. The thread module has no start section (patchWasmForThread), so
+    // creating it again repeats no program code; each prepared import object
+    // serves one instantiation.
+    const instance = instantiateOnProcessMemory(physicalMemory, ptrWidth, () => {
+      threadMainImportedState?.abort();
+      threadMainImportedState = threadImportedStateCapture?.prepareActivation(
         0,
         module,
         guardedThreadImports,
       );
-    const threadInstanceImports = (threadMainImportedState?.imports ??
-      guardedThreadImports) as WebAssembly.Imports;
-    const instance = new WebAssembly.Instance(module, threadInstanceImports);
+      return new WebAssembly.Instance(module, (threadMainImportedState?.imports ??
+        guardedThreadImports) as WebAssembly.Imports);
+    });
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
+    threadContinuationResume?.bind(instance);
     grouped?.bind(instance, 2);
     threadMainImportedState?.complete(instance);
     if (
@@ -6667,7 +7477,7 @@ export async function centralizedThreadWorkerMain(
           templateId: threadTemplateId,
           exceptionProvider: threadExceptionProvider,
         }),
-        forkResumeTargetsFromInstance(module, instance),
+        threadResumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       try {
         // The pthread bootstrap consumes passive element segments, so static
@@ -6787,6 +7597,39 @@ export async function centralizedThreadWorkerMain(
           "wpk_fork_resume_thread",
       );
     }
+    // An on-demand program's forking thread resumes through generated code
+    // rooted at its start function, as the process's main entry does. The
+    // generator reads the program's original bytes: the thread patch above
+    // blanks the constructor body, which moves every code offset after it,
+    // while function indices, which the generated code links by, are
+    // unchanged. Modules stay in this Worker: the kernel worker's cache is
+    // keyed by the main program module, which this thread-variant Worker
+    // does not run.
+    if (threadResumesOnDemand) {
+      // The original program's key and bytes: the generator reads the
+      // original, since the thread variant moves code offsets (D15).
+      threadResumePrograms.add(0, {
+        key: forkResumeProgramKey(threadTemplateId!),
+        module,
+        bytes: new Uint8Array(initData.programBytes),
+        instance,
+      }, `pid=${pid} tid=${tid}`);
+    }
+    const threadResumeCode = threadResumesOnDemand
+      ? new ForkResumeCode(forkResumeServiceClient(port, pid, initData.forkResumeStatus))
+      : undefined;
+    const resumeThreadEntry = (): number | bigint => {
+      if (threadResumeCode === undefined) return resumeThread!(fnPtr, threadArg);
+      return resumeOnDemandInWorker({
+        label: `pid=${pid} tid=${tid}: fork resume`,
+        code: threadResumeCode,
+        continuation: threadProcessContinuation!,
+        programs: threadResumePrograms,
+        memory,
+        ptrWidth,
+        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+      }) as number | bigint;
+    };
     if (!beginProcessWorkerExecution(startupPermit)) {
       threadExternrefTokens?.clear();
       threadHostImportRuntime?.clear();
@@ -6804,7 +7647,7 @@ export async function centralizedThreadWorkerMain(
           const raw =
             threadProcessContinuation.phaseName() === "idle"
               ? threadFn(...threadArgs)
-              : resumeThread!(fnPtr, threadArg);
+              : resumeThreadEntry();
           result = Number(raw);
         } catch (e) {
           if (isForkUnwindException(e, threadForkUnwindTag)) {
@@ -6863,7 +7706,26 @@ export async function centralizedThreadWorkerMain(
       tid,
     } satisfies WorkerToHostMessage);
   } catch (err) {
+    // First, before any cleanup: a thread that trapped while holding the
+    // kernel lock died inside kernel code (see the process Worker).
+    if (threadDirectKernel?.poisonIfHeld() === true) {
+      port.postMessage({
+        type: "error",
+        pid,
+        message: `Kernel fault: a direct syscall on thread ${tid} trapped inside kernel code; the kernel lock is poisoned: ${
+          err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
+        }`,
+      } satisfies WorkerToHostMessage);
+      return;
+    }
     const failure = importFailures.diagnostic;
+    if ((failure ? failure.error : err) instanceof ProcessTeardownInterrupt) {
+      threadTableReplication?.abortActiveMutations();
+      releasePthreadForkLock();
+      threadExternrefTokens?.clear();
+      threadHostImportRuntime?.clear();
+      return;
+    }
     try {
       if (!failure) {
         if (grouped?.stopRequested) {
@@ -6875,7 +7737,15 @@ export async function centralizedThreadWorkerMain(
           clearWorkerRetirementMarker(memory, channelOffset);
           return;
         }
-        if (isExecRetirementTrap(err, memory, channelOffset)) {
+        const exited = kernelThreadExitStatus !== null;
+        if (isTornDownChannelTrap(err, memory, channelOffset, exited)) {
+          threadTableReplication?.abortActiveMutations();
+          releasePthreadForkLock();
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
+          return;
+        }
+        if (isExecRetirementTrap(err, memory, channelOffset, exited)) {
           clearWorkerRetirementMarker(memory, channelOffset);
           port.postMessage({
             type: "exec_retired",

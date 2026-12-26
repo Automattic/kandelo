@@ -63,6 +63,7 @@ impl EventfdRef {
         use wasm_posix_shared::epoll::{EPOLLIN, EPOLLRDNORM};
         crate::epoll::notify(crate::epoll::Source::Backing(crate::ofd::FileType::EventFd, handle),
             EPOLLIN | EPOLLRDNORM);
+        crate::wakeup::push_eventfd_changed(idx);
         super::fence::raise_wake();
     }
 }
@@ -824,4 +825,27 @@ fn find_fence_for_transfer(proc: &mut Process, request: u32, buf: &[u8], src: &S
         return Err(Errno::ETIME);
     }
     Err(park(state))
+}
+
+#[cfg(all(test, feature = "direct-entry"))]
+mod tests {
+    use super::*;
+
+    /// A fence signals an eventfd from another task's call, so it must wake a
+    /// thread asleep in an in-thread `read` of it, as a `write` does.
+    #[test]
+    fn a_syncobj_signal_wakes_an_eventfd_reader_asleep_in_thread() {
+        use crate::sleepq::{self, WaitChannel};
+        let state = crate::process::EventFdState { counter: 0, semaphore: false, write_refused: false };
+        let idx = crate::descriptor_backing::with_eventfds(|table| table.alloc(state));
+        let handle = -(idx as i64 + 1);
+        let word = crate::kernel_sync::WakeWord::new();
+        unsafe { sleepq::register(900_101, 900_101, WaitChannel::EventFd(idx as u32), &word) };
+        assert!(word.is_armed());
+        EventfdRef::acquire(handle).unwrap().signal();
+        let woke = !word.is_armed();
+        sleepq::unregister(&word);
+        assert!(woke);
+        crate::descriptor_backing::release_for_ofd(crate::ofd::FileType::EventFd, handle);
+    }
 }

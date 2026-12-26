@@ -51,7 +51,6 @@ interface ReadinessState {
       readonly readinessTimeoutMs?: number;
     };
   }>;
-  readonly hostReaped: Set<number>;
   readonly pendingCancels: Set<TestChannel>;
   readonly pendingPollRetries: Map<TestChannel, unknown>;
   readonly pendingSelectRetries: Map<TestChannel, unknown>;
@@ -150,6 +149,7 @@ function createHarness(
     ),
     kernel_handle_channel: handleChannel,
     kernel_set_current_tid: setCurrentTid,
+    kernel_trace_syscall: () => undefined,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
   };
   const gate = new KernelEntryGate();
@@ -170,7 +170,9 @@ function createHarness(
         "kernel_get_process_exit_signal",
         "kernel_get_fd_pipe_idx",
         "kernel_handle_channel",
+        "kernel_hold_if_stopped",
         "kernel_set_current_tid",
+        "kernel_trace_syscall",
         "kernel_take_process_timer_cleanup",
       ],
     ),

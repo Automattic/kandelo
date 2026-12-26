@@ -357,6 +357,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_park_that_waits_for_a_change_makes_it_work_to_settle() {
+        let mut parks = Parks::new();
+        parks.note_source_ready(WakeSource::Pipe(7));
+        assert!(!parks.awaits_settle(), "nothing is parked");
+        // An idle thread's futex wait.
+        parks
+            .park(4, 4, WaitKind::Futex, vec![WakeSource::Futex { pid: 4, addr: 64 }], None,
+                Resume::Futex { bitset: u32::MAX, timeout_ns: None })
+            .unwrap();
+        parks.note_source_ready(WakeSource::Pipe(7));
+        assert!(!parks.awaits_settle(), "it does not wait for a pipe");
+        let op = transfer(true, 7);
+        parks.park(4, 5, WaitKind::AdvisoryLock, vec![op.source()], None, Resume::Retry(op)).unwrap();
+        parks.note_source_ready(WakeSource::Pipe(8));
+        assert!(!parks.awaits_settle(), "nor does any park wait for that pipe");
+        parks.note_source_ready(WakeSource::Pipe(7));
+        assert!(parks.awaits_settle());
+        assert_eq!(parks.take_dirty_retry_waiters().len(), 1);
+        assert!(!parks.awaits_settle(), "the settle consumed it");
+    }
+
+    #[test]
     fn a_socket_timeout_answers_eagain_and_a_timed_transfer_is_never_restarted() {
         let mut parks = Parks::new();
         let timed = transfer(false, 7);

@@ -78,8 +78,7 @@ mkdir -p -- "$(dirname "$output")"
 stage="$(mktemp -d "$(dirname "$output")/.mariadb-test-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
 trap 'rm -rf -- "$stage"' EXIT
-node --import tsx "$SCRIPT_DIR/mariadb-test-source-copy.ts" "$stage/mysql-test" "$suite" \
-  "$stage/bootstrap-fixtures"
+"${xtask[@]}" mariadb-test stage "$stage/mysql-test" "$suite" "$stage/bootstrap-fixtures"
 unzip -q "$WASM_POSIX_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-catalogs"
 
 # Use shared upstream MTR defaults in both test hosts.
@@ -158,5 +157,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --artifact "message-catalogs=$stage/message-catalogs" --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \
   -o "$disk"
-node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
+"${xtask[@]}" vfs-image check-layout "$disk"
 mv -f -- "$disk" "$output"

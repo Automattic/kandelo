@@ -26,7 +26,6 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
     let stdout = "";
     let stderr = "";
     const host = new BrowserKernel({
-      kernelOwnedFs: true,
       onStdout: (bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes) => { stderr += new TextDecoder().decode(bytes); },
     });

@@ -1,0 +1,1 @@
+**A send that timed out no longer makes the program repeat a later call.** After a send on a socket with `SO_SNDTIMEO` gave up waiting, Kandelo could run whatever that thread did next a second time. A repeated `pthread_create`, for example, started two threads on one stack, and the program crashed or ended early. The timed-out send is now forgotten once it ends.

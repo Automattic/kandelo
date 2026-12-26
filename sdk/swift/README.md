@@ -185,6 +185,10 @@ inputs go through `env` inside it. The browser test uses a persistent root
 filesystem by default; `KANDELO_SWIFT_EPHEMERAL=1`, set the same way, runs
 it on an ephemeral one.
 
+`apps/browser-demos/test/swift-shell.spec.ts` runs the same program in the
+app's own shell, built with the optional compilers, when
+`KANDELO_EXTENDED_SHELL=1` is set.
+
 Status: the guest compiles, links and runs `test/posix.swift` on Node.js
 and in Chromium, Firefox and WebKit, on ephemeral and persistent root
 filesystems, from the `swift-browser-bundle` package's `swift.zip`. Times

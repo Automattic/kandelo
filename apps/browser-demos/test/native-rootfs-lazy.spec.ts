@@ -6,7 +6,7 @@ import { expect, test, type Page } from "../playwright-test";
 import { zipSync } from "fflate";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 test.use({ serviceWorkers: "block" });
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -25,7 +25,7 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
     let stderr = "";
     const downloads: Array<{ id: string; url: string; status: string }> = [];
     const diagnostics: Array<{ source: string; message: string }> = [];
-    const kernel = new BrowserKernel({ kernelOwnedFs: true,
+    const kernel = new BrowserKernel({
       onHostDiagnostic: (diagnostic: { source: string; message: string }) => diagnostics.push(diagnostic),
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },

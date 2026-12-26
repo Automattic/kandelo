@@ -14,7 +14,6 @@ const include = [
   "test/dri-ioctl-interrupt.test.ts",
   "test/file-shared-memory.test.ts",
   "test/kernel-clone-exit-entry.test.ts",
-  "test/kernel-ipc-shmat-entry.test.ts",
   "test/kernel-worker-copyback.test.ts",
   "test/process-wait-lifecycle.test.ts",
   "test/shared-memory-coherence.test.ts",
@@ -56,10 +55,8 @@ const include = [
   "test/fork-replay-gate.test.ts",
   "test/grouped-worker-objects.test.ts",
   "test/grouped-session-exit-publication.test.ts",
-  "test/thread-allocator.test.ts",
-  "test/fork-replay-host-parity.test.ts",
-  "test/process-generation-detach.test.ts",
-  "test/node-process-teardown-ordering.test.ts",
+  "test/keep-reachable.test.ts",
+  "test/thread-slots.test.ts",
 ];
 const evidenceClasses = new Map(readFileSync(
   new URL("../scripts/ci-vitest-evidence-classes.tsv", import.meta.url), "utf8",

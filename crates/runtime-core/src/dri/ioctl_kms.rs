@@ -787,7 +787,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // The new scanout fb is latched now (the client paints it before
             // the ioctl and reuses the old one only after the flip event),
             // and the flip completes at the next host vblank
-            // (`dri::retire_vblank`), which also sends the
+            // (`dri::retire_kgpu_vblank`), which also sends the
             // DRM_EVENT_FLIP_COMPLETE when, and only when, the caller asked
             // for one. libdrm's `drmModePageFlip → poll → drmHandleEvent`
             // loop therefore runs at refresh rate, not ioctl rate.
@@ -1389,7 +1389,7 @@ pub(crate) const DRM_VBLANK_WAIT_TIMEOUT_NS: i64 = 3_000_000_000;
 
 /// `DRM_IOCTL_WAIT_VBLANK`, following `drm_wait_vblank_ioctl`.
 ///
-/// The counter is the host's real vblank cadence (`dri::retire_vblank`,
+/// The counter is the host's real vblank cadence (`dri::retire_kgpu_vblank`,
 /// driven by the same present pump that retires page flips), never a
 /// synthesized value. A blocking wait returns EAGAIN, which parks the
 /// caller on the host's ordinary blocking-retry path; the vblank that

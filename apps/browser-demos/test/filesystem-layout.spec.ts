@@ -9,7 +9,7 @@ import { configureNewComputer, currentComputerMetadata } from "./support/compute
 import { runTerminalCommand } from "./support/terminal-command";
 
 for (const product of ["browser-lamp", "browser-wordpress-family"]) {
-  test(`FHS survives fresh browser composition of ${product}`, async ({ page, baseURL }) => {
+  test(`the browser keeps the filesystem layout of ${product}`, async ({ page, baseURL }) => {
     const imageUrl = await vfsImageUrlForProduct(page, product);
     await page.goto("/trap-signal-test.html");
     const result = await page.evaluate(async ({ imageUrl, workerUrl }) => {
@@ -18,6 +18,7 @@ for (const product of ["browser-lamp", "browser-wordpress-family"]) {
         return await new Promise<{
           error?: string; profile: string; helper: { mode: number; uid: number; gid: number };
           helperSource: string; service: string; phpFpm: string;
+          sqliteSite: string | null; mariadbSite: string | null;
           directories: Array<{ path: string; mode: number; uid: number; gid: number }>;
         }>((resolve, reject) => {
           worker.onmessage = event => resolve(event.data);
@@ -30,8 +31,16 @@ for (const product of ["browser-lamp", "browser-wordpress-family"]) {
     expect(result.helper).toMatchObject({ uid: 0, gid: 0 });
     expect(result.helper.mode & 0o7777).toBe(0o755);
     expect(result.helperSource).toContain("/run/mysqld/mysql.sock");
-    expect(result.service).toContain("command = /bin/sh /usr/libexec/mariadb-ready");
-    expect(result.phpFpm).toContain("depends-on = mariadb-ready");
+    expect(result.service).toContain("command = /bin/sh /usr/libexec/kandelo/mariadb-ready");
+    // The family's SQLite site must not wait for MariaDB, so only the other
+    // site's web server does. One PHP-FPM serves both.
+    for (const service of [result.phpFpm, result.sqliteSite]) {
+      if (service === null) continue;
+      if (product === "browser-lamp") expect(service).toContain("depends-on = mariadb-ready");
+      else expect(service).not.toContain("mariadb-ready");
+    }
+    if (product === "browser-lamp") expect(result.mariadbSite).toBeNull();
+    else expect(result.mariadbSite).toContain("depends-on = mariadb-ready");
     expect(result.directories.map(({ path }) => path)).toEqual([
       "/var/lib/mysql", "/var/lib/mysql/mysql", "/var/tmp/mysql",
       "/var/lib/mysql/test", "/var/log/mysql", "/run/mysqld",
@@ -61,15 +70,21 @@ test("the main shell uses FHS command paths and preserves the correct state acro
   const saved = await currentComputerMetadata(page);
   expect(saved.retention).toBe("saved");
   await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
+  // mandoc's `man -w` lists every page that names the command, so it also
+  // lists bash's builtins(1), whose NAME line names `kill`. The page `man
+  // kill` shows must still be the standalone command's kill(1).
   await runTerminalCommand(page,
     "ok=1; for path in /bin/*; do name=${path##*/}; [[ ! -e /usr/bin/$name ]] || ok=0; done; " +
     "[[ $(type -P bash) == /bin/bash && $(type -P grep) == /bin/grep && " +
-    "$(type -P make) == /usr/bin/make && $(type -P git) == /usr/bin/git && $ok == 1 ]] && " +
+    "$(type -P make) == /usr/bin/make && $(type -P git) == /usr/bin/git && " +
+    "$(type -P dmesg) == /bin/dmesg && $(type -P kill) == /bin/kill && $ok == 1 ]] && " +
+    '/bin/kill -0 "$$" && man -w kill | grep -qx /usr/share/man/man1/kill.1 && ' +
+    '[[ $(man kill) == "$(mandoc /usr/share/man/man1/kill.1)" ]] && ' +
     "printf 'FHS_COMMAND_PATHS_OK\\n'", "FHS_COMMAND_PATHS_OK");
 
   const marker = `fhs-${Date.now()}`;
   await runTerminalCommand(page,
-    `[[ $(readlink /var/run) == /run && -w /run/user/1000 ]] && ` +
+    `[[ $(readlink /var/run) == /run && $(stat -c %u:%g:%a /run/user/1000) == 1000:1000:700 ]] && ` +
     `printf 'retained\\n' > /var/tmp/${marker} && ` +
     `printf 'transient\\n' > /var/run/user/1000/${marker} && sync && ` +
     `printf 'FHS_STATE_SAVED\\n'`, "FHS_STATE_SAVED");

@@ -14,9 +14,9 @@
 #   scripts/check-determinism.sh diff <dir-a> <dir-b>
 #
 # Defaults build, together in each of the two builds, the main shell and the
-# image products that run software at build time: browser-nginx-php (opcache
-# prewarm), browser-wordpress (WordPress installer on SQLite) and browser-lamp
-# (MariaDB bootstrap + WordPress installer). `--product` (repeatable) replaces
+# image products that run software at build time: browser-web-stack (PHP
+# opcache and Python bytecode prewarm), browser-wordpress (WordPress installer
+# on SQLite) and browser-lamp (MariaDB bootstrap + WordPress installer). `--product` (repeatable) replaces
 # that list. browser-lamp is a known, documented exception (see
 # "Reproducible VFS image packages" in docs/package-management.md); the check
 # reports it, with the files inside the image that differ, rather than hiding it.
@@ -29,7 +29,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 SET="packages/sets/local-supported.toml"
 PRODUCTS=()
-DEFAULT_PRODUCTS=(browser-main-shell browser-nginx-php browser-wordpress browser-lamp)
+DEFAULT_PRODUCTS=(browser-main-shell browser-web-stack browser-wordpress browser-lamp)
 SCRATCH="${TMPDIR:-/tmp}/kandelo-determinism"
 REPORT="$REPO_ROOT/determinism-report.txt"
 JOBS="8"

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WasmModuleCache } from "../src/wasm-module-cache";
 import { wasmModuleImports } from "../src/wasm-module-reflection";
 import { importsStatCache } from "../src/stat-lease";
-import { moduleDeclaresPsync } from "../src/program-extensions";
 
 /** An empty module plus one custom section, so `tag` changes the bytes. */
 function moduleBytes(tag: string, padding = 0): ArrayBuffer {
@@ -378,6 +377,71 @@ describe("WasmModuleCache", () => {
     expect(compiles).toBe(2);
   });
 
+  it("shares one image per identified program across launches", async () => {
+    const cache = new WasmModuleCache();
+    const proof = { archiveKey: new Uint8Array(32).fill(7) };
+    const bytes = moduleBytes("shared");
+    const reopened = copy(bytes);
+    await cache.programModule(bytes, proof);
+    await cache.programModule(reopened, proof);
+
+    const image = cache.sharedProgramImage(bytes);
+    expect(image).toBeInstanceOf(SharedArrayBuffer);
+    expect(new Uint8Array(image)).toEqual(new Uint8Array(bytes));
+    // A later launch of the same content gets the same image, not a copy.
+    expect(cache.sharedProgramImage(reopened)).toBe(image);
+    // The image keeps its identity for fork and thread setup.
+    expect(cache.programTemplateId(image)).toEqual(cache.programTemplateId(bytes));
+    expect(cache.cachedModuleForOwnedBytes(image, "program"))
+      .toBe(await cache.programModule(bytes, proof));
+    const thread = await cache.threadModule(image, (source) => {
+      expect(source).toBeInstanceOf(ArrayBuffer);
+      return moduleBytes("shared-thread");
+    });
+    expect(thread).toBeInstanceOf(WebAssembly.Module);
+
+    // Different content never shares an image.
+    const other = moduleBytes("other");
+    await cache.programModule(other, { archiveKey: new Uint8Array(32).fill(8) });
+    expect(cache.sharedProgramImage(other)).not.toBe(image);
+  });
+
+  it("finds the shared image of content the kernel identified, without its bytes", async () => {
+    const cache = new WasmModuleCache();
+    const kernel = {} as WebAssembly.Instance;
+    const bytes = moduleBytes("known"), size = bytes.byteLength;
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size)).toBeUndefined();
+    await cache.programModule(bytes, { kernel, version: 5n });
+    const image = cache.sharedProgramImage(bytes);
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size)).toBe(image);
+    expect(cache.sharedProgramImage(image)).toBe(image);
+    // Another version, another kernel and another length are other programs.
+    expect(cache.sharedImageOf({ kernel, version: 6n }, size)).toBeUndefined();
+    expect(cache.sharedImageOf({ kernel: {} as WebAssembly.Instance, version: 5n }, size)).toBeUndefined();
+    expect(cache.sharedImageOf({ kernel, version: 5n }, size + 1)).toBeUndefined();
+
+    const archived = moduleBytes("archived"), archiveKey = new Uint8Array(32).fill(3);
+    await cache.programModule(archived, { archiveKey });
+    const archivedImage = cache.sharedProgramImage(archived);
+    expect(cache.sharedImageOf({ archiveKey }, archived.byteLength)).toBe(archivedImage);
+  });
+
+  it("drops a shared image once no holder keeps it", async () => {
+    const gc = forceGc();
+    const cache = new WasmModuleCache({ retention: noRetention });
+    const proof = { archiveKey: new Uint8Array(32).fill(9) };
+    const bytes = moduleBytes("transient");
+    await cache.programModule(bytes, proof);
+    let image: SharedArrayBuffer | null = cache.sharedProgramImage(bytes);
+    const first = new WeakRef(image);
+    image = null;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    expect(first.deref()).toBeUndefined();
+    const next = cache.sharedProgramImage(bytes);
+    expect(new Uint8Array(next)).toEqual(new Uint8Array(bytes));
+  });
+
   it("clear() drops every entry and retained module", async () => {
     const compile = vi.fn((bytes: ArrayBuffer) => WebAssembly.compile(bytes));
     const cache = new WasmModuleCache({ compile });
@@ -413,7 +477,6 @@ describe("program reflection in the kernel's realm", () => {
     try {
       expect(wasmModuleImports(module)).toEqual([{ module: "env", name: "callback", kind: "function" }]);
       expect(importsStatCache(module)).toBe(false);
-      expect(moduleDeclaresPsync(module)).toBe(false);
     } finally {
       imports.mockRestore();
     }

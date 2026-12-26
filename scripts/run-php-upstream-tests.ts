@@ -40,7 +40,7 @@ import {
 import { NodeKernelHost } from "../host/src/node-kernel-host";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
-import { preparePhpTestFixtures } from "../images/vfs/scripts/php-test-fixtures";
+import { prepareRuntimeMetadataXtask } from "./package-runtime-file";
 import {
   normalizePhpExtensionName as normalizeExtensionName,
   resolvePhpTestRuntime,
@@ -765,12 +765,6 @@ function unsupportedReason(test: PhptTest): string | null {
   ) {
     return "PHP DNS record-query functions are not enabled in the Kandelo PHP build";
   }
-  if (
-    test.rel.startsWith("Zend/tests/fibers/") ||
-    /\b(?:new\s+\\?Fiber|\\?Fiber::|ReflectionFiber|_?ZendTestFiber)\b/.test(source)
-  ) {
-    return "PHP Fibers require ucontext/boost context switching, which the Kandelo PHP build does not support yet";
-  }
   const sapiOnly = [
     "POST",
     "POST_RAW",
@@ -974,8 +968,8 @@ class NodePhpRunner implements PhpRunner {
     for (const [name, srcPath] of this.sharedExtensionPaths) {
       const destPath = join(destDir, `${name}.so`);
       // Binary resolver outputs are commonly symlinks into the content cache.
-      // A copied symlink would point outside this host-backed mount and be
-      // rejected by HostFileSystem's sandbox, so materialize the file bytes.
+      // A copied symlink would point outside this host-backed mount, where
+      // the guest finds nothing, so materialize the file bytes.
       copyFileSync(srcPath, destPath);
       chmodSync(destPath, 0o755);
     }
@@ -1046,7 +1040,6 @@ class NodePhpRunner implements PhpRunner {
           hostPath: this.sourceRoot,
           // Each runner owns its copy and writes generated sections between
           // guest invocations. No other native writer can race guest appends.
-          exclusiveNativeWriters: this.ownsSourceRoot,
           // The source tree is the PHPT workspace. Present it as owned by the
           // guest account selected for this run so non-root FPM/CLI coverage
           // exercises normal POSIX permission checks instead of a root-owned
@@ -2211,9 +2204,18 @@ async function main() {
   const sourceRoot = copySourceRootForNodeRunner(sourceInputRoot, 0);
   const runners: PhpRunner[] = [];
   try {
-    preparePhpTestFixtures(
-      sourceRoot,
-      join(REPO_ROOT, "tests/php-fixtures"),
+    // tools/xtask/src/php_test/fixtures.rs owns the fixture maintenance;
+    // the PHPT image stager applies the same edits to its own copy.
+    execFileSync(
+      prepareRuntimeMetadataXtask(REPO_ROOT),
+      [
+        "php-test",
+        "prepare-fixtures",
+        sourceRoot,
+        join(REPO_ROOT, "tests/php-fixtures"),
+      ],
+      // Keep stdout free for --json reports.
+      { cwd: REPO_ROOT, stdio: ["ignore", 2, 2] },
     );
     const runtime = resolvePhpTestRuntime(REPO_ROOT);
     const { phpPath, extensions: sharedExtensionPaths, icuData: icuRuntime } = runtime;

@@ -24,7 +24,7 @@ use wasm_posix_shared::Errno;
 static NEXT_HOST_NET_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub fn allocate_host_net_handle() -> Result<i32, Errno> {
     NEXT_HOST_NET_HANDLE
-        .fetch_update(
+        .try_update(
             core::sync::atomic::Ordering::Relaxed,
             core::sync::atomic::Ordering::Relaxed,
             |next| {
@@ -154,6 +154,15 @@ pub enum SocketState {
 }
 
 pub(crate) type UnixSocketName = IoRc<OnceCell<crate::IoBuffer<u8>>>;
+
+/// Per-message `IP_PKTINFO` overrides for an IPv4 datagram: the source
+/// address (`ipi_spec_dst`) and the interface it leaves through
+/// (`ipi_ifindex`). Zero in either field keeps the socket's own choice.
+#[derive(Clone, Copy, Default)]
+pub struct Ipv4DatagramSendControl {
+    pub source: Option<[u8; 4]>,
+    pub interface: u32,
+}
 
 /// Per-message routing and traffic-class overrides for an IPv6 datagram.
 #[derive(Clone, Copy, Default)]
@@ -798,6 +807,17 @@ fn next_socket_endpoint_id() -> u64 {
     }
 }
 
+/// See [`SocketInfo::stream_pipes`]. A direction is `None` once a Unix socket
+/// has shut it down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StreamPipes {
+    pub recv: Option<u32>,
+    pub send: Option<u32>,
+    /// The other end is outside the machine: the host moves the bytes
+    /// between these pipes and its own connection.
+    pub host_peer: bool,
+}
+
 /// Per-socket kernel state.
 ///
 /// `Clone` is hand-written (not derived) so that fork/spawn cloning
@@ -1003,6 +1023,34 @@ impl SocketInfo {
 
     pub(crate) fn is_tcp(&self) -> bool {
         self.sock_type == SocketType::Stream && matches!(self.domain, SocketDomain::Inet | SocketDomain::Inet6)
+    }
+
+    /// The kernel pipes of a connected stream socket: every `AF_UNIX` one, a
+    /// TCP connection within this machine, and one the host accepted for a
+    /// listener here. `None` for a connection the program opened to the
+    /// outside, whose bytes and readiness are the host's.
+    pub fn stream_pipes(&self) -> Option<StreamPipes> {
+        if self.sock_type != SocketType::Stream || self.state != SocketState::Connected {
+            return None;
+        }
+        let host_peer = match self.domain {
+            SocketDomain::Unix => false,
+            SocketDomain::Inet | SocketDomain::Inet6 => {
+                if self.host_net_handle.is_some() || self.recv_buf_idx.or(self.send_buf_idx).is_none() {
+                    return None;
+                }
+                let pipes = unsafe { crate::pipe::global_pipe_table() };
+                self.host_connection_id != 0
+                    || [self.recv_buf_idx, self.send_buf_idx].into_iter().flatten()
+                        .any(|idx| pipes.get(idx).is_some_and(|pipe| pipe.tcp_connection_id() != 0))
+            }
+            SocketDomain::Netlink => return None,
+        };
+        Some(StreamPipes {
+            recv: self.recv_buf_idx.map(|idx| idx as u32),
+            send: self.send_buf_idx.map(|idx| idx as u32),
+            host_peer,
+        })
     }
 
     /// Directly delegated or accepted through a host data stream.
@@ -1250,9 +1298,16 @@ impl SocketEndpoint {
         if socket.global_pipes {
             let pipes = unsafe { crate::pipe::global_pipe_table() };
             let tcp = socket.is_tcp();
-            let abortive = tcp && socket.linger_onoff != 0 && socket.linger_seconds == 0
+            // Closing with received bytes unread also resets, as on macOS
+            // and Linux: the peer must learn that they were lost (RFC 1122,
+            // 4.2.2.13).
+            let abortive = tcp
                 && match (socket.send_buf_idx, socket.recv_buf_idx) {
-                    (Some(send), Some(recv)) => pipes.abort_local_tcp(send, recv),
+                    (Some(send), Some(recv)) => {
+                        let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
+                        let unread = pipes.get(recv).is_some_and(|pipe| !pipe.is_empty());
+                        (no_linger || unread) && pipes.reset_local_tcp(send, recv)
+                    }
                     _ => false,
                 };
             if let Some(index) = socket.send_buf_idx {
@@ -1263,7 +1318,9 @@ impl SocketEndpoint {
             }
             if let Some(index) = socket.recv_buf_idx {
                 if let Some(pipe) = pipes.get_mut(index) {
-                    if tcp && !abortive && !socket.shut_rd {
+                    // A read shutdown didn't end the connection for the
+                    // peer, so closing afterwards is still orderly.
+                    if tcp && !abortive {
                         pipe.close_read_end_orderly();
                     } else {
                         pipe.close_read_end();

@@ -1,4 +1,4 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import { installProductManifest, readProductManifest } from "./product-manifest";
 
 export const MARIADB_UID = 101;

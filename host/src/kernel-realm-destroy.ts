@@ -1,3 +1,5 @@
+import { formatErrorSummary } from "./host-diagnostic";
+
 export const PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS = 30_000;
 
 export function closeKernelRealmStorage(resources: readonly (() => void)[]): void {
@@ -10,7 +12,7 @@ export function closeKernelRealmStorage(resources: readonly (() => void)[]): voi
     }
   }
   if (failures.length > 0) {
-    const details = failures.map(error => error instanceof Error ? error.message : String(error));
+    const details = failures.map(formatErrorSummary);
     throw new AggregateError(failures, `kernel storage close failed: ${details.join("; ")}`);
   }
 }
@@ -27,7 +29,7 @@ export async function closeKernelRealmStorageAsync(
     }
   }
   if (failures.length > 0) {
-    const details = failures.map(error => error instanceof Error ? error.message : String(error));
+    const details = failures.map(formatErrorSummary);
     throw new AggregateError(failures, `kernel storage close failed: ${details.join("; ")}`);
   }
 }
@@ -109,8 +111,7 @@ export async function awaitGracefulKernelRealmDestroyOutcome(
     ].filter((failure): failure is string => failure !== undefined);
     return { result, failure: failures.length > 0 ? failures.join("; ") : undefined };
   } catch (error) {
-    return { result: null, failure: "graceful kernel-worker detach failed: " +
-      (error instanceof Error ? error.message : String(error)) };
+    return { result: null, failure: "graceful kernel-worker detach failed: " + formatErrorSummary(error) };
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }

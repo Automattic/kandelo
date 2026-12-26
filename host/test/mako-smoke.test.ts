@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { localBinariesDir, resolveBinary, tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord } from "../src/input/host-input";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -173,7 +174,7 @@ describe.skip("mako — upstream notification daemon on wlcompositor + dbus", ()
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // A scale-2 output, so the toast has a scale to discover. mako reads
         // it from wl_surface.enter and sizes its buffer from it, which is why

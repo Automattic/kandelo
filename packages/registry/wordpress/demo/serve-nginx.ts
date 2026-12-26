@@ -2,8 +2,8 @@
  * serve-nginx.ts — WordPress behind nginx + PHP-FPM on the Node host.
  *
  * Boots the same fully virtualized dinit/nginx/PHP-FPM/WordPress VFS image
- * used by the browser demo. dinit starts wp-config-init, SMTP capture,
- * PHP-FPM, and nginx from /etc/dinit.d.
+ * used by the browser demo. dinit starts SMTP capture, PHP-FPM, and nginx
+ * from /etc/dinit.d.
  *
  * Usage:
  *   npx tsx packages/registry/wordpress/demo/serve-nginx.ts [port]
@@ -34,14 +34,11 @@ async function main() {
     configure: (fs) => configureWordPressRuntime(fs, {
       port,
       freshSqliteDatabase: true,
-      phpFpmWorkers: 6,
     }),
     env: [
       "HOME=/root",
       "TERM=xterm-256color",
       "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin",
-      "WP_APP_PATH=/",
-      "WP_PROTO=http",
     ],
   });
 

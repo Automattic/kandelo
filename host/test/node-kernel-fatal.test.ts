@@ -90,8 +90,10 @@ async function startingHost(host: NodeKernelHost): Promise<{
   const init = host.init(new ArrayBuffer(8));
   const worker = await Promise.race([
     vi.waitFor(() => {
-      const worker = workerMock.MockNodeWorker.instances.at(-1);
-      if (!worker?.lastMessage("init")) throw new Error("Kernel worker has not received init");
+      // The host also starts the Worker supervisor beside the kernel Worker;
+      // the kernel Worker is the one that receives init.
+      const worker = workerMock.MockNodeWorker.instances.findLast((candidate) => candidate.lastMessage("init"));
+      if (!worker) throw new Error("Kernel worker has not received init");
       return worker;
     }),
     init.then(() => { throw new Error("Kernel worker initialized before sending ready"); }),

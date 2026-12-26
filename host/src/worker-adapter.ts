@@ -11,7 +11,17 @@ export interface WorkerHandle {
 }
 
 export interface WorkerAdapter {
-  createWorker(workerData: unknown): WorkerHandle;
+  /**
+   * Start a Worker with `workerData`. `transfer` moves objects in it (the
+   * Worker supervisor's `KernelPortMessage` port) instead of copying them.
+   */
+  createWorker(workerData: unknown, transfer?: Transferable[]): WorkerHandle;
+  /**
+   * In-thread kernel: what the adapter sends each spare Worker it starts, so
+   * the spare instantiates its kernel instance before a launch takes it
+   * (`DirectPrepareMessage`). Undefined: send nothing.
+   */
+  setSparePreparation?(preparation: () => DirectKernelPreparation | undefined): void;
 }
 
 // --- Mock implementation for testing ---
@@ -104,12 +114,14 @@ import { Worker, type WorkerOptions } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
+import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node-worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
 // recurse through Wasm frames. Keep the default high enough for stack-heavy
@@ -218,7 +230,8 @@ export class NodeWorkerAdapter implements WorkerAdapter {
   private _compiledEntry: URL | false | undefined;
   private _bundledSourceEntry: URL | false | undefined;
   private readonly initializeByMessage: boolean;
-  private injectedVforkStartFailure = false;
+  private _programCode: NodeWorkerCode | false | undefined;
+  private sparePreparation: (() => DirectKernelPreparation | undefined) | undefined;
   // WHY: a spare waits for Kandelo's init message, so only the built-in
   // entry, which reads that message, takes spares. An unused spare is
   // unref'd: it must not keep the embedding Node process alive.
@@ -229,9 +242,12 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       worker.unref();
       worker.once("error", failed);
       worker.once("exit", failed);
+      postSparePreparation(worker, this.sparePreparation);
       return worker;
     },
-    (worker) => void worker.terminate(),
+    // A Node Worker can be terminated mid-start: it has no module requests to
+    // cancel. terminate() resolves once the thread has stopped.
+    (worker) => worker.terminate(),
   );
 
   constructor(
@@ -293,13 +309,44 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     return null;
   }
 
+  /**
+   * The built-in entry as CommonJS, with the code cache its Workers share
+   * (node-worker-code-cache.ts). `node:vm` can start CommonJS from cached
+   * code, but not a module.
+   */
+  private resolveProgramCode(): NodeWorkerCode | null {
+    if (this._programCode === undefined) {
+      const entry = this.initializeByMessage && process.versions.bun === undefined
+        ? this.resolveCompiledCommonJsEntry() ?? this.bundleSourceEntry("cjs")
+        : null;
+      this._programCode = entry === null ? false : {
+        entry: fileURLToPath(entry),
+        cache: createNodeWorkerCodeCache(statSync(entry).size),
+      };
+    }
+    return this._programCode || null;
+  }
+
+  private resolveCompiledCommonJsEntry(): URL | null {
+    const compiled = this.resolveCompiledEntry();
+    if (compiled === null) return null;
+    const commonJs = new URL(compiled.href.replace(/\.js$/, ".cjs"));
+    return commonJs.href !== compiled.href
+      && compiledWorkerEntryIsCurrent(fileURLToPath(this.entryUrl), fileURLToPath(commonJs))
+      ? commonJs : null;
+  }
+
   private initializeWorker(
     worker: Worker,
     initialization: ReturnType<typeof nodeWorkerInitialization>,
+    transfer: Transferable[],
   ): WorkerHandle {
     if (initialization.transport === "message") {
       try {
-        worker.postMessage(initialization.initialMessage);
+        worker.postMessage(
+          initialization.initialMessage,
+          transfer as unknown as import("node:worker_threads").Transferable[],
+        );
       } catch (error) {
         // The Worker exists by this point. Do not leave a realm waiting
         // forever for an init value that structured clone rejected.
@@ -307,18 +354,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         throw error;
       }
     }
-    // WHY: only the built-in entry waits for another init message after a
-    // process ends idle (worker-entry.ts), so only its Workers return to
-    // the spare pool.
-    return new NodeWorkerHandle(
-      worker,
-      initialization.transport === "message"
-        ? (idle) => this.spares.give(idle, (failed) => {
-          idle.once("error", failed);
-          idle.once("exit", failed);
-        })
-        : undefined,
-    );
+    return new NodeWorkerHandle(worker);
   }
 
   /**
@@ -329,16 +365,16 @@ export class NodeWorkerAdapter implements WorkerAdapter {
    * this fallback is specific to Node.js running directly from source.
    */
   private resolveBundledSourceEntry(): URL | null {
-    if (this._bundledSourceEntry !== undefined) {
-      return this._bundledSourceEntry || null;
-    }
+    this._bundledSourceEntry ??= this.bundleSourceEntry("esm") ?? false;
+    return this._bundledSourceEntry || null;
+  }
+
+  private bundleSourceEntry(format: "esm" | "cjs"): URL | null {
     if (
       this.entryUrl.protocol !== "file:" ||
       !this.entryUrl.pathname.endsWith(".ts")
-    ) {
-      this._bundledSourceEntry = false;
-      return null;
-    }
+    ) return null;
+    const name = format === "esm" ? "worker-entry.mjs" : "worker-entry.cjs";
 
     try {
       const require = createRequire(currentModuleUrl());
@@ -351,12 +387,12 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         entryPoints: [fileURLToPath(this.entryUrl)],
         bundle: true,
         platform: "node",
-        format: "esm",
+        format,
         target: "es2022",
         // Nothing is written here. The name only anchors the source map's
         // relative paths, and it sits at the same depth under tmpdir() as
         // the directory the bundle is installed in below.
-        outfile: join(tmpdir(), "kandelo-worker-entry", "worker-entry.mjs"),
+        outfile: join(tmpdir(), "kandelo-worker-entry", name),
         write: false,
         // WHY linked, not inline: every guest process Worker parses the
         // bundle. An inline map (about 3.5 MB of base64) stays in each
@@ -366,8 +402,8 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         logLevel: "silent",
       });
       const outputs = result.outputFiles ?? [];
-      const contents = outputs.find((file) => file.path.endsWith(".mjs"))?.contents;
-      const map = outputs.find((file) => file.path.endsWith(".mjs.map"))?.contents;
+      const contents = outputs.find((file) => file.path.endsWith(name))?.contents;
+      const map = outputs.find((file) => file.path.endsWith(`${name}.map`))?.contents;
       if (!contents || !map) throw new Error("esbuild produced no worker entry");
       // WHY a content-addressed path: every adapter (each kernel session,
       // test host and tool run) bundles the same source. A fresh temporary
@@ -379,7 +415,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       // a running host may still start a Worker from is ever deleted.
       const digest = createHash("sha256").update(contents).update(map).digest("hex").slice(0, 32);
       const outdir = join(tmpdir(), `kandelo-worker-entry-${digest}`);
-      const outfile = join(outdir, "worker-entry.mjs");
+      const outfile = join(outdir, name);
       // The path is predictable and the temporary directory may be shared
       // with other users, so never run a file found there on trust: reuse
       // it only when its bytes are exactly this bundle.
@@ -411,35 +447,26 @@ export class NodeWorkerAdapter implements WorkerAdapter {
           rmSync(partial, { force: true });
         }
       }
-      this._bundledSourceEntry = pathToFileURL(outfile);
-      return this._bundledSourceEntry;
+      return pathToFileURL(outfile);
     } catch {
       // A failed build writes nothing, so falling back to tsx leaves no
       // abandoned output behind.
-      this._bundledSourceEntry = false;
       return null;
     }
   }
 
-  createWorker(workerData: unknown): WorkerHandle {
-    // Test-only fault boundary for the production DeferredWorker factory.
-    // The mode check leaves kernel/top-level/ordinary Workers untouched, and
-    // the one-shot throw occurs exactly where a native Worker constructor can
-    // fail synchronously after vfork has crossed child_may_access_memory.
-    if (
-      process.env.KANDELO_TEST_VFORK_WORKER_START_FAILURE === "once"
-      && !this.injectedVforkStartFailure
-      && typeof workerData === "object"
-      && workerData !== null
-      && (workerData as { forkMode?: unknown }).forkMode === 1
-    ) {
-      this.injectedVforkStartFailure = true;
-      throw new Error("injected vfork Worker constructor failure");
-    }
+  createWorker(workerData: unknown, transfer: Transferable[] = []): WorkerHandle {
+    // The kernel Worker's adapter (SupervisedWorkerAdapter) carries the
+    // test-only vfork start failure; this adapter runs in the supervisor.
     const initialization = nodeWorkerInitialization(
       workerData,
       this.initializeByMessage,
     );
+    // A custom entry reads workerData, which this adapter starts without a
+    // transfer list; only the built-in entry's init message carries one.
+    if (transfer.length > 0 && initialization.transport !== "message") {
+      throw new Error("a custom Worker entry cannot receive transferred objects");
+    }
     const spare = initialization.transport === "message"
       ? this.spares.take()
       : undefined;
@@ -447,15 +474,34 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     return this.initializeWorker(
       spare ?? this.constructWorker(initialization.workerDataValue),
       initialization,
+      transfer,
     );
   }
 
-  /** Terminate the spare Workers. Launched Workers keep their own owners. */
-  dispose(): void {
-    this.spares.dispose();
+  setSparePreparation(preparation: () => DirectKernelPreparation | undefined): void {
+    this.sparePreparation = preparation;
+  }
+
+  /**
+   * Terminate the spare Workers; resolves once each has stopped. Launched
+   * Workers keep their own owners.
+   */
+  dispose(): Promise<void> {
+    return this.spares.dispose();
   }
 
   private constructWorker(workerDataValue: unknown): Worker {
+    const code = this.resolveProgramCode();
+    if (code !== null) {
+      return new Worker(
+        NODE_WORKER_CODE_BOOTSTRAP,
+        nodeWorkerOptions({ ...NODE_WORKER_INIT_BY_MESSAGE, code }, {
+          eval: true,
+          execArgv: nodeCompiledWorkerExecArgv(),
+        }),
+      );
+    }
+
     // Try the compiled JS entry first (much faster startup — avoids tsx
     // bootstrap which takes >500ms with 10+ concurrent workers).
     const compiledEntry =
@@ -490,35 +536,9 @@ export class NodeWorkerAdapter implements WorkerAdapter {
 }
 
 export class NodeWorkerHandle implements WorkerHandle {
-  /** The Worker's process ended idle and its realm waits for another. */
-  private idle = false;
-  /** The Worker went back to the spare pool; this handle no longer owns it. */
-  private released = false;
-  private readonly exitHandlers = new Set<(code: number) => void>();
-
-  constructor(
-    private worker: Worker,
-    private readonly recycle?: (worker: Worker) => boolean,
-  ) {
-    if (recycle) {
-      // worker-entry.ts marks memory_quiescent reusable when the process's
-      // activation returned and left no timer, handle or port listener: the
-      // realm then waits for its next init message instead of closing.
-      // Installed before any owner's listener; owners still receive the
-      // message unchanged.
-      worker.on("message", (message: { type?: string; reusable?: boolean }) => {
-        if (message?.type === "memory_quiescent" && message.reusable === true) {
-          this.idle = true;
-          // An idle realm, like an unused spare, must not keep the embedding
-          // Node process alive.
-          worker.unref();
-        }
-      });
-    }
-  }
+  constructor(private worker: Worker) {}
 
   postMessage(message: unknown, transfer?: Transferable[]): void {
-    if (this.released) return;
     if (transfer) {
       // WHY: WorkerHandle exposes the browser transfer vocabulary so shared
       // callers use one host-neutral contract. Narrow it only at the Node
@@ -537,40 +557,15 @@ export class NodeWorkerHandle implements WorkerHandle {
   on(event: "exit", handler: (code: number) => void): void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string, handler: (...args: any[]) => void): void {
-    if (this.released) {
-      if (event === "exit") this.exitHandlers.add(handler);
-      return;
-    }
-    if (event === "exit") this.exitHandlers.add(handler);
     this.worker.on(event, handler);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void {
-    if (event === "exit") this.exitHandlers.delete(handler);
-    if (!this.released) this.worker.off(event, handler);
+    this.worker.off(event, handler);
   }
 
   async terminate(): Promise<number> {
-    if (this.released) return 1;
-    if (this.idle && this.recycle) {
-      // WHY: the kernel terminates a process's Worker when it retires the
-      // process. Starting a Worker realm and evaluating the entry costs a
-      // fork, exec or spawn more than its init, so an idle realm goes back
-      // to the spare pool instead. It holds no process state: its Memory,
-      // instance and channel are unreachable once its activation returned.
-      // Detach this owner's listeners, then report the exit that terminate
-      // would have caused, with terminate's code.
-      this.released = true;
-      const worker = this.worker;
-      for (const event of ["message", "messageerror", "error", "exit", "online"]) {
-        worker.removeAllListeners(event);
-      }
-      if (!this.recycle(worker)) void worker.terminate();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      for (const handler of [...this.exitHandlers]) handler(1);
-      return 1;
-    }
     return this.worker.terminate();
   }
 }

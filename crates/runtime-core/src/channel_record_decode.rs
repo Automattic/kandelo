@@ -35,7 +35,7 @@
 //! - No `data[i]` indexing that can panic: all reads go through
 //!   [`slice::get`], mapping a miss to the appropriate error.
 
-use crate::IoBuffer;
+use crate::{InlineList, IoBuffer};
 
 use wasm_posix_shared::channel_record::{
     span_kind_is_valid, IOVEC_ARRAY_COUNT_OFFSET, IOVEC_ARRAY_ENTRIES_OFFSET,
@@ -71,7 +71,7 @@ pub struct DecodedSyscall<'a> {
     /// The six syscall scalar words, carried unchanged.
     pub scalars: [i64; 6],
     /// The validated pointer-argument spans, in descriptor order.
-    pub spans: IoBuffer<ResolvedSpan<'a>>,
+    pub spans: InlineList<ResolvedSpan<'a>, MAX_SPANS>,
 }
 
 /// One validated span resolved to a byte slice that borrows the input.
@@ -185,10 +185,10 @@ pub fn decode(data: &[u8], data_capacity: usize) -> Result<DecodedSyscall<'_>, D
 
     // The header+descriptor region is reserved; a payload span may not collide
     // with it. Seed the top-level occupied set with that interval.
-    let mut occupied = IoBuffer::try_with_capacity(span_count + 1).map_err(|_| DecodeError::Memory)?;
-    occupied.push((0, desc_end));
+    let mut occupied = InlineList::<(usize, usize), { MAX_SPANS + 1 }>::new();
+    occupied.try_push((0, desc_end)).map_err(|_| DecodeError::SpanCountOverflow)?;
 
-    let mut spans = IoBuffer::try_with_capacity(span_count).map_err(|_| DecodeError::Memory)?;
+    let mut spans = InlineList::new();
     for i in 0..span_count {
         // Descriptor position is within `desc_end <= data_capacity`.
         let dpos = RECORD_HEADER_BYTES
@@ -210,7 +210,7 @@ pub fn decode(data: &[u8], data_capacity: usize) -> Result<DecodedSyscall<'_>, D
         // Only non-empty ranges occupy space and can overlap.
         if end > start {
             check_no_overlap(&occupied, start, end)?;
-            occupied.push((start, end));
+            occupied.try_push((start, end)).map_err(|_| DecodeError::SpanCountOverflow)?;
         }
 
         let nested = match kind {
@@ -223,12 +223,9 @@ pub fn decode(data: &[u8], data_capacity: usize) -> Result<DecodedSyscall<'_>, D
             _ => None,
         };
 
-        spans.push(ResolvedSpan {
-            kind,
-            arg_index,
-            bytes,
-            nested,
-        });
+        spans
+            .try_push(ResolvedSpan { kind, arg_index, bytes, nested })
+            .map_err(|_| DecodeError::SpanCountOverflow)?;
     }
 
     Ok(DecodedSyscall {
@@ -658,10 +655,18 @@ mod tests {
 
     #[test]
     fn decoder_admission_is_distinct_from_malformed_input_and_releases_scratch() {
-        let data = RecordBuilder::new().build();
+        // Flat spans are held inline, so decoding them needs no memory; a
+        // nested span's entry table is allocated.
+        let mut flat = RecordBuilder::new();
+        flat.spans.push(SpanSpec::Flat { kind: SPAN_KIND_IN_PTR, arg_index: 1, payload: b"hello".to_vec() });
+        let flat = flat.build();
+        let mut nested = RecordBuilder::new();
+        nested.spans.push(SpanSpec::Iovec { arg_index: 1, buffers: vec![b"hello".to_vec()] });
+        let data = nested.build();
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(baseline);
+            assert_eq!(decode(&flat, flat.len()).unwrap().spans.len(), 1);
             assert_eq!(decode(&data, data.len()), Err(DecodeError::Memory));
             let malformed = [0u8; RECORD_HEADER_BYTES];
             assert_eq!(decode(&malformed, malformed.len()), Err(DecodeError::BadMagic));

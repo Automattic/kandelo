@@ -48,7 +48,7 @@ export function runNativeFileFixtures(toolPath: string) {
             (func (export "_start") i32.const 0 call $fork drop))`;
           const bytes = compileFixture(tool, directory, source, [
             "--entry", role === "side" ? "env.fork" : "kernel.kernel_fork",
-            "--post-optimize", optimization,
+            "--resume", "replay", "--post-optimize", optimization,
           ]);
           const buffer = Uint8Array.from(bytes).buffer;
           assert.deepEqual(
@@ -80,7 +80,7 @@ function assertProductionReplay(tool: string, directory: string): void {
     (func (export "run") (result i32) (local $saved i32)
       global.get $visits i32.const 1 i32.add global.set $visits
       i32.const 7 local.set $saved call $leaf local.get $saved i32.add))`;
-  const bytes = compileFixture(tool, directory, source, ["--post-optimize", "none"]);
+  const bytes = compileFixture(tool, directory, source, ["--resume", "replay"]);
   const module = new WebAssembly.Module(bytes);
   const memory = new WebAssembly.Memory({ initial: 8 });
   let nextFrame = 65_536;

@@ -148,8 +148,8 @@ later checkout change: after switching branches or pulling, the published
 projection still reflects the tree it was built from, so run `./run.sh
 local-build` (or `./run.sh local-build --plan` to see what is stale) again.
 
-A supported-tree build also checks the binaries its consumers name
-(`scripts/check-browser-binary-supply.ts`). Right after planning, before any
+A supported-tree build also checks the binaries its consumers name, which
+`scripts/check-browser-binary-supply.ts` finds. Right after planning, before any
 node builds, every binary the browser app imports must be an output of a
 package the supported set builds; what images need is their products'
 dependency closure, which the planner already enforces. After publication,
@@ -313,20 +313,9 @@ keys:
   guest packages only if the guest ABI epoch or package build inputs also
   changed.
 
-The PR change-scope detector should classify paths by effect:
-
-- **Package build input**: can change package cache keys or built
-  output bytes; run the package build/validation for the affected
-  packages and their transitive dependents.
-- **Kernel/runtime**: can change the fresh kernel/runtime/test side of
-  the system; build the package set from source and test it against the
-  fresh kernel.
-
 Do not use a package rebuild as a proxy for "tests should run."
-Kernel/runtime PRs still run their targeted validation without
-rebuilding unaffected packages. Unknown non-doc paths should also run
-the non-package test gate as a fail-safe, but should not trigger a
-package rebuild unless they are package build inputs.
+A kernel or runtime change still needs its targeted validation, and does
+not rebuild unaffected packages.
 
 ### Current package-backed root and shell images
 
@@ -336,7 +325,10 @@ The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 record lazy addresses, sizes, digests, and original-program companions in a
 build-local fragment. It passes the base manifest and that fragment to
 `xtask vfs-image build`. Both commands run in the resolver's own executable.
-Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+A direct `scripts/build-rootfs.sh` run uses the same two commands, but lets
+`prepare-rootfs` ask the binary resolver which file serves each output, or
+read one tree named by `ROOTFS_BINARIES_DIR`. The package list is always a manifest fragment;
+the earlier TOML package configuration is no longer read. The shell recipe
 uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
 and preserve its kernel ABI. The same command accepts the package selection
 for a partial shell.
@@ -345,7 +337,7 @@ The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
-`lazy-archive` with `required=` for a deferred bundle. Deferred bundle
+`lazy-archive` for a deferred bundle. Deferred bundle
 registration records the size and digest from the built package output,
 which both hosts verify when downloading it. Keep locked dependency versions in
 `packages/registry/shell/package.toml`. The shell checks the recipe graph
@@ -453,8 +445,8 @@ the package build, writing no image, when any of three limits is exceeded:
 | `maxEagerFiles` | Count of the same files | Many small files cost directory and inode records and boot work beyond their bytes |
 | `maxCompressedBytes` | Size of the zstd-19 `shell.kandelo-disk` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
 
-The measurement (`images/vfs/scripts/image-eager-budget.ts`) walks the
-composer's own tree just before serialization, so it runs on the normal
+The measurement (`tools/xtask/src/vfs_image_build/eager_budget.rs`) walks
+the composer's own tree just before serialization, so it runs on the normal
 package path rather than as a separate check over a published artifact.
 `xtask vfs-image describe` reads the written image the way the kernel does
 and agrees with it: the eager set is its entries of `kind` `file` that
@@ -507,14 +499,17 @@ Installed guest paths follow [Kandelo's FHS layout](filesystem-layout.md),
 including lazy archive members and package runtime files. Shipped tools use
 one canonical command path and leave `/usr/local` to the administrator.
 
-A VFS image package (`nginx-php-vfs`, `wordpress`, `lamp`, …) is cached by
+A VFS image package (`web-stack-vfs`, `wordpress`, `lamp`, …) is cached by
 its cache key like any other package, so two builds under the same key must
 produce the same bytes. When they do not, the resolver keeps whichever build
 published first ("concurrent cache winner differs from staged build; winner
 preserved and receipts recorded") and writes a
 `.<key>.kandelo-rebuild-mismatch.<a>.<b>.json` receipt beside the cache
-entry. Two worktrees building the same key then disagree about the artifact,
-and the second build's bytes are thrown away.
+entry. Two builds of the same key then disagree about the artifact, and the
+later build's bytes are thrown away. Builds of one key no longer overlap (see
+[Concurrent builds of one cache key](#concurrent-builds-of-one-cache-key)),
+so the mismatch shows up when an existing key is rebuilt, such as with
+`--rebuild`.
 
 What each producer step does to keep its bytes a function of its inputs:
 
@@ -539,14 +534,14 @@ What each producer step does to keep its bytes a function of its inputs:
   the serialized copy and zeroes the file-cache persistence arena (matching
   upstream's shared-memory path), so allocator padding cannot leak into
   cache files. It also clears the unused user-function argument-default field
-  in the serialized copy. Actual defaults remain in their bytecode. The Nginx
-  with PHP-FPM, standalone WordPress and LAMP images also seed the build
+  in the serialized copy. Actual defaults remain in their bytecode. The Web
+  Stack, standalone WordPress and LAMP images also seed the build
   guest's entropy at the image epoch. Repeated compiles with real entropy
   changed bytes and checksums in their `.bin` files.
   `host/test/opcache-prewarm.test.ts`
   runs the prewarm twice, more than a second apart, and requires identical
   `.bin` files. OPcache also records each source file's mtime, and a runtime
-  with `opcache.validate_timestamps=1` (`nginx-php-vfs`) unlinks any entry
+  with `opcache.validate_timestamps=1` (`web-stack-vfs`) unlinks any entry
   whose recorded mtime differs from the shipped file's; "writes entries a
   timestamp-validating runtime accepts" in the same file covers that.
 - **Build-time installers** (`images/vfs/scripts/wordpress-preinstall.ts`).
@@ -711,9 +706,9 @@ a `.vfs` or `.kandelo-disk` differs it decodes both images and names the
 differing files inside them. `check-determinism diff <dir-a> <dir-b>` does
 this for two already-built trees, and `run` accepts `--product` more than
 once (for example `--product browser-main-shell --product
-browser-nginx-php`) to build and compare several products together.
+browser-web-stack`) to build and compare several products together.
 `scripts/check-determinism.sh` does so by default for the main shell and the
-three images that run software at build time (`browser-nginx-php`,
+three images that run software at build time (`browser-web-stack`,
 `browser-wordpress`, `browser-lamp`); `browser-lamp` is expected to fail
 until the known gap above is closed. From a
 cold source cache `run` does not currently complete when `faketime` is on
@@ -962,13 +957,14 @@ override individual fields under `[outputs.fork_optimization]`.
 
 ```toml
 [fork_optimization]
-post = "Oz"
+pre = "Oz"
 
 [[outputs]]
 name = "tool"
 wasm = "tool.wasm"
 
 [outputs.fork_optimization]
+pre = "none"
 require_facts = true
 
 [[outputs]]
@@ -976,14 +972,29 @@ name = "helper"
 wasm = "helper.wasm"
 
 [outputs.fork_optimization]
+resume = "replay"
 pre = "O2"
-post = "Os"
+post = "Oz"
 ```
 
-`pre` accepts `none` (the default), `O2` and `Oz`. `post` accepts `Os`
-(the default), `O2` and `Oz`. `require_facts` defaults to false. Set it
-to true when the output must use compiler facts with at least one linked
-function binding. It is incompatible with pre-optimization.
+`pre` accepts `none` (the default), `O2` and `Oz`. `require_facts` defaults
+to false. Set it to true when the output must use compiler facts with at
+least one linked function binding. It is incompatible with
+pre-optimization. Leave `pre` at `none` unless a measurement of the program
+favors it: optimizing first makes most programs slower. The instrumenter
+refuses it for a program that links the SDK's guest-local continuations, whose
+placeholder functions must reach it as they were linked
+([optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)).
+
+`resume` chooses how the output resumes its saved fork frames. `on-demand`
+(the default) emits capture code only and lets the host generate the
+resuming code (the
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension; see [on-demand resume](fork-instrumentation.md#on-demand-resume)).
+`replay` compiles the resuming code into the program. `post` chooses the
+optimizer level after replay instrumentation: `Os` (the default), `O2` or
+`Oz`. On-demand output runs no post-optimizer, because its resume map names
+exact offsets in the instrumented code, so `post` needs `resume = "replay"`.
 
 The installer applies nondefault profiles to raw wasm32 main executables
 that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
@@ -1017,7 +1028,10 @@ fork_instrumentation = "disabled"
 The recipe produces `probe.wasm`. Before publication, the normal resolver invokes
 `wasm32posix-shared-memory` and creates a deterministic ZIP containing executable
 `program.wasm`. The derived output must disable ordinary fork instrumentation
-because translation consumes the already instrumented source. Chained outputs,
+because translation consumes the already instrumented source. A source that
+resumes forks on demand, as the default does, is translated with its fork
+resume map, so its grouped variant resumes on demand too
+([fork instrumentation](fork-instrumentation.md#on-demand-resume)). Chained outputs,
 side modules, stale ABI contracts and unsupported architectures are rejected;
 this setting currently supports SDK memory32 executables only. The source remains
 ordinary and is never rewritten. Adding an output follows the existing
@@ -1088,13 +1102,27 @@ its variant from the library's validated cache entry, each with its size,
 SHA-256 and program-mirror path. The shell composer installs both as lazy
 files, like every program it adds: the library at its guest path and the
 variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
-(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+(`tools/xtask/src/vfs_image_build/resolver_inputs.rs`); two packages that load one
 library install it once, and different bytes at one path are refused. A
 static link is not a run-time load: libinput links libudev.a and lists
 nothing, so a compositor image carries no `libudev.so.1` on its account.
 A partial image's closure holds only its selected programs, so it carries
 only what they load. Both declarations enter the declaring package's cache
 key.
+
+**Linked shared libraries.** A program that is
+[linked against a shared library](sdk-guide.md#programs-that-share-libraries)
+names it in its own file, and so does a library linked against another. The
+resolver reads the names there, so neither the program's package nor the image
+declares anything, and `runtime_libraries` stays for libraries that programs
+open with `dlopen`. The library's package says in `[[side_modules]]` where it is
+installed, as above; the file name in `guest_path` must be its `-soname`. An
+image then gets every library that the programs in its dependency closure
+name, and the libraries those need. A build fails when an output names a
+library that no package in its closure installs, unless the package itself
+provides it. The resolver does not look inside an output that is an archive:
+a package that ships its programs only in one still has to list their libraries
+in `runtime_libraries`.
 
 A library with `[[side_modules]]` is the one kind of library the program
 mirror carries: each side module and its grouped variant are projected under
@@ -1109,11 +1137,9 @@ cache key. Every mirror carries them: the source-only projection
 (`local-binaries/source-only-v1`) copies them, and a `--binaries-dir`
 publication of the resolver cache (a host that uses fetched binaries) links
 them into the library's generation under the cache's `libs/` namespace,
-which the binary resolver accepts as a fetched generation and
-`scripts/stage-portable-resolver-binaries.sh` transports beside program
-generations. The direct local tier (`local-binaries/programs/`) holds
-program generations only; a local build serves a library's side modules
-from the source-only projection.
+which the binary resolver accepts as a fetched generation. The direct local
+tier (`local-binaries/programs/`) holds program generations only; a local
+build serves a library's side modules from the source-only projection.
 The binary resolver's executable-program policy (an entry point, the ABI
 export, only the program extensions every backend supports) judges every
 projected member named `.wasm` except a library's side modules. The
@@ -1129,8 +1155,10 @@ executables.
 A side module takes its libc, and anything else it does not define, from the
 program that loads it: each function it imports from `env` and each symbol it
 imports through `GOT.func` or `GOT.mem` must be an export of the program, or
-`dlopen` fails ("unresolved side module binding: <symbol>", from libc's
-loader as it binds the module's imports). A static program links
+`dlopen` fails ("unresolved side module binding: <symbol>: <library>", from
+libc's loader as it binds the module's imports). wasm-ld gives each exported
+symbol a row in the program's dynamic symbol index, and the loader binds from
+that row ([side module mapping version 2](program-extensions.md#side-module-mapping-version-2)). A static program links
 only the libc members it calls, so it must be linked with
 `-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
 (`tools/xtask/src/side_module_imports.rs`):
@@ -1142,8 +1170,9 @@ only the libc members it calls, so it must be linked with
   without it). The recipe derives it from the installed module with
   `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
   The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
-  activation provides, the loader's own globals, tables and memory, and the
-  module's own exports are left out. Fresh outputs, cache admission and receipt
+  activation provides, the loader's own globals, tables and memory, the
+  module's own exports, and its weak imports, which it can do without, are
+  left out. Fresh outputs, cache admission and receipt
   validation refuse a list that differs from the module.
 - **The flags.** The resolver hands every package whose dependency closure
   lists a library in `runtime_libraries` the union of those lists in
@@ -1232,16 +1261,15 @@ executable and one runtime archive: both paths move under the package directory
 and form one closure. Rust's complete TOML parser generates
 `packages/registry/program-packages.json`, a closed, versioned projection of
 package identity, target arches, exact source artifacts, resolver mirror paths,
-fork policy, and runtime-file metadata. TypeScript and shell consumers read
-that JSON; neither reparses `package.toml`.
+fork policy, and runtime-file metadata. Consumers read that JSON or ask
+`xtask`; none reparses `package.toml`.
 
 Schema `kandelo-program-packages-v2` records every library, program, and source
 package's manifest SHA-256 and cache key in both wasm32 and wasm64 consumer
 contexts. A source package has the same cache key in both contexts because its
 identity is architecture-independent. Each projected program also records its
 complete transitive selected dependency identity for every supported
-architecture. The host resolver, standalone shell bundle, and browser scanner
-therefore validate the same first-hit registry context before accepting a
+architecture. The resolver and browser scanner therefore validate the same first-hit registry context before accepting a
 program mirror. Dependency order has no selection meaning and names must be
 unique. The Rust generator emits a deterministic order so the generated JSON
 is reproducible and CI can detect stale projections. Runtime consumers compare
@@ -1299,8 +1327,8 @@ The root passed to `program-index` or `program-index-check` must be the
 highest-priority existing root in `WASM_POSIX_DEPS_REGISTRY`. Generate a lower
 root's committed fallback with the registry suffix beginning at that root.
 `build-deps check` verifies every present index against its own suffix context.
-Many processes regenerate the index: vitest global setup and every vitest
-worker, `build-programs.sh`, `prepare-host-package.sh`, and `local-build`.
+Several processes regenerate the index: vitest global setup,
+`build-programs.sh`, and `local-build`.
 Each computes the projection first, then publishes it under one lock file,
 `<registry-root>/.program-packages.json.kandelo-index.lock`. The writer takes
 that lock before it looks at the existing index, so another writer's
@@ -1313,29 +1341,51 @@ so it is released when its holder exits, even after a crash.
 
 `program-index-context-check` is the stricter consumer boundary: it skips
 nonexistent optional roots, requires an index for every existing configured
-root, and validates each in its exact suffix context. Source-checkout program
-resolution runs that Rust check before consuming generated policy.
-The standalone `wasm-posix-host` package ships the same projection under
-`wasm/`, so installed consumers retain closure and fork policy without carrying
-source manifests.
+root, and validates each in its exact suffix context.
 
-`scripts/resolve-binary.sh` runs a checked-in standalone Node bundle generated
-from the same TypeScript resolver, so clean checkouts do not need
-`node_modules` merely to probe fetched artifacts. After changing the resolver
-or its policy dependencies, regenerate and verify that bundle with
-`scripts/build-resolve-binary-bundle.sh` and
-`scripts/test-resolve-binary-bundle.sh`.
-For program paths the wrapper incrementally builds the current release xtask
-and exports its path as `WASM_POSIX_XTASK_BIN`. A direct caller may provide that
-override, but doing so is an attestation that the executable was prepared from
-the current source; the resolver deliberately does not rebuild an explicit
-caller-owned tool path.
+### Finding a built artifact
+
+`crates/artifact-resolver` holds the only rules for which file serves a name
+such as `kernel.wasm` or `programs/bash/bash.wasm`. It tries
+`local-binaries/source-only-v1`, `local-binaries`, `binaries` and `host/wasm`
+in that order. Rust tools call it as a library. Everything else uses one of:
+
+- `scripts/resolve-binary.sh PATH...` prints one path per line.
+- `host/src/binary-resolver.ts` has the synchronous functions that the Node
+  host, tests and Vite use. It holds no rules; it sends the names to
+  `xtask resolve-artifacts --batch`.
+- `xtask check-artifact-closures` reports every built package that would not
+  resolve.
+
+All of them run the xtask that `scripts/prepare-xtask.sh` builds from the
+checkout, or the one named by `WASM_POSIX_XTASK_BIN`. A caller that sets the
+variable vouches that the program was built from the current source.
+
+A lookup reads the package manifests, not the generated index, so it always
+follows the current registry. It hashes a package's build inputs only when it
+must check that a linked build is the current one. A lookup that finds the
+package in the source-only tree takes about 0.06 s, and one that checks a link
+about 0.2 s.
+
+Each lookup call runs one short xtask process and nothing stays resident.
+Starting xtask is 6-8 ms of that. A resident process would therefore save
+little, and it would have to be started, stopped, kept current with changing
+files, and reached over a channel that synchronous callers can block on. The
+choice can be revisited when lookups are cheap enough for the start to show,
+or when a caller has many lookups it cannot send together. Callers see only
+the functions above, so none of them would change. Until then, ask for several
+names in one call: they share one reading of the registry and one view of the
+trees.
+
+An installed host package has no xtask and no index. It holds a fixed set of
+files, so it finds each one by its name under `wasm/`.
+`scripts/prepare-host-package.sh` decides what goes in; if the package ever
+carries program packages, their completeness is to be checked there.
 
 A registry directory without a regular `package.toml` is an ordinary
 non-package path, matching Rust's lookup. A regular manifest is a first-hit
-claim on that package name. If that selected package has no contextual
-identity, a selected program has no program projection, or either manifest
-digest is stale, package-owned lookup fails. Undeclared
+claim on that package name. If that selected package declares no program
+artifacts, package-owned lookup fails. Undeclared
 nested members and the former flat spelling of a package-owned output are
 errors too; they never fall through to scalar lookup. This also rejects stale
 nested paths after a package changes from multi-member to scalar. All public
@@ -1343,14 +1393,12 @@ resolver entries reject
 absolute, backslash, drive-prefixed, empty-component, `.`/`..`, and NUL path
 spellings. `tryResolveBinary` returns `null` only for genuine absence and
 rethrows corruption, policy rejection, and malformed package state.
-Consumers that probe many unrelated optional programs synchronously use
-`tryResolveBinaries`: it performs one source-projection freshness check, then
-returns one path or `null` per request. This is intentionally different from
-`tryResolveBinarySet`, which requires every requested path to be the complete
-closure of one package and returns that closure from one provenance tier.
-Batching independent probes does not weaken package closure validation:
-requests that belong to the same package share one complete, pinned
-generation, even when the caller requests only some members or repeats one.
+Consumers that need several files use `resolveBinaries` or
+`tryResolveBinaries`: one call reads the registry once, then answers each
+request. Names that belong to the same package share one complete, pinned
+generation, even when the caller asks for only some of its files or repeats
+one. `tryResolveBinarySet` also requires that all of the named files exist, or
+none.
 
 Tier membership alone is not a package identity. Every selected symlink under
 the mutable `local-binaries/` or `binaries/` mirrors must resolve through its
@@ -1359,18 +1407,8 @@ generation root must be a canonically named direct child of the program-cache
 namespace (or, for a library's side modules, of the library-cache namespace); a local generation root must be a direct child of that package's
 hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
-exists. A versioned installed host package is one immutable installation
-identity, so a complete
-all-regular-file closure under its `wasm/` tree remains supported;
-regular-file/symlink mixtures and installed symlink closures are rejected.
-Relocatable prepared workspaces preserve fetched package identity by copying
-each referenced canonical generation under `.ci-test-binary-cache/programs/`
-and rewriting the `binaries/` mirrors as contained relative symlinks. Consumers
-must select that transported cache explicitly with
-`WASM_POSIX_BINARY_CACHE_ROOT`; the resolver does not implicitly trust a hidden
-directory merely because it is inside a source checkout. Formula-test
-publication and conformance-workspace packing share one staging helper so
-neither path can regress to identityless regular-file mirrors.
+exists. Regular files are accepted as a package only in the source-only tree,
+whose receipt names each one.
 
 Changing a package from a multi-member directory layout to a scalar flat path
 does not delete the former package directory. The generated projection makes
@@ -1587,12 +1625,6 @@ supported. The package recipe must test the exact runtime through `erlexec` in
 both the generic Node and Chromium runners, and the Node proof must require the
 fork descendant rather than accepting output as a proxy for process exit.
 
-The disabled legacy `erlang-vfs` compatibility recipe consumes `erlang`'s
-declared runtime archive through the resolver; it does not read a
-recipe-directory install tree or user cache. Its opt-in VFS image copies the
-complete archive under `/usr/lib/erlang`, preserves executable modes,
-and includes ABI metadata. Staging does not publish that image.
-
 ### `arches`
 
 `arches = ["wasm32", "wasm64"]` declares which target architectures
@@ -1617,7 +1649,7 @@ only in their work root" below):
 arches = ["wasm32", "wasm64"]
 ```
 
-The resolver cache and `binary-resolver.ts` are arch-aware
+The resolver cache and the binary resolver are arch-aware
 independent of this field — `arches` only governs which arches the
 local-build DAG resolves for a package. A locally-built wasm64 artifact
 still populates `local-binaries/programs/wasm64/...` regardless of what
@@ -1794,16 +1826,13 @@ There is no remote-fetch tier: a cache miss always falls through to a
 local source build.
 
 `cache_root` is `WASM_POSIX_BINARY_CACHE_ROOT` when set, otherwise
-`$XDG_CACHE_HOME/kandelo` or `$HOME/.cache/kandelo`. Rust, TypeScript, the
-standalone resolver bundle, and Vite share this override. Absolute values are
-used directly; relative values are anchored at the Kandelo repository root so
-different process working directories cannot silently select different
-caches. Installed npm consumers without a Kandelo source root must use an
-absolute value. The resolver also exports the exact selected root to every
+`$XDG_CACHE_HOME/kandelo` or `$HOME/.cache/kandelo`. Rust and Vite share this
+override. Absolute values are used directly; relative values are anchored at
+the Kandelo repository root so different process working directories cannot
+silently select different caches. The resolver also exports the exact selected root to every
 source-build child as `WASM_POSIX_BINARY_CACHE_ROOT`. This value comes from
 that invocation's `ResolveOpts`, not from ambient child state, so nested
-Rust, TypeScript, and standalone resolver calls share the direct
-dependencies' cache identity.
+resolver calls share the direct dependencies' cache identity.
 
 The SDK's `pkg-config` wrapper filters inherited host-library search paths so a
 native Nix library cannot satisfy a Wasm configure probe. Today that filter
@@ -1861,6 +1890,11 @@ that doesn't respect them cannot be cached safely.
 `local-build` passes its current executable as `WASM_POSIX_XTASK_BIN` to
 recipes. Output and runtime-file metadata queries reuse that source-built driver rather
 than compiling another xtask inside every recipe's private Cargo roots.
+The sysroot check that runs before each package build computes the GL
+driver's key with it too. A `cargo run` that rebuilds xtask replaces the shared
+binary while other packages are starting it, and macOS can kill a process
+whose binary is replaced at that moment. (Cargo before 1.102 replaced it on
+macOS even with nothing to rebuild.)
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
@@ -1915,7 +1949,7 @@ companion generations below the reserved
 `programs/<arch>/.originals/<package>/<cache-key>/` namespace. Originals are
 associated data, not executable/runtime members that change scalar layout.
 Companions become durable before executable activation and are never replaced
-with different content at the same generation path. The default Node resolver
+with different content at the same generation path. The binary resolver
 uses the executable's selected tier to identify the companion. When it selects
 the local SourceOnly projection, the companion path and receipt use that
 projection's cache key. The `less` recipe is the
@@ -1931,13 +1965,15 @@ immutable originals before executable links, retaining scalar/package layouts
 and revalidating originals before each executable mutation. Default asset
 collection binds original paths to the same selected executable generation;
 missing executables cannot bypass that binding through literal-path fallback.
-The rootfs manifest generator also consumes these dependency bindings, either
+`xtask vfs-image prepare-rootfs` also consumes these dependency bindings, either
 through the inherited variable or explicit `--original-inputs` argument
-(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Both eager and lazy programs
-retain readonly lazy originals; unrelated data files remain ordinary data.
-Standalone selected SourceOnly trees consult their recorded declarations even
-if a program's original reference was stripped. An opaque resolved-output map
-without local prepared bytes cannot be combined with original bindings yet.
+(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Without either, a direct
+rootfs build asks the binary resolver for each output's original. Rust checks
+every binding against the
+program's own reference. Both eager and lazy programs retain readonly lazy
+originals; unrelated data files remain ordinary data. Standalone selected
+SourceOnly trees consult their recorded declarations even if a program's
+original reference was stripped.
 Generated references must round-trip through the image-owned lazy grammar;
 unsupported original names are refused before registration, including literal
 percent escapes that would otherwise name a different file after decoding.
@@ -2152,9 +2188,10 @@ Two shared locations outside the work root are intentionally written during
 builds and are safe under concurrency. `scripts/run-wasm-fork-instrument.sh`
 rebuilds `tools/bin/wasm-fork-instrument` when its input-hash stamp is stale,
 staging under a per-process name and publishing with `mv`. The VFS image
-builders' source cache (`images/vfs/scripts/source-extract-helper.ts`, under
-`$XDG_CACHE_HOME/kandelo` or `~/.cache/kandelo`) downloads to a per-process
-partial file and extracts to a per-process directory before renaming it into
+builders' source cache (`cargo xtask package-source`, under
+`$XDG_CACHE_HOME/kandelo/vfs-build-sources` or
+`~/.cache/kandelo/vfs-build-sources`) publishes each verified archive
+atomically and extracts to a per-process directory before renaming it into
 place.
 
 ### Toolchain on PATH
@@ -2276,7 +2313,8 @@ The contract:
   toolchain the build image carries. Ruby's build runs its wasm32 `miniruby`
   this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
-  `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
+  `scripts/guest-build.ts`, `tools/xtask/src/guest_build.rs`,
+  `host/src/node-guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
   host runtime are part of the output's identity.
 - The workspace is mounted read-write at `/build` and must be a copy under
@@ -2290,7 +2328,12 @@ The contract:
   runner refuses them.
 - The command runs as root with an exact environment: `PATH=/usr/bin:/bin`,
   `HOME=/build/.home`, `TMPDIR=/build/.tmp`, `LC_ALL=C`, `TZ=UTC0`,
-  `SOURCE_DATE_EPOCH`, and any `--env` additions. `--env` cannot replace those.
+  `SOURCE_DATE_EPOCH`, `KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`, and any
+  `--env` additions. `--env` cannot replace those. The last keeps every
+  fork-capable program the build links as wasm-ld wrote it, as the cross SDK
+  does, so `install_local_binary` instruments it with the recipe's fork
+  settings. A program the build links and runs during the build therefore
+  cannot fork (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)).
 - Files the guest creates reach the host as mode `0600`; the guest's `chmod`
   is not persisted to the host. Set output modes on the host while installing.
   A program the build links can still be run in the same command, because the
@@ -2648,9 +2691,8 @@ rootfs base plus only the packages you name:
 ./run.sh browser --partial                # serve what is built, no full local-build
 ```
 
-Every image that embeds the shell has a partial build: `shell`, `nginx`,
-`nginx-php`, `nginx-python`, `wordpress`, `lamp`, `web-stack` and
-`wordpress-family`. For an image derived from the shell, the partial image
+Every image that embeds the shell has a partial build: `shell`,
+`wordpress`, `lamp`, `web-stack` and `wordpress-family`. For an image derived from the shell, the partial image
 is that image's normal build with the partial shell in place of the
 canonical one: its own packages (nginx, PHP, MariaDB, ...) are all present.
 Images that do not embed the shell already build without it and have no
@@ -2702,8 +2744,8 @@ completeness check unchanged; with one it holds the image to that
 selection: every file a selected package owns is present, every file an
 unselected package owns is absent. The image's metadata records the
 selection (`partialSelection`), and
-`images/vfs/scripts/describe-partial-image.ts` reads the selection and
-activities back from the built image for `partial.json`.
+`xtask partial-image` reads the selection and activities back from the
+built image for `partial.json`.
 
 Because the narrowed `shell` recipe and every image built on it have their
 own cache keys, they sit in the shared on-disk cache beside the canonical
@@ -2818,12 +2860,13 @@ non-replacing `rename(2)`. Readers in other worktrees either see the full
 previous version of the cache entry or the full new one — never a partial
 write.
 
-If two builds of the same cache key race, the first `rename` wins.
+If two builds of the same cache key still race, the first `rename` wins.
 The second discards its own staging directory and keeps the winner,
 whether it sees the canonical path before renaming or its own `rename`
 is refused because the winner landed in between (`ENOTEMPTY` or
 `EEXIST`). Identical inputs yield identical outputs, so keeping either
-copy is correct.
+copy is correct. Current builds do not race this way (next section); the
+rule covers builds by code older than the per-key lock.
 
 This race rule covers creation of a previously absent cache key. Maintenance
 that deliberately removes an existing key—force-source rebuild or stale-cache
@@ -2839,6 +2882,46 @@ A crashed build (process killed mid-script) leaves its `.work-<pid>-<n>` and
 `.build-stage-<pid>-<n>` directories behind. The next resolve of the same key
 stages under a new pid, so the leftovers never conflict; `cache-gc` removes
 them once their pid is gone and they are a day old.
+
+### Concurrent builds of one cache key
+
+Every checkout on the machine shares the cache, so several worktrees running
+`./run.sh prepare-browser`, `setup` or `local-build` at once can all miss the
+same key. Without coordination each would compile it in its own staging
+directory, and all but the first to publish would throw their work away. For
+a package like clang that is hours of compile time and several GiB of disk
+per extra build.
+
+A build therefore holds an exclusive `flock(2)` on the key's lock file,
+`.<generation>.kandelo-build-lock` beside the cache entry, from just before
+it compiles until after it publishes. This applies to every path that
+compiles into the cache: `local-build` and `bootstrap` nodes, and
+`build-deps resolve` and the packages it builds on the way. On a miss the
+resolver takes the lock and then checks the cache again. A build that finds
+the key locked prints one line, such as
+
+```text
+clang@23.1.3: waiting for another build of cache key clang-23.1.3-rev7-wasm32-abi56-<key> to finish (lock …)
+```
+
+and blocks until the holder finishes. If the holder published, the waiter
+reuses the entry and reports it as cached; if the holder failed, the waiter
+builds it.
+
+The wait has no timeout. The kernel releases a `flock` when its holder's
+descriptor closes, including when the holder crashes or is killed, so a
+dead builder never blocks the others. The descriptor is close-on-exec, so a
+build script's children cannot keep a crashed builder's key locked. Cache
+hits take no key lock. A build takes the cache's shared garbage-collection
+lock before any key lock, and collection never waits for its own lock, so
+the two locks cannot deadlock.
+
+Lock files are empty and stay beside their generation. Once the generation
+is gone and the lock file is at least a day old, `cache-gc` may move it to
+its trash, but only after taking the lock itself without waiting. A builder
+checks after locking that the path still names the file it locked, and
+locks the path again if collection moved it, so two builds never hold
+different lock files for one key.
 
 ## Cache garbage collection
 
@@ -2880,6 +2963,7 @@ age/size collection and automatic collection retain their existing scope.
 | `.work-<pid>-*`, `.build-stage-<pid>-*`, `.git-inputs-<pid>-*`, `.source-only-dispose-<pid>-*`, `.kandelo-receipt-tmp-<pid>` | The owning pid is not running and the entry is at least a day old. |
 | `.tmp-<label>-archive-<pid>-<counter>` incomplete archive download | The owning pid is not running and the entry is at least a day old. Collected in either scanned cache. |
 | Receipt/provenance/last-used sidecar whose generation directory is gone | At least a day old. |
+| `.<generation>.kandelo-build-lock` per-key build lock | Its generation is gone (or collected in the same pass), the file is at least a day old, and no build holds the lock. |
 | `.<key>.kandelo-rebuild-mismatch.*.json` diagnostic | No generation with that key remains and the file is older than the age limit. |
 | Root record whose checkout or projection is gone | Always (it protects nothing). |
 
@@ -2959,7 +3043,9 @@ starts while a collection holds the lock waits for it. Ordinary Rust resolver
 builds also hold their cache's shared lock. Ordinary cache consumers without
 locking or last-use tracking, and builds run by code older than this mechanism
 take no lock; the one-day floor on debris and orphaned sidecars exists for
-them. An ordinary generation's recent-use floor uses its directory and
+them. A build that compiles a key also holds that key's lock (see
+[Concurrent builds of one cache key](#concurrent-builds-of-one-cache-key)),
+always after the shared cache lock. An ordinary generation's recent-use floor uses its directory and
 sidecar mtimes; it cannot account for unrecorded reads by older checkouts.
 Choose the ABI floor for checkouts you have moved past.
 
@@ -2997,9 +3083,8 @@ Colon-separated. First hit wins — later entries have lower priority,
 like `$PATH`. This is how third parties bring their own packages
 without patching the repo: they drop a `<lib>/package.toml` into their
 own directory tree, generate that root's `program-packages.json`, and prepend
-it to the registry path. Rust builds, TypeScript resolution, and
-`scripts/resolve-binary.sh` use the same exact roots and first-hit package
-selection.
+it to the registry path. Builds and artifact lookup use the same exact roots
+and first-hit package selection.
 
 Generate the external root's index against `external:main`. That complete top
 index includes external programs and every selected lower program, each with
@@ -3299,9 +3384,8 @@ Declarations in the registry:
 | file | `read_only = "accept-unenforced"` | libmagic's `apprentice_map` seals a loaded compiled magic database (`.mgc`) with `PROT_READ` as hardening and refuses the database if that fails. Nothing writes the map afterwards. Text databases, such as the shipped `/usr/share/misc/magic`, never reach the call. |
 
 Packages whose `mprotect` callers only widen access link `-lkandelo-mprotect`
-and declare nothing. PHP links it too: Zend's fiber stack guard gets
-`ENOTSUP`, and `Fiber::start()` throws a catchable exception ("Fiber stack
-protect failed") instead of reaching `makecontext()`.
+and declare nothing. PHP links it too, for OPcache. Its fibers need no fiction:
+Kandelo's fiber backend for Zend allocates fiber stacks without a guard page.
 
 A library package cannot declare a fiction, so a library's `mprotect` callers
 reach its consumers one of three ways:
@@ -3464,7 +3548,7 @@ kept in
 | `libinput` | `patches/0003-meson-build-libinput-as-a-library.patch`: build the library with `library()` instead of `shared_library()`. | Upstream hard-codes a shared library, which ignores `default_library=static`; Kandelo links statically. | Upstreamable: honour `default_library`. |
 | `gtk3` | `src/gtklabel-queue-resize-widget.patch`: pass the `GtkWidget` pointer, not the `GtkLabel` one, to `gtk_widget_queue_resize()` in `gtk_label_style_updated()`. | Upstream type defect. Clang 23 makes `-Wincompatible-pointer-types` an error by default, so `gtklabel.c` stopped compiling. Backport of GTK commit `a3e82f20a1a1` (3.24.36). | Drop when the pinned GTK 3 release is 3.24.36 or later. |
 | `glibmm`, `fmt` | `glibmm/src/libcxx-contenttype-string.patch`, `fmt/src/include-cstdlib.patch`. | Upstream defects against current libc++ (a removed `char_traits<unsigned char>`, a missing `<cstdlib>` include). | Drop when the pinned upstream versions carry the fixes. |
-| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with `RUST_LIBC_UNSTABLE_MUSL_V1_2_3`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. These stay package-local because librsvg's environment script does not apply the SDK ports in `sdk/rust/crate-patches/`. |
+| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with 64-bit `time_t`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. These stay package-local because librsvg's environment script does not apply the SDK ports in `sdk/rust/crate-patches/`. |
 | Every Rust package built through `scripts/package-rust-build-env.sh` | `sdk/rust/crate-patches/psm-0.1.21.patch`, `psm-0.1.26.patch`, `psm-0.1.32.patch`: assemble a Kandelo `wasm32` stack switch that moves `__stack_limit` and `__stack_base` with `__stack_pointer`, and restores the caller's window on return. | Upstream `psm` moves only `__stack_pointer`, so Kandelo's stack-window check raises `SIGSEGV` on the first `stacker` segment switch. `stacker` cannot read Kandelo's stack limit, so its outermost `maybe_grow` always switches. Affects `rustc`; the helper rejects a lockfile that selects an unported `psm` version. `wasm32posix-cargo` and the in-guest `cargo` apply the same ports to user projects. | Upstream `target_os = "kandelo"` support in `psm` with the same window protocol. See [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports). |
 
 ## Out of scope

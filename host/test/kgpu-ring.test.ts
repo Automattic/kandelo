@@ -113,6 +113,18 @@ describe("ByteRing", () => {
     expect(producer.wakeConsumer()).toBe(false);
   });
 
+  it("does not wake an idle consumer for an empty ring", () => {
+    // Two workers that each ask this after every pass would otherwise wake
+    // each other for ever.
+    const producer = ByteRing.create(256);
+    const consumer = new ByteRing(producer.buffer);
+    expect(consumer.idle()).toBe(true);
+    expect(producer.wakeConsumer()).toBe(false);
+    // The consumer still counts as idle: the next record wakes it.
+    expect(producer.push(record(8, 1))).toBe(true);
+    expect(producer.wakeConsumer()).toBe(true);
+  });
+
   it("wakes a blocked producer exactly when room is freed", () => {
     const producer = ByteRing.create();
     const consumer = new ByteRing(producer.buffer);

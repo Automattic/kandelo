@@ -1,0 +1,1 @@
+After `shutdown(SHUT_RD)` on a loopback TCP socket, the peer's writes now keep succeeding, as on macOS, Linux and the BSDs, instead of failing with `EPIPE` and raising `SIGPIPE`.

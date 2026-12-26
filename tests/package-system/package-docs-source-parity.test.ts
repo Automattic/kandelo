@@ -93,6 +93,5 @@ describe("upstream man-page packages", () => {
       resolverPath: `programs/wasm32/${docs}.zip`,
       mountPrefix: "/usr/",
     });
-    expect(spec?.requiredMember).toMatch(/^share\/man\/man[1-9]\/[^/]+\.[1-9]$/);
   });
 });

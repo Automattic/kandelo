@@ -673,6 +673,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn admission_judges_the_fork_artifact_contract() {
+        let mut f = Fixture::new();
+        // Complete fork-instrumented programs are admitted, whether they carry
+        // their resume code or have it generated on demand.
+        for program in [
+            &include_bytes!("../../../abi/program-fixtures/v56/echo.wasm")[..],
+            include_bytes!("../../../abi/program-fixtures/v56/environment-lifecycle.wasm"),
+        ] {
+            let token = f.target(program);
+            assert!(matches!(f.admission(token), Ok(Admission::Program)));
+        }
+        // A program that imports kernel.kernel_fork without instrumentation
+        // is refused here, before the host compiles it.
+        let token = f.target(include_bytes!("../../../abi/program-fixtures/v56/raw-fork.wasm"));
+        let Ok(Admission::Refused(failures)) = f.admission(token) else {
+            panic!("an uninstrumented fork caller was admitted");
+        };
+        assert!(failures.iter().any(|failure| failure.starts_with(
+            "missing required kandelo.wpk_fork.capabilities capability"
+        )), "{failures:?}");
+    }
+
+    #[test]
     fn only_current_group_members_admit_a_grouped_retained_executable() {
         let mut f = Fixture::new();
         let token = f.target(&grouped(3));

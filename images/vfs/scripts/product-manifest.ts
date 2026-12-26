@@ -1,13 +1,19 @@
 import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files";
-import { matchesTreeExclusion, type ManifestNode } from "../../../tools/mkrootfs/src/manifest";
-import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import { manifestEntries, type ManifestNode } from "../lib/manifest-entries";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { loadTrackedDemoConfig } from "./tracked-demo-config";
 import { KANDELO_DEMO_CONFIG_PATH } from "../../../web-libs/kandelo-session/src/demo-config";
+
+// WHY TypeScript: binds a product fragment's artifacts into an in-process
+// image the way `cargo xtask vfs-image build --artifact` does, for TypeScript
+// tests and the fixture helpers they call (dinit-image-helpers.ts,
+// mariadb-image-helpers.ts, populateWordPressFirstBootSecrets). No image
+// build calls it; WordPress staging (stage-wordpress-build.ts) only imports
+// constants from a module that also imports this one. Removal condition:
+// those tests build their fixtures with the Rust builder.
 
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -28,9 +34,8 @@ type ProductArtifact = Uint8Array | string | ProductTree;
 export function readProductManifest(fragment: string) {
   const [name, section] = fragment.split("#");
   const path = fileURLToPath(new URL(`../manifests/products/${name}.kandelo-manifest`, import.meta.url));
-  const entries = loadManifestFile(path, section);
-  validateManifestEntries(entries);
-  return entries;
+  // Rust parses and validates the fragment as the image builder does.
+  return manifestEntries(path, section);
 }
 
 /**
@@ -143,4 +148,11 @@ function indexTree(
     }
   }
   return count;
+}
+
+/** Match a path below the staged tree's root before opening the entry. */
+function matchesTreeExclusion(relative: string, pattern: string): boolean {
+  if (pattern.startsWith("*")) return relative.endsWith(pattern.slice(1));
+  if (pattern.endsWith("/")) return relative.startsWith(pattern);
+  return relative === pattern;
 }

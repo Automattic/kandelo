@@ -630,6 +630,9 @@ fn write_helpers<T: FunctionTransform>(
         report.largest_encoded_function = report.largest_encoded_function.max(function.byte_len());
         let bytes = function.into_raw_body();
         write_u32(spool, u32::try_from(bytes.len())?)?;
+        // A generated activation (the staged loader's driver) records resume
+        // offsets like a source body.
+        transform.place_function(spool.stream_position()?)?;
         spool.write_all(&bytes)?;
         report.helper_functions += 1;
     }

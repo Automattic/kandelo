@@ -14,13 +14,19 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
 mod artifact;
-mod compose;
+pub(crate) mod ci_base;
+pub(crate) mod compose;
 mod derived;
 mod eager_budget;
+pub(crate) mod edit;
+pub(crate) mod entries;
 mod image_tree;
 mod inherit;
+pub(crate) mod layout;
 mod lazy_state;
-mod ordered_json;
+mod materialize;
+pub(crate) mod node_archives;
+pub(crate) mod ordered_json;
 pub(crate) mod perl_source;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
@@ -36,10 +42,13 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
 With --base <disk> or --standalone-product, path#section selects one stage and path#* selects all stages.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
-Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --metadata-json <file> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
 Use --product-overlay with --base to record the current ABI and validate a product overlay.\n\
 Use --eager-overlay with --base to reuse lazy artifact declarations as resident files.\n\
+Use --materialize-lazy <program-mirror> with --base to make every inherited deferred file resident,\n\
+reading kandelo-lazy:programs/... from <program-mirror>/programs/... and checking each SHA-256;\n\
+the output must then defer nothing.\n\
 Use --created-by <name> or --metadata-json <file> for an eager overlay's metadata.\n\
 Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
@@ -695,10 +704,8 @@ fn build_tree(
 ) -> Result<Vec<u8>, String> {
     let archives = archives::plan(entries, repo)?;
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
-    // Match the image module's standalone inode allocation.
-    let mut lazy_inode = 0x7fff_0000;
-    apply_entries(entries, source_tree, repo, None, &mut lazy_inode)?;
-    archives::install(archives, &mut lazy_inode, &mut 0)?;
+    apply_entries(entries, source_tree, repo, None)?;
+    archives::install(archives, &mut 0)?;
     export_image(capacity, timestamp, metadata, |_, _| Err(Errno::EIO))
 }
 
@@ -707,7 +714,6 @@ fn apply_entries(
     source_tree: &Path,
     repo: &Path,
     overlay: Option<&BTreeSet<String>>,
-    lazy_inode: &mut u64,
 ) -> Result<(), String> {
     let mut dirs: Vec<_> = entries
         .iter()
@@ -769,7 +775,7 @@ fn apply_entries(
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
-                    insert_standalone(entry, url, *size, digest.as_ref(), lazy_inode),
+                    insert_standalone(entry, url, *size, digest.as_ref()),
                 )?;
                 continue;
             }
@@ -793,7 +799,7 @@ fn apply_entries(
             let digest = Sha256::digest(bytes.as_ref()).into();
             check(
                 entry,
-                insert_standalone(entry, url, bytes.len() as u64, Some(&digest), lazy_inode),
+                insert_standalone(entry, url, bytes.len() as u64, Some(&digest)),
             )?;
         } else {
             if overlay.is_some() {
@@ -824,53 +830,91 @@ fn apply_entries(
     Ok(())
 }
 
+/// Save the tree as an image of the given size. It is an error when the tree
+/// does not fit.
 fn export_image(
     capacity: u64,
     timestamp: impl Into<Option<u64>>,
     metadata: &[u8],
     source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
-    export_image_bounded(capacity, capacity, timestamp, metadata, source)
+    let (image, declared) = write_image(capacity, timestamp.into(), metadata, source)?;
+    let block = runtime_core::kifs_v3::BLOCK_BYTES as u64;
+    if declared > capacity.next_multiple_of(block) {
+        return Err(format!("image does not fit its declared capacity of {capacity} bytes"));
+    }
+    Ok(image)
 }
 
-fn export_image_bounded(
+/// Save the tree as an image of at least the given size.
+fn export_growing_image(
     capacity: u64,
-    byte_limit: u64,
-    timestamp: impl Into<Option<u64>>,
+    timestamp: Option<u64>,
     metadata: &[u8],
-    mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_image_options(capacity, timestamp.into(), metadata)
+    write_image(capacity, timestamp, metadata, source).map(|(image, _)| image)
+}
+
+fn write_image(
+    capacity: u64,
+    timestamp: Option<u64>,
+    metadata: &[u8],
+    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(Vec<u8>, u64), String> {
+    rootfs::set_image_options(capacity, timestamp, metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
-    let mut image = Vec::new();
-    let mut chunk = vec![0; 1 << 20];
-    loop {
-        let count = rootfs::export_container_read(image.len() as i64, &mut chunk, &mut source)
-            .map_err(|e| format!("export image: {e:?}"))?;
-        if count == 0 {
-            return Ok(image);
+    let mut image = MemoryVolume::default();
+    let declared = rootfs::export_volume(&mut image, None, source)
+        .map_err(|e| format!("export image: {e:?}"))?;
+    Ok((image.0, declared))
+}
+
+/// An image being written, in memory.
+#[derive(Default)]
+pub(crate) struct MemoryVolume(pub Vec<u8>);
+
+impl runtime_core::positioned_storage::PositionedStorage for &mut MemoryVolume {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0.len() as u64)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+        bytes.copy_from_slice(self.0.get(start..end).ok_or(Errno::EIO)?);
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
+        if end > self.0.len() {
+            self.0.resize(end, 0);
         }
-        if image.len() as u64 + count as u64 > byte_limit {
-            return Err(if byte_limit == capacity {
-                format!("image does not fit its declared capacity of {capacity} bytes")
-            } else {
-                format!("image exceeds its export limit of {byte_limit} bytes")
-            });
-        }
-        image.extend_from_slice(&chunk[..count]);
+        self.0[start..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        self.0.resize(usize::try_from(length).map_err(|_| Errno::EFBIG)?, 0);
+        Ok(())
     }
 }
+
 
 fn insert_standalone(
     entry: &Entry,
     url: &str,
     size: u64,
     digest: Option<&[u8; 32]>,
-    inode: &mut u64,
 ) -> Result<(), Errno> {
     let path = entry.path.as_bytes();
     rootfs::mkdir_parents_checked(path, 0o755, 0, 0)?;
-    *inode += 1;
     rootfs::insert_lazy_file(
         path,
         0,
@@ -879,7 +923,7 @@ fn insert_standalone(
         entry.mode,
         0,
         0,
-        *inode,
+        0,
         url.as_bytes(),
         digest.map_or(&[], |digest| digest.as_slice()),
         url.as_bytes(),
@@ -920,13 +964,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut base = None;
     let mut selection = None;
     let mut inherited_manifest = None;
+    let mut materialize_lazy = None;
     let mut overlay_metadata = None;
     let mut created_by = None;
     let mut shell_derived = false;
     let mut standalone_product = false;
     let mut product_overlay = false;
     let mut eager_overlay = false;
-    let mut inode_capacity = None;
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
     let mut resolver_handoffs = false;
@@ -996,6 +1040,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--base" => base = Some(Path::new(value)),
             "--selection" => selection = Some(Path::new(value)),
             "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
+            "--materialize-lazy" => materialize_lazy = Some(Path::new(value)),
             "--metadata-json" => overlay_metadata = Some(Path::new(value)),
             "--created-by" => {
                 if value.is_empty() || value.chars().any(char::is_control) {
@@ -1004,9 +1049,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 created_by = Some(value);
             }
             "--eager-budget" => eager_budget_path = Some(Path::new(value)),
-            "--inode-capacity" => {
-                inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
-            }
             "--repo-root" => repo = Path::new(value),
             "--output" => output = Some(value),
             "--sab-size" => sab_size = value.parse().map_err(|_| "invalid --sab-size")?,
@@ -1141,8 +1183,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--selection",
             "--resolver-handoffs",
             "--inherited-manifest",
-            "--inode-capacity",
             "--reuse-inherited",
+            "--materialize-lazy",
         ] {
             if seen.contains(flag) {
                 return Err(format!("{flag} requires --base"));
@@ -1174,10 +1216,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 resolver_handoffs,
                 reuse_inherited,
                 inherited_manifest,
+                materialize_lazy,
             },
             compose::Export {
                 capacity,
-                inode_capacity,
                 metadata: compose_metadata,
                 eager_budget,
                 timestamp: epoch * 1000,
@@ -1228,11 +1270,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), String> {
     use runtime_core::{
         image_policy::{self, PolicyViolation},
-        kandelo_image_fs::{KandeloImageFs, unwrap_vfsi},
+        image_reader::ImageReader,
     };
-    let body = unwrap_vfsi(image).map_err(|error| format!("inspect product image: {error:?}"))?;
-    let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("mount product image for capacity check: {error:?}"))?;
+    let fs = ImageReader::open(&image)
+        .map_err(|error| format!("inspect product image: {error:?}"))?;
     if let Some(capacity) = capacity {
         if image.len() as u64 > capacity {
             return Err(format!(
@@ -1255,9 +1296,9 @@ fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), Str
     )
 }
 
-fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
-    // The existing mkrootfs encoder produces a streaming frame with a known
-    // source length. The bulk encoder can choose different compressed blocks.
+pub(crate) fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
+    // A streaming frame with a known source length, the encoding published
+    // images have always used; the bulk encoder can choose different blocks.
     let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
     encoder.set_pledged_src_size(Some(image.len() as u64))?;
     encoder.write_all(image)?;
@@ -1269,7 +1310,9 @@ fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 pub(super) fn lock_image_state_for_test() -> std::sync::MutexGuard<'static, ()> {
     static IMAGE_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    IMAGE_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    IMAGE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -1308,6 +1351,295 @@ mod tests {
         );
     }
 
+    /// The grammar contract the TypeScript parser's tests covered, against
+    /// the one parser that remains.
+    #[test]
+    fn parses_the_manifest_grammar() {
+        let parse = |line: &str| parse_entry(line, "test line 1".into());
+        let ok = |line: &str| parse(line).unwrap().expect("a declaration");
+        let err = |line: &str, expected: &str| {
+            let Err(error) = parse(line) else {
+                panic!("{line:?} was accepted")
+            };
+            assert!(error.contains(expected), "{line:?}: {error}");
+            assert!(error.starts_with("test line 1: "), "{error}");
+        };
+
+        // Nodes, owners and modes.
+        let dir = ok("/home/maker d 0700 1000 1000");
+        assert!(matches!(dir.content, Content::Directory));
+        assert_eq!((dir.mode, dir.uid, dir.gid), (0o700, 1000, 1000));
+        let file = ok("/etc/passwd f 644");
+        assert!(matches!(file.content, Content::File(None)));
+        assert_eq!((file.mode, file.uid, file.gid), (0o644, 0, 0));
+        assert_eq!(ok("/x f 0644 7").gid, 0);
+        assert!(matches!(
+            ok("/x f 0644 src=a/b").content,
+            Content::File(Some(_))
+        ));
+        assert!(matches!(ok("/x l 0777 target=/y").content, Content::Link(ref t) if t == "/y"));
+        for (line, expected) in [
+            ("/x f 0844", "invalid octal mode"),
+            ("/x f rw", "invalid octal mode"),
+            ("/x d", "expected an octal mode"),
+            ("/x", "expected a node type"),
+            ("/x q 0644", "unsupported node type"),
+            ("/dev/null c 0666 major=1 minor=3", "unsupported node type"),
+            ("/dev/sda b 0660 major=8 minor=0", "unsupported node type"),
+            ("/x f 0644 bogus=1", "unsupported field"),
+            ("/x f 0644 7 8 nonsense", "expected key=value"),
+            ("/x d 0755 abc", "invalid numeric owner"),
+            ("x d 0755", "canonical absolute POSIX path"),
+            ("/x l 0777", "symlink requires target="),
+            ("/x l 0777 target=", "empty or duplicate field"),
+            ("/x f 0644 src=a src=b", "empty or duplicate field"),
+        ] {
+            err(line, expected);
+        }
+
+        // Comments and whitespace; `#` inside a value is part of the value.
+        assert!(parse("").unwrap().is_none());
+        assert!(parse("# a comment").unwrap().is_none());
+        assert!(parse("   # indented").unwrap().is_none());
+        assert_eq!(ok("/etc d 0755 # trailing").mode, 0o755);
+        assert_eq!(ok("/etc\td \t 0750").mode, 0o750);
+        assert!(matches!(ok("/x l 0777 target=/a#b").content, Content::Link(ref t) if t == "/a#b"));
+        assert!(
+            matches!(ok("/x f 0644 src=a#b").content, Content::File(Some(ref p)) if p == Path::new("a#b"))
+        );
+
+        // Lazy files and set-ID bits.
+        let digest = "ab".repeat(32);
+        assert!(matches!(
+            ok("/x f 0755 lazy_url=kandelo-lazy:x lazy_size=3").content,
+            Content::Lazy {
+                size: 3,
+                digest: None,
+                ..
+            }
+        ));
+        ok(&format!(
+            "/x f 4755 lazy_url=u lazy_size=3 lazy_sha256={digest}"
+        ));
+        assert_eq!(ok("/x f 4755").mode, 0o4755);
+        for (line, expected) in [
+            ("/x f 0755 lazy_url=u", "lazy_url= requires lazy_size="),
+            ("/x f 0755 lazy_size=3", "unsupported field"),
+            (
+                "/x f 0755 lazy_url=u lazy_size=3 src=s",
+                "unsupported field",
+            ),
+            (
+                "/x f 4755 lazy_url=u lazy_size=3",
+                "set-ID lazy file requires lazy_sha256=",
+            ),
+            (
+                "/x f 2755 lazy_url=u lazy_size=3",
+                "set-ID lazy file requires lazy_sha256=",
+            ),
+            (
+                "/x f 0755 lazy_url=u lazy_size=3 lazy_sha256=ABC",
+                "64-character lowercase SHA-256",
+            ),
+            ("/x f 0755 lazy_url=u lazy_size=-3", "invalid lazy_size="),
+        ] {
+            err(line, expected);
+        }
+
+        // Artifacts, overlays and package ownership.
+        assert!(matches!(
+            ok("/bin/app f 4755 artifact=programs/app.wasm lazy_url=kandelo-lazy:programs/app.wasm package=app").content,
+            Content::Artifact { lazy_url: Some(_), .. }
+        ));
+        let tree = ok(
+            "/usr/share/tool d 0750 12 34 artifact=runtime artifact_src=share/tool package=tool",
+        );
+        assert!(matches!(tree.content, Content::Tree(_)));
+        assert_eq!((tree.uid, tree.gid), (12, 34));
+        let named = ok("/bin/tool f 0755 src=t id=tool replaces=/bin/tool,/bin/alias");
+        assert_eq!(named.replaces, ["/bin/tool", "/bin/alias"]);
+        assert_eq!(
+            ok("/rule f 0644 src=r package=importer requires=python,unzip").requires,
+            ["python", "unzip"]
+        );
+        for (line, expected) in [
+            (
+                "/x f 0644 src=t materialize=always",
+                "expected materialize=in-place",
+            ),
+            (
+                "/bin/app f 0755 artifact=app src=other",
+                "unsupported field",
+            ),
+            (
+                "/bin/app l 0777 target=/bin/other artifact=app",
+                "unsupported field",
+            ),
+            (
+                "/bin/app f 0755 artifact=app package=../app",
+                "invalid package",
+            ),
+            (
+                "/bin/tool f 0755 replaces=/usr/../bin/tool",
+                "unique canonical absolute paths",
+            ),
+            (
+                "/target d 0755 artifact_src=share/tool package=tool",
+                "unsupported field",
+            ),
+            (
+                "/target d 0755 artifact=runtime artifact_src=share/tool",
+                "staged tree requires package=",
+            ),
+            (
+                "/target d 0755 artifact=runtime lazy_url=kandelo-lazy:r package=tool",
+                "unsupported field",
+            ),
+            (
+                "/rule f 0644 src=r requires=python",
+                "requires= needs an owning package=",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=",
+                "empty or duplicate field",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=python,python",
+                "unique package names",
+            ),
+            (
+                "/rule f 0644 src=r package=i requires=python,../unzip",
+                "unique package names",
+            ),
+        ] {
+            err(line, expected);
+        }
+        for source in [
+            "/usr/share",
+            "../share",
+            "share//tool",
+            "share/./tool",
+            "share/tool/",
+            "share\\tool",
+        ] {
+            err(
+                &format!("/target d 0755 artifact=runtime artifact_src={source} package=tool"),
+                "canonical relative artifact path",
+            );
+        }
+    }
+
+    #[test]
+    fn parses_archive_directives() {
+        let archive = |line: &str| match parse_entry(line, "test line 1".into()) {
+            Ok(Some(Entry {
+                content: Content::Archive(archive),
+                ..
+            })) => Ok(archive),
+            Ok(_) => panic!("{line:?} is not an archive"),
+            Err(error) => Err(error),
+        };
+        let eager = archive("archive url=./runtime.zip").unwrap();
+        let mut out = serde_json::Map::new();
+        eager.describe(&mut out);
+        assert_eq!(
+            serde_json::Value::Object(out),
+            serde_json::json!({ "url": "./runtime.zip", "base": "/", "fmode": 0o644,
+                "dmode": 0o755, "fmodePolicy": "fixed", "uid": 0, "gid": 0 })
+        );
+        let full = archive("archive url=x.zip base=/usr fmode=0640 dmode=0750 uid=3 gid=4 fmode_policy=preserve-executable package=p id=A").unwrap();
+        assert_eq!((full.base.as_str(), full.uid, full.gid), ("/usr", 3, 4));
+        // `=` and `#` inside the URL are part of it.
+        let mut out = serde_json::Map::new();
+        archive("archive url=./x.zip?a=b#frag")
+            .unwrap()
+            .describe(&mut out);
+        assert_eq!(out["url"], "./x.zip?a=b#frag");
+        let lazy = archive("lazy-archive url=https://example.test/tool.zip src=programs/tool.zip base=/usr fmode=0750 dmode=0755 uid=3 gid=4 package=tool").unwrap();
+        assert_eq!(lazy.source(), "programs/tool.zip");
+        assert!(
+            archive("lazy-archive url=x.zst format=zstd member=bin/x")
+                .unwrap()
+                .is_zstd()
+        );
+        for (line, expected) in [
+            ("archive base=/usr", "archive requires url="),
+            ("archive url=", "empty or duplicate archive field"),
+            ("archive url=x.zip fmode=0844", "invalid fmode="),
+            ("archive url=x.zip dmode=rw", "invalid dmode="),
+            ("archive url=x.zip uid=+1", "invalid uid="),
+            ("archive url=x.zip uid=x", "invalid uid="),
+            (
+                "archive url=x.zip base=usr",
+                "canonical absolute POSIX path",
+            ),
+            (
+                "archive url=x.zip base=",
+                "empty or duplicate archive field",
+            ),
+            ("archive url=x.zip bogus=1", "unsupported archive field"),
+            ("archive url=x.zip nonsense", "expected archive key=value"),
+            (
+                "archive url=x.zip fmode_policy=loose",
+                "invalid archive fmode_policy=",
+            ),
+            (
+                "lazy-archive url=app.zip required=x",
+                "unsupported archive field",
+            ),
+            (
+                "archive url=app.zip required=x",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=app.zip url=other.zip",
+                "empty or duplicate archive field",
+            ),
+            ("lazy-archive url=x.zst format=zstd", "member="),
+            (
+                "lazy-archive url=x.zst member=../x format=zstd",
+                "canonical relative",
+            ),
+            ("lazy-archive url=x.zip member=x format=zstd", ".zst URL"),
+            ("lazy-archive url=x.zip member=x", "only it takes member="),
+            (
+                "archive url=x.zip member=x",
+                "member= requires a lazy archive",
+            ),
+            (
+                "lazy-archive url=x.tar format=tar",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=x.zip lazy_sha256=123",
+                "unsupported archive field",
+            ),
+            (
+                "lazy-archive url=x.zip fmode_policy=preserve-executable",
+                "preserve-executable requires fmode=",
+            ),
+        ] {
+            let Err(error) = archive(line) else {
+                panic!("{line:?} was accepted")
+            };
+            assert!(error.contains(expected), "{line:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn reports_the_file_and_line_of_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.kandelo-manifest");
+        fs::write(&path, "/etc d 0755\n\n# comment\n/x q 0644\n").unwrap();
+        let Err(error) = read_manifest(&[path.to_str().unwrap()]) else {
+            panic!("bad type accepted");
+        };
+        assert!(
+            error.starts_with(&format!("{} line 4: ", path.display())),
+            "{error}"
+        );
+    }
+
     #[test]
     fn checks_cross_fragment_collisions() {
         let dir = tempfile::tempdir().unwrap();
@@ -1329,5 +1661,125 @@ mod tests {
         };
         assert!(error.contains("descends through non-directory"));
         assert!(paths.iter().all(|path| error.contains(path)));
+    }
+
+    #[test]
+    fn records_the_digest_of_a_lazy_artifact_from_its_resolved_bytes() {
+        let _image_state = lock_image_state_for_test();
+        let work = tempfile::tempdir().unwrap();
+        let entries: Vec<_> = [
+            "/bin d 0755",
+            "/bin/tool f 0755 artifact=tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm",
+        ]
+        .iter()
+        .map(|line| parse_entry(line, "fixture".into()).unwrap().unwrap())
+        .collect();
+        for bytes in [
+            &b"\0asm\x01\0\0\0resolved tool"[..],
+            b"other resolved bytes",
+        ] {
+            fs::write(work.path().join("tool.wasm"), bytes).unwrap();
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            apply_entries(&entries, work.path(), work.path(), None).unwrap();
+            let (deferred, _, size, archive) = rootfs::lazy_info(b"/bin/tool").unwrap();
+            let (uri, digest) = rootfs::deferred_source(b"/bin/tool").unwrap();
+            rootfs::reset();
+            assert!(deferred);
+            assert_eq!((size, archive), (bytes.len() as u64, 0));
+            assert_eq!(uri, b"kandelo-lazy:programs/wasm32/tool.wasm");
+            assert_eq!(digest.as_slice(), Sha256::digest(bytes).as_slice());
+        }
+    }
+
+    #[test]
+    fn shell_derived_images_take_at_least_the_standard_capacity() {
+        let _image_state = lock_image_state_for_test();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path();
+        fs::write(dir.join("login"), b"#!/bin/sh\n").unwrap();
+        fs::write(
+            dir.join("session.json"),
+            r#"{"version":1,"kind":"kandelo-experimental-terminal-session","initial":{"path":"/bin/login","argv":["login"],"uid":0,"gid":0}}"#,
+        )
+        .unwrap();
+        let shell_manifest = dir.join("shell.kandelo-manifest");
+        fs::write(
+            &shell_manifest,
+            concat!(
+                "/bin d 0755\n",
+                "/bin/login f 0755 src=login\n",
+                "/etc d 0755\n",
+                "/etc/kandelo d 0755\n",
+                "/etc/kandelo/experimental-terminal-session.json f 0644 src=session.json\n",
+            ),
+        )
+        .unwrap();
+        let metadata = format!(
+            r#"{{"version":1,"kernelAbi":{},"createdBy":"build-source-rootfs-shell-image","shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}}}}"#,
+            wasm_posix_shared::ABI_VERSION
+        );
+        let shell = build(
+            &read_manifest(&[shell_manifest.to_str().unwrap()]).unwrap(),
+            dir,
+            dir,
+            4 << 20,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            metadata.as_bytes(),
+        )
+        .unwrap();
+        let base = dir.join("shell.kandelo-disk");
+        fs::write(&base, shell).unwrap();
+        let overlay = dir.join("overlay.kandelo-manifest");
+        fs::write(&overlay, "/home d 0755\n").unwrap();
+        let derive = |capacity: Option<u64>, output: &str| {
+            let mut args = vec![
+                overlay.to_str().unwrap().to_owned(),
+                dir.to_str().unwrap().to_owned(),
+                "--base".to_owned(),
+                base.to_str().unwrap().to_owned(),
+                "--shell-derived".to_owned(),
+                "-o".to_owned(),
+                dir.join(output).to_str().unwrap().to_owned(),
+            ];
+            if let Some(capacity) = capacity {
+                args.extend(["--max-size".to_owned(), capacity.to_string()]);
+            }
+            run(&args)?;
+            let image = fs::read(dir.join(output)).unwrap();
+            let container = crate::vfs_image_describe::describe_container(&image, output)
+                .unwrap()
+                .container;
+            let metadata: serde_json::Value =
+                serde_json::from_str(container.metadata.as_deref().unwrap()).unwrap();
+            Ok::<_, String>((container.growth_ceiling_bytes, metadata))
+        };
+
+        for capacity in [derived::STANDARD_CAPACITY - 1, 4 << 20, 1 << 53] {
+            let error = derive(Some(capacity), "refused.kandelo-disk").unwrap_err();
+            assert_eq!(
+                error,
+                "--shell-derived capacity must be at least the standard profile and fit in a safe integer",
+                "{capacity}"
+            );
+            assert!(!dir.join("refused.kandelo-disk").exists());
+        }
+
+        for (requested, expected) in [
+            (None, derived::STANDARD_CAPACITY),
+            (
+                Some(derived::STANDARD_CAPACITY + (1 << 20)),
+                derived::STANDARD_CAPACITY + (1 << 20),
+            ),
+        ] {
+            let (ceiling, metadata) = derive(requested, "derived.kandelo-disk").unwrap();
+            fs::remove_file(dir.join("derived.kandelo-disk")).unwrap();
+            assert_eq!(ceiling, expected);
+            assert_eq!(metadata["capacity"]["maxByteLength"], expected);
+            assert_eq!(
+                metadata["createdBy"],
+                "images/vfs/scripts/savePackageShellDerivedVfsImage"
+            );
+        }
     }
 }

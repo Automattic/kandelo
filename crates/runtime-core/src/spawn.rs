@@ -382,16 +382,9 @@ pub fn read_request(
     {
         return Err(Errno::E2BIG);
     }
-    let width = usize::from(pointer_width);
-    let mut total = 2 * width;
+    let mut budget = crate::exec_request::StartupBudget::new(pointer_width);
     for entry in parsed.argv.iter().chain(parsed.envp.iter()) {
-        if entry.len() > platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES {
-            return Err(Errno::E2BIG);
-        }
-        total += width + entry.len() + 1;
-        if total > platform_limits::ARG_MAX_BYTES {
-            return Err(Errno::E2BIG);
-        }
+        budget.add(entry.len())?;
     }
     Ok((path, parsed))
 }

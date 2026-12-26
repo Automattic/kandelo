@@ -9,14 +9,14 @@
  * here was narrower than the thing it calls — and it named the one being
  * deleted.
  */
-import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../../../../images/vfs/lib/vfs-image-filesystem";
 export {
   ensureDir,
   ensureDirRecursive,
   writeVfsBinary,
   writeVfsFile,
-} from "../../../../host/src/vfs/image-helpers";
-import { ensureDir } from "../../../../host/src/vfs/image-helpers";
+} from "../../../../images/vfs/lib/image-helpers";
+import { ensureDir } from "../../../../images/vfs/lib/image-helpers";
 
 /**
  * Create multiple directories, ignoring EEXIST errors.

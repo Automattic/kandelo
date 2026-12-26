@@ -1,10 +1,13 @@
-//! Snapshot the quiescent legacy mount used by the boot importer. The staged
-//! volume is opened through the KIFS v3 reader before it can be published.
+//! Write the in-memory tree as an image, a KIFS v3 volume. [`stage`] compares the
+//! finished volume with the tree before the caller gets it. The tree must not
+//! change meanwhile.
 use super::*;
 use crate::IoBuffer;
 use crate::kifs_v3::{
-    BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, InodeRecord, Key, KifsNamespace, KifsVolume,
-    KifsVolumeBuilder, ROOT_INODE, SYMLINK_TARGET, Timestamp,
+    BLOCK_BYTES, DEFERRED_FILE, InodeRecord, Key, KifsNamespace, KifsVolume,
+    KifsVolumeBuilder, ROOT_INODE, SYMLINK_TARGET, Timestamp, Usage,
+    deferred::{AssembledDescriptor, visit_stream},
+    image_copy::metadata_key,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -14,22 +17,80 @@ struct SourceInode {
     parent: u64,
 }
 
+/// How an exported image differs from the tree it is written from. The default
+/// is an exact copy.
+#[derive(Default)]
+pub(super) struct Edits<'a> {
+    /// One instant for every inode, so equal builds give equal images.
+    pub time: Option<Timestamp>,
+    /// Turns this computer's download addresses into ones that work elsewhere.
+    pub resolve: Option<&'a ExportLazyUrlResolver>,
+    pub metadata: Option<&'a [u8]>,
+    /// Leave out archives that no file needs any more.
+    pub drop_unused_archives: bool,
+}
+
 pub(super) fn stage<S: PositionedStorage>(
     target: S,
     capacity_blocks: u64,
     identity: [u8; 32],
+    edits: &Edits<'_>,
     mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<KifsNamespace<S>, Errno> {
-    if PERSISTENT_ROOTFS
-        .lock()
-        .as_ref()
-        .is_some_and(|mount| mount.journal.has_pending_writeback())
-    {
-        return Err(Errno::EBUSY);
-    }
+    let staged = write(target, capacity_blocks, identity, edits, &mut byte_source)?;
+    trial_mount(KifsVolume::open(staged, identity)?, capacity_blocks, edits, &mut byte_source)
+}
+
+/// [`stage`] without the comparison, for a copy that replaces nothing. A block
+/// that storage damages later fails the read that needs it.
+pub(super) fn write<S: PositionedStorage>(
+    target: S,
+    capacity_blocks: u64,
+    identity: [u8; 32],
+    edits: &Edits<'_>,
+    byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<S, Errno> {
     let (nodes, next_inode) = source_inodes()?;
     let mut builder = KifsVolumeBuilder::new(target, capacity_blocks, identity)?;
+    visit_inodes_and_names(&nodes, edits, byte_source, |key, bytes| {
+        builder.push_metadata(key, bytes)
+    })?;
+    let mut block = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
     for node in &*nodes {
+        visit_file_blocks(node, &mut block, byte_source, |number, bytes| {
+            builder.push_block(node.number, number, bytes)
+        })?;
+    }
+    visit_attributes(&nodes, edits, |key, bytes| builder.push_metadata(key, bytes))?;
+    drop(nodes);
+    drop(block);
+    Ok(builder.finish(next_inode)?.into_storage())
+}
+
+/// The space the volume [`stage`] would write needs.
+pub(super) fn usage(
+    edits: &Edits<'_>,
+    mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<Usage, Errno> {
+    let (nodes, _) = source_inodes()?;
+    let mut usage = Usage::default();
+    visit_inodes_and_names(&nodes, edits, &mut byte_source, |key, bytes| {
+        if let Key::Inode(_) = key {
+            usage.add_blocks(InodeRecord::decode(bytes.try_into().unwrap())?.data_blocks);
+        }
+        usage.add_metadata(key, bytes)
+    })?;
+    visit_attributes(&nodes, edits, |key, bytes| usage.add_metadata(key, bytes))?;
+    Ok(usage)
+}
+
+fn visit_inodes_and_names(
+    nodes: &[SourceInode],
+    edits: &Edits<'_>,
+    mut byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    for node in nodes {
         let stat = ROOTFS.with(|state| state.get(node.index).map(Inode::stat).ok_or(Errno::EIO))?;
         let mut data_blocks = 0;
         if let Some((size, content)) = content_for_inode(node)? {
@@ -39,11 +100,11 @@ pub(super) fn stage<S: PositionedStorage>(
                 Ok(())
             })?;
         }
-        let record = inode_record(stat, node.parent, data_blocks);
-        builder.push_metadata(Key::Inode(node.number), &record.encode()?)?;
+        let record = inode_record(stat, node.parent, data_blocks, edits);
+        visit(Key::Inode(node.number), &record.encode()?)?;
     }
     ROOTFS.with(|state| {
-        for node in &*nodes {
+        for node in nodes {
             let inode = state.get(node.index).ok_or(Errno::EIO)?;
             if let InodeKind::Dir(entries) = &inode.kind {
                 for (name, index) in entries.iter() {
@@ -55,29 +116,18 @@ pub(super) fn stage<S: PositionedStorage>(
                         parent: node.number,
                         name,
                     };
-                    builder.push_metadata(key, &child.ino.to_le_bytes())?;
+                    visit(key, &child.ino.to_le_bytes())?;
                 }
             }
         }
-        Ok::<_, Errno>(())
-    })?;
-    let mut block = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
-    for node in &*nodes {
-        visit_file_blocks(node, &mut block, &mut byte_source, |number, bytes| {
-            builder.push_block(node.number, number, bytes)
-        })?;
-    }
-    visit_attributes(&nodes, |key, bytes| builder.push_metadata(key, bytes))?;
-    drop(nodes);
-    drop(block);
-    let storage = builder.finish(next_inode)?.into_storage();
-    let staged = KifsVolume::open(storage, identity)?;
-    trial_mount(staged, capacity_blocks, &mut byte_source)
+        Ok(())
+    })
 }
 
 pub(super) fn trial_mount<S: PositionedStorage>(
     mut volume: KifsVolume<S>,
     capacity_blocks: u64,
+    edits: &Edits<'_>,
     source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<KifsNamespace<S>, Errno> {
     let (nodes, next_inode) = source_inodes()?;
@@ -88,7 +138,7 @@ pub(super) fn trial_mount<S: PositionedStorage>(
     }
     let mut copied = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
     let mut original = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
-    visit_attributes(&nodes, |key, bytes| {
+    visit_attributes(&nodes, edits, |key, bytes| {
         expected_records += 1;
         if volume.lookup(key, &mut copied)? != Some(bytes.len()) || &copied[..bytes.len()] != bytes
         {
@@ -122,14 +172,25 @@ pub(super) fn trial_mount<S: PositionedStorage>(
     if total != candidate.usage().data_blocks {
         return Err(Errno::EIO);
     }
-    expected_records += total + verify_namespace(&mut candidate, &nodes)?;
+    expected_records += total + verify_namespace(&mut candidate, &nodes, edits)?;
     if expected_records != records {
         return Err(Errno::EIO);
     }
     Ok(candidate)
 }
 
-fn inode_record(stat: WasmStat, parent: u64, data_blocks: u64) -> InodeRecord {
+fn inode_record(
+    stat: WasmStat,
+    parent: u64,
+    data_blocks: u64,
+    edits: &Edits<'_>,
+) -> InodeRecord {
+    let time = |seconds, nanoseconds| {
+        edits.time.unwrap_or(Timestamp {
+            seconds,
+            nanoseconds,
+        })
+    };
     InodeRecord {
         mode: stat.st_mode,
         uid: stat.st_uid,
@@ -139,24 +200,16 @@ fn inode_record(stat: WasmStat, parent: u64, data_blocks: u64) -> InodeRecord {
         parent,
         device: stat.st_rdev,
         data_blocks,
-        accessed: Timestamp {
-            seconds: stat.st_atime_sec,
-            nanoseconds: stat.st_atime_nsec,
-        },
-        modified: Timestamp {
-            seconds: stat.st_mtime_sec,
-            nanoseconds: stat.st_mtime_nsec,
-        },
-        changed: Timestamp {
-            seconds: stat.st_ctime_sec,
-            nanoseconds: stat.st_ctime_nsec,
-        },
+        accessed: time(stat.st_atime_sec, stat.st_atime_nsec),
+        modified: time(stat.st_mtime_sec, stat.st_mtime_nsec),
+        changed: time(stat.st_ctime_sec, stat.st_ctime_nsec),
     }
 }
 
 fn verify_namespace(
     candidate: &mut KifsNamespace<impl PositionedStorage>,
     nodes: &[SourceInode],
+    edits: &Edits<'_>,
 ) -> Result<u64, Errno> {
     let mut dirents = 0u64;
     let mut symlink = IoBuffer::new();
@@ -164,7 +217,7 @@ fn verify_namespace(
         for node in nodes {
             let original = state.get(node.index).ok_or(Errno::EIO)?;
             let copied = candidate.inode(node.number)?.ok_or(Errno::EIO)?;
-            if copied != inode_record(original.stat(), node.parent, copied.data_blocks) {
+            if copied != inode_record(original.stat(), node.parent, copied.data_blocks, edits) {
                 return Err(Errno::EIO);
             }
             match &original.kind {
@@ -203,19 +256,14 @@ fn verify_namespace(
 
 fn visit_attributes(
     nodes: &[SourceInode],
+    edits: &Edits<'_>,
     mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
+    let resolve = |uri: &[u8]| edits.resolve.map(|resolve| resolve(uri)).transpose();
     ROOTFS.with(|state| {
-        if let Some(metadata) = &state.image_metadata {
-            visit_stream(
-                &mut visit,
-                |chunk| Key::Attribute {
-                    inode: ROOT_INODE,
-                    kind: IMAGE_METADATA,
-                    chunk,
-                },
-                &[metadata.as_slice()],
-            )?;
+        let own_metadata = state.image_metadata.as_ref().map(|bytes| bytes.as_slice());
+        if let Some(metadata) = edits.metadata.or(own_metadata) {
+            visit_stream(&mut visit, metadata_key, &[metadata])?;
         }
         for node in nodes {
             let inode = state.get(node.index).ok_or(Errno::EIO)?;
@@ -243,81 +291,49 @@ fn visit_attributes(
                 } if inode.deferred_base => (0, &[][..]),
                 _ => continue,
             };
-            let payload = inode.deferred_payload.as_slice();
-            let uri = inode.deferred_uri.as_slice();
-            let header = [
-                archive.to_le_bytes(),
-                stream_length(path)?,
-                stream_length(uri)?,
-                stream_length(payload)?,
-            ];
-            visit_stream(
-                &mut visit,
-                |chunk| Key::Attribute {
-                    inode: node.number,
-                    kind: DEFERRED_FILE,
-                    chunk,
-                },
-                &[
-                    header.as_flattened(),
-                    &inode.deferred_digest,
-                    path,
-                    uri,
-                    payload,
-                ],
-            )?;
+            let resolved = if archive == 0 { resolve(&inode.deferred_uri)? } else { None };
+            let file = AssembledDescriptor {
+                reference: u64::from(archive),
+                path,
+                uri: resolved.as_deref().unwrap_or(&inode.deferred_uri),
+                payload: &inode.deferred_payload,
+                digest: inode.deferred_digest,
+            };
+            let key = |chunk| Key::Attribute {
+                inode: node.number,
+                kind: DEFERRED_FILE,
+                chunk,
+            };
+            file.encode(false, key, &mut visit)?;
+        }
+        let mut used = UsedArchives::default();
+        if edits.drop_unused_archives {
+            for node in nodes {
+                let inode = state.get(node.index).ok_or(Errno::EIO)?;
+                if let InodeKind::LazyMember { archive_id, .. } = inode.kind {
+                    used.name(archive_id)?;
+                }
+            }
+            used.record_cohorts(|id| {
+                Ok(state.archives.get(&id).ok_or(Errno::EIO)?.payload.as_slice())
+            })?;
         }
         for (id, archive) in &state.archives {
-            let uri = archive.uri.as_slice();
-            let payload = archive.payload.as_slice();
-            visit_stream(
-                &mut visit,
-                |chunk| Key::Archive { id: *id, chunk },
-                &[
-                    &archive.size.to_le_bytes(),
-                    &stream_length(uri)?,
-                    &stream_length(payload)?,
-                    &archive.digest,
-                    uri,
-                    payload,
-                ],
-            )?;
+            if edits.drop_unused_archives && !used.contains(*id, &archive.payload)? {
+                continue;
+            }
+            let resolved = resolve(&archive.uri)?;
+            let description = AssembledDescriptor {
+                reference: archive.size,
+                path: b"",
+                uri: resolved.as_deref().unwrap_or(&archive.uri),
+                payload: &archive.payload,
+                digest: archive.digest,
+            };
+            description.encode(true, |chunk| Key::Archive { id: *id, chunk }, &mut visit)?;
         }
         Ok(())
     })
-}
-
-fn stream_length(bytes: &[u8]) -> Result<[u8; 4], Errno> {
-    u32::try_from(bytes.len())
-        .map(u32::to_le_bytes)
-        .map_err(|_| Errno::EFBIG)
-}
-
-fn visit_stream<'a>(
-    visit: &mut impl FnMut(Key<'a>, &[u8]) -> Result<(), Errno>,
-    key: impl Fn(u32) -> Key<'a>,
-    segments: &[&[u8]],
-) -> Result<(), Errno> {
-    let mut chunk = 0u32;
-    let mut buffer = [0; crate::filesystem_tree::MAX_VALUE_BYTES];
-    let mut length = 0;
-    for mut segment in segments.iter().copied() {
-        while !segment.is_empty() {
-            let count = (buffer.len() - length).min(segment.len());
-            buffer[length..length + count].copy_from_slice(&segment[..count]);
-            segment = &segment[count..];
-            length += count;
-            if length == buffer.len() {
-                visit(key(chunk), &buffer)?;
-                chunk = chunk.checked_add(1).ok_or(Errno::EFBIG)?;
-                length = 0;
-            }
-        }
-    }
-    if length != 0 {
-        visit(key(chunk), &buffer[..length])?;
-    }
-    Ok(())
 }
 
 fn source_inodes() -> Result<(IoBuffer<SourceInode>, u64), Errno> {
@@ -330,7 +346,7 @@ fn source_inodes() -> Result<(IoBuffer<SourceInode>, u64), Errno> {
             return Err(Errno::EIO);
         }
         let mut nodes = IoBuffer::new();
-        // Each live inode in a legacy mount is already resident. The sort
+        // Each live inode is already resident. The sort
         // uses bounded admission and retains only numbers and arena slots.
         for (index, inode) in state
             .inodes
@@ -402,57 +418,64 @@ fn visit_file_blocks<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    use crate::kandelo_image_write::ContentSource;
     let Some((size, content)) = content_for_inode(node)? else {
         return Ok(());
     };
-    let contents = [content];
-    let reader = ExportContentSource {
-        contents: &contents,
-        byte_source: core::cell::RefCell::new(source),
-        image_read: core::cell::RefCell::new(ImageReadCursor::new()),
-    };
-    let mut save = |number: u32, reader: &ExportContentSource<'_, F>| {
-        let offset = u64::from(number) * BLOCK_BYTES as u64;
-        let length = (size - offset).min(BLOCK_BYTES as u64) as usize;
-        block.fill(0);
-        reader.read_exact_at(0, offset, &mut block[..length])?;
-        visit(u64::from(number), (&*block).try_into().unwrap())
-    };
-    each_block_batch(node, &contents[0], size, &reader.byte_source, |numbers| {
+    let source = core::cell::RefCell::new(source);
+    each_block_batch(node, &content, size, &source, |numbers| {
         for number in numbers {
-            save(*number, &reader)?;
+            let offset = u64::from(*number) * BLOCK_BYTES as u64;
+            let length = (size - offset).min(BLOCK_BYTES as u64) as usize;
+            block.fill(0);
+            content.read_exact_at(offset, &mut block[..length], &mut **source.borrow_mut())?;
+            visit(u64::from(*number), (&*block).try_into().unwrap())?;
         }
         Ok(())
     })
 }
 
+/// Where a file's bytes are.
+enum ImageContent {
+    /// In this inode of the loaded `/` image.
+    Image(u64),
+    /// In memory, at this index of the inode arena.
+    Memory(u32),
+}
+
+impl ImageContent {
+    fn read_exact_at<F>(&self, offset: u64, bytes: &mut [u8], byte_source: &mut F) -> Result<(), Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        match *self {
+            Self::Image(inode) => {
+                let count = read_image_bytes(inode, offset, bytes, byte_source)?;
+                (count == bytes.len()).then_some(()).ok_or(Errno::EIO)
+            }
+            Self::Memory(index) => ROOTFS.with(|state| {
+                let InodeKind::Regular(data) = &state.get(index).ok_or(Errno::EIO)?.kind else {
+                    return Err(Errno::EIO);
+                };
+                let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+                let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+                bytes.copy_from_slice(data.get(start..end).ok_or(Errno::EIO)?);
+                Ok(())
+            }),
+        }
+    }
+}
+
 fn content_for_inode(node: &SourceInode) -> Result<Option<(u64, ImageContent)>, Errno> {
-    let mounted = PERSISTENT_ROOTFS.lock().is_some();
     ROOTFS.with(|state| {
         let inode = state.get(node.index).ok_or(Errno::EIO)?;
         let size = inode.apparent_size();
         let content = match inode.kind {
-            InodeKind::Regular(_) => ImageContent::Overlay(node.index),
-            InodeKind::BaseRegular {
-                blob_id,
-                size,
-                source: BaseSource::Image,
-            } if mounted => ImageContent::Persistent {
-                inode: inode.ino,
-                image_inode: Some(image_ino(blob_id)?),
-                base_size: size,
-            },
+            InodeKind::Regular(_) => ImageContent::Memory(node.index),
             InodeKind::BaseRegular {
                 blob_id,
                 source: BaseSource::Image,
                 ..
-            } => ImageContent::Image(image_ino(blob_id)?),
-            InodeKind::PersistentRegular => ImageContent::Persistent {
-                inode: inode.ino,
-                image_inode: None,
-                base_size: 0,
-            },
+            } => ImageContent::Image(blob_id),
             _ => return Ok::<_, Errno>(None),
         };
         Ok(Some((size, content)))
@@ -505,24 +528,9 @@ where
         count += 1;
         Ok(count < batch.len())
     };
-    let mut persistent = PERSISTENT_ROOTFS.lock();
     ROOTFS.with(|state| {
         let inode = state.get(node.index).ok_or(Errno::EIO)?;
         match *content {
-            ImageContent::Positioned(_) => return Err(Errno::EINVAL),
-            ImageContent::Persistent { base_size, .. } => {
-                let mount = persistent.as_mut().ok_or(Errno::EIO)?;
-                visit_composed_inode_allocations(
-                    &mut mount.journal,
-                    inode,
-                    state.image,
-                    base_size,
-                    inode.apparent_size(),
-                    range,
-                    source,
-                    visit,
-                )?;
-            }
             ImageContent::Image(image) if !inode.base_dense => {
                 with_image_file_allocations(
                     state.image.ok_or(Errno::EIO)?,
@@ -539,7 +547,7 @@ where
                     },
                 )?;
             }
-            ImageContent::Image(_) | ImageContent::Overlay(_) => {
+            ImageContent::Image(_) | ImageContent::Memory(_) => {
                 for block in range {
                     if !visit(u32::try_from(block).map_err(|_| Errno::EFBIG)?)? {
                         break;

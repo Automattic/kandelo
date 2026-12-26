@@ -1,14 +1,13 @@
 //! The standalone KIFS volume behind the guest rootfs dispatch.
 
 use super::*;
-use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
+use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, Portable, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
     MAX_BATCH_WRITE_BYTES, Mutation, RedoJournal, apply_live_mutation, open_frozen_checkpoint,
-    rebind_frozen_checkpoint,
 };
 use crate::positioned_storage::PositionedStorage;
 
-use crate::ofd::OfdPath;
+use crate::ofd::{DirectoryResume, OfdPath};
 
 pub(super) struct MountedKifs {
     pub(super) directory_paths: crate::IoBuffer<(u64, OfdPath)>,
@@ -18,37 +17,6 @@ pub(super) struct MountedKifs {
     orphan_error: Option<Errno>,
     rotation_error: Option<Errno>,
     rotation_requested: bool,
-    prepared_journal: Option<crate::IoBox<PreparedJournalHandoff>>,
-    /// Where recent directory listings stopped; see [`DirentCursor`].
-    dirent_cursors: Vec<DirentCursor>,
-}
-
-/// Directory listings resumed by name, so far.
-const MAX_DIRENT_CURSORS: usize = 8;
-
-/// Where a `getdents` call stopped: the directory, the namespace revision,
-/// the cookie it returned and the name of the last entry it emitted.
-///
-/// WHY: directory entries are stored by name, and a cookie is a numeric
-/// position. Without a cursor each call walked from the first entry to the
-/// cookie, one B-tree lookup per entry, so listing a directory of N entries
-/// cost about N^2/2 lookups. Under a file-heavy load those calls ran 10 ms
-/// (113 ms on Firefox, whose OPFS reads cost ~20 us each) and starved every
-/// other process on the kernel Worker, including audio. A cursor resumes the
-/// next call at its successor. It is used only at the same revision, so a
-/// changed namespace falls back to the walk and cookies keep their meaning.
-struct DirentCursor {
-    inode: u64,
-    revision: u64,
-    cookie: i64,
-    /// `None` when no on-disk entry was emitted yet.
-    last: Option<([u8; 255], usize)>,
-}
-
-struct PreparedJournalHandoff {
-    namespace: KifsNamespace<Box<dyn PositionedStorage + Send>>,
-    binding: [u8; 32],
-    journal: Option<RedoJournal<Box<dyn PositionedStorage + Send>>>,
 }
 
 pub(super) enum OpenTarget<'a> {
@@ -73,8 +41,6 @@ impl MountedKifs {
             orphan_error: None,
             rotation_error: None,
             rotation_requested: false,
-            prepared_journal: None,
-            dirent_cursors: Vec::new(),
         })
     }
 
@@ -118,11 +84,11 @@ impl MountedKifs {
             orphan_error,
             rotation_error: None,
             rotation_requested: false,
-            prepared_journal: None,
-            dirent_cursors: Vec::new(),
         })
     }
 
+    /// Write a successor and its empty log, then `publish` it. Until then an
+    /// error leaves this mount as it was.
     pub(super) fn rotate_journal(
         &mut self,
         checkpoint: Box<dyn PositionedStorage + Send>,
@@ -131,18 +97,6 @@ impl MountedKifs {
         pins: &[Option<Inode>],
         publish: impl FnOnce([u8; 32]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let binding = self.prepare_journal_checkpoint(checkpoint, identity, None, pins)?;
-        self.prepare_journal_log(log, None)?;
-        self.finish_journal_handoff(publish(binding))
-    }
-
-    pub(super) fn prepare_journal_checkpoint(
-        &mut self,
-        checkpoint: Box<dyn PositionedStorage + Send>,
-        identity: [u8; 32],
-        active: Option<Box<dyn PositionedStorage + Send>>,
-        pins: &[Option<Inode>],
-    ) -> Result<[u8; 32], Errno> {
         self.admit_journal_mutation()?;
         let journal = self.journal.as_mut().ok_or(Errno::ENOTSUP)?;
         journal.sync()?;
@@ -159,60 +113,16 @@ impl MountedKifs {
             checkpoint = successor.into_volume();
             checkpoint.verify()?;
         }
-        let (mut namespace, binding) = open_frozen_checkpoint(checkpoint)?;
-        if let Some(active) = active {
-            rebind_frozen_checkpoint(&mut namespace, active)?;
-        }
-        // 2026-11-30: Keep the validated successor inert while the owner
-        // uses its spare positioned handle to initialize the new log.
-        self.prepared_journal = Some(crate::IoBox::try_new(PreparedJournalHandoff {
-            namespace, binding, journal: None,
-        })?);
-        Ok(binding)
-    }
-
-    pub(super) fn prepare_journal_log(
-        &mut self,
-        log: Box<dyn PositionedStorage + Send>,
-        active: Option<Box<dyn PositionedStorage + Send>>,
-    ) -> Result<(), Errno> {
-        let prepared = self.prepared_journal.as_mut().ok_or(Errno::EINVAL)?;
-        if prepared.journal.is_some() {
-            return Err(Errno::EBUSY);
-        }
-        self.journal.as_ref().ok_or(Errno::ENOTSUP)?;
-        match RedoJournal::create(log, prepared.binding) {
-            Ok(mut journal) => {
-                if let Some(active) = active {
-                    journal.replace_storage(active);
-                }
-                prepared.journal = Some(journal);
-                Ok(())
-            }
-            Err(error) => { self.prepared_journal = None; Err(error) }
-        }
-    }
-
-    pub(super) fn cancel_journal_handoff(&mut self) {
-        self.prepared_journal = None;
-    }
-
-    pub(super) fn finish_journal_handoff(
-        &mut self,
-        publication: Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        if !self.prepared_journal.as_ref().is_some_and(|next| next.journal.is_some()) {
-            return Err(Errno::EINVAL);
-        }
-        let prepared = self.prepared_journal.take().unwrap().into_inner();
+        let (namespace, binding) = open_frozen_checkpoint(checkpoint)?;
+        let journal = RedoJournal::create(log, binding)?;
         // 2026-11-30: An uncertain authority write leaves both pairs
         // available for reopen. The old mount must stop acknowledging edits.
-        if let Err(error) = publication {
+        if let Err(error) = publish(binding) {
             self.rotation_error = Some(error);
             return Err(error);
         }
-        self.namespace = prepared.namespace;
-        self.journal = prepared.journal;
+        self.namespace = namespace;
+        self.journal = Some(journal);
         self.orphan_error = None;
         self.rotation_requested = false;
         Ok(())
@@ -220,31 +130,29 @@ impl MountedKifs {
 
     pub(super) fn needs_compaction(&self) -> Result<bool, Errno> {
         match &self.journal {
-            Some(journal) => Ok(self.prepared_journal.is_none() && self.rotation_error.is_none()
+            Some(journal) => Ok(self.rotation_error.is_none()
                 && (self.rotation_requested || self.orphan_error.is_some() || journal.needs_checkpoint())),
             None => self.namespace.needs_compaction(),
         }
     }
 
     fn admit_journal_mutation(&self) -> Result<(), Errno> {
-        if let Some(error) = self.rotation_error {
-            return Err(error);
-        }
-        if self.prepared_journal.is_some() {
-            return Err(Errno::EBUSY);
-        }
-        Ok(())
+        self.rotation_error.map_or(Ok(()), Err)
     }
 
     pub(super) fn is_journaled(&self) -> bool {
         self.journal.is_some()
     }
 
-    pub(super) fn compact_into(&mut self, target: impl PositionedStorage) -> Result<(), Errno> {
+    pub(super) fn copy_as_image(
+        &mut self,
+        target: impl PositionedStorage,
+        portable: Option<Portable<'_>>,
+    ) -> Result<u64, Errno> {
         // 2026-12-02: An exported image must come from a known generation.
         // Reuse the handoff fence before touching the snapshot target.
         self.admit_journal_mutation()?;
-        self.namespace.compact_into(target)
+        self.namespace.copy_as_image(target, crate::image_reader::IMAGE_IDENTITY, portable)
     }
 
     fn request_journal_rotation(&mut self, can_retry: bool) {
@@ -258,7 +166,7 @@ impl MountedKifs {
 
     // 2026-11-30: Admit the redo record before the regular namespace
     // applies quota and mutates its live tree. VFS watches then observe
-    // exactly the accepted operation, with the same dispatch as classic KIFS.
+    // exactly the accepted operation.
     fn mutate<R>(
         &mut self,
         mutation: Mutation<'_>,
@@ -327,7 +235,7 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::PersistentRegular) && !inode.has_verified_deferred_bytes() {
+        if !matches!(inode.kind, InodeKind::VolumeRegular) && !inode.has_verified_deferred_bytes() {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;
@@ -374,9 +282,10 @@ impl MountedKifs {
         buf: &mut [u8],
         offset: i64,
         mount_entries: &[(&[u8], u8, u64)],
+        resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         let record = self.inode(number)?;
-        self.getdents(number, record, buf, offset, mount_entries)
+        self.getdents(number, record, buf, offset, mount_entries, resume)
     }
 
     pub(super) fn size(&mut self, number: u64) -> Result<i64, Errno> {
@@ -471,7 +380,7 @@ impl MountedKifs {
         &mut self,
         pins: &[Option<Inode>],
         target: MetadataTarget<'_>,
-        update: impl FnOnce(&mut PersistentInodeMetadata) -> Result<(), Errno>,
+        update: impl FnOnce(&mut InodeMetadata) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let number = match target {
             MetadataTarget::Path(path) => self.lookup(&split_components(path))?.0,
@@ -481,7 +390,7 @@ impl MountedKifs {
             }
         };
         let apply = |record: &mut InodeRecord| {
-            let mut fields = PersistentInodeMetadata::from_kifs(record);
+            let mut fields = InodeMetadata::from_kifs(record);
             update(&mut fields)?;
             fields.apply_to_kifs(record);
             Ok(())
@@ -503,7 +412,7 @@ impl MountedKifs {
         let usage = self.namespace.usage();
         let free = usage.capacity_blocks.saturating_sub(usage.allocated_blocks());
         WasmStatfs {
-            f_type: crate::kandelo_image_fs::KANDELO_IMAGE_SUPER_MAGIC,
+            f_type: crate::kifs_v3::SUPER_MAGIC,
             f_bsize: crate::kifs_v3::BLOCK_BYTES as u32,
             f_blocks: usage.capacity_blocks,
             f_bfree: free,
@@ -646,6 +555,7 @@ impl MountedKifs {
         buf: &mut [u8],
         offset: i64,
         extra: &[(&[u8], u8, u64)],
+        resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         if offset < 0 {
             return Err(Errno::EINVAL);
@@ -694,22 +604,14 @@ impl MountedKifs {
         }
 
         // The on-disk iterator resumes by name. Resume where the previous
-        // call on this directory stopped, or walk to the numeric cookie used
-        // by getdents and seekdir.
+        // call on this open description stopped, or walk to the numeric
+        // cookie of any other position (seekdir).
         let mut prior = [0; 255];
         let mut prior_length = None;
-        let revision = self.namespace.revision();
-        if offset > position {
-            if let Some(index) = self.dirent_cursors.iter().position(|cursor| {
-                cursor.inode == inode && cursor.revision == revision && cursor.cookie == offset
-            }) {
-                let cursor = self.dirent_cursors.remove(index);
-                if let Some((bytes, length)) = cursor.last {
-                    prior = bytes;
-                    prior_length = Some(length);
-                }
-                position = offset;
-            }
+        if let Some(last) = resume.after(offset) {
+            prior[..last.len()].copy_from_slice(last);
+            prior_length = Some(last.len());
+            position = offset;
         }
         let mut name = [0; 255];
         let mut result = None;
@@ -729,18 +631,10 @@ impl MountedKifs {
             position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
         let result = result.unwrap_or((written, cookie, true));
-        // The next call resumes after the last name this one emitted, at the
-        // cookie it returns.
-        if self.dirent_cursors.len() >= MAX_DIRENT_CURSORS {
-            self.dirent_cursors.remove(0);
-        }
-        if self.dirent_cursors.try_reserve(1).is_ok() {
-            self.dirent_cursors.push(DirentCursor {
-                inode,
-                revision,
-                cookie: result.1,
-                last: prior_length.map(|length| (prior, length)),
-            });
+        // Only on success: a call that meets a page missing from the cache is
+        // repeated.
+        if let Some(length) = prior_length {
+            resume.set(result.1, &prior[..length]);
         }
         Ok(result)
     }
@@ -754,7 +648,7 @@ pub(super) fn now_timestamp() -> Timestamp {
     }
 }
 
-impl PersistentInodeMetadata {
+impl InodeMetadata {
     pub(super) fn from_kifs(record: &InodeRecord) -> Self {
         Self {
             mode: record.mode & 0o7777,
@@ -830,7 +724,7 @@ pub(super) fn open_file(
     let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
     let index = match kifs.open_target(components, flags)? {
         OpenTarget::Existing(number, record) => {
-            let index = state.pin_kifs_inode(number, record, InodeKind::PersistentRegular)?;
+            let index = state.pin_kifs_inode(number, record, InodeKind::VolumeRegular)?;
             if flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY {
                 if let Err(error) = state.truncate_kifs(index, 0) {
                     state.get_mut(index).unwrap().open_count -= 1;
@@ -847,7 +741,7 @@ pub(super) fn open_file(
             let record = crate::kifs_v3::InodeRecord::new(S_IFREG | (mode & 0o1777), uid, gid, time);
             let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
             let number = kifs.create(parent, name, record, None)?;
-            let mut inode = Inode::new(InodeKind::PersistentRegular, mode & 0o1777, uid, gid, 1, number);
+            let mut inode = Inode::new(InodeKind::VolumeRegular, mode & 0o1777, uid, gid, 1, number);
             inode.open_count = 1;
             state.insert_prepared_inode(inode)
         }
@@ -926,7 +820,7 @@ impl RootfsState {
             return Ok(index as u32);
         }
         let mut inode = Inode::new(kind, record.mode & 0o7777, record.uid, record.gid, record.links, number);
-        if matches!(inode.kind, InodeKind::PersistentRegular) {
+        if matches!(inode.kind, InodeKind::VolumeRegular) {
             let namespace = &mut self.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
             if let Some(file) = namespace.deferred_file(number)? {
                 inode.deferred_digest = file.digest;

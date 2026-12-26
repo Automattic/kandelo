@@ -1268,6 +1268,144 @@ describe("KernelEntryGate", () => {
     expect(marker).not.toHaveBeenCalled();
   });
 
+  it("takes the kernel lock blocking for a run-or-defer and a run-or-reject ingress", () => {
+    // A process Worker holds the lock only while one syscall runs in its own
+    // kernel instance, and a holder that fails there poisons it; so the
+    // kernel Worker waits for it instead of deferring or refusing the entry.
+    const gate = new KernelEntryGate();
+    const events: string[] = [];
+    gate.setKernelLock({
+      enter: () => { events.push("enter"); },
+      exit: () => { events.push("exit"); },
+    });
+    expect(gate.mayDeferVoidIngress).toBe(false);
+    expect(gate.runOrDeferVoidIngress("deferrable", () => { events.push("deferrable"); return undefined; })).toBe(false);
+    expect(gate.runOrDeferVoidIngress("register", () => { events.push("register"); return undefined; }, undefined, "reject")).toBe(false);
+    expect(events).toEqual(["enter", "deferrable", "exit", "enter", "register", "exit"]);
+  });
+
+  it("fails the entry, without running it, when taking a poisoned kernel lock traps", () => {
+    const gate = new KernelEntryGate();
+    gate.setKernelLock({
+      enter: () => { throw new WebAssembly.RuntimeError("unreachable"); },
+      exit: () => { throw new Error("exit without enter"); },
+    });
+    let runs = 0;
+    expect(() => gate.runImmediateVoidIngress("poisoned", () => { runs++; return undefined; })).toThrow();
+    expect(runs).toBe(0);
+  });
+
+  it("latches and reports a poisoned kernel lock with the holder the lock names", () => {
+    // The kernel Worker may have been asleep waiting for the lock when a
+    // process Worker died holding it; the Worker supervisor's poison ends
+    // that wait in a trap. No entry can run again, and the failure names
+    // the dead holder (host/src/kernel.ts reads it from the lock word).
+    const reported: Error[] = [];
+    const gate = new KernelEntryGate((error) => { reported.push(error); });
+    gate.setKernelLock({
+      enter: () => { throw new WebAssembly.RuntimeError("unreachable"); },
+      exit: () => { throw new Error("exit without enter"); },
+      describeEntryFailure: () => "the kernel lock is poisoned: process 7's Worker trapped or ended while holding it",
+    });
+    let runs = 0;
+    expect(() => gate.runImmediateVoidIngress("poisoned", () => { runs++; return undefined; }))
+      .toThrow(/process 7's Worker/);
+    expect(runs).toBe(0);
+    expect(reported.map((error) => error.message)).toEqual([
+      "the kernel lock is poisoned: process 7's Worker trapped or ended while holding it",
+    ]);
+    expect(reported[0].cause).toBeInstanceOf(WebAssembly.RuntimeError);
+    // Latched: a later entry fails with the same error without taking the lock.
+    expect(() => gate.runImmediateVoidIngress("later", () => { runs++; return undefined; }))
+      .toThrow(/process 7's Worker/);
+    expect(runs).toBe(0);
+    expect(reported).toHaveLength(1);
+  });
+
+  it("rejects a run-or-reject ingress while the gate is owned without retaining it", async () => {
+    const gate = new KernelEntryGate();
+    let inner: boolean | undefined;
+    let runs = 0;
+    gate.runImmediateVoidIngress("outer", () => {
+      inner = gate.runOrDeferVoidIngress("register", () => { runs++; return undefined; }, undefined, "reject");
+      return undefined;
+    });
+    expect(inner).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runs).toBe(0);
+  });
+
+  it("takes the kernel lock blocking for an immediate void ingress", () => {
+    const gate = new KernelEntryGate();
+    const events: string[] = [];
+    gate.setKernelLock({
+      enter: () => { events.push("enter"); },
+      exit: () => { events.push("exit"); },
+    });
+    gate.runImmediateVoidIngress("now", () => undefined);
+    expect(events).toEqual(["enter", "exit"]);
+  });
+
+  it("accepts only gate-issued scopes, which expose no forgeable state", () => {
+    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+    const gate = new KernelEntryGate();
+    const implementation = vi.fn(() => 7);
+    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    gate.runImmediateVoidIngress("forgery", (scope) => {
+      expect(Object.isFrozen(scope)).toBe(true);
+      expect(Reflect.ownKeys(scope)).toEqual([]);
+      const prototype = Object.getPrototypeOf(scope) as {
+        constructor: new (...args: unknown[]) => unknown;
+      };
+      expect(Object.isFrozen(prototype)).toBe(true);
+      expect(() => new prototype.constructor({}, gate, "forged", []))
+        .toThrow(/gate-issued/);
+      for (const forged of [Object.create(prototype), Object.freeze({}), Object.create(null)]) {
+        const lookalike = forged as Scope;
+        expect(() => invokeKernelEntryScopedOperation(lookalike, gated, () => 0))
+          .toThrow(/unknown kernel void-ingress scope/);
+        expect(() => invokeKernelEntrySerializedHostOperation(lookalike, () => 0))
+          .toThrow(/unknown kernel void-ingress scope/);
+        expect(() => createKernelEntryScopedInstance(gated, lookalike))
+          .toThrow(/requires a registered void-ingress scope/);
+      }
+      const scoped = createKernelEntryScopedInstance(gated, scope);
+      expect((scoped.exports.kernel_transfer_scratch_cancel as (token: bigint) => number)(1n))
+        .toBe(7);
+      return undefined;
+    });
+    expect(implementation).toHaveBeenCalledOnce();
+  });
+
+  it("rejects one ingress's scope, façade and registrar inside the next ingress", () => {
+    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+    const gate = new KernelEntryGate();
+    const implementation = vi.fn(() => 0);
+    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    let firstScope!: Scope;
+    let firstCall!: (token: bigint) => number;
+    let firstDefer!: (operation: () => undefined) => undefined;
+    gate.runImmediateVoidIngress("first", (scope, effects) => {
+      firstScope = scope;
+      firstCall = createKernelEntryScopedInstance(gated, scope)
+        .exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
+      firstDefer = effects.deferObserverEffect;
+      return undefined;
+    });
+    const stale = vi.fn(() => undefined);
+    gate.runImmediateVoidIngress("second", () => {
+      expect(() => firstCall(1n)).toThrow(/scope is no longer active/);
+      expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
+        .toThrow(/scope is no longer active/);
+      expect(() => invokeKernelEntrySerializedHostOperation(firstScope, () => 0))
+        .toThrow(/scope is no longer active/);
+      expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
+      return undefined;
+    });
+    expect(implementation).not.toHaveBeenCalled();
+    expect(stale).not.toHaveBeenCalled();
+  });
+
   it("binds scoped exports only to a registered gated instance", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);

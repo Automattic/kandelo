@@ -1,0 +1,4 @@
+Shutting down a browser computer soon after a program forks, runs
+another program or starts a new one no longer cancels the Worker
+scripts that were still loading. Pages and tests that watch network
+requests no longer see those aborted module requests.

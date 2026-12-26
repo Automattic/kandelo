@@ -1,13 +1,9 @@
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import {
-  MAIN_SHELL_VFS_INODE_CAPACITY,
-  MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
-} from "../../../web-libs/kandelo-session/src/vfs-capacity";
+import { MAIN_SHELL_VFS_PROFILE_MAX_BYTES } from "../../../web-libs/kandelo-session/src/vfs-capacity";
 
 export async function developmentInodeCapacityImage(bash: Uint8Array, coreutils: Uint8Array): Promise<Uint8Array> {
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(MAIN_SHELL_VFS_PROFILE_MAX_BYTES);
-  fs.setExportInodeCapacity(MAIN_SHELL_VFS_INODE_CAPACITY);
   fs.mkdir("/etc", 0o755);
   fs.mkdir("/bin", 0o755);
   fs.writeFile("/bin/bash", bash, 0o755);
@@ -20,21 +16,18 @@ export async function developmentInodeCapacityImage(bash: Uint8Array, coreutils:
 
 export const developmentInodeCapacityScript = String.raw`
 set -eu
+# A KIFS v3 volume has no limit on the number of files, and reports that as 0.
+# Only their size counts.
 read -r filesystem files used free percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
-test "$files" -eq ${MAIN_SHELL_VFS_INODE_CAPACITY}
+test "$files" -eq 0
 if test "$1" = create; then
-    before=$free
     for ((bucket=0; bucket<60; bucket++)); do
         /bin/mkdir "/bucket-$bucket"
         for ((entry=0; entry<100; entry++)); do
             : > "/bucket-$bucket/entry-$entry"
         done
     done
-    read -r filesystem files used free percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
-    test "$((before - free))" -eq 6060
     /bin/rm /bucket-0/entry-0
-    read -r filesystem files used reclaimed percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
-    test "$((reclaimed - free))" -eq 1
     printf 'persistent file\n' > /bucket-0/replacement
     /bin/ln /bucket-0/replacement /bucket-0/alias
     /bin/sync
@@ -44,9 +37,9 @@ else
     test "$(< /bucket-0/alias)" = 'persistent file'
     test "$(/bin/stat -c %h /bucket-0/replacement)" -eq 2
 fi
-read -r filesystem files used free percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
 read -r filesystem kilobytes used free_kib percent mount < <(/bin/df -Pk / | /bin/tail -n 1)
-test "$kilobytes" -eq ${MAIN_SHELL_VFS_PROFILE_MAX_BYTES / 1024}
+# A new computer has at least this much, also from an image that declares less.
+test "$kilobytes" -eq $((1024 * 1024))
 test "$free_kib" -gt $((450 * 1024))
-printf 'INODE_WORKLOAD_OK %s %s %s %s %s\n' "$1" "$files" "$free" "$free_kib" "$(/bin/stat -c %i /bucket-0/replacement)"
+printf 'INODE_WORKLOAD_OK %s %s %s\n' "$1" "$free_kib" "$(/bin/stat -c %i /bucket-0/replacement)"
 `;

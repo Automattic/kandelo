@@ -7,6 +7,10 @@
  *   int main(int, char **) => __main_argc_argv
  *   int main(void)         => __main_void
  *
+ * A main with a third parameter (envp) keeps the name main; the SDK's
+ * compiler plugin (sdk/src/plugin/KandeloCallTypes.cpp) gives it a weak
+ * __main_argc_argv that passes environ.
+ *
  * We always call __main_argc_argv here. For programs that define
  * main(void), a weak fallback in __main_void.c bridges the gap
  * by forwarding __main_argc_argv -> __main_void.

@@ -46,6 +46,10 @@ if slot["pages_per_slot"] != len(expected) or pages != list(zip(expected, range(
 if any(entry["name"] == "__wasm_dlopen" for entry in snapshot["host_env_imports"]):
     failures.append("ABI 57 and later remove the single-step env.__wasm_dlopen host import.")
 
+extensions = json.loads(Path("abi/program-extensions.json").read_text())
+if any(entry["module"] == "kandelo.syscall-submit.v1" for entry in extensions["extensions"]):
+    failures.append("ABI 57 and later remove kandelo.syscall-submit.v1 and its signal handler protocol.")
+
 if failures:
     raise SystemExit(
         "".join(f"abi: {failure}\n" for failure in failures)

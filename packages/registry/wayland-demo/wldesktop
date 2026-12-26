@@ -5,15 +5,22 @@
 # on /dev/dri/card0, creates the wl_shm/xdg-shell globals, and binds the
 # socket the clients dial.
 #
-# That socket path is FIXED at /tmp/wayland-0, in both wlcompositor and
-# libkwl -- neither reads XDG_RUNTIME_DIR. Under this kernel / is a
-# read-only rootfs and /var/run is root-owned 0755, so /tmp (mode 1777) is
-# the only directory any uid can write; it plays the XDG_RUNTIME_DIR role.
 # Waiting on the SOCKET rather than sleeping keeps this correct on a slow
 # first boot instead of merely usually correct.
 set -u
 
-SOCKET=/tmp/wayland-0
+uid=$(id -u) || exit 1
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$uid}
+if [ "${XDG_RUNTIME_DIR#/}" = "$XDG_RUNTIME_DIR" ] ||
+   [ ! -d "$XDG_RUNTIME_DIR" ] ||
+   [ "$(stat -c %u:%a -- "$XDG_RUNTIME_DIR")" != "$uid:700" ]; then
+    echo "wldesktop: expected a private runtime directory at $XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+case ${WAYLAND_DISPLAY:-wayland-0} in
+    /*) SOCKET=$WAYLAND_DISPLAY ;;
+    *) SOCKET=$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0} ;;
+esac
 
 wlcompositor &
 compositor_pid=$!

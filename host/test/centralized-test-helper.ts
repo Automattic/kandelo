@@ -8,48 +8,38 @@
 import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
+import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { readThreadTlsRequirements, ThreadPageAllocator } from "../src/thread-allocator";
-import { detectPtrWidth, extractHeapBase, WASM_PAGE_SIZE } from "../src/constants";
+import { detectPtrWidth, WASM_PAGE_SIZE } from "../src/constants";
 import {
-  computeProcessMemoryLayout,
-  createProcessMemory,
   type ForkAddressSpaceCopy,
-  type ProcessMemoryLayout,
 } from "../src/process-memory";
 import {
   NodeKernelHost,
   resolveRootfsArtifact,
 } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
-import { imageReadFromContainer } from "../src/vfs/rootfs-lazy-archives";
+import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../src/vfs/image-helpers";
-import {
-  ForkHostImportOwnerRuntime,
-  type ForkHostImportOwnerWorker,
-} from "../src/fork-host-import-runtime";
-import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
-import {
-  ForkReplayGateCoordinator,
-  observeForkReplayWorker,
-} from "../src/fork-replay-gate";
-import type { ForkExternrefGeneration } from "../src/fork-reference-broker";
+} from "../../images/vfs/lib/image-helpers";
+import type { ProcessMemories } from "../src/process-memories";
+import { ProgramRuntime, type ProgramMessage } from "../src/program-runtime";
 import type { HostDiagnostic } from "../src/host-diagnostic";
-import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, WorkerToHostMessage } from "../src/worker-protocol";
 import type { MachineUsage, PlatformIO } from "../src/types";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu-node";
+import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
+import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import type { SyscallTraceEvent } from "../src/kernel-worker";
+import { ABI_SYSCALLS } from "../src/generated/abi";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
 
 export { groupedFixture } from "./support/grouped-fixture";
@@ -76,70 +66,6 @@ export function makeHostScratchTempRoot(prefix: string): string {
 }
 
 const MAX_PAGES = 16384;
-const SIGSEGV = 11;
-const CH_TOTAL_SIZE = 72 + 65536;
-
-function createSharedProcessMemory(
-  ptrWidth: 4 | 8,
-  initialPages: number,
-  maximumPages: number,
-): WebAssembly.Memory {
-  if (ptrWidth === 8) {
-    return new WebAssembly.Memory({
-      initial: BigInt(initialPages) as any,
-      maximum: BigInt(maximumPages) as any,
-      shared: true,
-      address: "i64",
-    } as any);
-  }
-  return new WebAssembly.Memory({
-    initial: initialPages,
-    maximum: maximumPages,
-    shared: true,
-  });
-}
-
-function threadAllocatorForLayout(
-  layout: ProcessMemoryLayout,
-  ptrWidth: 4 | 8,
-  programBytes: ArrayBuffer,
-  reserveSlotStartPage?: (byteLength: number) => number,
-): ThreadPageAllocator {
-  return new ThreadPageAllocator({
-    firstBasePage: layout.firstThreadBasePage,
-    maxPageExclusive: layout.threadArenaEndPage,
-    ptrWidth,
-    reservedSlots: layout.threadSlotCount,
-    tlsRequirements: readThreadTlsRequirements(programBytes),
-    reserveSlotStartPage,
-  });
-}
-
-function createFreshProcessMemory(
-  programBytes: ArrayBuffer,
-  ptrWidth: 4 | 8,
-  reserveSlotStartPage?: (byteLength: number) => number,
-  maximumPages: number = MAX_PAGES,
-): {
-  memory: WebAssembly.Memory;
-  layout: ProcessMemoryLayout;
-  threadAllocator: ThreadPageAllocator;
-} {
-  const heapBase = extractHeapBase(programBytes);
-  const layout = computeProcessMemoryLayout({
-    maxPages: maximumPages,
-    ptrWidth,
-    programBytes,
-    heapBase,
-  });
-  const memory = createProcessMemory(ptrWidth, layout);
-  new Uint8Array(memory.buffer, layout.channelOffset, CH_TOTAL_SIZE).fill(0);
-  return {
-    memory,
-    layout,
-    threadAllocator: threadAllocatorForLayout(layout, ptrWidth, programBytes, reserveSlotStartPage),
-  };
-}
 
 function loadKernelWasm(): ArrayBuffer {
   const buf = readFileSync(resolveBinary("kernel.wasm"));
@@ -170,6 +96,8 @@ export interface RunProgramOptions {
   env?: string[];
   /** Program arguments */
   argv?: string[];
+  /** Initial working directory. */
+  cwd?: string;
   /** Initial real/effective user ID. */
   uid?: number;
   /** Initial real/effective group ID. */
@@ -210,20 +138,15 @@ export interface RunProgramOptions {
    *  Use this to call appendStdinData() for interactive stdin testing. */
   onStarted?: (kernelProxy: KernelStdinProxy, pid: number) => void | Promise<void>;
   /**
-   * Main-thread harness hook invoked after process registration but before its
-   * Worker starts. Supplying this forces main-thread mode so tests can attach
-   * host devices that need direct access to `CentralizedKernelWorker` while
-   * retaining the production-equivalent pthread/fork/exec worker wiring.
+   * Called with the kernel before the program is made. Supplying this forces
+   * main-thread mode, so that tests can attach host devices that need direct
+   * access to `CentralizedKernelWorker`.
    */
-  onKernelReady?: (
-    kernelWorker: CentralizedKernelWorker,
-    pid: number,
-  ) => void | Promise<void>;
+  onKernelReady?: (kernelWorker: CentralizedKernelWorker) => void | Promise<void>;
   /** If `true`, the helper queries `kernel_get_fork_count(pid)` whenever
    *  the running program creates a guest child and surfaces those live-parent
    *  snapshots on `RunProgramResult.forkCountSamples`. Used by the
-   *  non-forking-spawn regression tests. Worker-thread mode uses live samples;
-   *  main-thread fixtures still return the final value as `forkCount`. */
+   *  non-forking-spawn regression tests. */
   captureForkCount?: boolean;
   /** Capture kernel-owned large-spawn retention and memory pages immediately
    * after program exit, before the dedicated kernel worker is destroyed. */
@@ -233,15 +156,7 @@ export interface RunProgramOptions {
   /** Exact VFS image for tests that stage package runtime files. Overrides
    * `useDefaultRootfs`; omitted means the canonical image. */
   rootfsImage?: "default" | ArrayBuffer | Uint8Array;
-  /**
-   * Whether the `/` image mount is declared `nosuid` (worker-thread mode).
-   * Omitted keeps `DEFAULT_MOUNT_SPEC`'s declaration.
-   *
-   * The kernel owns `/`, so this declaration travels with the boot as a
-   * `rootfsMountSpec` rather than as a `VirtualPlatformIO` mount passed via
-   * `io:` (which would also force main-thread mode). A test asserting set-ID
-   * behaviour can therefore run where the product runs it.
-   */
+  /** Ignore set-ID mode bits on `/` (worker-thread mode). */
   rootfsNosuid?: boolean;
   /** Exact kernel wasm to boot (worker-thread mode). Omitted resolves the
    * kernel through the normal binary resolver. A caller that already holds
@@ -269,6 +184,16 @@ export interface RunProgramOptions {
    * the program exits, before the kernel worker is destroyed. Worker-thread
    * mode only. */
   captureGpuStatus?: boolean;
+  /** Read the in-thread kernel's per-syscall counters
+   * (`NodeKernelHost.getDirectSyscallCounts`) after the program exits.
+   * Worker-thread mode only. */
+  captureDirectSyscallCounts?: boolean;
+  /** NodeKernelHost's `directSyscalls` (default on). Worker-thread mode only. */
+  directSyscalls?: boolean;
+  /** Record the kernel's syscall trace (`NodeKernelHost.subscribeSyscalls`)
+   * from before the spawn through the program's own exit_group. Worker-thread
+   * mode only. */
+  captureSyscallTrace?: boolean;
   /** Observe process lifecycle events emitted by NodeKernelHost. Worker-thread mode only. */
   onProcessEvent?: (event: {
     kind: "spawn" | "exec" | "exit";
@@ -287,16 +212,17 @@ export interface RunProgramResult {
   /** Raw stdout bytes (for binary output like compressed data) */
   stdoutBytes: Uint8Array;
   /** Per-process fork-counter snapshots captured after guest child-creation
-   *  events while the worker-hosted parent still exists. Only populated when
-   *  `captureForkCount: true` is set in worker-thread mode. */
+   *  events while the parent still exists. Only populated when
+   *  `captureForkCount: true` is set. */
   forkCountSamples?: bigint[];
-  /** Final fork counter captured before main-thread-mode teardown. Main-thread
-   *  test fixtures do not use the production host-owned reaping path. */
-  forkCount?: bigint;
   kernelMemoryPages?: number;
   /** `captureGpuStatus`: the GPU host's status after exit; null on a
    * machine without one. */
   gpuStatus?: KgpuHostStatus | null;
+  /** `captureDirectSyscallCounts`: null without a direct-entry kernel. */
+  directSyscallCounts?: DirectSyscallCount[] | null;
+  /** `captureSyscallTrace`: every traced call, oldest first. */
+  syscallTrace?: SyscallTraceEvent[];
 }
 
 /**
@@ -359,16 +285,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     maxPages: options.maxPages,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
     forkCopy: options.forkCopy,
+    ...(options.directSyscalls === undefined ? {} : { directSyscalls: options.directSyscalls }),
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
     rootfsImage,
-    rootfsMountSpec: options.rootfsNosuid === undefined
-      ? undefined
-      : DEFAULT_MOUNT_SPEC.map((mount) =>
-        mount.path === "/" && mount.source === "image"
-          ? { ...mount, nosuid: options.rootfsNosuid }
-          : mount
-      ),
+    rootfsNosuid: options.rootfsNosuid,
     enableTcpNetwork: options.enableTcpNetwork,
     // Every machine is a kgpu display machine. A grouped run adds a memory
     // group, whose program gives the GPU worker the group's backing: the
@@ -417,6 +338,10 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     }
   }
   await host.init(kernelInitBytes);
+  const syscallTrace: SyscallTraceEvent[] = [];
+  const unsubscribeTrace = options.captureSyscallTrace
+    ? host.subscribeSyscalls(event => { syscallTrace.push(event); })
+    : undefined;
 
   // Capture the spawned pid so child process events can sample its
   // kernel-side fork_count. The user-supplied onStarted (if any) still runs.
@@ -433,6 +358,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
 
   const exitPromise = host.spawn(programBytes, options.argv ?? [options.programPath], {
     env: options.env,
+    cwd: options.cwd,
     uid: options.uid,
     gid: options.gid,
     stdin: stdinData,
@@ -450,7 +376,14 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(
-      () => reject(new Error(`Program timed out after ${timeout}ms`)),
+      // Carry what the program said before it stopped: a hang is otherwise
+      // indistinguishable from slowness.
+      () => reject(new Error(
+        `Program timed out after ${timeout}ms\n`
+        + `stdout (tail): ${JSON.stringify(stdout.slice(-2000))}\n`
+        + `stderr (tail): ${JSON.stringify(stderr.slice(-2000))}\n`
+        + `host diagnostics: ${JSON.stringify(hostDiagnostics.slice(-20))}`,
+      )),
       timeout,
     );
   });
@@ -459,6 +392,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let forkCountSamples: bigint[] | undefined;
   let kernelMemoryPages: number | undefined;
   let gpuStatus: KgpuHostStatus | null | undefined;
+  let directSyscallCounts: DirectSyscallCount[] | null | undefined;
   try {
     exitCode = await Promise.race([exitPromise, timeoutPromise]);
     if (options.captureGpuStatus || display) gpuStatus = await host.getGpuStatus();
@@ -483,9 +417,29 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     if (options.captureSpawnScratchStats) {
       kernelMemoryPages = await host.getKernelMemoryPages();
     }
+    if (options.captureDirectSyscallCounts) {
+      directSyscallCounts = await host.getDirectSyscallCounts();
+    }
+    if (unsubscribeTrace) {
+      // The trace is FIFO and exit_group is the program's last call: once it
+      // arrives, every earlier record has too.
+      const traced = () => syscallTrace.some(event => event.pid === capturedPid && event.nr === ABI_SYSCALLS.ExitGroup);
+      const deadline = performance.now() + 10_000;
+      while (!traced()) {
+        if (performance.now() > deadline) throw new Error(`syscall trace never showed pid ${capturedPid}'s exit_group`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      unsubscribeTrace();
+    }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
+    const destroyStarted = performance.now();
     await host.destroy().catch(() => {});
+    const destroyMs = performance.now() - destroyStarted;
+    // A teardown this slow is a bug to find, not a cost to absorb.
+    if (destroyMs > 5_000) {
+      console.warn(`[centralized-test-helper] host.destroy() took ${Math.round(destroyMs)} ms for ${options.programPath}`);
+    }
   }
 
   const totalLen = stdoutChunks.reduce((sum, c) => sum + c.length, 0);
@@ -505,6 +459,8 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     forkCountSamples,
     kernelMemoryPages,
     ...(options.captureGpuStatus ? { gpuStatus } : {}),
+    ...(options.captureDirectSyscallCounts ? { directSyscallCounts } : {}),
+    ...(options.captureSyscallTrace ? { syscallTrace } : {}),
   };
 }
 
@@ -571,695 +527,80 @@ async function prepareExecTargetTestRootfs(
 // Main-thread mode (fallback for custom PlatformIO)
 // ---------------------------------------------------------------------------
 
-interface ForkReplayContext {
-  fnPtr: number;
-  argPtr: number;
-  forkBufAddr: number;
-}
-
+/** The programs run as they do on the Node host, whose kernel is in this thread. */
 async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramResult> {
   const suppliedKernel = options.kernelWasmBytes;
   const kernelWasmBytes = suppliedKernel instanceof Uint8Array
     ? Uint8Array.from(suppliedKernel).buffer
     : suppliedKernel ?? loadKernelWasm();
-  const programBytes = loadProgramWasm(options.programPath);
   const timeout = options.timeout ?? 30_000;
-  const ptrWidth = detectPtrWidth(programBytes);
 
   let stdout = "";
   let stderr = "";
+  const hostDiagnostics: HostDiagnostic[] = [];
   const stdoutChunks: Uint8Array[] = [];
-  const workers = new Map<number, ReturnType<NodeWorkerAdapter["createWorker"]>>();
+  const forkCountSamples: Promise<bigint>[] = [];
+  const exits = new Map<number, number>();
+  const response = Promise.withResolvers<number>();
+  const failure = Promise.withResolvers<never>();
+  let exited = Promise.withResolvers<void>();
+  let pid: number | undefined;
+  let memories: ProcessMemories | undefined;
 
-  const io = options.io ?? new NodePlatformIO();
   const workerAdapter = new NodeWorkerAdapter();
-
-  let resolveExit: (status: number) => void;
-  let rejectExit: (err: Error) => void;
-  const exitPromise = new Promise<number>((resolve, reject) => {
-    resolveExit = resolve;
-    rejectExit = reject;
-  });
-
-  const processProgramBytes = new Map<number, ArrayBuffer>();
-  const processMemories = new Map<number, WebAssembly.Memory>();
-  const processLayouts = new Map<number, ProcessMemoryLayout>();
-  const threadAllocators = new Map<number, ThreadPageAllocator>();
-  const processPtrWidths = new Map<number, 4 | 8>();
-  const forkReplayContexts = new Map<number, ForkReplayContext>();
-  const externrefProcessOwner = new ForkExternrefProcessOwner();
-  const forkHostImportOwnerRuntime =
-    new ForkHostImportOwnerRuntime(externrefProcessOwner);
-  const externrefGenerations = new Map<number, ForkExternrefGeneration>();
-  const processForkHostImports = new Map<number, ForkHostImportOwnerWorker>();
-  let mainThreadForkCount: bigint | undefined;
-  let kernelMemoryPages: number | undefined;
-
-  let pid = 0;
-
-  const releaseProcessReferenceOwner = (releasePid: number): void => {
-    processForkHostImports.get(releasePid)?.close();
-    processForkHostImports.delete(releasePid);
-    const generation = externrefGenerations.get(releasePid);
-    if (generation) {
-      externrefProcessOwner.releaseGeneration(generation);
-      externrefGenerations.delete(releasePid);
+  const receive = (message: ProgramMessage): void => {
+    if (message.type === "response") {
+      if (message.error === undefined) response.resolve(message.result as number);
+      else response.reject(new Error(message.error));
+    } else if (message.type === "host_diagnostic") {
+      hostDiagnostics.push(message);
+    } else if (message.type === "proc_event" && message.kind === "spawn" && options.captureForkCount && pid !== undefined) {
+      const parent = pid;
+      forkCountSamples.push(retryKernelEntryResult(() => kernelWorker.getForkCount(parent)));
     }
   };
-
-  // Callbacks close over this worker during construction. Fix its type so
-  // callback result inference cannot recursively define the worker itself.
+  const runtime: ProgramRuntime = new ProgramRuntime({
+    kernel: () => kernelWorker,
+    memories: () => memories!,
+    grouped: () => undefined,
+    createWorker: (init) => workerAdapter.createWorker(init),
+    post: receive,
+    publishExit: (exitPid, _image, status) => {
+      exits.set(exitPid, status);
+      exited.resolve();
+      exited = Promise.withResolvers<void>();
+    },
+    imageFields: () => ({}),
+    terminationProvesQuiescence: true,
+    tracing: () => false,
+    wantsTestFault: () => false,
+    fatal: (error) => {
+      runtime.terminateAll();
+      failure.reject(error);
+    },
+  });
   const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
     {
-      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, maxProcessPages: options.maxPages ?? MAX_PAGES,
+      enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       // A kgpu display machine, as every machine is. This path runs ordinary
       // programs with no memory group, so no GPU worker can start: the
       // device is down and the kernel worker's down-mode timer completes
       // flips (Task 8a). The worker-thread path can run them grouped.
       kgpu: nodeKgpuConfig(undefined),
+      forkResumeServiceWorker: createNodeForkResumeServiceWorker,
     },
-    io,
+    options.io ?? new NodePlatformIO(),
     {
-      onSpawn: async (_parentPid, childPid, program, envp) => {
-        if (!kernelWorker.shouldLaunchPendingChild(childPid)) return 0;
-        const childPtrWidth = detectPtrWidth(program.programBytes);
-        const {
-          memory: childMemory,
-          layout: childLayout,
-          threadAllocator: childThreadAllocator,
-        } = createFreshProcessMemory(
-          program.programBytes,
-          childPtrWidth,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            childPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
-          options.maxPages,
-        );
-        if (!kernelWorker.shouldLaunchPendingChild(childPid)) return 0;
-
-        const childChannelOffset = childLayout.channelOffset;
-        kernelWorker.registerProcess(childPid, childMemory, [childChannelOffset], {
-          ptrWidth: childPtrWidth,
-          brkBase: childLayout.brkBase,
-          mmapBase: childLayout.mmapBase,
-          maxAddr: childLayout.maxAddr,
-        });
-
-        const childGeneration = externrefProcessOwner.startGeneration(childPid);
-        let childWorker: ReturnType<NodeWorkerAdapter["createWorker"]>;
-        const childForkHostImports = forkHostImportOwnerRuntime.createWorker({
-          pid: childPid,
-          generationId: childGeneration.id,
-          authorizeSender: () => {
-            if (
-              workers.get(childPid) !== childWorker
-              || externrefGenerations.get(childPid) !== childGeneration
-            ) {
-              throw new Error(
-                `stale centralized-test host-import sender for spawn pid=${childPid}`,
-              );
-            }
-          },
-        });
-        const childInitData: CentralizedWorkerInitMessage = {
-          type: "centralized_init",
-          pid: childPid,
-          programBytes: program.programBytes,
-          programModule: program.programModule,
-          memory: childMemory,
-          channelOffset: childChannelOffset,
-          secureExec: kernelWorker.processSecureExec(childPid),
-          argv: program.argv,
-          env: envp,
-          ptrWidth: childPtrWidth,
-          externrefGenerationId: childGeneration.id,
-          forkHostImports: childForkHostImports.init,
-        };
-
-        try {
-          childWorker = workerAdapter.createWorker(childInitData);
-        } catch (error) {
-          childForkHostImports.close();
-          externrefProcessOwner.releaseGeneration(childGeneration);
-          kernelWorker.deactivateProcess(childPid);
-          throw error;
-        }
-        workers.set(childPid, childWorker);
-        externrefGenerations.set(childPid, childGeneration);
-        processForkHostImports.set(childPid, childForkHostImports);
-        processProgramBytes.set(childPid, program.programBytes);
-        processMemories.set(childPid, childMemory);
-        processLayouts.set(childPid, childLayout);
-        threadAllocators.set(childPid, childThreadAllocator);
-        processPtrWidths.set(childPid, childPtrWidth);
-
-        const finalizeSpawnWorkerError = (reason: unknown): void => {
-          if (workers.get(childPid) !== childWorker) return;
-          const message = reason instanceof Error ? reason.message : String(reason);
-          stderr += `[spawn child ${childPid}] ${message}\n`;
-          try { kernelWorker.notifyHostProcessCrashed(childPid, SIGSEGV); } catch { /* best-effort */ }
-          try { kernelWorker.deactivateProcess(childPid); } catch { /* best-effort */ }
-          workers.delete(childPid);
-          processProgramBytes.delete(childPid);
-          processMemories.delete(childPid);
-          processLayouts.delete(childPid);
-          threadAllocators.delete(childPid);
-          processPtrWidths.delete(childPid);
-          releaseProcessReferenceOwner(childPid);
-          childWorker.terminate().catch(() => {});
-        };
-        childWorker.on("error", finalizeSpawnWorkerError);
-        childWorker.on("message", (msg: unknown) => {
-          const message = msg as WorkerToHostMessage;
-          if (message.type === "error" && message.pid === childPid) {
-            finalizeSpawnWorkerError(message.message);
-          } else if (message.type === "fork_host_import") {
-            childForkHostImports.dispatch(message.wake);
-          }
-        });
-        return 0;
+      onProcessMemoryTarget: (memory, target) => memories?.observe(memory, target),
+      onKernelFatal: (error) => {
+        runtime.terminateAll();
+        failure.reject(error);
       },
-      onFork: async ({
-        parentPid,
-        childPid,
-        mode,
-        parentMemory,
-        continuation,
-      }) => {
-        const parentBuf = new Uint8Array(parentMemory.buffer);
-        const parentPages = Math.ceil(parentBuf.byteLength / 65536);
-        const childLayout = processLayouts.get(parentPid);
-        if (!childLayout) throw new Error(`Unknown layout for parent pid ${parentPid}`);
-        const parentPtrWidth = processPtrWidths.get(parentPid) ?? ptrWidth;
-        const childMemory = createSharedProcessMemory(
-          parentPtrWidth,
-          parentPages,
-          childLayout.maximumPages,
-        );
-        new Uint8Array(childMemory.buffer).set(parentBuf);
-
-        const childChannelOffset = childLayout.channelOffset;
-        new Uint8Array(childMemory.buffer, childChannelOffset, CH_TOTAL_SIZE).fill(0);
-
-        // Same as the Node host's fork launch: the fork callback can run
-        // while another kernel entry is active, so registration and
-        // inheritance wait for it rather than failing the fork with a
-        // reentrancy error ("Cannot fork" in the guest).
-        await retryKernelEntryResult(() =>
-          kernelWorker.registerProcess(childPid, childMemory, [childChannelOffset], {
-            ptrWidth: parentPtrWidth,
-            maxAddr: childLayout.maxAddr,
-            mmapBase: childLayout.mmapBase,
-          inheritedThreadSlot: continuation.slot,
-          }));
-        await retryKernelEntryResult(() =>
-          kernelWorker.inheritProcessSharedMappings(parentPid, childPid));
-
-        const activeForkBufAddr = continuation.forkBufAddr;
-        const parentForkReplayContext = forkReplayContexts.get(parentPid);
-        const forkReplayContext: ForkReplayContext | undefined =
-          continuation.kind === "thread"
-          ? {
-              fnPtr: continuation.fnPtr,
-              argPtr: continuation.argPtr,
-              forkBufAddr: activeForkBufAddr,
-            }
-          : parentForkReplayContext
-            ? { ...parentForkReplayContext, forkBufAddr: activeForkBufAddr }
-            : undefined;
-        const forkBufAddr = activeForkBufAddr;
-        const forkReplay = new ForkReplayGateCoordinator(
-          `centralized test fork child pid=${childPid}`,
-        );
-
-        const parentProgram = processProgramBytes.get(parentPid) ?? programBytes;
-        const parentGeneration = externrefGenerations.get(parentPid);
-        if (!parentGeneration) {
-          throw new Error(
-            `Unknown externref generation for fork parent pid ${parentPid}`,
-          );
-        }
-        const childGeneration =
-          externrefProcessOwner.forkGenerationFromContinuation(
-            parentGeneration,
-            childPid,
-            parentMemory,
-            parentPtrWidth,
-            forkBufAddr,
-            `centralized test fork child pid=${childPid}`,
-          ).generation;
-        let childWorker:
-          ReturnType<NodeWorkerAdapter["createWorker"]>;
-        const childForkHostImports = forkHostImportOwnerRuntime.createWorker({
-          pid: childPid,
-          generationId: childGeneration.id,
-          authorizeSender: () => {
-            if (
-              workers.get(childPid) !== childWorker
-              || externrefGenerations.get(childPid) !== childGeneration
-            ) {
-              throw new Error(
-                `stale centralized-test host-import sender for pid=${childPid}`,
-              );
-            }
-          },
-        });
-
-        const childInitData: CentralizedWorkerInitMessage = {
-          type: "centralized_init",
-          pid: childPid,
-          programBytes: parentProgram,
-          memory: childMemory,
-          channelOffset: childChannelOffset,
-          secureExec: kernelWorker.processSecureExec(childPid),
-          isForkChild: true,
-          forkMode: mode,
-          forkBufAddr,
-          forkReplayGate: forkReplay.gate,
-          forkChildThreadFnPtr: forkReplayContext?.fnPtr,
-          forkChildThreadArgPtr: forkReplayContext?.argPtr,
-          ptrWidth: parentPtrWidth,
-          externrefGenerationId: childGeneration.id,
-          forkHostImports: childForkHostImports.init,
-        };
-
-        try {
-          childWorker = workerAdapter.createWorker(childInitData);
-        } catch (error) {
-          childForkHostImports.close();
-          externrefProcessOwner.releaseGeneration(childGeneration);
-          throw error;
-        }
-        workers.set(childPid, childWorker);
-        externrefGenerations.set(childPid, childGeneration);
-        processForkHostImports.set(childPid, childForkHostImports);
-        processProgramBytes.set(childPid, parentProgram);
-        processMemories.set(childPid, childMemory);
-        processLayouts.set(childPid, childLayout);
-        threadAllocators.set(childPid, threadAllocatorForLayout(
-          childLayout,
-          parentPtrWidth,
-          parentProgram,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            childPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
-        ));
-        processPtrWidths.set(childPid, parentPtrWidth);
-        if (forkReplayContext) forkReplayContexts.set(childPid, forkReplayContext);
-        const finalizeChildWorkerError = (reason: unknown): void => {
-          // Match the production hosts: an unexpected worker failure is a
-          // signal-style process death, not an unregister that makes the
-          // child disappear while its parent remains blocked in waitpid().
-          // The worker identity guard also prevents a late event from an old
-          // generation tearing down a replacement process after exec.
-          if (workers.get(childPid) !== childWorker) return;
-          const message = reason instanceof Error ? reason.message : String(reason);
-          stderr += `[fork child ${childPid}] ${message}\n`;
-          try { kernelWorker.notifyHostProcessCrashed(childPid, SIGSEGV); } catch { /* best-effort */ }
-          try { kernelWorker.deactivateProcess(childPid); } catch { /* best-effort */ }
-          workers.delete(childPid);
-          processProgramBytes.delete(childPid);
-          processMemories.delete(childPid);
-          processLayouts.delete(childPid);
-          threadAllocators.delete(childPid);
-          processPtrWidths.delete(childPid);
-          forkReplayContexts.delete(childPid);
-          releaseProcessReferenceOwner(childPid);
-          childWorker.terminate().catch(() => {});
-        };
-        childWorker.on("error", finalizeChildWorkerError);
-        childWorker.on("message", (msg: unknown) => {
-          const m = msg as WorkerToHostMessage;
-          if (m.type === "error" && m.pid === childPid) {
-            finalizeChildWorkerError(m.message);
-          } else if (m.type === "fork_host_import") {
-            childForkHostImports.dispatch(m.wake);
-          }
-        });
-        observeForkReplayWorker(
-          forkReplay,
-          childWorker,
-          childPid,
-          () => workers.get(childPid) === childWorker,
-        );
-
-        try {
-          await forkReplay.waitUntilReady();
-          if (workers.get(childPid) !== childWorker) {
-            throw new Error(
-              `Fork child ${childPid} changed generation before replay commit`,
-            );
-          }
-          if (!kernelWorker.shouldLaunchPendingChild(childPid)) {
-            throw new Error(`Fork child ${childPid} exited before replay commit`);
-          }
-          // Match the real Node/browser host: the parent cannot observe the
-          // child until replay has reached the inherited fork import and this
-          // separate commit wakes that exact Worker generation.
-          forkReplay.commit();
-          return [childChannelOffset];
-        } catch (error) {
-          forkReplay.cancel(error);
-          if (workers.get(childPid) === childWorker) {
-            workers.delete(childPid);
-            processProgramBytes.delete(childPid);
-            processMemories.delete(childPid);
-            processLayouts.delete(childPid);
-            threadAllocators.delete(childPid);
-            processPtrWidths.delete(childPid);
-            forkReplayContexts.delete(childPid);
-            releaseProcessReferenceOwner(childPid);
-          }
-          childWorker.terminate().catch(() => {});
-          throw error;
-        }
-      },
-      onExec: async (request) => {
-        const {
-          pid: execPid,
-          targetBytes: newProgramBytes,
-          targetModule: newProgramModule,
-          argv,
-          envp,
-        } = request;
-        const newPtrWidth = detectPtrWidth(newProgramBytes);
-        const sourcePtrWidth = processPtrWidths.get(execPid) ?? newPtrWidth;
-        const metadataResult = kernelWorker.validateExecMetadata(argv, envp, sourcePtrWidth);
-        if (metadataResult < 0) return metadataResult;
-
-        const {
-          memory: newMemory,
-          layout: newLayout,
-          threadAllocator: newThreadAllocator,
-        } = createFreshProcessMemory(
-          newProgramBytes,
-          newPtrWidth,
-          (byteLength) => kernelWorker.reserveHostRegion(
-            execPid,
-            byteLength,
-          ) / WASM_PAGE_SIZE,
-          options.maxPages,
-        );
-        const newChannelOffset = newLayout.channelOffset;
-
-        const addressSpaceResult = kernelWorker.prepareAddressSpaceForExec(execPid);
-        if (addressSpaceResult < 0) return addressSpaceResult;
-        const oldMemory = processMemories.get(execPid);
-        if (!oldMemory) {
-          throw new Error(`Unknown process memory for exec pid ${execPid}`);
-        }
-        let replacementWorker: ReturnType<NodeWorkerAdapter["createWorker"]> | undefined;
-        let replacementGeneration: ForkExternrefGeneration | undefined;
-        let replacementForkHostImports: ForkHostImportOwnerWorker | undefined;
-        let launchPlanState: "ready" | "discarded" | "started" = "ready";
-        return {
-          onCommitFailure: () => {
-            if (launchPlanState !== "ready") return;
-            launchPlanState = "discarded";
-          },
-          startAfterCommit: async () => {
-            if (launchPlanState !== "ready") {
-              throw new Error(
-                `Centralized-test exec plan for pid ${execPid} was already consumed`,
-              );
-            }
-            launchPlanState = "started";
-            try {
-              const transition = kernelWorker.takeCommittedExecTransition(
-                execPid,
-                oldMemory,
-              );
-              const secureExec = transition.secureExec;
-              kernelWorker.prepareProcessForExec(execPid, oldMemory);
-              const previousGeneration = externrefGenerations.get(execPid);
-              if (!previousGeneration) {
-                throw new Error(
-                  `Unknown externref generation for exec pid ${execPid}`,
-                );
-              }
-              replacementGeneration =
-                externrefProcessOwner.replaceGeneration(previousGeneration);
-              externrefGenerations.set(execPid, replacementGeneration);
-
-              if (transition.addressSpaceResult < 0) {
-                throw new Error("failed to detach the discarded address space");
-              }
-
-              const oldWorker = workers.get(execPid);
-              processForkHostImports.get(execPid)?.close();
-              processForkHostImports.delete(execPid);
-              if (oldWorker) {
-                await oldWorker.terminate().catch(() => {});
-                workers.delete(execPid);
-              }
-              if (kernelWorker.finalizeExecHandoffTermination(execPid) > 0) {
-                externrefProcessOwner.releaseGeneration(replacementGeneration);
-                externrefGenerations.delete(execPid);
-                replacementGeneration = undefined;
-                return 0;
-              }
-
-              kernelWorker.registerProcess(execPid, newMemory, [newChannelOffset], {
-                preserveProcessState: true,
-                ptrWidth: newPtrWidth,
-                metadataPtrWidth: sourcePtrWidth,
-                brkBase: newLayout.brkBase,
-                mmapBase: newLayout.mmapBase,
-                maxAddr: newLayout.maxAddr,
-                argv,
-                env: envp,
-              });
-              processProgramBytes.set(execPid, newProgramBytes);
-              processMemories.set(execPid, newMemory);
-              processLayouts.set(execPid, newLayout);
-              threadAllocators.set(execPid, newThreadAllocator);
-              processPtrWidths.set(execPid, newPtrWidth);
-              forkReplayContexts.delete(execPid);
-
-              replacementForkHostImports =
-                forkHostImportOwnerRuntime.createWorker({
-                  pid: execPid,
-                  generationId: replacementGeneration.id,
-                  authorizeSender: () => {
-                    if (
-                      !replacementWorker
-                      || workers.get(execPid) !== replacementWorker
-                      || externrefGenerations.get(execPid)
-                        !== replacementGeneration
-                    ) {
-                      throw new Error(
-                        `stale centralized-test host-import sender for exec pid=${execPid}`,
-                      );
-                    }
-                  },
-                });
-              const initData: CentralizedWorkerInitMessage = {
-                type: "centralized_init",
-                pid: execPid,
-                programBytes: newProgramBytes,
-                programModule: newProgramModule,
-                memory: newMemory,
-                channelOffset: newChannelOffset,
-                secureExec,
-                argv,
-                env: envp,
-                ptrWidth: newPtrWidth,
-                externrefGenerationId: replacementGeneration.id,
-                forkHostImports: replacementForkHostImports.init,
-              };
-
-              replacementWorker = workerAdapter.createWorker(initData);
-              workers.set(execPid, replacementWorker);
-              processForkHostImports.set(execPid, replacementForkHostImports);
-              replacementWorker.on("error", (err: Error) => {
-                console.error(`[exec] worker error for pid ${execPid}:`, err);
-              });
-              replacementWorker.on("message", (msg: unknown) => {
-                const m = msg as WorkerToHostMessage;
-                if (m.type === "fork_host_import") {
-                  replacementForkHostImports?.dispatch(m.wake);
-                }
-              });
-              kernelWorker.finishProcessExecHandoff(execPid);
-              return 0;
-            } catch (err) {
-              replacementForkHostImports?.close();
-              try { kernelWorker.prepareProcessForExec(execPid); } catch { /* best-effort */ }
-              if (replacementWorker && workers.get(execPid) !== replacementWorker) {
-                await replacementWorker.terminate().catch(() => {});
-              }
-              const currentWorker = workers.get(execPid);
-              if (currentWorker) {
-                await currentWorker.terminate().catch(() => {});
-                workers.delete(execPid);
-              }
-              try { kernelWorker.notifyHostProcessCrashed(execPid, SIGSEGV); } catch { /* best-effort */ }
-              try { kernelWorker.deactivateProcess(execPid); } catch { /* best-effort */ }
-              processProgramBytes.delete(execPid);
-              processMemories.delete(execPid);
-              processLayouts.delete(execPid);
-              threadAllocators.delete(execPid);
-              processPtrWidths.delete(execPid);
-              forkReplayContexts.delete(execPid);
-              releaseProcessReferenceOwner(execPid);
-              const message = err instanceof Error ? err.message : String(err);
-              stderr += `[exec] post-commit transition failed: ${message}\n`;
-              if (execPid === pid) resolveExit(128 + SIGSEGV);
-              return 0;
-            }
-          },
-        };
-      },
-      onClone: async (attachment) => {
-        const {
-          pid: clonePid,
-          tid,
-          fnPtr,
-          argPtr,
-          stackPtr,
-          tlsPtr,
-          ctidPtr,
-          memory,
-        } = attachment;
-        const threadAllocator = threadAllocators.get(clonePid);
-        if (!threadAllocator) throw new Error(`Unknown thread allocator for pid ${clonePid}`);
-        const clonePtrWidth = processPtrWidths.get(clonePid) ?? ptrWidth;
-        const processChannelOffset = processLayouts.get(clonePid)?.channelOffset;
-        if (processChannelOffset === undefined) {
-          throw new Error(`Unknown process channel for pid ${clonePid}`);
-        }
-        const alloc = threadAllocator.allocate(memory);
-        try {
-          kernelWorker.attachThreadChannel(attachment, alloc.channelOffset, alloc.slotByteLength);
-        } catch (err) {
-          threadAllocator.free(alloc.basePage);
-          throw err;
-        }
-        const processGeneration = externrefGenerations.get(clonePid);
-        if (!processGeneration) {
-          threadAllocator.free(alloc.basePage);
-          throw new Error(
-            `Unknown externref generation for pthread pid ${clonePid}`,
-          );
-        }
-        let threadWorker: ReturnType<NodeWorkerAdapter["createWorker"]>;
-        let threadWorkerLive = true;
-        const threadForkHostImports = forkHostImportOwnerRuntime.createWorker({
-          pid: clonePid,
-          generationId: processGeneration.id,
-          authorizeSender: () => {
-            if (
-              !threadWorkerLive
-              || externrefGenerations.get(clonePid) !== processGeneration
-            ) {
-              throw new Error(
-                `stale centralized-test pthread host-import sender `
-                + `for pid=${clonePid} tid=${tid}`,
-              );
-            }
-          },
-        });
-
-        const threadInitData: CentralizedThreadInitMessage = {
-          type: "centralized_thread_init",
-          pid: clonePid,
-          tid,
-          programBytes: processProgramBytes.get(clonePid) ?? programBytes,
-          memory,
-          processChannelOffset,
-          channelOffset: alloc.channelOffset,
-          secureExec: kernelWorker.processSecureExec(clonePid),
-          fnPtr,
-          argPtr,
-          stackPtr,
-          tlsPtr,
-          ctidPtr,
-          tls: alloc.tls,
-          ptrWidth: clonePtrWidth,
-          externrefGenerationId: processGeneration.id,
-          forkHostImports: threadForkHostImports.init,
-        };
-
-        try {
-          threadWorker = workerAdapter.createWorker(threadInitData);
-        } catch (error) {
-          threadWorkerLive = false;
-          threadForkHostImports.close();
-          threadAllocator.free(alloc.basePage);
-          throw error;
-        }
-        threadWorker.on("message", (msg: unknown) => {
-          const m = msg as WorkerToHostMessage;
-          if (m.type === "thread_exit") {
-            threadWorkerLive = false;
-            threadForkHostImports.close();
-            threadAllocator.free(alloc.basePage);
-            threadWorker.terminate().catch(() => {});
-          } else if (m.type === "fork_host_import") {
-            threadForkHostImports.dispatch(m.wake);
-          }
-        });
-        threadWorker.on("error", () => {
-          threadWorkerLive = false;
-          threadForkHostImports.close();
-          kernelWorker.notifyThreadExit(clonePid, tid);
-          kernelWorker.removeChannel(clonePid, alloc.channelOffset);
-          threadAllocator.free(alloc.basePage);
-        });
-
-      },
-      onExit: (exitPid, exitStatus) => {
-        if (exitPid === pid) {
-          processProgramBytes.delete(exitPid);
-          processMemories.delete(exitPid);
-          processLayouts.delete(exitPid);
-          threadAllocators.delete(exitPid);
-          processPtrWidths.delete(exitPid);
-          forkReplayContexts.delete(exitPid);
-          releaseProcessReferenceOwner(exitPid);
-          const w = workers.get(exitPid);
-          if (w) {
-            w.terminate().catch(() => {});
-            workers.delete(exitPid);
-          }
-          resolveExit(exitStatus);
-        } else {
-          // WHY: onExit runs as a protocol-publication effect. Its kernel
-          // capability is revoked, but the entry gate is still draining that
-          // effect batch, so a nested export is correctly rejected as
-          // reentrant. Move child deactivation to the next fresh host turn,
-          // like the production Node and browser teardown paths do after
-          // their worker-quiescence await. A macrotask, not a microtask: a
-          // microtask can still run while another export's effects drain
-          // (seen when a parent execs right after reaping the child).
-          setTimeout(() => {
-            try {
-              kernelWorker.deactivateProcess(exitPid);
-              processProgramBytes.delete(exitPid);
-              processMemories.delete(exitPid);
-              processLayouts.delete(exitPid);
-              threadAllocators.delete(exitPid);
-              processPtrWidths.delete(exitPid);
-              forkReplayContexts.delete(exitPid);
-              releaseProcessReferenceOwner(exitPid);
-              const w = workers.get(exitPid);
-              if (w) {
-                w.terminate().catch(() => {});
-                workers.delete(exitPid);
-              }
-            } catch (error) {
-              rejectExit(
-                error instanceof Error ? error : new Error(String(error)),
-              );
-            }
-          }, 0);
-        }
-      },
+      onHostDiagnostic: (diagnostic) => { hostDiagnostics.push(diagnostic); },
+      ...runtime.callbacks(),
     },
   );
-
   kernelWorker.setOutputCallbacks({
     onStdout: (data: Uint8Array) => {
       stdout += new TextDecoder().decode(data);
@@ -1284,175 +625,55 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     configureRootfsOverlayFromImage(kernelWorker, {
       imageRead: imageReadFromContainer(container),
       imageLength: container.byteLength,
-      foreignPrefixes: [],
       nosuid: options.rootfsNosuid ?? false,
     });
   }
   await kernelWorker.init(kernelWasmBytes);
-  pid = kernelWorker.createProcess(CAPTURED_STDIO);
-
-  const {
-    memory,
-    layout,
-    threadAllocator,
-  } = createFreshProcessMemory(
-    programBytes,
-    ptrWidth,
-    (byteLength) => kernelWorker.reserveHostRegion(
-      pid,
-      byteLength,
-    ) / WASM_PAGE_SIZE,
-    options.maxPages,
-  );
-  const channelOffset = layout.channelOffset;
-
-  kernelWorker.registerProcess(pid, memory, [channelOffset], {
-    ptrWidth,
-    brkBase: layout.brkBase,
-    mmapBase: layout.mmapBase,
-    maxAddr: layout.maxAddr,
+  memories = runtime.programs.openMemories({
+    maxTotalBytes: options.maxProcessMemoryBytes ?? 4 * MAX_PAGES * WASM_PAGE_SIZE,
+    forkCopy: options.forkCopy,
   });
-  kernelWorker.setCredentials(pid, { uid: options.uid, gid: options.gid });
-  // The production spawn's step: the kernel holds what the process runs.
-  const attached = kernelWorker.attachProgram(pid, {
-    bytes: new Uint8Array(programBytes),
-    name: options.argv?.[0] || options.programPath,
-  });
-  if (attached < 0) {
-    throw new Error(`attachProgram(pid=${pid}) failed: errno ${-attached}`);
-  }
-  // Query before stdin is installed, as the Node and browser worker entries
-  // do: delivering stdin wakes blocked readers through a deferred effect, and
-  // a synchronous kernel query must not run while that effect is queued.
-  const secureExec = kernelWorker.processSecureExec(pid);
-  processProgramBytes.set(pid, programBytes);
-  processMemories.set(pid, memory);
-  processLayouts.set(pid, layout);
-  threadAllocators.set(pid, threadAllocator);
-  processPtrWidths.set(pid, ptrWidth);
+  await options.onKernelReady?.(kernelWorker);
 
-  kernelWorker.installHostStdinPipe(pid);
-  if (options.stdinBytes != null) {
-    kernelWorker.setStdinData(pid, options.stdinBytes);
-  } else if (options.stdin != null) {
-    kernelWorker.setStdinData(pid, new TextEncoder().encode(options.stdin));
-  }
-
-  if (options.onKernelReady) {
-    await options.onKernelReady(kernelWorker, pid);
-  }
-
-  const mainGeneration = externrefProcessOwner.startGeneration(pid);
-  externrefGenerations.set(pid, mainGeneration);
-  let mainWorker: ReturnType<NodeWorkerAdapter["createWorker"]>;
-  const mainForkHostImports = forkHostImportOwnerRuntime.createWorker({
-    pid,
-    generationId: mainGeneration.id,
-    authorizeSender: () => {
-      if (
-        workers.get(pid) !== mainWorker
-        || externrefGenerations.get(pid) !== mainGeneration
-      ) {
-        throw new Error(
-          `stale centralized-test host-import sender for pid=${pid}`,
-        );
-      }
-    },
-  });
-  const initData: CentralizedWorkerInitMessage = {
-    type: "centralized_init",
-    pid,
-    programBytes,
-    memory,
-    channelOffset,
-    secureExec,
-    env: options.env,
-    argv: options.argv ?? [options.programPath],
-    ptrWidth,
-    externrefGenerationId: mainGeneration.id,
-    forkHostImports: mainForkHostImports.init,
-  };
-
+  const timer = setTimeout(() => failure.reject(new Error(
+    `Program timed out after ${timeout}ms\n`
+    + `stdout (tail): ${JSON.stringify(stdout.slice(-2000))}\n`
+    + `stderr (tail): ${JSON.stringify(stderr.slice(-2000))}\n`
+    + `host diagnostics: ${JSON.stringify(hostDiagnostics.slice(-20))}`,
+  )), timeout);
   try {
-    mainWorker = workerAdapter.createWorker(initData);
-  } catch (error) {
-    mainForkHostImports.close();
-    externrefProcessOwner.releaseGeneration(mainGeneration);
-    externrefGenerations.delete(pid);
-    throw error;
-  }
-  workers.set(pid, mainWorker);
-  processForkHostImports.set(pid, mainForkHostImports);
-
-  if (options.onStarted) {
-    await options.onStarted(kernelWorker, pid);
-  }
-
-  const timer = setTimeout(() => {
-    for (const [, w] of workers) w.terminate().catch(() => {});
-    for (const livePid of [...externrefGenerations.keys()]) {
-      releaseProcessReferenceOwner(livePid);
+    void runtime.spawn({
+      requestId: 1,
+      programBytes: loadProgramWasm(options.programPath),
+      argv: options.argv ?? [options.programPath],
+      cwd: options.cwd,
+      uid: options.uid,
+      gid: options.gid,
+      stdin: options.stdinBytes ?? (options.stdin === undefined ? undefined : new TextEncoder().encode(options.stdin)),
+    }, options.env ?? []);
+    const main = pid = await Promise.race([response.promise, failure.promise]);
+    await options.onStarted?.(kernelWorker, main);
+    while (!exits.has(main)) await Promise.race([exited.promise, failure.promise]);
+    const totalLen = stdoutChunks.reduce((sum, c) => sum + c.length, 0);
+    const stdoutBytes = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const chunk of stdoutChunks) {
+      stdoutBytes.set(chunk, offset);
+      offset += chunk.length;
     }
-    rejectExit(new Error(`Program timed out after ${timeout}ms`));
-  }, timeout);
-
-  mainWorker.on("error", (err: Error) => {
-    clearTimeout(timer);
-    releaseProcessReferenceOwner(pid);
-    rejectExit(err);
-  });
-
-  // The worker posts {type:"error"} from its top-level catch (e.g. ABI
-  // mismatch, instantiate failure). Without a handler here the test would
-  // wait for an "exit" message that's never coming and look like a 5s/30s
-  // timeout instead of surfacing the real error. Reject the exit promise
-  // so the failure shows the kernel's diagnostic verbatim.
-  mainWorker.on("message", (msg: unknown) => {
-    const m = msg as WorkerToHostMessage;
-    if (m.type === "error" && m.pid === pid) {
-      clearTimeout(timer);
-      for (const [, w] of workers) w.terminate().catch(() => {});
-      releaseProcessReferenceOwner(pid);
-      rejectExit(new Error(m.message));
-    } else if (m.type === "fork_host_import") {
-      mainForkHostImports.dispatch(m.wake);
-    }
-  });
-
-  const exitCode = await exitPromise;
-  clearTimeout(timer);
-  // WHY: onExit is a detached protocol-publication callback. A result-bearing
-  // kernel query there would be rejected as reentrant, while unregister would
-  // merely queue and could retire the zombie before its counter is observed.
-  // The resolved promise resumes only after that detached stack has unwound,
-  // so capture first from this fresh caller root. Always request unregister
-  // even if a broken counter query exposes a separate lifecycle failure.
-  try {
-    if (options.captureForkCount) {
-      mainThreadForkCount = kernelWorker.getForkCount(pid);
-    }
+    return {
+      exitCode: exits.get(main)!,
+      stdout,
+      stderr,
+      hostDiagnostics,
+      stdoutBytes,
+      ...(options.captureForkCount ? { forkCountSamples: await Promise.all(forkCountSamples) } : {}),
+      ...(options.captureSpawnScratchStats
+        ? { kernelMemoryPages: await retryKernelEntryResult(() => kernelWorker.getKernelMemoryPages()) } : {}),
+    };
   } finally {
-    kernelWorker.unregisterProcess(pid);
+    clearTimeout(timer);
+    // Other programs of the machine may still run.
+    runtime.terminateAll();
   }
-  if (options.captureSpawnScratchStats) {
-    kernelMemoryPages = kernelWorker.getKernelMemoryPages();
-  }
-
-  const totalLen = stdoutChunks.reduce((sum, c) => sum + c.length, 0);
-  const stdoutBytes = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const chunk of stdoutChunks) {
-    stdoutBytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-
-  return {
-    exitCode,
-    stdout,
-    stderr,
-    hostDiagnostics: [],
-    stdoutBytes,
-    forkCount: mainThreadForkCount,
-    kernelMemoryPages,
-  };
 }

@@ -10,7 +10,7 @@ import { overlayEtcFromRootfs } from "../../images/vfs/lib/rootfs-etc-overlay";
 // vendor's copy is how a file that no longer touches that filesystem still
 // keeps it alive.
 import { FILE_MODES } from "../src/generated/abi";
-import { ENOENT } from "../src/vfs/vfs-errors";
+import { ENOENT } from "../../images/vfs/lib/vfs-errors";
 
 const { S_IFDIR, S_IFLNK, S_IFMT, S_IFREG } = FILE_MODES;
 

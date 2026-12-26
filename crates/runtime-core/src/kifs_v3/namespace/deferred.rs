@@ -1,4 +1,4 @@
-//! Decode the address needed for one fetch. The opaque export payload stays on disk.
+//! Where the bytes of a file that is not in the image come from.
 use super::{DEFERRED_FILE, Key, KifsNamespace, MAX_VALUE_BYTES, PositionedStorage};
 use crate::{IoBuffer, sdef};
 use wasm_posix_shared::Errno;
@@ -11,30 +11,140 @@ pub(crate) struct Descriptor {
     pub digest: [u8; 32],
 }
 
-impl<S: PositionedStorage> KifsNamespace<S> {
-    pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
-        self.export_deferred_file(inode, false).map(|file| file.map(|(description, _)| description))
+struct Header {
+    reference: u64,
+    path: u32,
+    uri: u32,
+    payload: u32,
+    digest: [u8; 32],
+}
+
+impl Header {
+    fn decode(bytes: &[u8], archive: bool) -> Result<Self, Errno> {
+        let bytes: &[u8; HEADER_BYTES] = bytes
+            .get(..HEADER_BYTES)
+            .ok_or(Errno::EIO)?
+            .try_into()
+            .unwrap();
+        let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let (reference, path) = if archive {
+            (u64::from_le_bytes(bytes[..8].try_into().unwrap()), 0)
+        } else {
+            (u64::from(word(0)), word(4))
+        };
+        let uri = word(8);
+        let payload = word(12);
+        if uri > sdef::MAX_URI_LEN
+            || path > sdef::MAX_SOURCE_PATH_LEN
+            || payload > sdef::MAX_PAYLOAD_LEN
+            || (!archive && ((reference == 0) != (path == 0) || (reference != 0 && uri != 0)))
+        {
+            return Err(Errno::EIO);
+        }
+        Ok(Self { reference, path, uri, payload, digest: bytes[16..].try_into().unwrap() })
+    }
+}
+
+/// A whole descriptor, already assembled from its chunks.
+pub(crate) struct AssembledDescriptor<'a> {
+    pub reference: u64,
+    pub path: &'a [u8],
+    pub uri: &'a [u8],
+    pub payload: &'a [u8],
+    pub digest: [u8; 32],
+}
+
+impl<'a> AssembledDescriptor<'a> {
+    pub(crate) fn decode(bytes: &'a [u8], archive: bool) -> Result<Self, Errno> {
+        let header = Header::decode(bytes, archive)?;
+        let (path, rest) = bytes[HEADER_BYTES..]
+            .split_at_checked(header.path as usize)
+            .ok_or(Errno::EIO)?;
+        let (uri, payload) = rest.split_at_checked(header.uri as usize).ok_or(Errno::EIO)?;
+        if payload.len() != header.payload as usize {
+            return Err(Errno::EIO);
+        }
+        Ok(Self { reference: header.reference, path, uri, payload, digest: header.digest })
     }
 
-    pub(crate) fn export_deferred_file(
-        &mut self, inode: u64, include_payload: bool,
-    ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
-        self.descriptor(
+    /// Split the descriptor into records, the inverse of [`Self::decode`].
+    pub(crate) fn encode<'k>(
+        &self,
+        archive: bool,
+        key: impl Fn(u32) -> Key<'k>,
+        visit: &mut impl FnMut(Key<'k>, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let length = |bytes: &[u8]| {
+            u32::try_from(bytes.len()).map(u32::to_le_bytes).map_err(|_| Errno::EFBIG)
+        };
+        let mut owner = self.reference.to_le_bytes();
+        if !archive {
+            owner[4..].copy_from_slice(&length(self.path)?);
+        }
+        let segments: [&[u8]; 7] = [
+            &owner,
+            &length(self.uri)?,
+            &length(self.payload)?,
+            &self.digest,
+            self.path,
+            self.uri,
+            self.payload,
+        ];
+        visit_stream(visit, key, &segments)
+    }
+}
+
+/// Split one long value into the records that hold it.
+pub(crate) fn visit_stream<'k>(
+    visit: &mut impl FnMut(Key<'k>, &[u8]) -> Result<(), Errno>,
+    key: impl Fn(u32) -> Key<'k>,
+    segments: &[&[u8]],
+) -> Result<(), Errno> {
+    let mut chunk = 0u32;
+    let mut buffer = [0; MAX_VALUE_BYTES];
+    let mut length = 0;
+    for mut segment in segments.iter().copied() {
+        while !segment.is_empty() {
+            let count = (buffer.len() - length).min(segment.len());
+            buffer[length..length + count].copy_from_slice(&segment[..count]);
+            segment = &segment[count..];
+            length += count;
+            if length == buffer.len() {
+                visit(key(chunk), &buffer)?;
+                chunk = chunk.checked_add(1).ok_or(Errno::EFBIG)?;
+                length = 0;
+            }
+        }
+    }
+    if length != 0 {
+        visit(key(chunk), &buffer[..length])?;
+    }
+    Ok(())
+}
+
+impl<S: PositionedStorage> KifsNamespace<S> {
+    pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
+        let file = self.descriptor(
             |chunk| Key::Attribute {
                 inode,
                 kind: DEFERRED_FILE,
                 chunk,
             },
             false,
-            include_payload,
-        )
+            false,
+        )?;
+        Ok(file.map(|(description, _)| description))
     }
 
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {
-        self.export_archive(id, false).map(|(description, _)| description)
+        self.archive_and_payload(id, false).map(|(description, _)| description)
     }
 
-    pub(crate) fn export_archive(
+    pub(crate) fn archive_payload(&mut self, id: u32) -> Result<IoBuffer<u8>, Errno> {
+        self.archive_and_payload(id, true).map(|(_, payload)| payload)
+    }
+
+    fn archive_and_payload(
         &mut self, id: u32, include_payload: bool,
     ) -> Result<(Descriptor, IoBuffer<u8>), Errno> {
         self.descriptor(|chunk| Key::Archive { id, chunk }, true, include_payload)?
@@ -51,25 +161,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         let Some(first) = self.volume.lookup(key(0), &mut page)? else {
             return Ok(None);
         };
-        if first < HEADER_BYTES {
-            return Err(Errno::EIO);
-        }
-        let word = |at| u32::from_le_bytes(page[at..at + 4].try_into().unwrap());
-        let (reference, path) = if archive {
-            (u64::from_le_bytes(page[..8].try_into().unwrap()), 0)
-        } else {
-            (u64::from(word(0)), word(4))
-        };
-        let uri = word(8);
-        let payload = word(12);
-        if uri > sdef::MAX_URI_LEN
-            || path > sdef::MAX_SOURCE_PATH_LEN
-            || payload > sdef::MAX_PAYLOAD_LEN
-            || (!archive && ((reference == 0) != (path == 0) || (reference != 0 && uri != 0)))
-        {
-            return Err(Errno::EIO);
-        }
-        let digest = page[16..HEADER_BYTES].try_into().unwrap();
+        let Header { reference, path, uri, payload, digest } = Header::decode(&page[..first], archive)?;
         let mut address = IoBuffer::try_filled((path + uri) as usize, 0)?;
         let end = HEADER_BYTES + address.len();
         let total = end + payload as usize;

@@ -4,6 +4,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
+import { evdevRangeRecord } from "../src/input/host-input";
 
 describe("KMS display owner notifications through Node's stats handle", () => {
   let fixture: ReturnType<typeof compileSdkFixture>;
@@ -82,7 +83,7 @@ describe("KMS modes through the Node guest ioctl channel", () => {
     });
     try {
       await host.init();
-      host.setInputCanvasDims(1024, 512);
+      host.reportInput(evdevRangeRecord(1024, 512));
       host.kmsSetDisplaySize(1, 960, 540);
       const exitCode = await host.spawn(
         Uint8Array.from(groupedProgram).buffer,

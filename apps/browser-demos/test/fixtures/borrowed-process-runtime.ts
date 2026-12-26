@@ -12,12 +12,13 @@ import {
 } from "../../../../host/src/fork-exception-provider";
 import { computeForkModuleTemplateIdSync } from "../../../../host/src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../../../../host/src/fork-process-continuation";
-import { forkResumeTargetsFromInstance } from "../../../../host/src/fork-resume-catalog";
+import { forkResumeSourceFromInstance } from "../../../../host/src/fork-resume-catalog";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
   isForkUnwindException,
 } from "../../../../host/src/fork-unwind-transport";
+import { RESUME_MAP_IMPORTS } from "../../../../host/src/program-extensions";
 
 interface PreparedActivation {
   readonly module: WebAssembly.Module;
@@ -62,6 +63,11 @@ export class BorrowedProcessTestRuntime {
       this.registry,
       `${label}: exception broker`,
     );
+  }
+
+  /** Extension modules every activation may import; served once per Worker. */
+  extensionImports(): WebAssembly.Imports {
+    return { ...this.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS };
   }
 
   prepareActivation(options: {
@@ -149,7 +155,7 @@ export class BorrowedProcessTestRuntime {
         templateId: computeForkModuleTemplateIdSync(prepared.moduleBytes),
         exceptionProvider: prepared.exceptionProvider,
       }),
-      forkResumeTargetsFromInstance(prepared.module, instance),
+      forkResumeSourceFromInstance(prepared.module, instance),
     );
     prepared.registered = true;
     if (bootstrap) this.registry.bootstrapActivation(activationId);

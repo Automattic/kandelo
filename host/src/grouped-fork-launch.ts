@@ -1,4 +1,5 @@
 import { GroupedWorkerObjects } from './grouped-worker-objects';
+import type { LibraryImage } from './library-image';
 import type { CentralizedKernelWorker, GroupedForkLaunchRequest } from './kernel-worker';
 import type { ForkExternrefProcessOwner } from './fork-externref-process-owner';
 import type { ForkExternrefGeneration } from './fork-reference-broker';
@@ -10,13 +11,15 @@ import type { GroupReplicaLaunch } from './group-memory-transport';
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 
 export interface GroupedForkWorkerOptions {
+  /** The compiled libraries its Worker receives (shared-libraries.ts). */
+  readonly libraries: readonly LibraryImage[];
   readonly kernel: CentralizedKernelWorker;
   readonly request: GroupedForkLaunchRequest;
   readonly adapter: WorkerAdapter;
   readonly externrefs: ForkExternrefProcessOwner;
   readonly imports: ForkHostImportOwnerRuntime;
   readonly parentGeneration: ForkExternrefGeneration;
-  readonly programBytes: ArrayBuffer;
+  readonly programBytes: SharedArrayBuffer;
   readonly programModule?: WebAssembly.Module;
   readonly maximumVirtualPages: number;
   /** Node joins a terminated Worker. Browser termination alone proves no stop. */
@@ -74,6 +77,8 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         try {
           if (message.type === 'fork_host_import') {
             if (!endpoint!.dispatch(message.wake)) throw Error('Stale grouped fork host-import wake');
+          } else if (message.type === 'fork_resume_connect') {
+            kernel.connectForkResume(message);
           } else if (message.type === 'fork_replay_ready') {
             if (message.pid !== request.childPid || !options.isCurrent(ownership)) throw new MemoryGroupProtocolFault('Wrong grouped fork replay sender');
             replayReady();
@@ -108,14 +113,19 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
         isForkChild: true, forkMode: PROCESS_FORK_MODE_FORK, forkBufAddr: request.continuation.forkBufAddr,
         forkChildThreadFnPtr: request.continuation.kind === 'thread' ? request.continuation.fnPtr : undefined,
         forkChildThreadArgPtr: request.continuation.kind === 'thread' ? request.continuation.argPtr : undefined,
-        kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined };
+        kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
+        syscallSubmit: kernel.syscallSubmitModules(),
+        forkResumeStatus: kernel.forkResumeStatus(), forkResumeModules: kernel.forkResumeModules(options.programModule),
+        libraries: options.libraries };
+      kernel.sharedLibraries.listen(ownership.worker);
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native fork constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,
     waitReady: () => ownership.waitReady(),
     deliverLaunch: () => {
       if (!options.isCurrent(ownership)) throw Error('Native fork launch lost its Worker');
-      ownership.deliverLaunch(init, kernel.wasmModules);
+      ownership.deliverLaunch({ ...init,
+        direct: kernel.directAttachmentForGroupedTask(ownership.receipt.pid, ownership.receipt.tid) }, kernel.wasmModules);
     },
     waitReplay: () => replayResult,
     installRuntimeListeners: () => {

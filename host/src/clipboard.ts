@@ -15,8 +15,6 @@ import {
 
 /** Why an offer did not become the guest's clipboard. */
 export type ClipboardOfferFailure =
-  /** The kernel predates `/dev/kandelo/clipboard`. */
-  | "unsupported"
   /** No clipboard agent holds the device (or it closed it before answering). */
   | "no-agent"
   /** Over `KANDELO_CLIPBOARD_MAX_TEXT_BYTES` of UTF-8. */
@@ -34,19 +32,10 @@ export type ClipboardOfferResult =
   | { ok: true; seq: number }
   | { ok: false; reason: ClipboardOfferFailure; errno?: number };
 
-/** How long an offer waits for the agent's answer. */
-export const CLIPBOARD_ACK_TIMEOUT_MS = 2_000;
-/**
- * How often the host checks for the answer while an offer is pending.
- * WHY a timer: checking after every kernel entry would put a branch on the
- * syscall completion path, which the performance contract treats as hot;
- * a ~16 ms delay is imperceptible next to the key press that caused it.
- */
-export const CLIPBOARD_ACK_POLL_MS = 16;
-
 const EINVAL = 22;
 const EMSGSIZE = 90;
 const ENXIO = 6;
+const ETIMEDOUT = 110;
 
 /** Classify a negative errno from `kernel_clipboard_stage`/`_offer`. */
 export function clipboardOfferFailure(negErrno: number): ClipboardOfferResult {
@@ -57,7 +46,7 @@ export function clipboardOfferFailure(negErrno: number): ClipboardOfferResult {
   return { ok: false, reason: "agent-error", errno };
 }
 
-/** Classify a settled, non-zero `kernel_clipboard_ack` result. */
+/** Classify the non-zero status of a `clipboardOffer` device notice. */
 export function clipboardAckFailure(status: number): ClipboardOfferResult {
   if (status === KANDELO_CLIPBOARD_ACK_SUPERSEDED) {
     return { ok: false, reason: "superseded" };
@@ -65,6 +54,7 @@ export function clipboardAckFailure(status: number): ClipboardOfferResult {
   if (status === KANDELO_CLIPBOARD_ACK_NO_AGENT) {
     return { ok: false, reason: "no-agent" };
   }
+  if (status === -ETIMEDOUT) return { ok: false, reason: "timeout" };
   return { ok: false, reason: "agent-error", errno: -status };
 }
 
@@ -92,7 +82,4 @@ export function encodeClipboardText(text: string): Uint8Array | null {
  */
 export type GuestClipboardResult =
   | { ok: true; text: string }
-  | { ok: false; reason: "timeout" | "unsupported" | "invalid-text" | "no-agent" };
-
-/** How long a copy gesture waits for the guest to report its selection. */
-export const GUEST_CLIPBOARD_TIMEOUT_MS = 2_000;
+  | { ok: false; reason: "timeout" | "invalid-text" | "no-agent" };

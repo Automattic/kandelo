@@ -26,6 +26,10 @@ fn with_releases<T>(f: impl FnOnce(&mut Option<IoBox<Release>>) -> T) -> T {
     { RELEASES.with(|releases| f(&mut releases.borrow_mut())) }
 }
 
+/// Whether [`drain_releases`] has anything to do.
+#[inline(always)]
+pub fn has_releases() -> bool { with_releases(|head| head.is_some()) }
+
 /// The outer serialized kernel scope calls this after dropping process borrows.
 /// Removal precedes callbacks; draining requires no allocation or scratch lease.
 pub fn drain_releases(host: &mut dyn HostIO) -> Result<(), Errno> {

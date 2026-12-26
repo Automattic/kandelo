@@ -1,0 +1,1 @@
+**Sway starts again on computers stored in the browser.** Opening the display makes a program its owner, but when the program's own Worker ran that call, the display was never told, and the desktop did not appear. The kernel Worker now opens every device the host provides: the display, sound, input, the clipboard and the console.

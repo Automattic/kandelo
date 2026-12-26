@@ -75,6 +75,9 @@ test("independent image sources do not share their enable state", async () => {
     assert.equal(await (await fetch(second.url)).text(), "image");
     assert.deepEqual(first.observations(), { imageRequests: 1, refusedImageRequests: 1 });
     assert.deepEqual(second.observations(), { imageRequests: 1, refusedImageRequests: 0 });
+    first.enableImage();
+    assert.equal(await (await fetch(first.url)).text(), "image");
+    assert.deepEqual(first.observations(), { imageRequests: 2, refusedImageRequests: 1 });
   } finally {
     await first.close();
     await second.close();

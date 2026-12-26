@@ -8,7 +8,8 @@ assembler headers. The shell loads the archive when a program first opens
 one of its files.
 
 The host SDK installer and this package use the same
-[upstream pin](build.toml) and [patch series](../../../sdk/go/patches/).
+[upstream pin](build.toml), [patch series](../../../sdk/go/patches/) and
+[generated files](../../../sdk/go/generated/).
 The native Go compiler in Kandelo's pinned development shell bootstraps
 the patched compiler, which cross-builds the guest tools.
 

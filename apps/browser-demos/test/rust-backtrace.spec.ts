@@ -61,7 +61,7 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
       const [{ BrowserKernel }, { readRustCompilerJob }] = await Promise.all([
         import(/* @vite-ignore */ moduleUrl), import(/* @vite-ignore */ jobModuleUrl),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true });
+      const host = new BrowserKernel();
       const fetchBytes = async (path: string) => {
         const response = await fetch(origin + path);
         if (!response.ok) throw new Error(`backtrace fetch failed: ${response.status} ${path}`);

@@ -17,6 +17,7 @@ pub mod group_completion;
 pub mod exec_control;
 pub mod root_control;
 pub mod retirement_control;
+pub mod program_control;
 pub mod group_access;
 pub mod group_memory_change;
 pub mod group_memory_layout;
@@ -255,6 +256,74 @@ pub mod platform_limits {
     pub const SOCKET_CONTROL_MAX_BYTES: usize = 64 * 1024;
 }
 
+/// What a host needs to make a process's memory
+/// (`runtime_core::process_layout`): four little-endian u64 values, which are
+/// the program's pointer width in bytes, the memory's size at the start and
+/// its limit, both in pages, and the address of the main thread's channel.
+pub mod process_layout_contract {
+    pub const RECORD_BYTES: u32 = 32;
+}
+
+/// How the kernel describes a thread's slot (`runtime_core::thread_slots`):
+/// five little-endian u64 values, id, address, length, TLS address and TLS
+/// length. `kernel_thread_create` adds seven that say how the thread starts:
+/// its id, the start routine and its argument, the stack, the thread pointer,
+/// the word cleared at its end and the caller's word that has its id.
+pub mod thread_slot_contract {
+    pub const RECORD_BYTES: u32 = 40;
+    pub const LAUNCH_RECORD_BYTES: u32 = 96;
+}
+
+/// What a host needs to start a `fork` child (`runtime_core::fork_start`):
+/// eight little-endian u64 values. They are the address of the stack its
+/// parent saved; 1 if that stack begins at a thread's start routine, then the
+/// routine and its argument; for `vfork` the address and length of the slot
+/// that the child works in, and what its parent asked it to keep free there:
+/// the bytes of the frame prefixes and of the scratch space.
+pub mod fork_launch_contract {
+    pub const RECORD_BYTES: u32 = 64;
+}
+
+/// What the kernel and its host say about a saved computer
+/// (`runtime_core::saved_computer`).
+pub mod disk_contract {
+    /// `kernel_disk_open` flags.
+    pub const OPEN_INSTALL: u32 = 1;
+    pub const OPEN_WITHOUT_IMAGE: u32 = 2;
+    pub const OPEN_REQUIRE_EXISTING: u32 = 4;
+    pub const OPEN_HAS_BASE: u32 = 8;
+    pub const OPEN_NOSUID: u32 = 16;
+
+    /// How an operation ended, for `host_disk_done`.
+    pub const DONE_MOUNTED: u32 = 0;
+    /// The computer is from before KIFS v3, and nothing of it was changed.
+    pub const DONE_OLDER_FORMAT: u32 = 1;
+    pub const DONE_NO_GENERATION: u32 = 2;
+    pub const DONE_UNFINISHED: u32 = 3;
+    pub const DONE_UNCONFIRMED: u32 = 4;
+    pub const DONE_MOUNT_FAILED: u32 = 5;
+    pub const DONE_INSTALL_FAILED: u32 = 6;
+    pub const DONE_FAILED: u32 = 7;
+    pub const DONE_STOPPED: u32 = 8;
+
+    pub const NAMES: &[(&str, u32)] = &[
+        ("OPEN_INSTALL", OPEN_INSTALL),
+        ("OPEN_WITHOUT_IMAGE", OPEN_WITHOUT_IMAGE),
+        ("OPEN_REQUIRE_EXISTING", OPEN_REQUIRE_EXISTING),
+        ("OPEN_HAS_BASE", OPEN_HAS_BASE),
+        ("OPEN_NOSUID", OPEN_NOSUID),
+        ("DONE_MOUNTED", DONE_MOUNTED),
+        ("DONE_OLDER_FORMAT", DONE_OLDER_FORMAT),
+        ("DONE_NO_GENERATION", DONE_NO_GENERATION),
+        ("DONE_UNFINISHED", DONE_UNFINISHED),
+        ("DONE_UNCONFIRMED", DONE_UNCONFIRMED),
+        ("DONE_MOUNT_FAILED", DONE_MOUNT_FAILED),
+        ("DONE_INSTALL_FAILED", DONE_INSTALL_FAILED),
+        ("DONE_FAILED", DONE_FAILED),
+        ("DONE_STOPPED", DONE_STOPPED),
+    ];
+}
+
 /// Host/kernel selectors for one atomic argv/environment replacement.
 ///
 /// These values cross the Wasm export boundary. Keep TypeScript consumers on
@@ -262,6 +331,11 @@ pub mod platform_limits {
 pub mod process_metadata_contract {
     pub const KIND_ARGV: u32 = 0;
     pub const KIND_ENVIRONMENT: u32 = 1;
+    /// The name of the program an exec request asks for, in pieces.
+    pub const KIND_EXEC_NAME: u32 = 2;
+    /// Why an exec request's program cannot run, in pieces; empty when the
+    /// errno says it all.
+    pub const KIND_EXEC_REFUSAL: u32 = 3;
 }
 
 /// Cross-layer selectors for the process-creation import that begins fork
@@ -292,6 +366,236 @@ pub mod fork_contract {
 
     pub const MODE_FORK: u32 = Mode::Fork as u32;
     pub const MODE_VFORK: u32 = Mode::Vfork as u32;
+}
+
+/// The in-thread kernel's entry, `kernel_direct_syscall`: which syscalls the
+/// syscall submit module (`crates/syscall-submit`) offers it and what it
+/// answers. The kernel decides each call's eligibility; the submit module
+/// skips the entry for any syscall not listed here, since the kernel would
+/// refuse it. The results are projected into the host's generated ABI module.
+pub mod direct_entry {
+    use super::Syscall;
+
+    /// The result is in the caller's channel.
+    pub const DONE: i32 = 0;
+    /// Not run, with no side effect: the request goes on the channel.
+    /// Distinct from every negated errno.
+    pub const FALLBACK: i32 = 1;
+    /// The call ended the process (a default signal action). The kernel
+    /// Worker completes termination; the submit module parks the thread
+    /// until its Worker is retired.
+    pub const EXITED: i32 = 2;
+
+    /// The syscall numbers the direct entry may run, before any per-call
+    /// check.
+    pub const SYSCALLS: [u32; 74] = [
+        Syscall::Getpid as u32,
+        Syscall::Getppid as u32,
+        // Returns at once on either path; see docs/in-thread-kernel.md.
+        crate::abi::extended_syscalls::SYS_SCHED_YIELD,
+        Syscall::ClockGettime as u32,
+        Syscall::Fstat as u32,
+        Syscall::Stat as u32,
+        Syscall::Lstat as u32,
+        Syscall::Fstatat as u32,
+        Syscall::Access as u32,
+        Syscall::Faccessat as u32,
+        crate::abi::extended_syscalls::SYS_FACCESSAT2,
+        Syscall::Open as u32,
+        Syscall::Openat as u32,
+        Syscall::Close as u32,
+        Syscall::Read as u32,
+        Syscall::Write as u32,
+        Syscall::Pread as u32,
+        Syscall::Pwrite as u32,
+        Syscall::Seek as u32,
+        // musl's lseek uses _llseek wherever the arch defines it, as both
+        // Kandelo arches do.
+        crate::abi::extended_syscalls::SYS_LLSEEK,
+        // Waits, wakes and requeues; the kernel checks the command.
+        crate::abi::extended_syscalls::SYS_FUTEX,
+        // Record and OFD lock commands, and flock(2), on files, directories
+        // and memfds, and the descriptor and status flag commands; other
+        // fcntl commands take the channel.
+        Syscall::Fcntl as u32,
+        crate::abi::extended_syscalls::SYS_FLOCK,
+        // Only while no signal is pending, so a mask change makes nothing
+        // deliverable.
+        Syscall::Sigprocmask as u32,
+        Syscall::Nanosleep as u32,
+        Syscall::ClockNanosleep as u32,
+        // Transfers on kernel pipes, tmpfs files, and stream sockets
+        // connected within the machine; every other socket takes the channel.
+        Syscall::Readv as u32,
+        Syscall::Writev as u32,
+        Syscall::Send as u32,
+        Syscall::Recv as u32,
+        Syscall::Sendto as u32,
+        Syscall::Recvfrom as u32,
+        Syscall::Sendmsg as u32,
+        Syscall::Recvmsg as u32,
+        // Waits with no signal mask on descriptors whose readiness is all
+        // kernel state. musl's epoll_wait is epoll_pwait.
+        Syscall::Poll as u32,
+        crate::abi::extended_syscalls::SYS_PPOLL,
+        crate::abi::extended_syscalls::SYS_EPOLL_PWAIT,
+        // musl's select is pselect6.
+        Syscall::Select as u32,
+        crate::abi::extended_syscalls::SYS_PSELECT6,
+        // Setting up connections and epoll sets.
+        Syscall::Accept as u32,
+        crate::abi::extended_syscalls::SYS_ACCEPT4,
+        crate::abi::extended_syscalls::SYS_EPOLL_CREATE,
+        crate::abi::extended_syscalls::SYS_EPOLL_CREATE1,
+        crate::abi::extended_syscalls::SYS_EPOLL_CTL,
+        Syscall::Setsockopt as u32,
+        Syscall::Getsockopt as u32,
+        Syscall::Getsockname as u32,
+        Syscall::Getpeername as u32,
+        Syscall::Shutdown as u32,
+        // Of tmpfs and rootfs directories.
+        Syscall::Getdents64 as u32,
+        // What a program does as it starts, and a shell before each command.
+        Syscall::Dup as u32,
+        Syscall::Dup2 as u32,
+        Syscall::Dup3 as u32,
+        Syscall::Pipe as u32,
+        Syscall::Pipe2 as u32,
+        Syscall::Sigaction as u32,
+        crate::abi::extended_syscalls::SYS_STATX,
+        crate::abi::extended_syscalls::SYS_SET_TID_ADDRESS,
+        crate::abi::extended_syscalls::SYS_PRCTL,
+        crate::abi::extended_syscalls::SYS_GETTID,
+        crate::abi::extended_syscalls::SYS_GETPGID,
+        Syscall::Getpgrp as u32,
+        Syscall::Getsid as u32,
+        Syscall::Getuid as u32,
+        Syscall::Geteuid as u32,
+        Syscall::Getgid as u32,
+        Syscall::Getegid as u32,
+        Syscall::Umask as u32,
+        Syscall::Uname as u32,
+        Syscall::Getcwd as u32,
+        // Within the memory the process already has.
+        Syscall::Mmap as u32,
+        Syscall::Munmap as u32,
+        Syscall::Mprotect as u32,
+        Syscall::Brk as u32,
+    ];
+
+    /// Whether `nr` is one of [`SYSCALLS`].
+    ///
+    /// WHY: the submit module may have no data segment, so this must compile
+    /// to arithmetic on constants. A search of the list becomes a table in
+    /// memory once the list is too long to unroll, as does indexing by `nr`.
+    pub const fn offered(nr: u32) -> bool {
+        let mut word = 0;
+        let mut i = 0;
+        while i < BITS.len() {
+            word |= BITS[i] * (nr / 64 == i as u32) as u64;
+            i += 1;
+        }
+        word >> (nr % 64) & 1 != 0
+    }
+
+    /// [`SYSCALLS`] as a bit set, up to its highest number.
+    const BITS: [u64; WORDS] = {
+        let mut bits = [0; WORDS];
+        let mut i = 0;
+        while i < SYSCALLS.len() {
+            bits[SYSCALLS[i] as usize / 64] |= 1 << (SYSCALLS[i] % 64);
+            i += 1;
+        }
+        bits
+    };
+
+    const WORDS: usize = {
+        let (mut highest, mut i) = (0, 0);
+        while i < SYSCALLS.len() {
+            if SYSCALLS[i] > highest {
+                highest = SYSCALLS[i];
+            }
+            i += 1;
+        }
+        highest as usize / 64 + 1
+    };
+
+    #[test]
+    fn offered_is_the_list() {
+        for nr in 0..2048 {
+            assert_eq!(offered(nr), SYSCALLS.contains(&nr), "{nr}");
+        }
+        assert!(!offered(u32::MAX));
+    }
+}
+
+/// One record of the kernel's live syscall trace (`kernel_syscall_trace_drain`):
+/// a fixed header, then the decoded call's UTF-8 text, padded to 8 bytes.
+pub mod syscall_trace_wire {
+    /// `CLOCK_MONOTONIC` nanoseconds, `u64`.
+    pub const T_NS_OFFSET: usize = 0;
+    pub const PID_OFFSET: usize = 8;
+    pub const TID_OFFSET: usize = 12;
+    /// The syscall number, `u32`.
+    pub const NR_OFFSET: usize = 16;
+    /// Bytes of text after the header, `u32`.
+    pub const TEXT_LEN_OFFSET: usize = 20;
+    /// Six `i64` arguments as the program passed them.
+    pub const ARGS_OFFSET: usize = 24;
+    pub const HEADER_BYTES: usize = 72;
+
+    /// Bytes one record with `text_len` bytes of text occupies.
+    pub const fn record_len(text_len: usize) -> usize {
+        (HEADER_BYTES + text_len + 7) & !7
+    }
+}
+
+/// The syscall submit module (`crates/syscall-submit`): how a host
+/// instantiates it and which export it hands a program as the
+/// `kandelo.syscall-submit.v1` or `.v2` import. The program-visible side of
+/// the interface is `kandelo_program_abi::program_extensions::syscall_submit_v1`
+/// and `syscall_submit_v2`.
+pub mod syscall_submit {
+    /// The module the submit module imports its host functions from.
+    pub const HOST_MODULE: &str = "kandelo_syscall_submit_host";
+    /// `() -> i64`: the Worker's heap safepoint; returns the next wait bound
+    /// in nanoseconds, or a value <= 0 for an unbounded wait.
+    pub const HOST_HEAP_SAFEPOINT: &str = "heap_safepoint";
+    /// `(channel: i64) -> i32`: the Worker's in-thread kernel entry; returns a
+    /// [`super::direct_entry`] result.
+    pub const HOST_DIRECT: &str = "direct";
+    /// The submit module imports the program's memory as `env.memory`.
+    pub const MEMORY_MODULE: &str = "env";
+    pub const MEMORY_NAME: &str = "memory";
+
+    /// Channel only; waits without a bound.
+    pub const EXPORT_CHANNEL_UNBOUNDED: &str = "submit_channel_unbounded";
+    /// Channel only; bounded waits that call the heap safepoint.
+    pub const EXPORT_CHANNEL_BOUNDED: &str = "submit_channel_bounded";
+    /// In-thread kernel first; waits without a bound.
+    pub const EXPORT_DIRECT_UNBOUNDED: &str = "submit_direct_unbounded";
+    /// In-thread kernel first; bounded waits that call the heap safepoint.
+    pub const EXPORT_DIRECT_BOUNDED: &str = "submit_direct_bounded";
+    /// Every export, each `(channel: i32, flags: i32, reserved: i32) -> i32`.
+    pub const EXPORTS: [&str; 4] = [
+        EXPORT_CHANNEL_UNBOUNDED,
+        EXPORT_CHANNEL_BOUNDED,
+        EXPORT_DIRECT_UNBOUNDED,
+        EXPORT_DIRECT_BOUNDED,
+    ];
+
+    /// The export a Worker uses, from the two facts fixed for its life.
+    pub const fn export(direct_kernel: bool, heap_safepoints: bool) -> &'static str {
+        match (direct_kernel, heap_safepoints) {
+            (false, false) => EXPORT_CHANNEL_UNBOUNDED,
+            (false, true) => EXPORT_CHANNEL_BOUNDED,
+            (true, false) => EXPORT_DIRECT_UNBOUNDED,
+            (true, true) => EXPORT_DIRECT_BOUNDED,
+        }
+    }
+
+    /// The first wait bound when the engine needs heap safepoints.
+    pub const FIRST_BOUND_NS: i64 = 100_000_000;
 }
 
 /// Packed host/kernel wire layout for one process-table snapshot record.
@@ -354,6 +658,85 @@ pub mod wakeup_event_wire {
     /// may now finish, so hosts apply their broad retry. Pipe indices never
     /// reach the reserved top of the `u32` range.
     pub const IDX_FENCE_READY: u32 = u32::MAX;
+
+    /// Added to the count of records that `kernel_settle_wakeup_events`
+    /// returns while a process is stopped.
+    pub const SETTLED_STOPPED: u32 = 1 << 30;
+
+    /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the host has
+    /// [`crate::device_notice_wire`] records to take.
+    pub const IDX_DEVICE_NOTICE: u32 = u32::MAX - 1;
+}
+
+/// What the kernel tells the host about a device, one packed little-endian
+/// record each, taken with `kernel_take_device_notices` when a wake record
+/// names [`wakeup_event_wire::IDX_DEVICE_NOTICE`].
+pub mod device_notice_wire {
+    pub const KIND_OFFSET: usize = 0;
+    /// The number the kernel gave the host when it asked for something.
+    pub const ID_OFFSET: usize = 4;
+    /// `i32`: 0, or a negative errno.
+    pub const STATUS_OFFSET: usize = 8;
+    pub const RECORD_BYTES: usize = 12;
+
+    /// An offer of clipboard text ended (`kernel_clipboard_offer`).
+    pub const KIND_CLIPBOARD_OFFER: u32 = 1;
+    /// The desktop has a new selection to read, or none came in time
+    /// (`kernel_clipboard_await_guest_text`).
+    pub const KIND_CLIPBOARD_GUEST_TEXT: u32 = 2;
+    /// The sound device's state changed to `status` (`pcm::PCM_STATE_*`). It
+    /// leaves `PCM_STATE_CLOSED` when a program opens it. `id` is 0.
+    pub const KIND_AUDIO_STATE: u32 = 3;
+    /// The host starts or stops the GPU worker of generation `id`
+    /// (`GPU_WORKER_START`, `GPU_WORKER_STOP`), and answers with
+    /// `kernel_kgpu_worker_event`.
+    pub const KIND_GPU_WORKER: u32 = 4;
+    pub const GPU_WORKER_STOP: i32 = 0;
+    pub const GPU_WORKER_START: i32 = 1;
+    /// The GPU device's state changed to `status` (`GpuState`). `id` is how
+    /// many faults have reset it.
+    pub const KIND_GPU_STATE: u32 = 5;
+
+    /// What an embedder shows of the GPU device.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(i32)]
+    pub enum GpuState {
+        /// A restarted worker serves, or nothing needs a restart any more.
+        Up = 0,
+        /// A fault reset the device, and a new worker starts.
+        Restarting = 1,
+        /// Too many faults. The device stays down until the embedder restarts it.
+        DownAtLimit = 2,
+        /// The restarted worker did not serve in time. As `DownAtLimit`.
+        DownTimedOut = 3,
+    }
+}
+
+/// The host's side of the GPU device's worker (`kernel_kgpu_*`).
+pub mod kgpu_host {
+    /// `kernel_kgpu_attach`: the host can run an executor, and it renders.
+    pub const ATTACH_RUNS: u32 = 1;
+    pub const ATTACH_RENDERS: u32 = 2;
+
+    /// `kernel_kgpu_worker_event`: the worker serves, or is proven gone.
+    pub const WORKER_READY: u32 = 1;
+    pub const WORKER_GONE: u32 = 2;
+
+    /// `kernel_kgpu_state`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum GpuWorkerState {
+        /// No worker yet; the first record starts one.
+        Idle = 0,
+        Running = 1,
+        /// The host is stopping the worker.
+        Resetting = 2,
+        /// No worker: one starts after the restart delay, or by
+        /// `kernel_kgpu_restart`.
+        Down = 3,
+        /// No memory group has the GPU. The next one that does starts a worker.
+        Parked = 4,
+    }
 }
 
 /// Checked outcome of one DRI cleanup effect the kernel asks the host to
@@ -370,6 +753,175 @@ pub mod wakeup_event_wire {
 /// itself (`syscalls::apply_dri_release_effect`).
 pub mod dri_cleanup_status {
     pub const COMPLETE: i32 = 0;
+}
+
+/// What happened at the host's keyboard and pointer, in the order it happened.
+///
+/// Each record is a header of six little-endian words -- kind, flags and four
+/// values -- then for a key its two UTF-8 texts, padded to a multiple of four
+/// bytes. A host sends what its window system told it and leaves the meaning
+/// to `runtime_core::input`.
+pub mod host_input_wire {
+    pub const HEADER_BYTES: usize = 24;
+    /// Longer than any name of a key.
+    pub const MAX_TEXT_BYTES: usize = 32;
+
+    /// A key went down or up. The texts are the key's position and its value,
+    /// `code` and `key` of the W3C's `KeyboardEvent`. The first two values are
+    /// their lengths.
+    pub const KIND_KEY: u32 = 1;
+    /// The `KEY_*` modifier flags as another device's event carried them.
+    pub const KIND_MODIFIERS: u32 = 2;
+    /// The paste that a `KEY_PASTE_CHORD` announced is over.
+    pub const KIND_PASTE_END: u32 = 3;
+    /// The host's window lost the keyboard. No release will come for the keys
+    /// that are down.
+    pub const KIND_KEYBOARD_LOST: u32 = 4;
+    /// The pointer moved, or its buttons changed. The values are `f32`: x and
+    /// y, then the width and height of the screen in the same unit.
+    pub const KIND_POINTER: u32 = 5;
+    /// The host lost the pointer in the middle of a gesture. No release will
+    /// come.
+    pub const KIND_POINTER_LOST: u32 = 6;
+    /// The wheel turned. The values are `f32`: across and down, in pixels.
+    pub const KIND_WHEEL: u32 = 7;
+    /// An evdev event as another machine's keyboard or pointer sent it. The
+    /// values are `i32`: device (0 keyboard, 1 pointer), type, code, value.
+    pub const KIND_EVDEV: u32 = 8;
+    /// The range of the absolute axes that `KIND_EVDEV` positions use: `i32`
+    /// width and height.
+    pub const KIND_EVDEV_RANGE: u32 = 9;
+
+    pub const KEY_DOWN: u32 = 1 << 0;
+    pub const KEY_REPEAT: u32 = 1 << 1;
+    pub const KEY_CTRL: u32 = 1 << 2;
+    pub const KEY_SHIFT: u32 = 1 << 3;
+    pub const KEY_ALT: u32 = 1 << 4;
+    pub const KEY_META: u32 = 1 << 5;
+    /// The four flags above say what is held. Without this they say nothing.
+    pub const KEY_MODIFIERS_KNOWN: u32 = 1 << 6;
+    /// Caps Lock is not on.
+    pub const KEY_CAPS_LOCK_OFF: u32 = 1 << 7;
+    /// The event happened outside the machine's screen.
+    pub const KEY_OUTSIDE: u32 = 1 << 8;
+    /// The host may paste because of this key: hold keys back until
+    /// `KIND_PASTE_END`.
+    pub const KEY_PASTE_CHORD: u32 = 1 << 9;
+
+    /// `KIND_PASTE_END`: the guest has the text, or there was none.
+    pub const PASTE_DONE: u32 = 1 << 0;
+
+    /// `KIND_POINTER`: the buttons that are down now, as in a DOM event.
+    pub const BUTTON_LEFT: u32 = 1 << 0;
+    pub const BUTTON_RIGHT: u32 = 1 << 1;
+    pub const BUTTON_MIDDLE: u32 = 1 << 2;
+    /// Some button is down, perhaps one without a flag of its own.
+    pub const POINTER_ANY_BUTTON: u32 = 1 << 3;
+    /// This event is a press.
+    pub const POINTER_DOWN: u32 = 1 << 4;
+    /// x and y are how far the pointer moved, not where it is.
+    pub const POINTER_RELATIVE: u32 = 1 << 5;
+    /// The event happened outside the machine's screen.
+    pub const POINTER_OUTSIDE: u32 = 1 << 6;
+
+    /// `KIND_WHEEL`: the values are in lines, not pixels.
+    pub const WHEEL_LINES: u32 = 1 << 0;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Record<'a> {
+        pub kind: u32,
+        pub flags: u32,
+        pub values: [u32; 4],
+        pub text: &'a str,
+        pub more_text: &'a str,
+    }
+
+    impl<'a> Record<'a> {
+        pub fn key(flags: u32, position: &'a str, value: &'a str) -> Self {
+            let values = [position.len() as u32, value.len() as u32, 0, 0];
+            Self { kind: KIND_KEY, flags, values, text: position, more_text: value }
+        }
+
+        pub fn of_values(kind: u32, flags: u32, values: [u32; 4]) -> Self {
+            Self { kind, flags, values, text: "", more_text: "" }
+        }
+
+        pub fn of_numbers(kind: u32, flags: u32, numbers: [f32; 4]) -> Self {
+            Self::of_values(kind, flags, numbers.map(f32::to_bits))
+        }
+
+        pub fn numbers(&self) -> [f32; 4] {
+            self.values.map(f32::from_bits)
+        }
+
+        /// The first record of `bytes`, and what follows it.
+        pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
+            let (header, rest) = bytes.split_first_chunk::<HEADER_BYTES>()?;
+            let word = |index: usize| {
+                u32::from_le_bytes([0, 1, 2, 3].map(|byte| header[index * 4 + byte]))
+            };
+            let (kind, values) = (word(0), [word(2), word(3), word(4), word(5)]);
+            let lengths = match kind {
+                KIND_KEY => [values[0] as usize, values[1] as usize],
+                _ => [0, 0],
+            };
+            if lengths.iter().any(|length| *length > MAX_TEXT_BYTES) {
+                return None;
+            }
+            let size = (lengths[0] + lengths[1]).next_multiple_of(4);
+            let (texts, rest) = rest.split_at_checked(size)?;
+            let record = Self {
+                kind,
+                flags: word(1),
+                values,
+                text: core::str::from_utf8(&texts[..lengths[0]]).ok()?,
+                more_text: core::str::from_utf8(&texts[lengths[0]..][..lengths[1]]).ok()?,
+            };
+            Some((record, rest))
+        }
+
+        /// Write the record to the start of `out` and return its size, or
+        /// `None` if it does not fit.
+        pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+            let (text, more) = (self.text.as_bytes(), self.more_text.as_bytes());
+            if text.len().max(more.len()) > MAX_TEXT_BYTES {
+                return None;
+            }
+            let size = HEADER_BYTES + (text.len() + more.len()).next_multiple_of(4);
+            let out = out.get_mut(..size)?;
+            out.fill(0);
+            let words = [self.kind, self.flags].into_iter().chain(self.values);
+            for (slot, word) in out.chunks_exact_mut(4).zip(words) {
+                slot.copy_from_slice(&word.to_le_bytes());
+            }
+            out[HEADER_BYTES..][..text.len()].copy_from_slice(text);
+            out[HEADER_BYTES + text.len()..][..more.len()].copy_from_slice(more);
+            Some(size)
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn records_survive_the_wire() {
+        let records = [
+            Record::key(KEY_DOWN, "Digit7", "è"),
+            Record::of_numbers(KIND_POINTER, BUTTON_LEFT, [1.5, -2.0, 640.0, 400.0]),
+        ];
+        let mut bytes = [0xff; 80];
+        let first = records[0].encode(&mut bytes).unwrap();
+        assert_eq!(first, HEADER_BYTES + 8);
+        let second = records[1].encode(&mut bytes[first..]).unwrap();
+        let (record, rest) = Record::decode(&bytes[..first + second]).unwrap();
+        assert_eq!(record, records[0]);
+        assert_eq!(Record::decode(rest), Some((records[1], &[][..])));
+        // Cut short, too long, and not UTF-8.
+        assert_eq!(Record::decode(&bytes[..first - 1]), None);
+        assert_eq!(Record::decode(&bytes[..HEADER_BYTES - 1]), None);
+        bytes[HEADER_BYTES] = 0xff;
+        assert_eq!(Record::decode(&bytes), None);
+        bytes[8] = MAX_TEXT_BYTES as u8 + 1;
+        assert_eq!(Record::decode(&bytes), None);
+    }
 }
 
 /// Kernel-owned parking: the host/kernel contract for a syscall whose result
@@ -443,6 +995,15 @@ pub mod wait_completion_wire {
     /// decided it. The host must not publish it again: it only retires its
     /// own bookkeeping for the request (and re-listens on the channel).
     pub const FLAG_PUBLISHED: u32 = 4;
+    /// This was no system call: the process of the thread was stopped
+    /// (`kernel_hold_if_stopped`), and goes on now. The host does with the
+    /// thread what it held back.
+    pub const FLAG_CONTINUED: u32 = 8;
+    /// No wait at all: process `pid` ended. `value` is its exit status, or
+    /// 128 and the signal that ended it, and `tid` is the parent it had. The
+    /// host ends what it runs for it. This record comes before anything that
+    /// the end lets others do, and the process may be reaped already.
+    pub const FLAG_ENDED: u32 = 16;
 }
 
 /// Cross-layer layout values and defensive limits for the non-forking spawn
@@ -1016,7 +1577,7 @@ impl ChannelStatus {
 }
 
 /// Standard POSIX errno values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum Errno {
     EPERM = 1,
@@ -1335,6 +1896,9 @@ pub mod fcntl_cmd {
     pub const F_DUPFD_QUERY: u32 = 1027;
     pub const F_DUPFD_CLOEXEC: u32 = 1030;
     pub const F_DUPFD_CLOFORK: u32 = 1028;
+    /// Kandelo's: the kernel's name for the exact content of an open regular
+    /// file, or 0 when it has none to give (see `sys_fcntl`).
+    pub const F_KANDELO_FILE_VERSION: u32 = 0x4b01;
     pub const F_OFD_GETLK: u32 = 36;
     pub const F_OFD_SETLK: u32 = 37;
     pub const F_OFD_SETLKW: u32 = 38;
@@ -1643,6 +2207,113 @@ pub mod mode {
 
 /// Shared-memory channel layout offsets and sizes.
 ///
+/// The retirement word: how the host tells a thread that runs guest code to
+/// stop.
+///
+/// [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Only the checks read it.
+///
+/// The word follows each thread's channel, in the part of the channel's last
+/// page that the channel does not use. It holds the channel's own address,
+/// which is stored when the channel is cleared for a new thread: by the
+/// kernel with the slot of a thread (`runtime_core::thread_slots`), by the
+/// host for a program's main thread. When
+/// the host retires a thread that is not waiting for a system call, it
+/// stores the reason after the word and then clears the word. Programs
+/// neither read nor write either. On JavaScriptCore, where
+/// `Worker.terminate()` does not stop a Wasm loop, the host adds checks of
+/// the word to the programs it loads (`crates/retirement-checks`).
+///
+/// WHY an address: a check in a loop loads from the address the check before
+/// it loaded, which keeps the engine from moving the load out of the loop
+/// (`crates/retirement-checks/src/write.rs`, `write_loop_check`).
+///
+/// WHY not the channel's status: the program stores `Idle` there after every
+/// call, so a retirement written there can be lost.
+pub mod retirement {
+    use super::channel::MIN_CHANNEL_SIZE;
+
+    /// Offset of the word from the channel's start. It is a 64-bit integer;
+    /// a memory32 program reads its low half.
+    pub const WORD_OFFSET: usize = MIN_CHANNEL_SIZE;
+    /// Offset of the reason (i32), 0 until the thread is retired.
+    pub const REASON_OFFSET: usize = WORD_OFFSET + 8;
+    /// Bytes of a channel's region the host clears before a thread uses it.
+    pub const CHANNEL_REGION_SIZE: usize = REASON_OFFSET + 4;
+    /// The thread's process ended.
+    pub const PROCESS_ENDED: u32 = 1;
+    /// Exec replaced the image the thread runs.
+    pub const IMAGE_REPLACED: u32 = 2;
+    /// How long a program's own `memory.atomic.wait` sleeps before it looks
+    /// at the word again. It matches the bound on waits for system calls on
+    /// JavaScriptCore, and only delays retirement, never decides it.
+    pub const WAIT_SLICE_NS: i64 = 100_000_000;
+    /// The module of the imports the rewriter adds.
+    pub const IMPORT_MODULE: &str = "kandelo.retirement";
+    /// The channel's address, an immutable global: for generated fork resume
+    /// code, which imports no `env.__channel_base`.
+    pub const IMPORT_CHANNEL: &str = "channel";
+    /// The process memory: for a module that imports none.
+    pub const IMPORT_MEMORY: &str = "memory";
+
+    /// The rewriter as a Wasm module (`crates/retirement-checks`,
+    /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
+    /// instantiate on a private memory. All its functions take and return
+    /// i32.
+    pub mod module {
+        pub const VERSION: u32 = 1;
+        pub const IMPORT_MODULE: &str = "env";
+        pub const IMPORT_MEMORY: &str = "memory";
+        pub const IMPORT_READ: &str = "rc_read";
+        pub const IMPORT_WRITE: &str = "rc_write";
+        pub const INITIAL_PAGES: u64 = 32;
+        /// The working memory grows with the program's functions, loops and
+        /// calls, not its size.
+        pub const MAX_PAGES: u64 = 1024;
+        pub const EXPORT_VERSION: &str = "rc_version";
+        pub const EXPORT_PLAN: &str = "rc_plan";
+        pub const EXPORT_OUTPUT_LENGTH: &str = "rc_output_length";
+        pub const EXPORT_SKIPPED: &str = "rc_skipped";
+        pub const EXPORT_EMIT: &str = "rc_emit";
+        pub const EXPORT_ERROR: &str = "rc_error";
+        pub const EXPORT_ERROR_LENGTH: &str = "rc_error_length";
+        /// Every export with its parameter and result counts.
+        pub const EXPORTS: [(&str, usize, usize); 7] = [
+            (EXPORT_VERSION, 0, 1),
+            (EXPORT_PLAN, 4, 1),
+            (EXPORT_OUTPUT_LENGTH, 0, 1),
+            (EXPORT_SKIPPED, 0, 1),
+            (EXPORT_EMIT, 0, 1),
+            (EXPORT_ERROR, 0, 1),
+            (EXPORT_ERROR_LENGTH, 0, 1),
+        ];
+        /// Read the channel's address from the program's
+        /// `env.__channel_base`.
+        pub const BASE_CHANNEL_GLOBAL: u32 = 0;
+        /// Use the address given: the module is compiled for one thread.
+        pub const BASE_ADDRESS: u32 = 1;
+        /// Add an import for it ([`super::IMPORT_CHANNEL`]).
+        pub const BASE_IMPORT: u32 = 2;
+        /// Added to `BASE_ADDRESS` or `BASE_IMPORT` when the process memory
+        /// is memory64.
+        pub const BASE_MEMORY64: u32 = 0x100;
+        /// The module gets checks.
+        pub const PLAN_REWRITE: i32 = 0;
+        /// Unchanged: it does not import its channel's address.
+        pub const PLAN_NO_CHANNEL_BASE: i32 = 1;
+        /// Unchanged: it runs in a memory group and has safe points already.
+        pub const PLAN_GROUPED: i32 = 2;
+        /// Unchanged: it has nothing to check.
+        pub const PLAN_NOTHING: i32 = 3;
+    }
+
+    const PAGE: usize = 65536;
+    // The channel's pages are its size rounded up; the word is in the last.
+    const _: () = assert!(
+        WORD_OFFSET % 8 == 0
+            && CHANNEL_REGION_SIZE.div_ceil(PAGE) == MIN_CHANNEL_SIZE.div_ceil(PAGE)
+    );
+}
+
 /// Channel layout (i64 args for wasm32/wasm64 dual ABI):
 ///   Offset  Size  Field
 ///   0       4B    status (i32 atomic — must stay i32 for Atomics.wait32)
@@ -2375,12 +3046,90 @@ pub mod abi {
     pub use wasm_posix_program_abi::abi::*;
 
     /// Engine observations with enough information to describe a failed indirect call.
-    /// A zero reason on `kernel_mark_process_signaled` carries only a signal.
+    /// A zero trap on `kernel_mark_process_failed` carries only the cause.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     #[repr(u32)]
     pub enum WasmIndirectCallTrap {
         SignatureMismatch = 1,
         NullOrSignatureMismatch = 2,
+    }
+
+    /// What the host observed when a process ended without the kernel seeing
+    /// it exit: its Worker could not start, its engine trapped, or the host
+    /// itself had to end it. The host reports the observation to
+    /// `kernel_mark_process_failed`; the kernel decides which signal the
+    /// process dies of (`runtime_core::host_process_failure`).
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum HostProcessFailure {
+        /// The host could not construct or start the process's Worker: the
+        /// constructor threw, or the engine refused to deliver its start
+        /// message (for example Chromium's `DataCloneError` when it is out
+        /// of memory). No guest instruction of the image ran.
+        WorkerStartRefused = 1,
+        /// The Worker started but its image failed before guest code could
+        /// run, such as a fork child whose replay never became ready.
+        WorkerStartupFailed = 2,
+        /// The Worker ended, or reported an error, that the host cannot
+        /// attribute to a classified engine trap.
+        WorkerLost = 3,
+        /// The engine reported an out-of-bounds memory or table access, or
+        /// exhausted the call stack.
+        MemoryFault = 4,
+        /// The engine reported an integer division by zero or overflow.
+        ArithmeticTrap = 5,
+        /// The engine reported `unreachable` or a failed indirect call.
+        IllegalInstruction = 6,
+        /// The host contained an address space a vfork child and its
+        /// parent shared after their teardown became ambiguous.
+        AddressSpaceContained = 7,
+        /// An exec failed after its commit point, so the old image is gone
+        /// and the new one cannot run.
+        ExecTransitionFailed = 8,
+        /// A host/kernel protocol invariant failed for this process.
+        ProtocolFailure = 9,
+        /// The host ends the process because its machine is being torn down.
+        HostTeardown = 10,
+    }
+
+    impl HostProcessFailure {
+        /// Every cause, in wire order, for generated bindings and tests.
+        pub const ALL: [HostProcessFailure; 10] = [
+            HostProcessFailure::WorkerStartRefused,
+            HostProcessFailure::WorkerStartupFailed,
+            HostProcessFailure::WorkerLost,
+            HostProcessFailure::MemoryFault,
+            HostProcessFailure::ArithmeticTrap,
+            HostProcessFailure::IllegalInstruction,
+            HostProcessFailure::AddressSpaceContained,
+            HostProcessFailure::ExecTransitionFailed,
+            HostProcessFailure::ProtocolFailure,
+            HostProcessFailure::HostTeardown,
+        ];
+
+        /// Decode a wire value; `None` for a value no cause has.
+        pub const fn from_u32(value: u32) -> Option<Self> {
+            if value == 0 || value as usize > Self::ALL.len() {
+                return None;
+            }
+            Some(Self::ALL[value as usize - 1])
+        }
+
+        /// The camelCase name the generated TypeScript bindings use.
+        pub const fn binding_name(self) -> &'static str {
+            match self {
+                Self::WorkerStartRefused => "workerStartRefused",
+                Self::WorkerStartupFailed => "workerStartupFailed",
+                Self::WorkerLost => "workerLost",
+                Self::MemoryFault => "memoryFault",
+                Self::ArithmeticTrap => "arithmeticTrap",
+                Self::IllegalInstruction => "illegalInstruction",
+                Self::AddressSpaceContained => "addressSpaceContained",
+                Self::ExecTransitionFailed => "execTransitionFailed",
+                Self::ProtocolFailure => "protocolFailure",
+                Self::HostTeardown => "hostTeardown",
+            }
+        }
     }
 
     /// Patterns (applied as prefix match) for kernel-wasm exports that
@@ -2578,10 +3327,142 @@ pub mod abi {
     ///     exports with which a host made and ended a group itself:
     ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
     ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
-    pub const HOST_ADAPTER_VERSION: u32 = 58;
+    /// 59: the kernel decides what a request from an image exec replaced
+    ///     means (`kernel_image_request`). The host delivers every request
+    ///     it observes on such an image's channels, including ones
+    ///     published after the commit, until that image's Workers stop.
+    /// 60: the kernel records the syscall trace and each process's recent
+    ///     syscalls (`kernel_trace_syscall`, `kernel_syscall_trace_set`,
+    ///     `kernel_syscall_trace_drain`, `kernel_syscall_history`,
+    ///     `kernel_syscall_history_forget`); the host no longer formats them.
+    /// 61: the kernel carries the wasm32 syscall submit module
+    ///     (`kernel_syscall_submit_module32_ptr` and `_len`), which the host
+    ///     instantiates on each program's memory to supply its
+    ///     `kandelo.syscall-submit.v1` import.
+    /// 62: the host reports why a process ended without the kernel seeing
+    ///     it exit (`kernel_mark_process_failed` with a
+    ///     `HostProcessFailure` cause) and the kernel decides the signal;
+    ///     `kernel_mark_process_signaled`, which took a host-chosen signal,
+    ///     is gone.
+    /// 63: a grouped capture command for a request that outlived its
+    ///     image (its process ended and the image's storage stopped) is
+    ///     acknowledged without a call, as TERMINAL already answered it,
+    ///     instead of refused with ESRCH.
+    /// 64: the host offers `kandelo.syscall-submit.v2`, whose programs end
+    ///     a caught handler with a rt_sigreturn that restores the mask and
+    ///     decides SA_RESTART in the kernel. The host reports restart
+    ///     suppression for a delivered signal to the kernel
+    ///     (`kernel_signal_suppress_restart`).
+    /// 65: the in-thread kernel's lock waits are bounded and import the
+    ///     host's heap safepoint (`host_heap_safepoint`), and the kernel
+    ///     Worker takes the kernel lock blocking: `kernel_direct_bkl_try_enter`
+    ///     is gone.
+    /// 66: the kernel also carries the memory64 syscall submit module
+    ///     (`kernel_syscall_submit_module64_ptr` and `_len`), which the host
+    ///     instantiates on each wasm64 program's memory in place of its
+    ///     JavaScript implementation.
+    /// 67: the kernel carries the wasm32 fork resume generator
+    ///     (`kernel_fork_resume_module32_ptr` and `_len`), which the host's
+    ///     generator Worker instantiates to resume on-demand fork programs.
+    /// 68: `kernel_rootfs_mkdir_parents` is removed; the browser writes its
+    ///     TLS root only into an image's existing `/etc/ssl/certs`.
+    /// 69: the kernel notifies the PCM transport's `state` word whenever it
+    ///     changes it, and hosts wait on that word instead of polling the
+    ///     transport while no audio plays.
+    /// 70: the generator resumes guest-local continuations one function at a
+    ///     time, and its code imports a tag for the host's own exceptions.
+    /// 71: the kernel keeps anonymous `MAP_SHARED` regions coherent
+    ///     (`kernel_shared_mapping_anonymous_track`); the host only registers
+    ///     them and no longer holds their bytes.
+    /// 72: the kernel carries the retirement checks rewriter
+    ///     (`kernel_retirement_checks_module32_ptr` and `_len`), and the host
+    ///     stores each channel's address in its retirement word
+    ///     (`crate::retirement`), which the checks read, and clears it when
+    ///     it retires the thread.
+    /// 73: the generator reads the resume map flag that says a side module's
+    ///     continuations can suspend in the main program's storage
+    ///     (`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`).
+    /// 74: the host ends a thread's sleep in an in-thread call when it ends the
+    ///     process (`kernel_direct_teardown_task`), in place of the unused
+    ///     `kernel_direct_wake_process`.
+    /// 75: `kernel_rootfs_export_image` writes the root filesystem as a KIFS
+    ///     v3 volume and replaces the four exports that streamed or compacted
+    ///     it; `kernel_rootfs_install_image` makes a disk of a KIFS v3 image.
+    /// 76: `kernel_rootfs_install_image` also converts an older image and
+    ///     accepts storage that already holds a KIFS v3 one;
+    ///     `kernel_rootfs_prepare_directory` gives a directory an owner.
+    /// 77: `kernel_rootfs_export_image` and `kernel_rootfs_install_image` no
+    ///     longer read the contents of every file to check them.
+    /// 78: `kernel_overlay_activation_codec` operation 32 says whether no
+    ///     install of a saved computer's disk ever finished.
+    /// 79: the kernel decides how a program ends: the host reports what it
+    ///     saw and performs what `kernel_program_report` answers
+    ///     (`crate::program_control`).
+    /// 80: the kernel reads and checks what `execve` and `execveat` ask for
+    ///     (`kernel_exec_request_begin`).
+    /// 81: the kernel finds and reads the program an exec request asks for,
+    ///     a script's interpreter included (`kernel_exec_request_resolve`).
+    /// 82: `kernel_exec_request_resolve` also judges the fork-instrumentation
+    ///     contract.
+    /// 83: the kernel hands out the memory each thread gets
+    ///     (`kernel_give_back_thread_slot`).
+    /// 84: the kernel reads and checks what `clone` asks for, and undoes a
+    ///     thread that could not be started (`kernel_thread_create`).
+    /// 85: the kernel reads what a program needs of its process's memory and
+    ///     lays it out (`kernel_exec_target_layout`).
+    /// 86: the kernel decides when a program gets memory
+    ///     (`crate::program_control`, `MEMORY_WANTED`).
+    /// 87: the kernel grows, clears and moves within a process's memory before
+    ///     it hands out addresses (`host_proc_grow_memory`).
+    /// 88: the kernel fills private file mappings, attaches SysV segments and
+    ///     makes thread slots ready itself.
+    /// 89: the kernel runs `posix_spawn` (`kernel_launch_spawn`): it finds the
+    ///     program, says what a host has to do, and answers the caller.
+    /// 90: the kernel runs `execve`, `execveat` and the first program of a
+    ///     process in the same way (`kernel_launch_exec`,
+    ///     `kernel_launch_first`).
+    /// 91: the kernel runs `fork` and `vfork` (`kernel_launch_fork`), and
+    ///     decides when a `vfork` parent goes on.
+    /// 92: the kernel holds the threads of a stopped process
+    ///     (`kernel_hold_if_stopped`).
+    /// 94: the generator reads version 7 of the resume map, which the host
+    ///     admits through `program_extensions::resume_map_v1`.
+    /// 95: a program that needs more memory than is free waits for the ones
+    ///     that are ending; the host says when `RELEASE_MEMORY` was done
+    ///     (`crate::program_control`, `MEMORY_RELEASED`).
+    /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
+    ///     more, not 37.
+    /// 103: the kernel owns the position of every host file; `host_append` is the
+    ///     host's own append and reports only how much it wrote.
+    /// 104: the kernel keeps the mode, owner and times guests give host files
+    ///     (`kernel_set_mount_root_attributes`).
+    /// 105: no host resolves a guest path; the kernel refuses `rename` and `link`
+    ///     between mounts.
+    /// 106: the kernel checks an image's digest and caches what it reads of the
+    ///     image (`kernel_rootfs_check_image`).
+    /// 107: the kernel owns the list of mounts
+    ///     (`kernel_rootfs_set_foreign_mount_roots`).
+    /// 108: the kernel decides how often to fetch a deferred file and how long to
+    ///     wait (`host_kernel_alarm`).
+    /// 109: the kernel decides which files are a saved computer's disk and in what
+    ///     order they change (`disk_contract`).
+    /// 110: the kernel handles the older journals of saved computers too; storage
+    ///     slots are gone.
+    /// 111: the image module checks saved computers itself;
+    ///     `kernel_overlay_activation_codec` is gone.
+    /// 112: the kernel no longer reads images and disks from before KIFS v3
+    ///     (`DONE_OLDER_FORMAT`).
+    /// 113: a host cannot mount a bare volume file any more.
+    pub const HOST_ADAPTER_VERSION: u32 = 113;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
+    /// `kernel_image_request`: the channel belongs to the process's current
+    /// image, so the request dispatches normally.
+    pub const IMAGE_REQUEST_CURRENT: i32 = 0;
+    /// `kernel_image_request`: exec replaced the channel's image. The host
+    /// answers the request with the exec retirement marker.
+    pub const IMAGE_REQUEST_EXEC_RETIRED: i32 = 1;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -2698,22 +3579,26 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_background_step"),
         HostAdapterKernelExport::required("kernel_blocking_retry_release"),
         HostAdapterKernelExport::required("kernel_blocking_retry_token"),
-        HostAdapterKernelExport::optional("kernel_clipboard_ack"),
-        HostAdapterKernelExport::optional("kernel_clipboard_guest_generation"),
-        HostAdapterKernelExport::optional("kernel_clipboard_guest_read"),
-        HostAdapterKernelExport::optional("kernel_clipboard_offer"),
-        HostAdapterKernelExport::optional("kernel_clipboard_stage"),
+        HostAdapterKernelExport::required("kernel_clipboard_await_guest_text"),
+        HostAdapterKernelExport::required("kernel_clipboard_guest_read"),
+        HostAdapterKernelExport::required("kernel_clipboard_offer"),
+        HostAdapterKernelExport::required("kernel_clipboard_stage"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
+        HostAdapterKernelExport::required("kernel_disk_compact"),
+        HostAdapterKernelExport::required("kernel_disk_maintain"),
+        HostAdapterKernelExport::required("kernel_disk_name"),
+        HostAdapterKernelExport::required("kernel_disk_open"),
+        HostAdapterKernelExport::required("kernel_disk_reply"),
+        HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
         HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
         HostAdapterKernelExport::required("kernel_entropy_read_step"),
         HostAdapterKernelExport::required("kernel_exchange_activate"),
         HostAdapterKernelExport::required("kernel_exchange_add_entry"),
-        HostAdapterKernelExport::required("kernel_exchange_agent_failed"),
         HostAdapterKernelExport::required("kernel_exchange_begin"),
         HostAdapterKernelExport::required("kernel_exchange_cancel"),
         HostAdapterKernelExport::required("kernel_exchange_commit"),
@@ -2731,24 +3616,23 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_stream_read"),
         HostAdapterKernelExport::required("kernel_exchange_stream_start"),
         HostAdapterKernelExport::required("kernel_exchange_take_pending"),
-        HostAdapterKernelExport::required("kernel_exec_commit"),
-        HostAdapterKernelExport::required("kernel_exec_target_admit"),
+        HostAdapterKernelExport::required("kernel_exec_request_caller"),
+        HostAdapterKernelExport::required("kernel_exec_request_read"),
+        HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
         HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
-        HostAdapterKernelExport::required("kernel_exec_target_prepare"),
+        HostAdapterKernelExport::required("kernel_exec_target_layout"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
-        HostAdapterKernelExport::required("kernel_fork_launch_errno"),
-        HostAdapterKernelExport::required("kernel_fork_process"),
-        HostAdapterKernelExport::required("kernel_get_cwd"),
-        HostAdapterKernelExport::required("kernel_get_dirfd_path"),
-        HostAdapterKernelExport::required("kernel_get_fd_path"),
+        HostAdapterKernelExport::required("kernel_fork_launch"),
+        HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
+        HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
-        HostAdapterKernelExport::required("kernel_get_process_exit_published"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
+        HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_exec_control"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
@@ -2771,29 +3655,29 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
         HostAdapterKernelExport::required("kernel_handle_guest_io"),
-        HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
+        HostAdapterKernelExport::required("kernel_hold_if_stopped"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
-        HostAdapterKernelExport::required("kernel_initial_exec_commit"),
+        HostAdapterKernelExport::required("kernel_host_program_layout"),
+        HostAdapterKernelExport::required("kernel_image_request"),
+        HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmat_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmat_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_addr_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_addr_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_for_task"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
+        HostAdapterKernelExport::required("kernel_kgpu_attach"),
+        HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
         HostAdapterKernelExport::required("kernel_kgpu_drain"),
-        HostAdapterKernelExport::required("kernel_kgpu_reset"),
-        HostAdapterKernelExport::required("kernel_kgpu_set_display"),
-        HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
-        HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
+        HostAdapterKernelExport::required("kernel_kgpu_readback"),
+        HostAdapterKernelExport::required("kernel_kgpu_restart"),
+        HostAdapterKernelExport::required("kernel_kgpu_state"),
+        HostAdapterKernelExport::required("kernel_kgpu_worker_event"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
-        HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::required("kernel_launch_exec"),
+        HostAdapterKernelExport::required("kernel_launch_first"),
+        HostAdapterKernelExport::required("kernel_launch_fork"),
+        HostAdapterKernelExport::required("kernel_launch_spawn"),
+        HostAdapterKernelExport::optional("kernel_library_variant_admit"),
+        HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
@@ -2809,7 +3693,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
-        HostAdapterKernelExport::required("kernel_pcm_clock_update"),
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
@@ -2822,38 +3705,25 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_begin"),
         HostAdapterKernelExport::required("kernel_process_metadata_cancel"),
         HostAdapterKernelExport::required("kernel_process_metadata_commit"),
-        HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
-        HostAdapterKernelExport::required("kernel_psync_admit_image"),
+        HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
-        HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
-        HostAdapterKernelExport::optional("kernel_reserve_host_region"),
-        HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
-        HostAdapterKernelExport::required("kernel_resolve_restart"),
-        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
-        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
+        HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
+        HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_rootfs_check_image"),
+        HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
-        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
-        HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
-        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
-        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
-        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
+        HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
-        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),
@@ -2862,17 +3732,25 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_set_machine_usage"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
-        HostAdapterKernelExport::optional("kernel_set_mmap_base"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_commit"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),
-        HostAdapterKernelExport::required("kernel_spawn_process"),
+        HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
+        HostAdapterKernelExport::required("kernel_syscall_history"),
+        HostAdapterKernelExport::required("kernel_syscall_history_forget"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),
+        HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
+        HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
+        HostAdapterKernelExport::required("kernel_syscall_trace_set"),
+        HostAdapterKernelExport::required("kernel_take_device_notices"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
+        HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_has_deliverable"),
+        HostAdapterKernelExport::required("kernel_thread_launch_failed"),
+        HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_transfer_channel_execute"),
         HostAdapterKernelExport::required("kernel_transfer_io_execute"),
         HostAdapterKernelExport::required("kernel_transfer_scratch_begin"),
@@ -3501,7 +4379,7 @@ pub mod abi {
     /// change and requires bumping [`crate::ABI_VERSION`].
     pub mod host_intercepted {
         /// Non-forking `posix_spawn` (this kernel's invention; no Linux
-        /// equivalent). Host calls `kernel_spawn_process`. See
+        /// equivalent). Host calls `kernel_launch_spawn`. See
         /// `docs/plans/2026-05-04-non-forking-posix-spawn-design.md`.
         ///
         /// Numbered 500 to sit clear of every Linux syscall numbering
@@ -4174,11 +5052,11 @@ pub mod oss {
 /// `kernel_clipboard_offer`. The single process that holds the device open
 /// (the clipboard agent) reads each offer as one record — a
 /// [`ClipboardRecordHeader`] followed by `len` payload bytes — and
-/// acknowledges it by writing a [`ClipboardAck`]. The host reads the
-/// acknowledgement back with `kernel_clipboard_ack`. In the other direction
-/// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record;
-/// the host watches `kernel_clipboard_guest_generation` and reads it with
-/// `kernel_clipboard_guest_read`. The generated
+/// acknowledges it by writing a [`ClipboardAck`]. In the other direction
+/// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record,
+/// which the host asks for with `kernel_clipboard_await_guest_text` and
+/// reads with `kernel_clipboard_guest_read`. The host learns the outcome of
+/// both from a [`device_notice_wire`] record. The generated
 /// `<kandelo/clipboard.h>` mirrors these values for C agents.
 pub mod clipboard {
     /// Device path; `open()` of it is how an agent claims the device.
@@ -4196,10 +5074,12 @@ pub mod clipboard {
     /// before offering it and the kernel refuses it again with EMSGSIZE;
     /// clipboard text is never truncated.
     pub const MAX_TEXT_BYTES: u32 = 1024 * 1024;
-    /// `kernel_clipboard_ack` result while the agent has not answered yet.
-    /// Settled results are 0 (the agent installed the selection) or a
-    /// negative errno: the agent's own, or one of the three below.
+    /// Unused since the kernel reports an offer's outcome itself. Part of the
+    /// frozen program surface, as is [`ACK_UNKNOWN_SEQ`].
     pub const ACK_PENDING: i32 = 1;
+    /// How long a host request waits for the agent when the host names no
+    /// time of its own.
+    pub const DEFAULT_WAIT_MS: u32 = 2_000;
     /// -ECANCELED (musl's 125): a newer offer replaced this one.
     pub const ACK_SUPERSEDED: i32 = -125;
     /// -ENXIO: the agent closed the device before answering.
@@ -4253,7 +5133,9 @@ pub mod pcm {
     pub const PCM_FORMAT_S16_BE: u32 = 3;
 
     pub const PCM_TRANSPORT_UNCLAIMED: u32 = 0;
-    pub const PCM_TRANSPORT_LEGACY_PULL: u32 = 1;
+    /// Nobody hears the device. The kernel plays it to nowhere, in real time.
+    pub const PCM_TRANSPORT_SILENT: u32 = 1;
+    /// The host plays the device and moves the consumer cursor.
     pub const PCM_TRANSPORT_SHARED_CLOCK: u32 = 2;
 
     /// Kernel is publishing a new multi-field stream configuration. Host
@@ -6320,6 +7202,14 @@ pub mod input {
     pub const KEY_PAUSECD: u16 = 201;
     pub const KEY_BRIGHTNESSDOWN: u16 = 224;
     pub const KEY_BRIGHTNESSUP: u16 = 225;
+    pub const KEY_MAIL: u16 = 155;
+    pub const KEY_BOOKMARKS: u16 = 156;
+    pub const KEY_COMPUTER: u16 = 157;
+    pub const KEY_BACK: u16 = 158;
+    pub const KEY_FORWARD: u16 = 159;
+    pub const KEY_HOMEPAGE: u16 = 172;
+    pub const KEY_SEARCH: u16 = 217;
+    pub const KEY_MEDIA: u16 = 226;
     pub const KEY_MICMUTE: u16 = 248;
 
     // --- BTN_* codes (button class; reuse the EV_KEY event type) ---------
@@ -6523,6 +7413,14 @@ pub mod input {
         ("KEY_PAUSECD", KEY_PAUSECD),
         ("KEY_BRIGHTNESSDOWN", KEY_BRIGHTNESSDOWN),
         ("KEY_BRIGHTNESSUP", KEY_BRIGHTNESSUP),
+        ("KEY_MAIL", KEY_MAIL),
+        ("KEY_BOOKMARKS", KEY_BOOKMARKS),
+        ("KEY_COMPUTER", KEY_COMPUTER),
+        ("KEY_BACK", KEY_BACK),
+        ("KEY_FORWARD", KEY_FORWARD),
+        ("KEY_HOMEPAGE", KEY_HOMEPAGE),
+        ("KEY_SEARCH", KEY_SEARCH),
+        ("KEY_MEDIA", KEY_MEDIA),
         ("KEY_MICMUTE", KEY_MICMUTE),
         ("BTN_LEFT", BTN_LEFT),
         ("BTN_RIGHT", BTN_RIGHT),

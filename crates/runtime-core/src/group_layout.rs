@@ -1,13 +1,14 @@
 //! Kernel interpretation of the normal SDK grouped executable layout.
 use wasm_posix_shared::{Errno, memory_group::ReceiptRecord};
 #[derive(Clone, Copy)]
-pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32> }
+pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, pub(crate) psync: bool }
 impl Artifact {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, Errno> {
         let declared = wasm_artifact::grouped_memory::read_layout(bytes).map_err(|_| Errno::ENOEXEC)?;
         Ok(Self { minimum: declared.initial_pages, maximum: declared.maximum_pages,
             heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(wasm_posix_shared::process_memory::FALLBACK_BRK_BASE)),
-            slots: wasm_artifact::read_thread_slot_declaration(bytes) })
+            slots: wasm_artifact::read_thread_slot_declaration(bytes),
+            psync: wasm_artifact::program_extensions::declares_psync(bytes) })
     }
 }
 const PAGE: u64 = 65536;
@@ -22,27 +23,12 @@ impl Layout {
         use wasm_posix_shared::process_memory as M;
         let maximum = artifact.maximum.min(ceiling);
         let minimum = artifact.minimum.max(M::DEFAULT_INITIAL_PAGES);
-        let heap = artifact.heap;
-        let base = heap
-            .max(u64::from(minimum) * PAGE)
-            .checked_add(PAGE - 1)
-            .ok_or(Errno::ENOMEM)?
-            / PAGE;
-        let channel_page = base
-            .checked_add(u64::from(M::MAIN_CHANNEL_PRIMARY_PAGE))
-            .ok_or(Errno::ENOMEM)?;
-        let channel_pages = (wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u64).div_ceil(PAGE);
-        let end = channel_page
-            .checked_add(channel_pages)
-            .ok_or(Errno::ENOMEM)?;
+        let crate::process_layout::ControlArea { first_page: base, channel_page, end_page: end } =
+            crate::process_layout::ControlArea::place(u64::from(minimum), artifact.heap)?;
         if end > u64::from(maximum) || maximum == 0 {
             return Err(Errno::ENOMEM);
         }
-        let slots = match artifact.slots {
-            None | Some(M::THREAD_SLOTS_USE_HOST_DEFAULT) => u64::from(default_slots),
-            Some(value) if value >= 0 => value as u64,
-            _ => return Err(Errno::ENOEXEC),
-        };
+        let slots = u64::from(crate::process_layout::thread_limit(artifact.slots, default_slots)?);
         Ok(Self([
             end,
             u64::from(maximum),

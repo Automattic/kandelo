@@ -75,7 +75,8 @@ done
 # SDK compiles (docs/sdk-guide.md "Compiler facts for fork instrumentation").
 # The SDK builds and caches the plugin for this exact compiler; musl is
 # compiled with $CC directly, so ask it for the path and pass the SDK's
-# flags. The plugin leaves the code unchanged.
+# flags. musl makes no call the plugin's rule for unprototyped function
+# pointers changes; step 1's exit.c edit keeps it so.
 CALLTYPES_PLUGIN="$(bash "$REPO_ROOT/scripts/calltypes-plugin.sh" "$CC")"
 CALLTYPES_FLAGS="-Xclang -fsanitize=cfi-icall -Xclang -fsanitize-trap=cfi-icall -Xclang -flto-unit -Xclang -fwhole-program-vtables -Xclang -load -Xclang $CALLTYPES_PLUGIN -Xclang -add-plugin -Xclang kandelo-fncasts -fpass-plugin=$CALLTYPES_PLUGIN"
 # Clang's -mno-red-zone is x86-only. The cc1 flag gives each function the
@@ -386,6 +387,23 @@ for upstream, kandelo in replacements:
 path.write_text(text)
 PY
 
+# Call the .fini_array functions through the type exit.c declares for them.
+# WHY: upstream writes the call with the unprototyped type `void (*)()`,
+# where the SDK's compiler plugin tests the function's type first
+# (docs/sdk-workarounds.md, `unprototyped-call`). Every
+# program links exit.o, so every program would carry a test it never needs.
+python3 - "$MUSL_DIR/src/exit/exit.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+upstream = "(*(void (**)())(a-sizeof(void(*)())))();"
+if text.count(upstream) != 1:
+    raise SystemExit("build-musl: could not patch exit.c: .fini_array call not found")
+path.write_text(text.replace(upstream, "(*(void (**)(void))(a-sizeof(void(*)())))();"))
+PY
+
 # Copy CRT overlay (e.g., Wasm-specific crt1.c with proper main signature)
 if [ -d "$OVERLAY_DIR/crt" ]; then
     cp -r "$OVERLAY_DIR/crt/"* "$MUSL_DIR/crt/"
@@ -505,9 +523,9 @@ echo "==> Building sigsetjmp helpers..."
 # 8b. Build the opt-in ucontext stand-ins (NOT part of libc.a)
 # ---------------------------------------------------------------
 # ucontext is unsupported, so by default a program that calls it fails to
-# link. Packages that reference ucontext without depending on it (PHP's
-# always-compiled Fibers) opt in with -lkandelo-ucontext-unsupported; see
-# the source for why these abort instead of returning an error.
+# link. Packages that reference ucontext without depending on it opt in with
+# -lkandelo-ucontext-unsupported; see the source for why these abort instead
+# of returning an error.
 echo "==> Building opt-in ucontext stand-ins..."
 "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
     -matomics -mbulk-memory \

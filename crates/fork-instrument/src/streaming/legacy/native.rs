@@ -214,10 +214,12 @@ impl NativeLegacyPlan {
     pub(crate) fn owner_at(
         &self,
         instruction: usize,
-        work: &mut usize,
+        work: &mut crate::limits::Work,
     ) -> Result<Option<LegacyHandlerId>> {
         *work = work
-            .checked_sub((usize::BITS - self.ownership.handlers.len().leading_zeros()) as usize + 1)
+            .checked_sub(crate::limits::units(
+                (usize::BITS - self.ownership.handlers.len().leading_zeros()) as usize + 1,
+            ))
             .context("legacy owner lookup exceeds work budget")?;
         let end = self
             .ownership

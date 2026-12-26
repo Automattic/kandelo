@@ -598,63 +598,6 @@ pub mod abi {
     pub const WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64: u8 = 1 << 0;
     pub const WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS: u8 = WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64;
 
-    /// Kernel-facing lazy-linkage section of a VFS image ("KLZY").
-    ///
-    /// A VFS image's trailing sections are otherwise JSON, and JSON is the
-    /// host's persistence form for host authority: fetch URLs, transports,
-    /// integrity digests, activation seals, and per-builder image metadata.
-    /// Exactly two facts in it are kernel-relevant — a lazy file's real size,
-    /// and an archive member's `(archive_id, source_path, size)` — and the
-    /// kernel already consumes both in binary today through RTFS v3's
-    /// `KIND_LAZY_FILE` entries. `KLZY` moves that same kernel-needed subset
-    /// into the image itself, so the kernel can read an image's lazy linkage
-    /// without a JSON parser and without the host walking the tree first.
-    ///
-    /// The section is appended after the image-metadata section and announced
-    /// by `VFS_IMAGE_FLAG_HAS_KERNEL_LAZY`. Readers that predate it stop at
-    /// the metadata section and never observe either the flag or the bytes.
-    ///
-    /// Layout (all little-endian), following the `KFIG` idiom:
-    ///
-    /// Header (`VFS_IMAGE_KERNEL_LAZY_HEADER_SIZE` = 20 bytes): `+0` magic
-    /// `KLZY`, `+4` version (u16), `+6` header size (u16), `+8` archive-group
-    /// count (u32), `+12` file-record count (u32), `+16` reserved (u32, 0).
-    ///
-    /// Then `group_count` group records
-    /// (`VFS_IMAGE_KERNEL_LAZY_GROUP_HEADER_SIZE` = 24 bytes + name): `+0`
-    /// record size (u32, `24 + mount_prefix_len`), `+4` archive id (nonzero
-    /// u32, strictly increasing), `+8` archive byte length (u64), `+16` flags
-    /// (u16), `+18` reserved (u16, 0), `+20` mount-prefix length (u32),
-    /// followed by the UTF-8 mount prefix.
-    ///
-    /// Then `file_count` file records
-    /// (`VFS_IMAGE_KERNEL_LAZY_FILE_HEADER_SIZE` = 24 bytes + path): `+0`
-    /// record size (u32, `24 + source_path_len`), `+4` inode number (nonzero
-    /// u32, unique), `+8` real size in bytes (u64), `+16` archive id (u32; `0`
-    /// means a URL-backed single lazy file rather than an archive member),
-    /// `+20` source-path length (u32; zero exactly when the archive id is
-    /// zero), followed by the UTF-8 source path relative to the archive root.
-    ///
-    /// `archive_id` is assigned by the image writer rather than minted at
-    /// boot, so the kernel's archive table and the host's fetch table cannot
-    /// drift. It is an image-local ordinal and carries no transport meaning.
-    pub const VFS_IMAGE_KERNEL_LAZY_MAGIC: [u8; 4] = *b"KLZY";
-    pub const VFS_IMAGE_KERNEL_LAZY_VERSION: u16 = 1;
-    pub const VFS_IMAGE_KERNEL_LAZY_HEADER_SIZE: u16 = 20;
-    pub const VFS_IMAGE_KERNEL_LAZY_GROUP_HEADER_SIZE: u16 = 24;
-    pub const VFS_IMAGE_KERNEL_LAZY_FILE_HEADER_SIZE: u16 = 24;
-    /// No group flag is defined yet. A `SOURCE_PATH_DERIVED` bit — "every
-    /// member's source path is its VFS path with `mount_prefix + '/'`
-    /// stripped" — is reachable here, but only for a writer that PROVES the
-    /// invariant per group and falls back to explicit paths otherwise. Today's
-    /// images satisfy it, but that is a property of today's builders, not of
-    /// the format, so the writer encodes every source path explicitly.
-    pub const VFS_IMAGE_KERNEL_LAZY_GROUP_KNOWN_FLAGS: u16 = 0;
-    /// Announces the trailing `KLZY` section in the VFS image header's flags
-    /// word. Bits 0-3 are `HAS_LAZY`, `HAS_LAZY_ARCHIVES`, `HAS_METADATA`, and
-    /// `HAS_TYPED_LAZY_ARCHIVES` (see `crates/runtime-core/src/kandelo_image_fs.rs`).
-    pub const VFS_IMAGE_FLAG_HAS_KERNEL_LAZY: u32 = 1 << 4;
-
     /// ABI 43 structural Wasm GC reconstruction catalog.
     ///
     /// GC object identities cannot cross Store or worker boundaries. The
@@ -708,9 +651,250 @@ pub mod abi {
     pub const WPK_FORK_CAP_SIDE_ENTRY: u8 = 1 << 0;
     pub const WPK_FORK_CAP_DYLINK_MAIN: u8 = 1 << 1;
     pub const WPK_FORK_CAP_ACTIVATION_STATE_SAFE: u8 = 1 << 2;
+    /// Activations carry capture code only. The host resumes saved frames
+    /// through generated modules described by `WPK_FORK_RESUME_MAP_SECTION`.
+    /// This bit is deliberately outside `WPK_FORK_CAP_KNOWN_MASK`: the hosts
+    /// cannot resume such programs yet, so their loaders reject it as an
+    /// unknown flag. Host resume adds it to the mask.
+    pub const WPK_FORK_CAP_ON_DEMAND_RESUME: u8 = 1 << 3;
+    /// The flags a program loader accepts.
     pub const WPK_FORK_CAP_KNOWN_MASK: u8 =
         WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
     pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
+
+    /// What a host needs from an on-demand program's resume map without
+    /// reading the map: magic `KFRH`, version u16 LE, flags u16 LE (zero),
+    /// and the largest payload size of any map entry as a u32 LE at
+    /// `WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET`. The host keeps room for
+    /// one frame that large in every fork capture (see
+    /// `program_extensions::fork_resume_v1::FRAME_RESERVE`), and the
+    /// generator checks the value against the map.
+    ///
+    /// WHY a section of its own: an engine copies a custom section whole to
+    /// hand it out, and the map is hundreds of kilobytes. Every forking
+    /// process needs these four bytes; only a generator needs the map.
+    pub const WPK_FORK_RESUME_HEADER_SECTION: &str = "kandelo.wpk_fork.resume_header";
+    pub const WPK_FORK_RESUME_HEADER_MAGIC: [u8; 4] = *b"KFRH";
+    pub const WPK_FORK_RESUME_HEADER_VERSION: u16 = 1;
+    pub const WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET: usize = 8;
+    pub const WPK_FORK_RESUME_HEADER_SIZE: usize = 12;
+
+    /// Where generated resume code re-enters each on-demand activation.
+    ///
+    /// Header: magic `KFRM`, version u16 LE and flags u16 LE
+    /// (one of the `WPK_FORK_RESUME_MAP_FLAG_*CONTINUATIONS` or zero). Every
+    /// integer after the header is an unsigned LEB128 u32. Then the function indices
+    /// of the program's three memory accessors, in this order: load i32
+    /// `(address i32) -> i32`, load i64 `(address i32) -> i64` and copy
+    /// `(destination i32, source i32, length i32)`. Generated code
+    /// reaches program memory only through them and the bodies it copies, so
+    /// a later rewrite of the program's memory accesses (shared-memory
+    /// translation) applies to resume as well. With
+    /// `WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS`, the indices of what
+    /// guest-local continuations resume through follow: the enter transport,
+    /// the site runner and the suspend function, the site table and the
+    /// cursor global. With `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`
+    /// instead, they are the enter transport, the site runner, the site
+    /// table, the cursor global, the functions that free a restored frame and
+    /// find the next caller, and the tag that unwinds a capture. With
+    /// `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
+    /// without the enter transport and the site runner.
+    /// Then the count of functions
+    /// generated code may call and their indices in increasing order, each
+    /// as its gap from the previous index plus one (from zero for the
+    /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
+    /// Then the entry count and the entries in increasing ordinal order.
+    /// Each entry holds the gaps of its ordinal and of its function index
+    /// from the previous entry's plus one (from zero for the first), the
+    /// payload size and the entry flags. A reader finds the function's body in the Code
+    /// section. Then come the scratch base local, scratch payload offset and scratch
+    /// bytes when `WPK_FORK_RESUME_FLAG_SCRATCH` is set; the field (or field
+    /// run), call and catch arm counts; the catch selector field when
+    /// `WPK_FORK_RESUME_FLAG_CATCH_SELECTOR` is set; the reference-vector
+    /// getter's function index when `WPK_FORK_RESUME_FLAG_REFERENCES` is
+    /// set. Then the fields, or with `WPK_FORK_RESUME_FLAG_FIELD_RUNS` the
+    /// field runs; the calls indexed by call ordinal, in code order (where
+    /// the call instruction ends, minus the previous call's end or zero for
+    /// the first); when `WPK_FORK_RESUME_FLAG_REFERENCES` is set, one
+    /// reference landing per call (slot count, null count, per vector
+    /// position a local and its decoder's function index, then the null
+    /// locals); and the catch arms (selector value, field count, fields). A
+    /// field is a slot (a local index, or a byte offset from the scratch
+    /// base), a value type byte, a slot kind byte and a payload offset; the
+    /// two bytes are raw. A field run stands for fields in consecutive locals
+    /// of one type whose values follow each other in the payload; the first
+    /// run starts at `WPK_FORK_RESUME_FIELDS_OFFSET` and each later one where
+    /// the run before it ended. It is eight times its first local, counted
+    /// from the end of the run before it when that one has the same type,
+    /// plus the type's code (0 i32, 1 i64, 2 f32, 3 f64, 4 v128); then how
+    /// many fields it has. Code offsets are relative to the start of the
+    /// function body, after its size prefix.
+    ///
+    /// The map does not say where the code that restores a frame's operand
+    /// stack starts. The instrumenter writes that code so that a rule finds it
+    /// (`crates/fork-resume/src/landing.rs`), which is part of this format.
+    ///
+    /// Version 6 writes the function index itself, a region count after the
+    /// call count, and every field. For each call it writes where that code
+    /// starts (minus the previous call's end), where the call's own code
+    /// starts (minus that) and where it ends (minus that), and after the calls
+    /// two integers for each region, which readers skip.
+    ///
+    /// A module whose map has the newest version imports
+    /// `program_extensions::resume_map_v1`, which hosts that only read the
+    /// older one refuse. See
+    /// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
+    pub const WPK_FORK_RESUME_MAP_SECTION: &str = "kandelo.wpk_fork.resume_map";
+    pub const WPK_FORK_RESUME_MAP_MAGIC: [u8; 4] = *b"KFRM";
+    pub const WPK_FORK_RESUME_MAP_VERSION: u16 = 7;
+    /// The version before, which generators still read: programs built with it
+    /// are installed on users' machines.
+    pub const WPK_FORK_RESUME_MAP_VERSION_6: u16 = 6;
+    pub const WPK_FORK_RESUME_MAP_HEADER_SIZE: usize = 8;
+    /// The program links the SDK's guest-local continuations.
+    pub const WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS: u16 = 1 << 0;
+    /// The same, resumed one frame at a time (`kandelo.continuation-resume.v2`
+    /// and later).
+    pub const WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS: u16 = 1 << 1;
+    /// A side module whose functions can be saved in the program's
+    /// continuations (`kandelo.continuation-library.v1`). The map names the
+    /// module's imports of the program's entities, and no dispatcher.
+    pub const WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
+    /// How many memory accessors follow the resume map's header.
+    pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
+    pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
+    pub const WPK_FORK_RESUME_SLOT_SCRATCH: u8 = 1;
+    pub const WPK_FORK_RESUME_FLAG_CATCH_SELECTOR: u32 = 1 << 0;
+    pub const WPK_FORK_RESUME_FLAG_REFERENCES: u32 = 1 << 1;
+    pub const WPK_FORK_RESUME_FLAG_SCRATCH: u32 = 1 << 2;
+    /// The entry's fields are written as runs. Not a property of the frame, so
+    /// not in the mask below.
+    pub const WPK_FORK_RESUME_FLAG_FIELD_RUNS: u32 = 1 << 3;
+    /// Where the fields of a saved frame's payload start.
+    pub const WPK_FORK_RESUME_FIELDS_OFFSET: u32 = 16;
+    pub const WPK_FORK_RESUME_FLAG_KNOWN_MASK: u32 = WPK_FORK_RESUME_FLAG_CATCH_SELECTOR
+        | WPK_FORK_RESUME_FLAG_REFERENCES
+        | WPK_FORK_RESUME_FLAG_SCRATCH;
+    /// Export-name prefixes under which an on-demand program exposes each
+    /// global, table, memory and tag by its index, so generated resume code
+    /// can import the same entities.
+    pub const WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX: &str = "__wpk_fork_resume_global_";
+    pub const WPK_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__wpk_fork_resume_table_";
+    pub const WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__wpk_fork_resume_memory_";
+    pub const WPK_FORK_RESUME_TAG_EXPORT_PREFIX: &str = "__wpk_fork_resume_tag_";
+    /// A funcref table holding the functions of an on-demand program that
+    /// generated resume code may call, in the order the resume map lists
+    /// them: what the activation bodies call or reference, which includes
+    /// instrumenter helpers and imports as well as source functions, and the
+    /// functions the map names.
+    pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
+    /// Imports and exports of a generated resume module. A saved stack can
+    /// cross program instances (the main program and side modules); the
+    /// module numbers them 0, 1, ... by first appearance on the stack,
+    /// outermost first. Instance k's entities come from module
+    /// `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
+    /// program's export names above; functions use
+    /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
+    /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
+    /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
+    /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
+    /// mutable global of the process memory's pointer type, i32 or i64,
+    /// which the host sets to the outermost node of that instance's frame
+    /// chain), the depth (a mutable i32 global the host sets to 0), and the
+    /// leaf function that the innermost frame's in-flight call returns
+    /// through. Each continuation reads its payload at `cursor +
+    /// WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET` (`..._OFFSET_64` in 64-bit
+    /// memory), then moves the cursor to the pointer at `cursor +
+    /// WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET` (the linked frame chain's next
+    /// node inward, 0 after the innermost) and adds one to the depth. The module exports the outermost frame's continuation,
+    /// which takes no arguments, as `WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT`.
+    ///
+    /// WHY walk the chain: the committed frames are already a linked list in
+    /// program memory, outermost first from the tail. Reading them in place
+    /// means resuming never maps memory, so a parent resumes after a
+    /// successful fork, and a failed capture resumes in place, even when the
+    /// address space is full.
+    pub const WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE: &str = "program";
+    pub const WPK_FORK_RESUME_GENERATED_RESUME_MODULE: &str = "resume";
+    pub const WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX: &str = "__wpk_fork_resume_function_";
+    pub const WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT: &str = "cursor";
+    pub const WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT: &str = "depth";
+    /// A wasm32 linked frame node's payload follows its header: magic u32,
+    /// version u16, state u16, then the previous node, payload size and node
+    /// size as one pointer each, padded to
+    /// `WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT`.
+    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET: u32 = 24;
+    /// The same in a wasm64 node, whose three header pointers are 8 bytes.
+    pub const WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64: u32 = 32;
+    /// The previous node's address, a pointer, in either width.
+    pub const WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET: u32 = 8;
+    pub const WPK_FORK_RESUME_GENERATED_LEAF_IMPORT: &str = "leaf";
+    pub const WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT: &str = "resume";
+    /// A module generated for guest-local continuation sites resumes no one
+    /// stack: it holds one function per site, which continues with whatever
+    /// frame the cursor names next. It imports only from program 0 (the
+    /// cursor and the site table are the program's) and this immutable i32
+    /// global of `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: the site table
+    /// slot its first function goes in. Its element segment fills the slots.
+    pub const WPK_FORK_RESUME_GENERATED_BASE_IMPORT: &str = "base";
+    /// The tag of the host's own exceptions, `(externref) -> ()`, which
+    /// generated code for a program with guest-local continuations imports
+    /// from `WPK_FORK_RESUME_GENERATED_RESUME_MODULE`: `WebAssembly.JSTag` in
+    /// a JavaScript host. An exception with this tag does not bring back the
+    /// saved callers of a continuation. A host without such a tag supplies one
+    /// nothing throws.
+    pub const WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT: &str = "host_exception";
+    /// Where a saved continuation frame's node holds the site table slot of
+    /// its function, an i32. The provider fills it in before a resume.
+    pub const WPK_FORK_RESUME_NODE_SLOT_OFFSET: u32 = 0;
+
+    /// The resume generator as a Wasm module (`crates/fork-resume`,
+    /// `src/module_abi.rs`). The kernel embeds it and the JavaScript hosts
+    /// instantiate it on a private memory imported as
+    /// `WPK_FORK_RESUME_MODULE_MEMORY_MODULE`.`WPK_FORK_RESUME_MODULE_MEMORY_NAME`,
+    /// whose maximum the host may set up to
+    /// `WPK_FORK_RESUME_MODULE_MAX_PAGES`. From the same module it imports
+    /// `WPK_FORK_RESUME_MODULE_IMPORT_READ`, `(program, offset, length,
+    /// destination) -> status`, through which it reads each program it has
+    /// loaded. Version 2 loads several programs and takes three-word sites
+    /// (program, activation, call). Version 3 takes each program's resume
+    /// header beside its capabilities and map. Version 4 takes the stack's
+    /// programs as a list (`WPK_FORK_RESUME_MODULE_EXPORT_STACK`), which
+    /// may name one loaded program twice, and sites name their program by
+    /// its place in that list. Version 5 also generates continuation sites
+    /// (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). Version 6 reads
+    /// resume maps with `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`,
+    /// whose generated modules import
+    /// `WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 6;
+    pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
+    pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
+    pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
+    pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
+    pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS: &str = "fr_sections";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_SITES: &str = "fr_sites";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE: &str = "fr_generate";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES: &str = "fr_generate_sites";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT: &str = "fr_output";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR: &str = "fr_error";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH: &str = "fr_error_length";
+    /// Every export with its parameter and result counts; all are i32.
+    pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 10] = [
+        (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 3, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_SITES, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES, 1, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR, 0, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),
+    ];
 
     pub const WPK_FORK_FRAME_IMPORT_MODULE: &str = "env";
     pub const WPK_FORK_FRAME_IMPORT_RESERVE: &str = "__wpk_fork_frame_reserve";
@@ -736,7 +920,10 @@ pub mod abi {
     /// capture, forks, and begins parent replay before it returns. Such a
     /// module also exports `wpk_fork_resume_sink(sig_index)`, the child entry
     /// for a continuation rooted at a boundary, and lists its boundary
-    /// functions in `kandelo.wpk_fork.boundaries`.
+    /// functions in `kandelo.wpk_fork.boundaries`. An on-demand program's
+    /// sinks call `kandelo.fork-resume.v1`'s in-place import instead; it has
+    /// neither the import nor the entry, and its boundary records carry the
+    /// entry case `u32::MAX`.
     pub const WPK_FORK_BOUNDARY_IMPORT: &str = "__wpk_fork_boundary";
     pub const WPK_FORK_RESUME_SINK_EXPORT: &str = "wpk_fork_resume_sink";
     pub const WPK_FORK_BOUNDARIES_SECTION: &str = "kandelo.wpk_fork.boundaries";
@@ -832,6 +1019,11 @@ pub mod abi {
     pub const WPK_FORK_EXPORT_ABORT_END: &str = "wpk_fork_abort_end";
     pub const WPK_FORK_EXPORT_MODULE_BOOTSTRAP: &str = "wpk_fork_module_bootstrap";
     pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
+    /// Applies only the module's table baseline (its converted element
+    /// segments), once, as fork restore does. A fork child calls it before
+    /// re-mapping side modules, which bind executable symbols through the
+    /// executable's table slots. Optional: older artifacts lack it.
+    pub const WPK_FORK_EXPORT_MODULE_TABLE_BASELINE: &str = "wpk_fork_module_table_baseline";
     pub const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE: &str =
         "wpk_fork_module_state_finish_restore";
     pub const WPK_FORK_EXPORT_MODULE_STATE_RESTORE: &str = "wpk_fork_module_state_restore";

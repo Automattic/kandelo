@@ -6,8 +6,6 @@ export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
 export type {
   CentralizedKernelCallbacks,
-  ForkContinuationContext,
-  ForkLaunchRequest,
   ProcessSnapshot,
   SyscallTraceEvent,
   ThreadChannelAttachment,
@@ -47,7 +45,6 @@ export type {
   ExecCompleteMessage,
   CentralizedWorkerInitMessage,
 } from "./worker-protocol";
-export { VirtualPlatformIO } from "./vfs/vfs";
 
 export type { VfsChangeEvent, VfsChangeKind, VfsChangeListener } from "./vfs/types";
 

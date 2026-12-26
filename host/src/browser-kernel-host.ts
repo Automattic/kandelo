@@ -22,7 +22,7 @@ import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from ".
 import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
-import { isStagedRootfsImageIntegrity } from "./vfs/staged-rootfs-image";
+import type { SavedDiskSource } from "./vfs/saved-computer";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
@@ -38,6 +38,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { DirectSyscallCount } from "./kernel-protocol-shared";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
@@ -50,14 +51,14 @@ import type {
   ReadyMessage,
   VfsFileSnapshot,
   DestroyProgressEvent,
+  ProcessLimits,
 } from "./browser-kernel-protocol";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
 } from "./networking/browser-cors-proxy";
-import type { InputEvent, InputSource, MouseInputPacket } from "./input/input-source";
-import { batchBySynReport } from "./input/input-batch";
+import type { InputSource } from "./input/input-source";
 
 export type { HttpRequest, HttpResponse };
 import workerEntryUrl from "./worker-entry-browser.ts?worker&url";
@@ -86,13 +87,11 @@ import {
   type BrowserPersistenceComputerLease,
 } from "./browser-persistence-computer-lease";
 import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLease } from "./browser-persistence-journal-lease";
-import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
-import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError } from "./vfs/overlay-generation-selection";
+import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
+import { NoValidOverlayGenerationError, OlderComputerError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
   encodeClipboardText,
@@ -100,7 +99,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import { BrowserPcmDriver } from "./audio/browser-pcm-driver";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 import type { PcmOutputState } from "./audio/pcm-driver";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 
@@ -149,6 +148,8 @@ export interface BrowserKernelOptions {
    * timer vblanks, and GL answers ENODEV.
    */
   displayPort?: MessagePort;
+  /** Workers that the page made earlier for this kernel's first start. */
+  preparedWorkers?: PreparedKernelWorkers;
   /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
@@ -205,6 +206,12 @@ export interface BrowserKernelOptions {
    * give the child identical bytes. See `ForkAddressSpaceCopy`.
    */
   forkCopy?: ForkAddressSpaceCopy;
+  /**
+   * Run eligible syscalls in each process and pthread Worker's own kernel
+   * instance (docs/in-thread-kernel.md). Default true; false sends every
+   * syscall through the kernel Worker.
+   */
+  directSyscalls?: boolean;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
   /** Additional VFS mount points */
@@ -250,13 +257,6 @@ export interface BrowserKernelOptions {
   onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
   /** Pre-compiled thread module for clone(). Avoids recompiling large wasm for each thread. */
   threadModule?: WebAssembly.Module;
-  /** The kernel worker always owns the VFS exclusively: the main thread holds
-   *  no VFS SharedArrayBuffer, so it is reclaimed by `Worker.terminate()` and
-   *  never accumulates across image switches (Safari OOM fix). Demos build a
-   *  VFS image with `KandeloImageFs` + `saveImage()` and pass it to
-   *  {@link BrowserKernel.boot} / {@link BrowserKernel.initFromImage}. Accepted
-   *  for backward compatibility; the value is ignored (there is no other mode). */
-  kernelOwnedFs?: boolean;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
   enableSyscallLog?: boolean;
   /** Debug: only log syscalls for processes of the given pointer width
@@ -275,14 +275,10 @@ export interface BrowserKernelOptions {
 
 /** Options for {@link BrowserKernel.boot}. */
 export interface BrowserKernelBootOptions {
-  /** Opt-in fixed-size image-file overwrites in a named OPFS journal. */
-  experimentalFixedPersistenceName?: string;
-  /** Opt-in resizable image-file persistence in a named OPFS journal. */
+  /** Keep `/` on a disk of its own, with this name in the browser's storage. */
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
@@ -301,8 +297,8 @@ export interface BrowserKernelBootOptions {
    * When set, an unbound URL fails instead of using ambient browser fetch.
    */
   closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Exact image/scratch mount contract for this boot. */
-  rootfsMountSpec?: readonly MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
   /** Argv for the first (and currently only "init") process. argv[0] should
    *  be a path inside the VFS image. */
   argv: string[];
@@ -333,13 +329,9 @@ export type BrowserKernelOwnedImageBootOptions = Omit<
 };
 
 export interface BrowserKernelOwnedImageInitOptions {
-  /** Opt-in fixed-size image-file overwrites in a named OPFS journal. */
-  experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -350,8 +342,8 @@ export interface BrowserKernelOwnedImageInitOptions {
   lazyUrlBase?: string;
   lazyAssetDirectory?: string;
   closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Exact image/scratch mount contract for this boot. */
-  rootfsMountSpec?: readonly MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
 }
 
 export interface BrowserKernelOpfsImageInitOptions extends Omit<
@@ -359,11 +351,71 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   "vfsImage"
 > {
   vfsImageFile: FileSystemFileHandle;
-  /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
-  experimentalKifsV3Identity?: string;
-  integrity?: OpfsImageIntegrity;
-  persistentImageBinding?: PersistentImageReadBinding;
+  integrity?: ImageIntegrity;
   lazyUrlMap?: Readonly<Record<string, string>>;
+}
+
+export interface BrowserKernelSavedDiskInitOptions extends Pick<
+  BrowserKernelOwnedImageInitOptions,
+  "persistentComputerName" | "persistenceComputerLease" | "kernelWasm" | "lazyUrlBase" | "lazyAssetDirectory"
+  | "closedLazyAssets"
+> {
+  /** The name that the disk's files have in this browser's storage. */
+  diskName: string;
+  /**
+   * Make the disk: its first volume file holds the bytes of the image with this
+   * SHA-256, and nothing else exists. Without it, open the disk. One that no
+   * install finished is refused with `UnfinishedDiskError`.
+   */
+  installImageSha256?: string;
+}
+
+/**
+ * The two workers that every kernel starts with. They load their code when they
+ * are made, so a page that makes them while it downloads an image does not wait
+ * for that code afterwards. They hold no kernel until one takes them.
+ */
+export class PreparedKernelWorkers {
+  private state: "waiting" | "taken" | "disposed" = "waiting";
+  private failure: string | null = null;
+  private readonly kernel = new Worker(kernelWorkerEntryUrl, { type: "module" });
+  private readonly supervisor: Worker;
+  private readonly supervisorPort: MessagePort;
+
+  constructor() {
+    try { this.supervisor = new Worker(workerEntryUrl, { type: "module" }); }
+    catch (error) { this.kernel.terminate(); throw error; }
+    const channel = new MessageChannel();
+    this.supervisor.postMessage(
+      { type: "kandelo_worker_supervisor", workerEntryUrl, port: channel.port2 }, [channel.port2]);
+    this.supervisorPort = channel.port1;
+    // Nobody else listens yet, and a worker reports a failed load only once.
+    for (const worker of [this.kernel, this.supervisor]) {
+      worker.onerror = event => { this.failure ??= event.message || "its code did not load"; };
+    }
+  }
+
+  /** Hand the workers to the one kernel that uses them. */
+  take(): { kernel: Worker; supervisor: Worker; supervisorPort: MessagePort } {
+    if (this.state !== "waiting") throw new Error("These kernel workers were already used");
+    if (this.failure !== null) {
+      this.dispose();
+      throw new Error(`Kernel worker error: ${this.failure}`);
+    }
+    this.state = "taken";
+    this.kernel.onerror = null;
+    this.supervisor.onerror = null;
+    return { kernel: this.kernel, supervisor: this.supervisor, supervisorPort: this.supervisorPort };
+  }
+
+  /** Stop the workers, unless a kernel has them. */
+  dispose(): void {
+    if (this.state !== "waiting") return;
+    this.state = "disposed";
+    this.kernel.terminate();
+    this.supervisor.terminate();
+    this.supervisorPort.close();
+  }
 }
 
 async function fetchDefaultBrowserKernelArtifact(
@@ -429,6 +481,15 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
 
 export class BrowserKernel {
   private kernelWorkerHandle!: Worker;
+  /**
+   * The Worker supervisor, the kernel Worker's sibling: it owns every
+   * process and pthread Worker, so it sees one die even while the kernel
+   * Worker is blocked on the kernel lock (host/src/worker-supervisor.ts).
+   * It runs from the process Worker entry and lives exactly as long as the
+   * kernel Worker.
+   */
+  private supervisorHandle: Worker | null = null;
+  private supervisorPort: MessagePort | null = null;
   private workerStarted = false;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
@@ -447,7 +508,7 @@ export class BrowserKernel {
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
-  private readonly clampedProcessMaxPagesFrom: number | undefined;
+  private clampedProcessMaxPagesFrom: number | undefined;
   private options: Required<
     Pick<BrowserKernelOptions, "maxWorkers" | "env">
   > &
@@ -504,6 +565,7 @@ export class BrowserKernel {
   private pcmDriver: BrowserPcmDriver | null = null;
   private audioActivity = false;
   private audioClosing = false;
+  private audioMuted = false;
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
@@ -598,7 +660,7 @@ export class BrowserKernel {
    * access. Returns the first process's exit code.
    *
    * Demos build the VFS image with `KandeloImageFs` (the Rust image writer)
-   * and the helpers in `host/src/vfs/image-helpers`, call `saveImage()` for
+   * and the helpers in `images/vfs/lib/image-helpers`, call `saveImage()` for
    * bytes, then pass them here; `apps/browser-demos/lib/kernel-owned-boot.ts`
    * does this in a disposable worker.
    */
@@ -631,12 +693,9 @@ export class BrowserKernel {
    * in one step.
    */
   async initFromImage(options: {
-    experimentalFixedPersistenceName?: string;
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -646,7 +705,7 @@ export class BrowserKernel {
     /** See `lazyAssetDirectory` on the init message. */
     lazyAssetDirectory?: string;
     closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsMountSpec?: readonly MountSpec[];
+    rootfsNosuid?: boolean;
   }): Promise<void> {
     const [wasmBytes, vfsImage] = await Promise.all([
       options.kernelWasm
@@ -664,13 +723,10 @@ export class BrowserKernel {
       lazyUrlMap: options.lazyUrlMap,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -702,24 +758,16 @@ export class BrowserKernel {
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
   }
 
   async initFromOpfsImage(options: BrowserKernelOpfsImageInitOptions): Promise<void> {
-    const persistentImageBinding = options.persistentImageBinding === undefined
-      ? undefined : snapshotPersistentImageReadBinding(options.persistentImageBinding);
-    if (persistentImageBinding !== undefined && options.integrity !== undefined) {
-      throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
-    }
     const wasmBytes = options.kernelWasm
       ? options.kernelWasm
       : await fetchDefaultBrowserKernelArtifact("kernelWasm");
@@ -727,23 +775,66 @@ export class BrowserKernel {
       kernelWasmBytes: wasmBytes,
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
-      experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
-      rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyUrlMap: options.lazyUrlMap,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
+  }
+
+  /**
+   * Boot a saved computer from its own disk, a KIFS v3 volume. With
+   * `installImageSha256`, the disk is still a downloaded image, and this makes
+   * it the computer's own.
+   */
+  async initFromSavedDisk(options: BrowserKernelSavedDiskInitOptions): Promise<void> {
+    const { installImageSha256 } = options;
+    if (installImageSha256 !== undefined && !/^[0-9a-f]{64}$/.test(installImageSha256)) {
+      throw new Error("Invalid SHA-256 of the saved computer's image");
+    }
+    await this.bootWorker({
+      kernelWasmBytes: options.kernelWasm ?? await fetchDefaultBrowserKernelArtifact("kernelWasm"),
+      vfsImage: new Uint8Array(),
+      savedDisk: { installImageSha256 },
+      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
+      lazyAssetDirectory: options.lazyAssetDirectory,
+      closedLazyAssets: options.closedLazyAssets,
+      experimentalResizablePersistenceName: options.diskName,
+      persistentComputerName: options.persistentComputerName,
+      persistenceComputerLease: options.persistenceComputerLease,
+      requireExistingRootfsPersistence: installImageSha256 === undefined,
+      takeVfsImageOwnership: false,
+    });
+  }
+
+  /**
+   * Set the limits that the machine's image asks for, before its first process.
+   * `initFromSavedDisk` starts without them: they are on the disk.
+   */
+  async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">): Promise<void> {
+    const clamped = clampProcessMaxPages(requested.maxMemoryPages, this.memoryProfile);
+    this.maxPages = clamped.pages;
+    this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
+    this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
+    if (clamped.clampedFrom !== undefined) this.reportMemoryProfile();
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "set_process_limits", requestId, limits: this.processLimits() });
+  }
+
+  private processLimits(): ProcessLimits {
+    return {
+      maxWorkers: this.options.maxWorkers,
+      maxMemoryPages: this.maxPages,
+      maxProcessMemoryBytes: this.options.maxProcessMemoryBytes
+        ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
+    };
   }
 
   /**
@@ -751,24 +842,20 @@ export class BrowserKernel {
    * message (with the demo's `vfsImage`), and await ready.
    */
   private async bootWorker(opts: {
-    experimentalFixedPersistenceName?: string;
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
-    experimentalKifsV3Identity?: string;
-    opfsImageIntegrity?: OpfsImageIntegrity;
-    rootfsPersistentImageBinding?: PersistentImageReadBinding;
+    opfsImageIntegrity?: ImageIntegrity;
+    savedDisk?: SavedDiskSource;
     lazyUrlBase?: string;
     lazyUrlMap?: Readonly<Record<string, string>>;
     lazyAssetDirectory?: string;
     closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsMountSpec?: readonly MountSpec[];
+    rootfsNosuid?: boolean;
     takeVfsImageOwnership: boolean;
   }): Promise<void> {
     if (this.workerStarted || this.workerStarting || this.persistentJournalQuiescenceUnproven) {
@@ -801,11 +888,7 @@ export class BrowserKernel {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    if (opts.experimentalFixedPersistenceName !== undefined &&
-      opts.experimentalResizablePersistenceName !== undefined) {
-      throw new Error("browser rootfs persistence modes are mutually exclusive");
-    }
-    const journalName = opts.experimentalFixedPersistenceName ?? opts.experimentalResizablePersistenceName;
+    const journalName = opts.experimentalResizablePersistenceName;
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
     this.workerStarting = true;
@@ -828,7 +911,11 @@ export class BrowserKernel {
       releaseJournalLease = journalName === undefined
         ? null
         : await acquireBrowserPersistenceJournalLease(journalName);
-      this.kernelWorkerHandle = new Worker(kernelWorkerEntryUrl, { type: "module" });
+      const workers = (this.options.preparedWorkers ?? new PreparedKernelWorkers()).take();
+      this.options.preparedWorkers = undefined;
+      this.kernelWorkerHandle = workers.kernel;
+      this.supervisorHandle = workers.supervisor;
+      this.supervisorPort = workers.supervisorPort;
     } catch (error) {
       this.workerStarting = false;
       try {
@@ -853,11 +940,24 @@ export class BrowserKernel {
       if (!this.workerStarted || this.kernelWorkerHandle !== worker) return;
       this.handleWorkerMessage(e.data as KernelToMainMessage, observationRealm);
     };
+    const supervisor = this.supervisorHandle;
+    if (supervisor !== null) {
+      // The supervisor fails with the machine: without it no process Worker
+      // can start or be watched.
+      supervisor.onerror = (e: ErrorEvent) => {
+        if (!this.workerStarted || this.supervisorHandle !== supervisor) return;
+        const err = new Error(`Worker supervisor error: ${e.message}`);
+        this.failKernelHost(err);
+        this.terminateKernelRealms();
+        jobLifetime.close();
+        console.error(`[BrowserKernel] ${err.message}`);
+      };
+    }
     worker.onerror = (e: ErrorEvent) => {
       if (!this.workerStarted || this.kernelWorkerHandle !== worker) return;
       const err = new Error(`Kernel worker error: ${e.message}`);
       this.failKernelHost(err);
-      worker.terminate();
+      this.terminateKernelRealms();
       jobLifetime.close();
       this.options.onHttpBridgePendingRequests?.(0);
       const diagnostic: HostDiagnostic = {
@@ -913,6 +1013,8 @@ export class BrowserKernel {
             }
             settleReject(e.data.recovery === "no-valid-overlay-generation"
               ? new NoValidOverlayGenerationError()
+              : e.data.recovery === "unfinished-disk" ? new UnfinishedDiskError()
+              : e.data.recovery === "older-computer" ? new OlderComputerError()
               : new Error(`Kernel worker init failed: ${e.data.error}`));
           } else if (e.data?.type === "kernel_fatal") {
             settleReject(new Error(`Kernel worker failed: ${e.data.error}`));
@@ -937,24 +1039,18 @@ export class BrowserKernel {
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,
-          experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
-          rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
+          savedDisk: opts.savedDisk,
           lazyUrlBase: opts.lazyUrlBase,
           lazyUrlMap: opts.lazyUrlMap === undefined
             ? undefined
             : { ...opts.lazyUrlMap },
           lazyAssetDirectory: opts.lazyAssetDirectory,
           closedLazyAssets,
-          rootfsMountSpec: opts.rootfsMountSpec === undefined
-            ? undefined
-            : opts.rootfsMountSpec.map((mount) => ({ ...mount })),
-          experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
+          rootfsNosuid: opts.rootfsNosuid,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
-          kifsUpgradeProfile: opts.kifsUpgradeProfile,
-          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
-          workerEntryUrl,
+          supervisorPort: this.supervisorPort!,
           config: {
             memoryGroups: {
               totalBytes: this.options.memoryGroups?.totalBytes ?? this.memoryProfile.memoryGroupTotalBytes,
@@ -963,18 +1059,15 @@ export class BrowserKernel {
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
-            maxWorkers: this.options.maxWorkers,
-            maxMemoryPages: this.maxPages,
+            ...this.processLimits(),
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.memoryProfile.kernelMaxPages),
             maxVfsFileReadBytes: selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages),
             exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
             memoryProfileId: this.memoryProfile.id,
-            maxProcessMemoryBytes:
-              this.options.maxProcessMemoryBytes
-              ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
             forkCopy: this.options.forkCopy,
+            ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
             defaultThreadSlots: this.options.defaultThreadSlots,
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,
@@ -983,7 +1076,8 @@ export class BrowserKernel {
             corsProxy: this.options.corsProxy,
           },
         };
-        const transfer: Transferable[] = [transferBuf];
+        const transfer: Transferable[] = [transferBuf, this.supervisorPort!];
+        this.supervisorPort = null;
         if (opts.takeVfsImageOwnership) {
           // WHY: this API is used at durable reboot boundaries where the main
           // thread has already hashed the image and will not reuse it. Transfer
@@ -1151,9 +1245,8 @@ export class BrowserKernel {
    *
    * This does not transfer any `programBytes` across the worker boundary —
    * the kernel reads the binary out of its own filesystem at `programPath`. Use
-   * this in `kernelOwnedFs: true` mode (or whenever the binary is already in
-   * the VFS) to avoid re-shipping multi-megabyte binaries the kernel already
-   * has.
+   * this whenever the binary is already in the VFS, to avoid re-shipping
+   * multi-megabyte binaries the kernel already has.
    *
    * Like every top-level spawn path, the Rust kernel allocates the pid and
    * the worker returns it.
@@ -1286,6 +1379,17 @@ export class BrowserKernel {
   async getGpuStatus(): Promise<KgpuHostStatus | null> {
     const requestId = this.nextRequestId++;
     return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
+  }
+
+  /**
+   * The in-thread kernel's per-syscall counters: for each syscall offered to
+   * it, calls served directly and calls sent back to the channel. `null`
+   * without a direct-entry kernel, or while the kernel is busy. Inspection
+   * only. Mirrors `NodeKernelHost.getDirectSyscallCounts`.
+   */
+  async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1589,87 +1693,19 @@ export class BrowserKernel {
     }) as Promise<boolean>;
   }
 
-  /**
-   * Push a mouse event into the kernel's `/dev/input/mice` queue. Pass
-   * deltas in PS/2 sign convention (positive-right, positive-up — invert
-   * the browser's deltaY before calling) and a button bitmask
-   * (bit0=left, bit1=right, bit2=middle).
-   */
-  injectMouseEvent(dx: number, dy: number, buttons: number): void {
-    this.sendToKernel({ type: "mouse_inject", dx, dy, buttons });
+  /** Pass events at the host's keyboard and pointer to the kernel
+   *  (`input/host-input.ts`). */
+  reportInput(records: Uint8Array): void {
+    this.sendToKernel({ type: "input_report", records });
   }
 
-  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
-    if (packets.length === 0) return;
-    this.sendToKernel({ type: "mouse_inject", packets });
-  }
-
-  /**
-   * Push one evdev record into the kernel's `/dev/input/event{0,1}`
-   * ring. `device` is 0 for the keyboard, 1 for the pointer; the
-   * other three fields mirror Linux `struct input_event`. Apps
-   * normally route through `attachInputSource` and never call this
-   * directly — exposed for tests + niche injection paths.
-   */
-  injectInputEvent(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void {
-    this.sendToKernel({
-      type: "input_event_inject",
-      device,
-      ev_type,
-      code,
-      value,
-    });
-  }
-
-  /**
-   * Push a whole `SYN_REPORT` frame of evdev records to the worker in one
-   * message. `attachInputSource` uses this so a pointer move (REL_X,
-   * REL_Y, SYN_REPORT) crosses the worker boundary once instead of three
-   * times. Mirrors `NodeKernelHost.injectInputEventBatch`.
-   */
-  injectInputEventBatch(records: InputEvent[]): void {
-    if (records.length === 0) return;
-    this.sendToKernel({ type: "input_event_batch_inject", records });
-  }
-
-  /**
-   * Set the absolute input producer's coordinate extent so EVIOCGABS
-   * on `/dev/input/event1` reports `ABS_X.maximum = width - 1` and
-   * `ABS_Y.maximum = height - 1`. Consumers cache these bounds when
-   * opening the device. The default extent is 65536×65536; display setup,
-   * pane resizing, and guest modesets never overwrite producer bounds.
-   */
-  setInputCanvasDims(width: number, height: number): void {
-    this.sendToKernel({ type: "set_input_canvas_dims", width, height });
-  }
-
-  /**
-   * Wire an `InputSource` into the kernel: sets canvas dims, then
-   * starts the source with a dispatch callback that funnels each
-   * emitted record through `injectInputEvent`. Mirrors
-   * `NodeKernelHost.attachInputSource` — dual-host parity per
-   * CLAUDE.md §"Two hosts".
-   */
   private attachedInputSource: InputSource | null = null;
 
-  attachInputSource(
-    source: InputSource,
-    dims: { width: number; height: number },
-  ): void {
-    // Stop and replace any previously attached source so re-attach (demo
-    // reboot / image switch) does not leak its DOM listeners and keep
-    // injecting into a torn-down worker.
+  /** Let `source` feed this machine, in place of the one before. */
+  attachInputSource(source: InputSource): void {
     this.attachedInputSource?.stop();
     this.attachedInputSource = source;
-    this.setInputCanvasDims(dims.width, dims.height);
-    source.start(
-      batchBySynReport((records) => this.injectInputEventBatch(records)),
-    );
+    source.start((records) => this.reportInput(records));
   }
 
 
@@ -1704,29 +1740,6 @@ export class BrowserKernel {
     this.sendToKernel({ type: "kms_attach_stats", crtcId, stats });
   }
 
-  /**
-   * Drain up to `maxBytes` of PCM audio buffered in the kernel's
-   * `/dev/dsp` ring. Returns the bytes plus the configured sample
-   * rate / channel count so the caller can build a correctly-sized
-   * `AudioBuffer`. Empty `Uint8Array` if the ring is empty.
-   *
-   * @deprecated BrowserKernel now claims the shared-clock PCM transport for
-   * its machine-level AudioWorklet. This compatibility method returns an
-   * empty buffer while that transport is active.
-   */
-  async drainAudio(maxBytes: number): Promise<{
-    bytes: Uint8Array;
-    sampleRate: number;
-    channels: number;
-  }> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "audio_drain",
-      requestId,
-      maxBytes,
-    }) as Promise<{ bytes: Uint8Array; sampleRate: number; channels: number }>;
-  }
-
   /** Inspect audio cursors without lending the kernel's shared memory. */
   async getAudioTransportSnapshot(): Promise<PcmTransportSnapshot> {
     const requestId = this.nextRequestId++;
@@ -1738,12 +1751,7 @@ export class BrowserKernel {
     if (this.audioClosing) throw new Error("PCM output is closed");
     const port = this.pcmPort;
     if (!port) throw new Error("PCM transport is not available");
-    const driver = this.pcmDriver ??= new BrowserPcmDriver({
-      workletUrl: this.options.audioWorkletUrl ?? defaultPcmWorkletUrl,
-      onFatalError: () => {
-        if (this.workerStarted) this.sendToKernel({ type: "pcm_output_failed" });
-      },
-    });
+    const driver = this.pcmDriver ??= this.createPcmDriver();
     await driver.prepareRemote(port);
   }
 
@@ -1753,12 +1761,7 @@ export class BrowserKernel {
       if (this.audioClosing) throw new Error("PCM output is closed");
       const port = this.pcmPort;
       if (!port) throw new Error("PCM transport is not available");
-      const driver = this.pcmDriver ??= new BrowserPcmDriver({
-        workletUrl: this.options.audioWorkletUrl ?? defaultPcmWorkletUrl,
-        onFatalError: () => {
-          if (this.workerStarted) this.sendToKernel({ type: "pcm_output_failed" });
-        },
-      });
+      const driver = this.pcmDriver ??= this.createPcmDriver();
       driver.prepareContext();
       if (!this.getAudioActivity()) return driver.resume();
       const preparation = driver.prepareRemote(port);
@@ -1772,6 +1775,22 @@ export class BrowserKernel {
     await this.pcmDriver?.suspend();
   }
 
+  setAudioMuted(muted: boolean): void {
+    this.audioMuted = muted;
+    this.pcmDriver?.setMuted(muted);
+  }
+
+  private createPcmDriver(): BrowserPcmDriver {
+    const driver = new BrowserPcmDriver({
+      workletUrl: this.options.audioWorkletUrl ?? defaultPcmWorkletUrl,
+      onFatalError: () => {
+        if (this.workerStarted) this.sendToKernel({ type: "pcm_output_failed" });
+      },
+    });
+    driver.setMuted(this.audioMuted);
+    return driver;
+  }
+
   getAudioState(): PcmOutputState {
     return this.pcmDriver?.getState() ??
       (this.pcmPort ? "unprepared" : "unavailable");
@@ -1779,12 +1798,7 @@ export class BrowserKernel {
 
   onAudioStateChange(listener: (state: PcmOutputState) => void): () => void {
     if (!this.pcmDriver && this.pcmPort && !this.audioClosing) {
-      this.pcmDriver = new BrowserPcmDriver({
-        workletUrl: this.options.audioWorkletUrl ?? defaultPcmWorkletUrl,
-        onFatalError: () => {
-          if (this.workerStarted) this.sendToKernel({ type: "pcm_output_failed" });
-        },
-      });
+      this.pcmDriver = this.createPcmDriver();
     }
     if (!this.pcmDriver) {
       listener("unavailable");
@@ -1998,6 +2012,17 @@ export class BrowserKernel {
   }
 
   /**
+   * Give a directory in the worker-owned VFS an owner and a mode, making it and
+   * the directories above it if they are missing. Those above belong to root.
+   */
+  async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, {
+      type: "prepare_vfs_directory", requestId, path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid,
+    });
+  }
+
+  /**
    * Remove a path from the worker-owned VFS between process spawns. Returns
    * false when the path did not exist.
    */
@@ -2080,40 +2105,40 @@ export class BrowserKernel {
   async exportRootfsImageToFile(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(file, onProgress);
+  ): Promise<ImageIntegrity> {
+    const result = await this.#exportRootfsFile(file, onProgress);
+    if (!isImageIntegrity(result)) {
+      throw new Error("kernel worker returned invalid rootfs image integrity");
+    }
+    return result;
   }
 
   /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
   async exportBootableImage(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity> {
-    return this.#exportRootfsFile(file, onProgress, true);
+  ): Promise<{ length: number }> {
+    return await this.#exportRootfsFile(file, onProgress, true) as { length: number };
   }
 
   async #exportRootfsFile(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
     portable?: true,
-  ): Promise<OpfsImageIntegrity> {
+  ): Promise<unknown> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
     const requestId = this.nextRequestId++;
     if (onProgress) this.rootfsExportProgress.set(requestId, onProgress);
     try {
-      const result = await this.request(requestId, {
+      return await this.request(requestId, {
         type: "export_rootfs_image_to_file",
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
         ...(portable ? { portable } : {}),
       });
-      if (!isStagedRootfsImageIntegrity(result)) {
-        throw new Error("kernel worker returned invalid rootfs image integrity");
-      }
-      return result;
     } finally {
       this.rootfsExportProgress.delete(requestId);
     }
@@ -2255,17 +2280,17 @@ export class BrowserKernel {
     this.pcmPort = null;
     this.audioActivity = false;
     this.audioActivityListeners.clear();
-    // WHY: process/pthread Workers are owned beneath the kernel worker. After
-    // the worker's bounded graceful attempt, terminating this outer realm is
-    // the final release fence for aliases that could not be detached exactly.
+    // WHY: process/pthread Workers are owned beneath the Worker supervisor,
+    // the kernel worker's sibling. After the kernel worker's bounded graceful
+    // attempt, terminating both realms is the final release fence for
+    // aliases that could not be detached exactly.
     let realmTerminationFailure: string | undefined;
     try {
-      this.kernelWorkerHandle.terminate();
+      this.terminateKernelRealms();
       this.ownedJobLifetime.close();
     } catch (error) {
       realmTerminationFailure =
-        "kernel-worker realm termination failed: " +
-        (error instanceof Error ? error.message : String(error));
+        "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
     this.workerStarted = realmTerminationFailure !== undefined;
     const destroyedError = new Error("kernel host destroyed");
@@ -2391,6 +2416,17 @@ export class BrowserKernel {
     });
   }
 
+  /**
+   * End the kernel Worker and the Worker supervisor together; ending the
+   * supervisor ends every process and pthread Worker it owns.
+   */
+  private terminateKernelRealms(): void {
+    this.kernelWorkerHandle.terminate();
+    const supervisor = this.supervisorHandle;
+    this.supervisorHandle = null;
+    supervisor?.terminate();
+  }
+
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
@@ -2441,7 +2477,7 @@ export class BrowserKernel {
         if (!this.audioClosing && (typeof globalThis.AudioContext === "function" || "webkitAudioContext" in globalThis)) {
           void this.prepareAudio().catch(error => {
             this.options.onHostDiagnostic?.({ pid: 0, source: "browser PCM output",
-              message: error instanceof Error ? error.message : String(error) });
+              message: formatHostErrorDiagnostic(error) });
           });
         }
         break;
@@ -2453,7 +2489,7 @@ export class BrowserKernel {
         const error = new Error(`Kernel worker failed: ${msg.error}`);
         this.failKernelHost(error);
         this.options.onHttpBridgePendingRequests?.(0);
-        this.kernelWorkerHandle.terminate();
+        this.terminateKernelRealms();
         this.ownedJobLifetime.close();
         break;
       }

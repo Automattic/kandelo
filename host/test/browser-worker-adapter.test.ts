@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { BrowserWorkerAdapter } from "../src/worker-adapter-browser";
+import { SPARE_WORKERS } from "../src/spare-worker-pool";
+import type { DirectKernelPreparation } from "../src/kernel-worker";
 
 // ---------------------------------------------------------------------------
 // Mock Web Worker for Node.js test environment
@@ -167,19 +169,47 @@ describe("BrowserWorkerAdapter", () => {
       const adapter = new BrowserWorkerAdapter("worker.js");
       adapter.createWorker({ pid: 1 });
       vi.runAllTimers();
-      expect(constructed).toHaveLength(3);
+      expect(constructed).toHaveLength(1 + SPARE_WORKERS);
       const spare = constructed[1];
       expect(spare.url).toBe("worker.js");
       expect(spare.options).toEqual({ type: "module" });
       expect(spare.sentMessages).toEqual([]);
 
       const handle = adapter.createWorker({ pid: 2 });
-      expect(constructed).toHaveLength(3);
+      expect(constructed).toHaveLength(1 + SPARE_WORKERS);
       expect(spare.sentMessages).toEqual([{ pid: 2 }]);
       const messages: unknown[] = [];
       handle.on("message", (message) => messages.push(message));
       spare.simulateMessage({ type: "ready", pid: 2 });
       expect(messages).toEqual([{ type: "ready", pid: 2 }]);
+    });
+
+    it("sends each spare it starts, and only spares, the direct-kernel preparation", () => {
+      const preparation = { kernelId: 7 } as unknown as DirectKernelPreparation;
+      let available: DirectKernelPreparation | undefined;
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      adapter.setSparePreparation(() => available);
+      // No kernel yet: the first spares are sent nothing.
+      adapter.createWorker({ pid: 1 });
+      vi.runAllTimers();
+      expect(constructed.slice(1).map((worker) => worker.sentMessages))
+        .toEqual(Array(SPARE_WORKERS).fill([]));
+      available = preparation;
+      adapter.createWorker({ pid: 2 });
+      vi.runAllTimers();
+      expect(constructed).toHaveLength(2 + SPARE_WORKERS);
+      const newest = constructed[1 + SPARE_WORKERS];
+      // The launch Worker gets its init; the new spare gets the preparation first.
+      expect(constructed[0].sentMessages).toEqual([{ pid: 1 }]);
+      expect(constructed[1].sentMessages).toEqual([{ pid: 2 }]);
+      expect(newest.sentMessages).toEqual([{ type: "direct_prepare", preparation }]);
+      // Spares are taken oldest first.
+      for (let i = 2; i <= SPARE_WORKERS; i++) {
+        adapter.createWorker({ pid: 1 + i });
+        expect(constructed[i].sentMessages).toEqual([{ pid: 1 + i }]);
+      }
+      adapter.createWorker({ pid: 100 });
+      expect(newest.sentMessages).toEqual([{ type: "direct_prepare", preparation }, { pid: 100 }]);
     });
 
     it("skips and terminates a spare that failed before a launch took it", () => {
@@ -195,18 +225,54 @@ describe("BrowserWorkerAdapter", () => {
       expect(ready.sentMessages).toEqual([{ pid: 2 }]);
     });
 
-    it("terminates its spares on dispose and starts no more", () => {
+    it("ends each spare on dispose only after its entry answers, and starts no more", async () => {
       const adapter = new BrowserWorkerAdapter("worker.js");
       adapter.createWorker({ pid: 1 });
       vi.runAllTimers();
-      adapter.dispose();
+      const [launched, loading, ...loaded] = constructed;
+      let disposed = false;
+      const disposal = adapter.dispose().then(() => { disposed = true; });
 
-      expect(constructed[0].terminated).toBe(false);
-      expect(constructed.slice(1).every((worker) => worker.terminated)).toBe(true);
+      // Terminating a Worker whose entry is still loading cancels its module
+      // requests, so dispose asks each spare to end and waits for its entry.
+      for (const spare of [loading, ...loaded]) {
+        expect(spare.sentMessages).toEqual([{ type: "spare_retire" }]);
+        expect(spare.terminated).toBe(false);
+      }
+      for (const spare of loaded) {
+        spare.simulateMessage({ type: "spare_retired" });
+        expect(spare.terminated).toBe(true);
+      }
+      await Promise.resolve();
+      expect(disposed).toBe(false);
+      expect(loading.terminated).toBe(false);
+      loading.simulateMessage({ type: "spare_retired" });
+      await disposal;
+      expect(loading.terminated).toBe(true);
+      expect(launched.terminated).toBe(false);
+
       adapter.createWorker({ pid: 2 });
       vi.runAllTimers();
-      expect(constructed).toHaveLength(4);
-      expect(constructed[3].sentMessages).toEqual([{ pid: 2 }]);
+      expect(constructed).toHaveLength(2 + SPARE_WORKERS);
+      expect(constructed[1 + SPARE_WORKERS].sentMessages).toEqual([{ pid: 2 }]);
+    });
+
+    it("ends a spare on dispose when its entry fails to load", async () => {
+      const adapter = new BrowserWorkerAdapter("worker.js");
+      adapter.createWorker({ pid: 1 });
+      vi.runAllTimers();
+      const [, failedEarly, failsLater, ...loaded] = constructed;
+      failedEarly.simulateError("worker entry failed to load");
+      const disposal = adapter.dispose();
+
+      // A spare that already failed has no entry to answer.
+      expect(failedEarly.sentMessages).toEqual([]);
+      expect(failedEarly.terminated).toBe(true);
+      expect(failsLater.terminated).toBe(false);
+      for (const spare of loaded) spare.simulateMessage({ type: "spare_retired" });
+      failsLater.simulateError("worker entry failed to load");
+      await disposal;
+      expect(failsLater.terminated).toBe(true);
     });
   });
 

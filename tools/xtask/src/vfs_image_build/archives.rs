@@ -33,7 +33,8 @@ pub(super) struct Archive {
     url: String,
     src: Option<String>,
     format: Format,
-    required: Vec<String>,
+    /// The file a `format=zstd` archive decompresses to, relative to `base`.
+    member: Option<String>,
     file_mode: Option<u32>,
     dir_mode: Option<u32>,
     mode_policy: ModePolicy,
@@ -87,7 +88,7 @@ impl Archive {
             } else {
                 Format::EagerZip
             },
-            required: Vec::new(),
+            member: None,
             file_mode: (!lazy).then_some(0o644),
             dir_mode: (!lazy).then_some(0o755),
             mode_policy: ModePolicy::Fixed,
@@ -124,16 +125,10 @@ impl Archive {
                         _ => return Err(format!("invalid archive fmode_policy={value}")),
                     };
                 }
-                "required" => {
-                    let mut names = BTreeSet::new();
-                    for part in value.split(',') {
-                        if !relative_path(part) || !names.insert(part) {
-                            return Err(
-                                "required= must list unique canonical relative member paths".into(),
-                            );
-                        }
-                        archive.required.push(part.into());
-                    }
+                "member" if !lazy => return Err("member= requires a lazy archive".into()),
+                "member" if relative_path(value) => archive.member = Some(value.into()),
+                "member" => {
+                    return Err("member= must be a canonical relative path".into());
                 }
                 "id" if valid_name(value, true) => archive.id = Some(value.into()),
                 "package" if valid_name(value, false) => archive.package = Some(value.into()),
@@ -144,13 +139,11 @@ impl Archive {
         if archive.url.is_empty() {
             return Err("archive requires url=".into());
         }
-        if lazy && archive.required.is_empty() {
-            return Err("lazy-archive requires required=".into());
-        }
-        if archive.format == Format::LazyZstd
-            && (archive.required.len() != 1 || !archive.url.ends_with(".zst"))
-        {
-            return Err("format=zstd requires a .zst URL and exactly one required member".into());
+        let zstd = archive.format == Format::LazyZstd;
+        if (zstd && !archive.url.ends_with(".zst")) || zstd != archive.member.is_some() {
+            return Err(
+                "format=zstd requires a .zst URL and member=, and only it takes member=".into(),
+            );
         }
         if lazy
             && matches!(archive.mode_policy, ModePolicy::PreserveExecutable)
@@ -159,6 +152,47 @@ impl Archive {
             return Err("preserve-executable requires fmode= and a ZIP archive".into());
         }
         Ok(archive)
+    }
+
+    /// The directive's declared fields, as `vfs-image entries --json` reports
+    /// them: each manifest key in camelCase, with the defaults the builder
+    /// applies filled in so a reader does not restate them.
+    pub(super) fn describe(&self, out: &mut serde_json::Map<String, serde_json::Value>) {
+        use serde_json::Value;
+        out.insert("url".into(), self.url.clone().into());
+        out.insert("base".into(), self.base.clone().into());
+        if let Some(src) = &self.src {
+            out.insert("src".into(), src.clone().into());
+        }
+        if self.format != Format::EagerZip {
+            // The resolver path the builder indexes: src=, or the address
+            // without its kandelo-lazy: scheme.
+            out.insert("artifact".into(), self.source().to_owned().into());
+        }
+        if self.format != Format::EagerZip {
+            let format = if self.is_zstd() { "zstd" } else { "zip" };
+            out.insert("format".into(), format.into());
+        }
+        if let Some(member) = &self.member {
+            out.insert("member".into(), member.clone().into());
+        }
+        if let Some(mode) = self.file_mode {
+            out.insert("fmode".into(), mode.into());
+        }
+        if let Some(mode) = self.dir_mode {
+            out.insert("dmode".into(), mode.into());
+        }
+        let policy = match self.mode_policy {
+            ModePolicy::Fixed => "fixed",
+            ModePolicy::PreserveExecutable => "preserve-executable",
+            ModePolicy::Preserve => "preserve",
+        };
+        out.insert("fmodePolicy".into(), policy.into());
+        out.insert("uid".into(), self.uid.into());
+        out.insert("gid".into(), self.gid.into());
+        if let Some(reference) = &self.replaces_archive {
+            out.insert("replacesArchive".into(), Value::from(reference.clone()));
+        }
     }
 
     pub(super) fn shared_memory(
@@ -180,7 +214,7 @@ impl Archive {
             url,
             src: Some(source),
             format: Format::LazyZip,
-            required: vec!["program.wasm".into()],
+            member: None,
             file_mode: Some(0o755),
             dir_mode: None,
             mode_policy: ModePolicy::Fixed,
@@ -192,11 +226,9 @@ impl Archive {
         format!("{}/{}", self.base.trim_end_matches('/'), member)
     }
 
-    pub(super) fn required_deferred_paths(&self) -> impl Iterator<Item = String> + '_ {
-        self.required
-            .iter()
-            .filter(|_| self.format != Format::EagerZip)
-            .map(|member| self.path(member))
+    /// The address a lazy archive is fetched from; `None` for an eager one.
+    pub(super) fn lazy_url(&self) -> Option<&str> {
+        (self.format != Format::EagerZip).then_some(self.url.as_str())
     }
 
     pub(super) fn source(&self) -> &str {
@@ -262,6 +294,10 @@ impl Member {
             self.content,
             MemberContent::ZipFile(_) | MemberContent::ZstdFile(_)
         )
+    }
+
+    fn is_link(&self) -> bool {
+        matches!(self.content, MemberContent::Link(_))
     }
 }
 
@@ -429,7 +465,7 @@ fn open<'a>(
     let members = if spec.format == Format::LazyZstd {
         let size = copy_zstd_member(&bytes, &mut io::sink())?;
         vec![Member {
-            path: spec.path(&spec.required[0]),
+            path: spec.path(spec.member.as_deref().expect("format=zstd has member=")),
             mode: spec.file_mode.unwrap_or(0o755),
             content: MemberContent::ZstdFile(size),
             skip: false,
@@ -441,20 +477,13 @@ fn open<'a>(
             .map(|entry| zip_member(spec, entry))
             .collect::<Result<Vec<_>, _>>()?
     };
-    if spec.shared_memory_identity.is_some() && members.len() != 1 {
+    if spec.shared_memory_identity.is_some()
+        && !matches!(members.as_slice(), [only] if only.is_regular() && only.path == spec.path("program.wasm"))
+    {
         return Err("shared-memory archive must contain only program.wasm".into());
     }
-    for name in &spec.required {
-        let path = spec.path(name);
-        let count = members
-            .iter()
-            .filter(|m| m.is_regular() && m.path == path)
-            .count();
-        if count != 1 {
-            return Err(format!(
-                "requires exactly one regular member {name:?}, found {count}"
-            ));
-        }
+    if !members.iter().any(|m| m.is_regular() || m.is_link()) {
+        return Err("contains no files or symlinks".into());
     }
     Ok(PlannedArchive {
         spec,
@@ -544,7 +573,6 @@ pub(super) fn plan<'a>(
 
 pub(super) fn install(
     archives: Vec<PlannedArchive<'_>>,
-    lazy_inode: &mut u64,
     archive_id: &mut u32,
 ) -> Result<(), String> {
     for mut archive in archives {
@@ -554,7 +582,7 @@ pub(super) fn install(
             *archive_id = archive_id.checked_add(1).ok_or("archive IDs exhausted")?;
             Some(*archive_id)
         };
-        let result = install_archive(&mut archive, id, lazy_inode);
+        let result = install_archive(&mut archive, id);
         result.map_err(|error| {
             format!(
                 "{}: archive {:?}: {error}",
@@ -568,7 +596,6 @@ pub(super) fn install(
 fn install_archive(
     archive: &mut PlannedArchive<'_>,
     id: Option<u32>,
-    lazy_inode: &mut u64,
 ) -> Result<(), String> {
     let spec = archive.spec;
     let check = |path: &str, result: Result<(), Errno>| {
@@ -658,7 +685,6 @@ fn install_archive(
             }
             MemberContent::ZstdFile(size) => (&path[1..], *size),
         };
-        *lazy_inode += 1;
         check(
             &member.path,
             rootfs::insert_lazy_file(
@@ -669,7 +695,7 @@ fn install_archive(
                 member.mode,
                 spec.uid,
                 spec.gid,
-                *lazy_inode,
+                0,
                 b"",
                 b"",
                 b"",
@@ -711,8 +737,8 @@ mod tests {
         let manifest = repo.join("image.kandelo-manifest");
         fs::write(&manifest, concat!(
             "/usr d 0755\n",
-            "lazy-archive url=kandelo-lazy:bundle.zip base=/usr required=bin/tool uid=12 gid=34\n",
-            "lazy-archive url=kandelo-lazy:program.zst base=/usr required=libexec/program format=zstd\n",
+            "lazy-archive url=kandelo-lazy:bundle.zip base=/usr uid=12 gid=34\n",
+            "lazy-archive url=kandelo-lazy:program.zst base=/usr member=libexec/program format=zstd\n",
         )).unwrap();
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         let disk = build(
@@ -768,31 +794,213 @@ mod tests {
     }
 
     #[test]
-    fn refuses_archive_collisions_and_missing_members() {
+    fn installs_a_lazy_archive_of_symlinks() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         fs::write(repo.join("bundle.zip"), zip_fixture()).unwrap();
+        let mut aliases = ZipWriter::new(Cursor::new(Vec::new()));
+        aliases
+            .add_symlink("bin/alias", "tool", SimpleFileOptions::default())
+            .unwrap();
+        fs::write(
+            repo.join("aliases.zip"),
+            aliases.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        let manifest = repo.join("image.kandelo-manifest");
+        fs::write(
+            &manifest,
+            concat!(
+                "/usr d 0755\n",
+                "lazy-archive url=kandelo-lazy:bundle.zip base=/usr\n",
+                "lazy-archive url=kandelo-lazy:aliases.zip base=/usr\n",
+            ),
+        )
+        .unwrap();
+        let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        let disk = build(
+            &entries,
+            repo,
+            repo,
+            4 << 20,
+            KANDELO_REFERENCE_EPOCH_MILLIS,
+            b"",
+        )
+        .unwrap();
+
+        rootfs::load_image_for_composition(disk.len() as u64, |request, dst| match request {
+            rootfs::ByteReq::Image { offset } => {
+                let bytes = disk.get(offset as usize..).ok_or(Errno::EIO)?;
+                let count = bytes.len().min(dst.len());
+                dst[..count].copy_from_slice(&bytes[..count]);
+                Ok(count)
+            }
+            _ => Err(Errno::EIO),
+        })
+        .unwrap();
+        // The link is resident; following it opens the deferred target.
+        let mut target = [0u8; 16];
+        let length = rootfs::readlink(b"/usr/bin/alias", &mut target).unwrap();
+        assert_eq!(&target[..length], b"tool");
+        assert!(rootfs::lazy_info(b"/usr/bin/tool").unwrap().0);
+        rootfs::reset();
+    }
+
+    #[test]
+    fn refuses_archive_collisions_and_empty_archives() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        fs::write(repo.join("bundle.zip"), zip_fixture()).unwrap();
+        let mut empty = ZipWriter::new(Cursor::new(Vec::new()));
+        empty
+            .add_directory("share/", SimpleFileOptions::default())
+            .unwrap();
+        fs::write(repo.join("empty.zip"), empty.finish().unwrap().into_inner()).unwrap();
         let first = repo.join("base.kandelo-manifest");
         let second = repo.join("extra.kandelo-manifest");
         fs::write(&first, "/usr d 0755\narchive url=bundle.zip base=/usr\n").unwrap();
         let manifests = [first.to_str().unwrap(), second.to_str().unwrap()];
-        for (member, reason) in [
-            ("bin/tool", "collision at \"/usr/bin/tool\""),
-            (
-                "bin/missing",
-                "requires exactly one regular member \"bin/missing\"",
-            ),
+        for (archive, reason) in [
+            ("bundle.zip", "collision at \"/usr/bin/tool\""),
+            ("empty.zip", "contains no files or symlinks"),
         ] {
-            fs::write(
-                &second,
-                format!("lazy-archive url=bundle.zip base=/usr required={member}\n"),
-            )
-            .unwrap();
+            fs::write(&second, format!("lazy-archive url={archive} base=/usr\n")).unwrap();
             let entries = read_manifest(&manifests).unwrap();
             let Err(error) = plan(&entries, repo) else {
                 panic!("invalid archive accepted");
             };
             assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn names_a_zstd_archive_file_with_member_only() {
+        let parse = |line: &str| Archive::parse(true, line.split_whitespace());
+        assert!(parse("url=kandelo-lazy:p.zst format=zstd member=bin/p").is_ok());
+        for line in [
+            "url=kandelo-lazy:p.zst format=zstd",
+            "url=kandelo-lazy:p.zip format=zstd member=bin/p",
+            "url=kandelo-lazy:p.zip member=bin/p",
+            "url=kandelo-lazy:p.zst format=zstd member=/bin/p",
+            "url=kandelo-lazy:p.zip required=bin/p",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in members {
+            archive
+                .start_file(*name, SimpleFileOptions::default().unix_permissions(0o644))
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn refuses_a_ca_replacement_archive_that_differs_from_the_base() {
+        let _image_state = super::super::lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let bundle = b"-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
+        fs::write(repo.join("bundle.pem"), bundle).unwrap();
+        let declaration = super::super::parse_entry(
+            "lazy-archive url=kandelo-lazy:ca.zip base=/etc/ssl id=ca-certificates replaces=/etc/ssl/cert.pem",
+            "archives line 1".into(),
+        )
+        .unwrap()
+        .unwrap();
+        let entries = [declaration];
+        let verify = |members: &[(&str, &[u8])], base_mode: u32| {
+            fs::write(repo.join("ca.zip"), zip_of(members)).unwrap();
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            let base: Vec<_> = [
+                "/etc d 0755",
+                "/etc/ssl d 0755",
+                "/etc/ssl/cert.pem f 0644 src=bundle.pem",
+            ]
+            .iter()
+            .map(|line| {
+                super::super::parse_entry(line, "base".into())
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect();
+            super::super::apply_entries(&base, repo, repo, None).unwrap();
+            rootfs::chmod(b"/etc/ssl/cert.pem", base_mode).unwrap();
+            let result = plan(&entries, repo).and_then(|planned| {
+                planned[0].verify_resident_replacements(|_, _| Err(Errno::EIO))
+            });
+            rootfs::reset();
+            result
+        };
+        verify(&[("cert.pem", bundle)], 0o644).unwrap();
+        let mismatch =
+            "archives line 1: base file /etc/ssl/cert.pem does not match the replacement archive";
+        let changed = b"-----BEGIN CERTIFICATE-----\nchanged\n-----END CERTIFICATE-----\n";
+        let error = verify(&[("cert.pem", changed)], 0o644).unwrap_err();
+        assert_eq!(error, mismatch);
+        let longer = [&bundle[..], b"extra\n"].concat();
+        let error = verify(&[("cert.pem", &longer)], 0o644).unwrap_err();
+        assert_eq!(error, mismatch);
+        let error = verify(&[("cert.pem", bundle)], 0o600).unwrap_err();
+        assert_eq!(error, mismatch);
+        let error = verify(&[("cert.pem", bundle), ("extra.pem", bundle)], 0o644).unwrap_err();
+        assert!(
+            error.contains("archive must contain exactly its replacement files"),
+            "{error}"
+        );
+        let error = verify(&[("other.pem", bundle)], 0o644).unwrap_err();
+        assert!(
+            error.contains("archive contains undeclared replacement /etc/ssl/other.pem"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_shared_memory_archive_holds_only_its_program() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let path = root.join("variant.zip");
+        let open_variant = |members: &[(&str, &[u8])]| {
+            let bytes = zip_of(members);
+            fs::write(&path, &bytes).unwrap();
+            let spec = Archive::shared_memory(
+                "/usr/libexec/kandelo/memory-group/fixture".into(),
+                "producer".into(),
+                "kandelo-lazy:programs/wasm32/producer/variant.zip".into(),
+                path.to_str().unwrap().into(),
+                bytes.len(),
+                Sha256::digest(&bytes).into(),
+            );
+            open(&spec, "fixture", &root).map(|planned| {
+                planned
+                    .paths()
+                    .map(|(path, directory)| (path.to_owned(), directory))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            open_variant(&[("program.wasm", b"\0asm")]).unwrap(),
+            [(
+                "/usr/libexec/kandelo/memory-group/fixture/program.wasm".to_owned(),
+                false
+            )]
+        );
+        for members in [
+            &[("program.wasm", &b"\0asm"[..]), ("extra.wasm", b"\0asm")][..],
+            &[("other.wasm", b"\0asm")],
+            &[("bin/program.wasm", b"\0asm")],
+        ] {
+            let error = open_variant(members).unwrap_err();
+            assert_eq!(
+                error,
+                "shared-memory archive must contain only program.wasm"
+            );
         }
     }
 }

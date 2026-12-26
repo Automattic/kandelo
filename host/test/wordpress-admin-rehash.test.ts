@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
-import { writeVfsBinary } from "../src/vfs/image-helpers";
+import { writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
 import {
   WORDPRESS_SECRETS_PATH,
@@ -52,7 +52,7 @@ async function bootMachine(
 ): Promise<{ hash: string; loggedIn: boolean; state: MachineState }> {
   const fs = createShellDerivedImageFilesystem();
   fs.loadImage(readFileSync(imagePath), { maxDecompressedBytes: 1024 ** 3 });
-  configureWordPressRuntime(fs, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
+  configureWordPressRuntime(fs, { port, freshSqliteDatabase: false });
   if (persisted) {
     writeVfsBinary(fs, DATABASE, persisted.database, 0o644);
     fs.chown(DATABASE, 65534, 65534);
@@ -64,9 +64,9 @@ async function bootMachine(
     await host.init();
     await host.spawnFromVfs(
       "/sbin/dinit",
-      ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "nginx"],
+      ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"],
       {
-        env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"],
+        env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "KANDELO_PREFORK_WORKERS=1"],
         cwd: "/",
       },
     );

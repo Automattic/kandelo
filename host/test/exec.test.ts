@@ -155,8 +155,9 @@ describe("execve", () => {
         });
 
         // The parent resumes through the fatal-child edge, then deliberately
-        // exits 5 because the committed child died from SIGSEGV instead of the
-        // fixture's expected status 42.
+        // exits 5 because the committed child died from SIGKILL (its
+        // replacement Worker could not start) instead of the fixture's
+        // expected status 42.
         expect(result.exitCode).toBe(5);
         expect(result.stdout).toContain("PARENT_AFTER_EXEC_COMMIT");
         expect(result.stdout).not.toContain("argc=2");
@@ -165,7 +166,7 @@ describe("execve", () => {
         expect(result.hostDiagnostics).toEqual([
           expect.objectContaining({
             source: "exec post-commit transition",
-            status: 139,
+            status: 137,
             message: expect.stringContaining(
               "injected exec Worker construction failure",
             ),

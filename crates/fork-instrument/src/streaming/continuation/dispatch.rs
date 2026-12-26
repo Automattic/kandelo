@@ -31,7 +31,7 @@ pub struct DispatchEnvironment {
 pub struct DispatchLimits {
     pub output_bytes: usize,
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for DispatchLimits {
     fn default() -> Self {
@@ -110,6 +110,21 @@ pub trait ContinuationHooks: Reencode {
     }
 }
 
+/// Where an on-demand activation can be re-entered, as byte offsets into the
+/// function being emitted (its encoded local declarations included). A
+/// resume generator copies the restore code at each offset to rebuild the
+/// operand stack and then enters the next construct or call; see
+/// `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DispatchRecord {
+    /// Indexed by call ordinal: `[restore_start, call_end]`. The call
+    /// instruction is the last one in that range.
+    pub calls: Vec<Option<[u32; 2]>>,
+    /// Region landings, in emission order: `[restore_start, enter_start]`.
+    /// `enter_start` is the first construct opener entered after the restore.
+    pub regions: Vec<[u32; 2]>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Label {
     Source(RegionId),
@@ -178,12 +193,14 @@ struct Emitter<'a, 'b, T> {
     next_label: usize,
     sequence_by_region: Vec<Vec<SequenceId>>,
     source_wrappers: Vec<usize>,
-    work: usize,
+    work: crate::limits::Work,
     queued_bytes: usize,
     split_loop: Option<RegionId>,
     in_ordinary_loop: bool,
     legacy: Option<&'a NativeLegacyPlan>,
     legacy_unwind: Option<u32>,
+    /// On-demand resume: emit no replay code and record re-entry offsets.
+    record: Option<&'a mut DispatchRecord>,
 }
 
 /// Emit the original function's content, excluding its final End, inside an
@@ -200,7 +217,17 @@ pub fn emit_continuation_dispatch<T: ContinuationHooks>(
 where
     T::Error: std::error::Error + Send + Sync + 'static,
 {
-    emit_dispatch(body, plan, None, hooks, output, environment, limits, None)
+    emit_dispatch(
+        body,
+        plan,
+        None,
+        hooks,
+        output,
+        environment,
+        limits,
+        None,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -213,6 +240,7 @@ pub(crate) fn emit_dispatch<T: ContinuationHooks>(
     environment: DispatchEnvironment,
     limits: DispatchLimits,
     split_loop: Option<RegionId>,
+    record: Option<&mut DispatchRecord>,
 ) -> Result<()>
 where
     T::Error: std::error::Error + Send + Sync + 'static,
@@ -252,6 +280,14 @@ where
             Label::External
         }
     }));
+    let on_demand = record.is_some();
+    let record = record.map(|record| {
+        *record = DispatchRecord {
+            calls: vec![None; plan.calls.len()],
+            regions: Vec::new(),
+        };
+        record
+    });
     let mut emitter = Emitter {
         body,
         plan,
@@ -266,16 +302,25 @@ where
         source_wrappers: vec![0; body.regions.len()],
         work: limits.work,
         queued_bytes: 128,
-        split_loop,
-        in_ordinary_loop: false,
+        // On-demand activations have no replay entry, so every region is
+        // emitted as its ordinary copy and no loop is split.
+        split_loop: if on_demand { None } else { split_loop },
+        in_ordinary_loop: on_demand,
         legacy: legacy.map(|(plan, _)| plan),
         legacy_unwind: legacy.map(|(_, tag)| tag),
+        record,
     };
     emitter.run()?;
     ensure!(
         emitter.labels.len() == environment.enclosing_blocks + 1,
         "unbalanced dispatch labels"
     );
+    if let Some(record) = &emitter.record {
+        ensure!(
+            record.calls.iter().all(Option::is_some),
+            "on-demand dispatch did not record every call landing"
+        );
+    }
     Ok(())
 }
 
@@ -286,7 +331,7 @@ where
     fn step(&mut self, count: usize) -> Result<()> {
         self.work = self
             .work
-            .checked_sub(count)
+            .checked_sub(crate::limits::units(count))
             .context("dispatch emission exceeds work budget")?;
         Ok(())
     }
@@ -392,7 +437,7 @@ where
                     self.push(Task::EndOrdinaryLoop)?;
                     self.emit_region(region)?;
                 }
-                Task::EndOrdinaryLoop => self.in_ordinary_loop = false,
+                Task::EndOrdinaryLoop => self.in_ordinary_loop = self.record.is_some(),
                 Task::Legacy(task) => self.legacy_task(task)?,
             }
             self.check()?;
@@ -421,9 +466,14 @@ where
         }
         // Each label ends immediately BEFORE its child body. Consequently the
         // last child can yield the source region's results outside all buckets.
-        for (_, label) in children.iter().rev() {
-            self.instruction(Instruction::Block(BlockType::Empty))?;
-            self.labels.push(Label::Synthetic(*label));
+        // Only the replay gate branches to these labels, so on-demand output,
+        // which has no gate, goes without them.
+        let labelled = self.record.is_none();
+        if labelled {
+            for (_, label) in children.iter().rev() {
+                self.instruction(Instruction::Block(BlockType::Empty))?;
+                self.labels.push(Label::Synthetic(*label));
+            }
         }
         for (range, label) in children.iter().rev() {
             if span == 1 {
@@ -435,7 +485,9 @@ where
                     landings: range.clone(),
                 })?;
             }
-            self.push(Task::Close(*label))?;
+            if labelled {
+                self.push(Task::Close(*label))?;
+            }
         }
         if span == 1 && landings.start == 0 {
             self.push(Task::Chunk(sequence, 0))?;
@@ -545,8 +597,12 @@ where
         self.push(Task::Source(span))?;
         Ok(())
     }
+    fn offset(&self) -> Result<u32> {
+        Ok(u32::try_from(self.output.byte_len())?)
+    }
     fn landing(&mut self, sequence: SequenceId, index: usize) -> Result<()> {
         let landing = &self.plan.sequences[sequence.0].landings[index];
+        let restore_start = self.offset()?;
         match &landing.kind {
             ContinuationLandingKind::Call(ordinal) => {
                 let call = &self.plan.calls[*ordinal as usize];
@@ -570,6 +626,15 @@ where
                     self.output,
                     self.limits.output_bytes,
                 )?;
+                let call_end = self.offset()?;
+                if let Some(record) = &mut self.record {
+                    let slot = record
+                        .calls
+                        .get_mut(*ordinal as usize)
+                        .context("on-demand call ordinal is outside the plan")?;
+                    ensure!(slot.is_none(), "on-demand call landing emitted twice");
+                    *slot = Some([restore_start, call_end]);
+                }
             }
             ContinuationLandingKind::Region {
                 region,
@@ -605,6 +670,10 @@ where
                     self.instruction(Instruction::I32Const(crate::runtime::STATE_REWINDING))?;
                     self.instruction(Instruction::I32GeU)?;
                     self.instruction(Instruction::Select)?;
+                }
+                let enter_start = self.offset()?;
+                if let Some(record) = &mut self.record {
+                    record.regions.push([restore_start, enter_start]);
                 }
                 self.enter_region(*region)?;
             }

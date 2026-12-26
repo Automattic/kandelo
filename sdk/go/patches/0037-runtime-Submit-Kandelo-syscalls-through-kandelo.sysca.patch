@@ -1,0 +1,189 @@
+runtime: Submit Kandelo syscalls through kandelo.syscall-submit.v1
+
+The Go runtime published each syscall request itself: it stored
+PENDING in its channel, woke the kernel Worker and waited, bounding
+each wait with the host heap safepoint on JavaScriptCore. libc now
+hands the filled-in channel to the host's kandelo.syscall-submit.v1
+import instead, and the host decides how the request reaches the
+kernel: in the Worker's in-thread kernel when it has one and the
+kernel offers the call, or over the channel with the waits its engine
+needs.
+
+Call the same import from doSyscall6Raw. The runtime still writes the
+request, reads the result, stores IDLE, honors the SIGKILL retirement
+marker and delivers signals, so syscall results and signal behavior
+are unchanged. Go programs now run eligible calls in the Worker's
+in-thread kernel when the host enables it, as C programs do. usleep
+keeps its own bounded wait and the kernel_heap_safepoint import, since
+it waits outside a syscall.
+
+Programs built with this toolchain need a host that declares the
+extension, as libc programs built with the current SDK do.
+
+diff --git a/src/runtime/atomic_kandelo_wasm32.s b/src/runtime/atomic_kandelo_wasm32.s
+index 796b7ffa..08f65bf8 100644
+--- a/src/runtime/atomic_kandelo_wasm32.s
++++ b/src/runtime/atomic_kandelo_wasm32.s
+@@ -2,8 +2,8 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-// Hand-written WebAssembly assembly helpers for the Kandelo syscall-channel
+-// handshake. They wrap the three WebAssembly threads-proposal atomic memory
++// Hand-written WebAssembly assembly helpers for Kandelo's syscall channel and
++// runtime waits. They wrap WebAssembly threads-proposal atomic memory
+ // instructions added to the wasm backend (see cmd/internal/obj/wasm). Each
+ // helper loads its arguments from the Go stack (FP-relative), pushes them onto
+ // the wasm value stack, emits the atomic op, and stores any result back.
+@@ -20,16 +20,6 @@ TEXT ·atomicStore32(SB), NOSPLIT, $0-8
+ 	I32AtomicStore     // memarg align=2 offset=0
+ 	RET
+ 
+-// func atomicNotify(addr *uint32, count uint32) uint32
+-// memory.atomic.notify: (i32 addr, i32 count) -> i32
+-TEXT ·atomicNotify(SB), NOSPLIT, $0-12
+-	Get SP              // result store base
+-	I32Load addr+0(FP)  // push address
+-	I32Load count+4(FP) // push count
+-	MemoryAtomicNotify  // pops (addr,count), pushes woken-count
+-	I32Store ret+8(FP) // store result
+-	RET
+-
+ // func atomicWait32(addr *uint32, expected uint32, timeout int64) uint32
+ // memory.atomic.wait32: (i32 addr, i32 expected, i64 timeout) -> i32
+ TEXT ·atomicWait32(SB), NOSPLIT, $0-20
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 4b692338..9c377338 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -13,8 +13,9 @@ import (
+ )
+ 
+ // This file implements the Kandelo guest side of the syscall channel: how the
+-// runtime learns where the channel region lives in linear memory, and the
+-// atomic handshake that submits a syscall and blocks until the kernel replies.
++// runtime learns where the channel region lives in linear memory, and how it
++// writes a request there and submits it through the host's
++// kandelo.syscall-submit.v1 import, which returns once the kernel replied.
+ //
+ // Channel base discovery (sub-problem B)
+ // --------------------------------------
+@@ -77,7 +78,6 @@ const (
+ 
+ // Atomic helpers implemented in atomic_kandelo.s.
+ func atomicStore32(addr *uint32, val uint32)
+-func atomicNotify(addr *uint32, count uint32) uint32
+ func atomicWait32(addr *uint32, expected uint32, timeout int64) uint32
+ 
+ // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Match libc's
+@@ -92,9 +92,10 @@ func kernelHeapSafepoint() int64
+ // kandeloWait32Step performs one host-bounded wait interval. A timeout may
+ // identify an intermediate checkpoint, so callers retain their condition and
+ // full timeout. The returned interval is spent only when result is timed out.
+-// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] All runtime waits
+-// cooperate with the same host heap checkpoint, including before an M has a
+-// syscall channel. This import allocates only in the host, not in Go's heap.
++// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Runtime waits outside
++// a syscall (usleep) cooperate with the host heap checkpoint that the submit
++// import applies to syscall waits. This import allocates only in the host,
++// not in Go's heap.
+ //
+ //go:nosplit
+ func kandeloWait32Step(addr *uint32, expected uint32, timeout int64) (result uint32, interval int64) {
+@@ -110,8 +111,16 @@ func kandeloWait32Step(addr *uint32, expected uint32, timeout int64) (result uin
+ 	return
+ }
+ 
+-// doSyscall marshals a syscall into this M's channel region, runs the atomic
+-// handshake, and returns the kernel's (return value, errno).
++// kandeloSyscallSubmit delivers the request written into a syscall channel
++// to the kernel (kandelo.syscall-submit.v1, docs/program-extensions.md in the
++// Kandelo repository) and returns 0 once the channel holds the result. libc
++// calls the same import, so both runtimes submit system calls one way.
++//
++//go:wasmimport kandelo.syscall-submit.v1 __kandelo_syscall_submit_v1
++func kandeloSyscallSubmit(channel uint32, flags, reserved int32) int32
++
++// doSyscall marshals a syscall into this M's channel region, submits it, and
++// returns the kernel's (return value, errno).
+ //
+ // The returned errno is the kernel's errno_value slot; ret is meaningful only
+ // when errno == 0.
+@@ -121,8 +130,8 @@ func doSyscall(number int32, a0, a1, a2 int64) (ret int64, errno int32) {
+ 	return doSyscall6(number, a0, a1, a2, 0, 0, 0)
+ }
+ 
+-// syscall_kandeloSyscall6 is the syscall package's entry into the channel
+-// handshake. The syscall package declares a bodyless kandeloSyscall6 and this
++// syscall_kandeloSyscall6 is the syscall package's entry into the syscall
++// channel. The syscall package declares a bodyless kandeloSyscall6 and this
+ // linkname supplies the runtime implementation, mirroring how os_wasm.go
+ // exposes syscall_now as syscall.now. The syscall package needs a low-level
+ // primitive so os/internal-poll can perform read/write/open/close/etc. against
+@@ -153,7 +162,7 @@ func syscall_kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret in
+ }
+ 
+ // syscall_kandeloRawSyscall6 backs syscall.RawSyscall: the same channel
+-// handshake without entersyscall, for syscalls that do not block. Cgo builds
++// submission without entersyscall, for syscalls that do not block. Cgo builds
+ // keep libc's typed path, whose cgocall already accounts for the call.
+ //
+ //go:linkname syscall_kandeloRawSyscall6 syscall.kandeloRawSyscall6
+@@ -384,23 +393,16 @@ func doSyscall6Raw(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno
+ 	*(*int64)(unsafe.Pointer(base + chArgs + 5*8)) = a5
+ 	*(*uint32)(unsafe.Pointer(base + chFlags)) = 0
+ 
+-	statusPtr := (*uint32)(unsafe.Pointer(base + chStatus))
+-
+-	// Publish the request: atomic store PENDING, then wake the kernel.
+-	atomicStore32(statusPtr, chPending)
+-	atomicNotify(statusPtr, 1)
+-
+-	// Block until the kernel moves status off PENDING. wait32 returns 1
+-	// immediately if the value already differs, 0 when notified; a relaxed
+-	// re-read guards against spurious wakeups (single-threaded guest, so a
+-	// plain load observes the kernel's completed atomic store).
+-	for {
+-		kandeloWait32Step(statusPtr, chPending, -1)
+-		if *statusPtr != chPending {
+-			break
+-		}
++	// Deliver the request through the host's submit import. It returns 0
++	// once the channel holds the result. Whether the call ran in this
++	// Worker's in-thread kernel or went to the kernel Worker, and whether its
++	// waits needed heap safepoints, is the host's decision. The import does
++	// not return when the host retires this thread.
++	if kandeloSyscallSubmit(uint32(base), 0, 0) != 0 {
++		throw("kandelo: syscall submit rejected its request")
+ 	}
+ 
++	statusPtr := (*uint32)(unsafe.Pointer(base + chStatus))
+ 	ret = *(*int64)(unsafe.Pointer(base + chReturn))
+ 	errno = *(*int32)(unsafe.Pointer(base + chErrno))
+ 
+diff --git a/src/syscall/channel_kandelo.go b/src/syscall/channel_kandelo.go
+index 410a4544..0b5acdc1 100644
+--- a/src/syscall/channel_kandelo.go
++++ b/src/syscall/channel_kandelo.go
+@@ -9,7 +9,7 @@ package syscall
+ import _ "unsafe" // for go:linkname
+ 
+ // This file gives the syscall package direct access to the Kandelo syscall
+-// channel. The runtime owns the atomic channel handshake (see
++// channel. The runtime owns writing and submitting channel requests (see
+ // runtime/channel_kandelo.go); it exposes the six-argument entry point below
+ // via //go:linkname so os and internal/poll can perform real file I/O through
+ // the same channel the runtime already uses for the runtime's own write1.
+diff --git a/src/syscall/fs_kandelo.go b/src/syscall/fs_kandelo.go
+index 976d6820..99a6b4fa 100644
+--- a/src/syscall/fs_kandelo.go
++++ b/src/syscall/fs_kandelo.go
+@@ -6,7 +6,7 @@
+ 
+ // GOOS=kandelo mirrors the wasip1 syscall surface, but instead of WASI
+ // //go:wasmimport leaves it routes syscalls through the Kandelo channel
+-// handshake (kandeloSyscall6 in channel_kandelo.go) using kernel/musl syscall
++// submission (kandeloSyscall6 in channel_kandelo.go) using kernel/musl syscall
+ // numbers. The fd_* read/write/seek/close/stat leaves and the path-based
+ // Open/Openat/Stat/Lstat calls are implemented; some path operations
+ // (the WASI path_* rights helpers) remain ENOSYS stubs pending

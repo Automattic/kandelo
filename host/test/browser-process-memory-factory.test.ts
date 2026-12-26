@@ -1,11 +1,8 @@
 import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
-import { ProcessMemoryAllocator } from "../src/process-memory";
+import { grantedMemories } from "./support/granted-memories";
 import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
-import { readThreadTlsRequirements } from "../src/thread-allocator";
 
 class AllocationWorker {
   static instances: AllocationWorker[] = [];
@@ -39,12 +36,11 @@ describe("browser process memory allocation realm", () => {
     setup();
     const gate = new ProcessMemoryCreatorGate();
     const factory = new BrowserProcessMemoryFactory();
-    const allocator = new ProcessMemoryAllocator({ maxMemories: 4, maxTotalBytes: 8 * 65536,
-      createMemoryAsync: descriptor => factory.allocate(descriptor) });
+    const { memories, facts } = grantedMemories({ createMemoryAsync: descriptor => factory.allocate(descriptor) });
     const prepared = Promise.withResolvers<void>();
     const pending = gate.run("exec preparation", async () => {
       await prepared.promise;
-      return allocator.acquireWhenAvailable(request);
+      return memories.fresh(request);
     });
     const outcome = pending.catch(error => error);
     const swept = vi.fn();
@@ -56,7 +52,7 @@ describe("browser process memory allocation realm", () => {
     expect(await outcome).toBe(cancellation);
     await destroyed;
     expect(swept).toHaveBeenCalledOnce();
-    expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedMemories: 0, chargedBytes: 0 });
+    expect(facts.at(-1)).toMatchObject({ kind: "memoryUnwanted" });
     expect(AllocationWorker.instances).toHaveLength(0);
   });
 
@@ -91,18 +87,17 @@ describe("browser process memory allocation realm", () => {
     const revoke = setup();
     const gate = new ProcessMemoryCreatorGate();
     const factory = new BrowserProcessMemoryFactory();
-    const allocator = new ProcessMemoryAllocator({ maxMemories: 4, maxTotalBytes: 8 * 65536,
-      createMemoryAsync: request => factory.allocate(request) });
+    const { memories, facts } = grantedMemories({ createMemoryAsync: request => factory.allocate(request) });
     const parent = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
-    const fork = gate.run("fork construction", () => allocator.acquireForkClone(parent, 4, 4));
-    const exec = gate.run("exec construction", () => allocator.acquireWhenAvailable(request));
+    const fork = gate.run("fork construction", () => memories.forkClone(parent, 4, 4, () => {}));
+    const exec = gate.run("exec construction", () => memories.fresh(request));
     const forkOutcome = fork.catch(error => error);
     const execOutcome = exec.catch(error => error);
     expect(AllocationWorker.instances).toHaveLength(2);
     const lateReply = AllocationWorker.instances[0].onmessage!;
     const sweep = vi.fn(() => {
-      expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedMemories: 0, chargedBytes: 0 });
-      allocator.clear();
+      expect(facts.filter(({ kind }) => kind === "memoryUnwanted")).toHaveLength(2);
+      memories.close();
     });
     const destroyed = gate.closeAndRunAfterDrain(sweep);
     expect(sweep).not.toHaveBeenCalled();
@@ -120,7 +115,7 @@ describe("browser process memory allocation realm", () => {
     const lateMemory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
     lateReply({ data: { memory: lateMemory } } as MessageEvent);
     expect(lookupComparisonMemoryShape(lateMemory)).toBeUndefined();
-    expect(allocator.getRetirementStats()).toMatchObject({ liveMemories: 0, chargedBytes: 0 });
+    expect(memories.live.memories).toBe(0);
     for (const result of results) {
       expect(result).toBe(cancellation);
       expect(isProcessMemoryCreatorAdmissionClosed(result)).toBe(true);
@@ -225,7 +220,7 @@ describe("browser process memory allocation realm", () => {
       return new NativeMemory(descriptor);
     });
     worker.onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     const memory = await allocated;
     expect(construct).toHaveBeenCalledExactlyOnceWith({
@@ -246,7 +241,7 @@ describe("browser process memory allocation realm", () => {
     const allocated = factory.allocate(request);
     const rejected = expect(allocated).rejects.toThrow("Out of memory");
     AllocationWorker.instances[0].onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(AllocationWorker.instances[0].terminate).toHaveBeenCalledOnce();
@@ -260,6 +255,23 @@ describe("browser process memory allocation realm", () => {
     factory.dispose();
   });
 
+  it("keeps a non-Error owner-realm refusal recognizable as a refusal", async () => {
+    setup();
+    const factory = new BrowserProcessMemoryFactory();
+    vi.spyOn(WebAssembly, "Memory").mockImplementationOnce(function () {
+      // SpiderMonkey throws this string at its buffer limit.
+      throw "out of memory";
+    });
+    const allocated = factory.allocate(request);
+    AllocationWorker.instances[0].onmessage!({ data: {
+      error: "out of memory", refused: true,
+    } } as MessageEvent);
+    const failure = await allocated.catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RangeError);
+    expect((failure as RangeError).cause).toBe("out of memory");
+    factory.dispose();
+  });
+
   it("does not retry allocation when terminating the construction realm fails", async () => {
     setup();
     const factory = new BrowserProcessMemoryFactory();
@@ -269,7 +281,7 @@ describe("browser process memory allocation realm", () => {
     worker.terminate.mockImplementationOnce(() => { throw new Error("termination failed"); });
     const construct = vi.spyOn(WebAssembly, "Memory");
     worker.onmessage!({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(construct).not.toHaveBeenCalled();
@@ -281,8 +293,8 @@ describe("browser process memory allocation realm", () => {
     const factory = new BrowserProcessMemoryFactory();
     const construct = vi.spyOn(WebAssembly, "Memory");
     for (const data of [
-      { constructorErrorName: "RangeError" },
-      { error: "cannot clone memory", constructorErrorName: "DataCloneError" },
+      { refused: true },
+      { error: "cannot clone memory", refused: false },
     ]) {
       const rejected = expect(factory.allocate(request)).rejects.toThrow();
       AllocationWorker.instances.at(-1)!.onmessage!({ data } as MessageEvent);
@@ -300,7 +312,7 @@ describe("browser process memory allocation realm", () => {
     const onmessage = AllocationWorker.instances[0].onmessage!;
     factory.dispose();
     onmessage({ data: {
-      error: "RangeError: Out of memory", constructorErrorName: "RangeError",
+      error: "RangeError: Out of memory", refused: true,
     } } as MessageEvent);
     await rejected;
     expect(construct).not.toHaveBeenCalled();
@@ -315,56 +327,5 @@ describe("browser process memory allocation realm", () => {
     await expect(factory.allocate(request)).rejects.toThrow(/cannot clone request/);
     expect(AllocationWorker.instances[0].terminate).toHaveBeenCalledOnce();
     factory.dispose();
-  });
-});
-
-// Exercise the production allocation catch without starting a whole kernel
-// realm. Only the allocator rejection and diagnostic context are supplied;
-// cancellation identity comes from the real closed creator gate.
-function rejectedAllocation(error: unknown): () => Promise<unknown> {
-  const path = new URL("../src/browser-kernel-worker-entry.ts", import.meta.url);
-  const source = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "createFreshProcessMemory");
-  if (!declaration) throw new Error("missing production process allocation function");
-  const code = ts.transpileModule(declaration.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  }).outputText;
-  const invoke = new Function("processMemoryAllocator", "extractHeapBase", "readThreadTlsRequirements", "computeProcessMemoryLayout",
-    "maxPages", "defaultThreadSlots", "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
-    code + "\nreturn createFreshProcessMemory;")(
-      { acquireWhenAvailable: () => Promise.reject(error) },
-      () => 65536, readThreadTlsRequirements, () => ({ initialPages: 1, maximumPages: 4 }), 4, 1,
-      () => ({ operation: "controlled allocation" }), isProcessMemoryCreatorAdmissionClosed,
-      (reason: unknown) => reason instanceof Error ? reason.message : String(reason),
-    );
-  return () => invoke(100, new ArrayBuffer(0), 4, 4);
-}
-
-describe("browser process allocation diagnostics", () => {
-  it("does not report a privately canceled allocation as a construction failure", async () => {
-    const gate = new ProcessMemoryCreatorGate();
-    await gate.closeAndWait();
-    const cancellation = gate.closedAdmissionCancellation("pending memory construction");
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(rejectedAllocation(cancellation)()).rejects.toBe(cancellation);
-    expect(log).not.toHaveBeenCalled();
-  });
-
-  it.each(["genuine failure", "copied cancellation text", "undefined rejection"])("retains %s diagnostics after admission closes", async kind => {
-    const gate = new ProcessMemoryCreatorGate();
-    await gate.closeAndWait();
-    const cancellation = gate.closedAdmissionCancellation("pending memory construction");
-    const error = kind === "undefined rejection" ? undefined
-      : new Error(kind === "copied cancellation text" ? cancellation.message : "constructor refused storage");
-    expect(isProcessMemoryCreatorAdmissionClosed(error)).toBe(false);
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(rejectedAllocation(error)()).rejects.toBe(error);
-    expect(log).toHaveBeenCalledOnce();
-    expect(log.mock.calls[0][0]).toBe("[kernel-worker] process memory allocation failed");
-    expect(JSON.parse(log.mock.calls[0][1] as string)).toEqual({
-      operation: "controlled allocation",
-      error: error instanceof Error ? error.message : String(error),
-    });
   });
 });

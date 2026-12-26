@@ -21,7 +21,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth } from "../src/constants";
 import { tryResolveBinary } from "../src/binary-resolver";
@@ -148,8 +148,10 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
 
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      syscallSubmit: kernel.syscallSubmitModules(),
+      forkResumeStatus: kernel.forkResumeStatus(),
       pid,
-      programBytes,
+      programBytes: kernel.wasmModules.sharedProgramImage(programBytes),
       memory,
       channelOffset,
       secureExec: kernel.processSecureExec(pid),

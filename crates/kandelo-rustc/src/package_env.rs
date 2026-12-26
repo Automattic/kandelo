@@ -6,8 +6,9 @@
 //!
 //! Each prints the shell `export` statements its caller evaluates. PATCHES
 //! holds package-local `<crate>-<version>.patch` files; the SDK's crate ports
-//! in REPO/sdk/rust/crate-patches apply to every package too. Progress goes
-//! to stderr.
+//! in REPO/sdk/rust/crate-patches apply to every package too
+//! ([SDK-WORKAROUND: psm-stack-switch], docs/sdk-workarounds.md). Progress
+//! goes to stderr.
 
 use crate::sdk_crates::toml_string;
 use crate::sysroot::{copy_tree, remove};
@@ -96,7 +97,6 @@ fn build_env(
     let fork = &layout.libc_port;
     let version = crate::sdk_crates::crate_version(&fork.join("Cargo.toml"))?;
     exports.set("RUSTC", layout.compiler.display().to_string());
-    exports.set("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1".into());
     // install_local_binary prepares linked programs under the package's own
     // fork policy, which may need the raw executable; the SDK compiler must
     // not prepare them at link time first.

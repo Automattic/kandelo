@@ -21,9 +21,7 @@ import {
   tryResolveBinary,
   tryResolveBinaries,
   resolveIndependentBinaries,
-  withProgramIndexFreshness,
 } from "../../host/src/binary-resolver";
-import { browserRootfsCandidates } from "../../host/src/browser-rootfs-candidates";
 import {
   browserRootfsRequest,
   resolveDefaultBrowserRootfs,
@@ -58,6 +56,7 @@ import { devSignallingServer } from "./vite/dev-signalling";
 import { batchedResolverFiles, devLazyAssets } from "./vite/dev-lazy-assets";
 import { devPartialImage } from "./vite/dev-partial-image";
 import { terminalFontAssets } from "./vite/terminal-font-assets.mjs";
+import { mariadbWritableLayout } from "./vite/mariadb-writable-layout";
 import { normalizeDeploymentBase } from "../../web-libs/kandelo-session/src/deployment-scope";
 import {
   createVfsProductDeploymentPlugin,
@@ -73,8 +72,8 @@ const requiredBrowserBinaryRelPaths = new Set(
 
 // The browser demos import the VFS product catalog through this virtual
 // module. It is populated only by the removed Pages-deployment product map;
-// in every normal build it resolves to `null`, and consumers (live-setup,
-// network-demo-worker) already treat `null` as "no scoped product loader".
+// in every normal build it resolves to `null`, and its consumer (live-setup)
+// already treats `null` as "no scoped product loader".
 const VFS_PRODUCTS_VIRTUAL_MODULE = "virtual:kandelo-pages-vfs-products";
 const RESOLVED_VFS_PRODUCTS_VIRTUAL_MODULE = `\0${VFS_PRODUCTS_VIRTUAL_MODULE}`;
 
@@ -446,12 +445,11 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
         if (configuredSourceOnlyRoot !== null) {
           return sourceOnlyViteAssets!.resolve(browserRootfsRequest);
         }
-        const resolved = resolveDefaultBrowserRootfs(repoRoot);
+        const resolved = resolveDefaultBrowserRootfs();
         if (resolved) return access.approve(resolved) + query;
         this.error(
           "rootfs.kandelo-disk not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
-            `  Resolver request: ${browserRootfsRequest}\n` +
-            browserRootfsCandidates(repoRoot).map((file) => `  Looked at: ${file}`).join("\n"),
+            `  Resolver request: ${browserRootfsRequest}`,
         );
       }
       return null;
@@ -873,12 +871,10 @@ function devCorsProxyMiddleware(): Plugin {
 const defaultDemoInputs = {
   main: path.resolve(__dirname, "index.html"),
   kandelo: path.resolve(__dirname, "pages/kandelo/index.html"),
-  network: path.resolve(__dirname, "pages/network/index.html"),
 };
 
 const demoInputs = {
   ...defaultDemoInputs,
-  "peer-network": path.resolve(__dirname, "pages/peer-network/index.html"),
   "sqlite-test": path.resolve(__dirname, "pages/sqlite-test/index.html"),
   benchmark: path.resolve(__dirname, "pages/benchmark/index.html"),
   "php-test": path.resolve(__dirname, "pages/php-test/index.html"),
@@ -894,11 +890,11 @@ function sourceOnlyDemoInputs<T extends Record<string, string>>(
 ): T {
   if (configuredSourceOnlyRoot === null) return selected;
   const unsupported = Object.keys(selected).filter(
-    (name) => !(name in defaultDemoInputs) && name !== "peer-network" && name !== "program-compatibility-test" && name !== "program-policy-test",
+    (name) => !(name in defaultDemoInputs) && name !== "program-compatibility-test" && name !== "program-policy-test",
   );
   if (unsupported.length > 0) {
     throw new Error(
-      "SourceOnly browser builds admit only the root main, kandelo, network, peer-network, program-compatibility-test, and program-policy-test inputs; " +
+      "SourceOnly browser builds admit only the root main, kandelo, program-compatibility-test, and program-policy-test inputs; " +
         `these inputs still depend on ambient build outputs: ${unsupported.join(", ")}`,
     );
   }
@@ -960,6 +956,7 @@ export default defineConfig(() => {
     plugins: [
       disableBrowserTestHmr && disableBrowserTestDevSocket(),
       vfsProductsPlugin(base),
+      mariadbWritableLayout(),
       devPartialImage({ partialDir: path.resolve(repoRoot, "local-binaries/partial") }),
       react(),
       terminalFontAssets(),
@@ -986,8 +983,7 @@ export default defineConfig(() => {
                 (JSON.parse(fs.readFileSync(file, "utf8")) as {
                   nodes: { members: { mirrorPath: string }[] }[];
                 }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
-              resolveBatch: (relPaths) =>
-                withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
+              resolveBatch: resolveIndependentBinaries,
               resolveOne: tryResolveBinary,
               approve: (file) => binaryDevAccess.approve(file),
             }),
@@ -1062,6 +1058,7 @@ export default defineConfig(() => {
       },
       plugins: () => [
         vfsProductsPlugin(base),
+        mariadbWritableLayout(),
         ...(sourceOnlyViteAssets === null
           ? []
           : [sourceOnlyViteAssets.plugin()]),

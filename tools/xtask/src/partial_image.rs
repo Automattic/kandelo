@@ -30,7 +30,6 @@ pub(crate) const MANIFEST_NAME: &str = "partial.json";
 const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
-const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
 /// The registry root that shadows `shell` with the partial selection.
 const OVERLAY_ROOT: &str = "local-binaries/partial/registry";
 
@@ -50,9 +49,6 @@ pub(crate) struct PartialImage {
 /// this table equal to `packages/sets/local-supported.toml`.
 pub(crate) const PARTIAL_IMAGES: &[PartialImage] = &[
     PartialImage { name: "shell", product_id: "browser-main-shell", package: "shell", output: "shell.kandelo-disk" },
-    PartialImage { name: "nginx", product_id: "browser-nginx", package: "nginx-vfs", output: "nginx-vfs.kandelo-disk" },
-    PartialImage { name: "nginx-php", product_id: "browser-nginx-php", package: "nginx-php-vfs", output: "nginx-php-vfs.kandelo-disk" },
-    PartialImage { name: "nginx-python", product_id: "browser-nginx-python", package: "nginx-python-vfs", output: "nginx-python-vfs.kandelo-disk" },
     PartialImage { name: "wordpress", product_id: "browser-wordpress", package: "wordpress", output: "wordpress.kandelo-disk" },
     PartialImage { name: "lamp", product_id: "browser-lamp", package: "lamp", output: "lamp.kandelo-disk" },
     PartialImage { name: "web-stack", product_id: "browser-web-stack", package: "web-stack-vfs", output: "web-stack-vfs.kandelo-disk" },
@@ -73,7 +69,7 @@ pub(crate) struct Request {
 }
 
 const USAGE: &str = "usage: xtask partial-image <image> [<package>|<optional-group>...] [--with-tests] [--jobs <n>]\n\
-     images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family\n\
+     images: shell, wordpress, lamp, web-stack, wordpress-family\n\
      optional packages and groups: packages/registry/shell/optional-packages.json";
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Request, String> {
@@ -207,14 +203,6 @@ pub(crate) fn check_named_packages(
 pub(crate) struct ExcludedActivity {
     pub profile: String,
     pub missing: Vec<String>,
-}
-
-/// What `describe-partial-image.ts` reads from the built image.
-#[derive(Debug, serde::Deserialize)]
-struct ImageReport {
-    selection: Vec<String>,
-    included: Vec<String>,
-    excluded: Vec<ExcludedActivity>,
 }
 
 /// `partial.json`: what the browser and Node read to find and describe the
@@ -549,25 +537,13 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
         .map_err(|error| format!("copy {} from {built_dir}: {error}", request.image.output))?;
 
     // Describe the image from its own bytes.
+    let report = crate::vfs_image_build::shell_demo::describe_partial_image(
+        &image_path,
+        &repo.join("packages/registry/shell"),
+    )?;
     let demo_path = out_dir.join("demo.json");
-    let report_path = out_dir.join("report.json.partial-tmp");
-    let status = Command::new("node")
-        .current_dir(&repo)
-        .arg(repo.join("node_modules/tsx/dist/cli.mjs"))
-        .arg(repo.join(DESCRIBER))
-        .arg("--image").arg(&image_path)
-        .arg("--demo-out").arg(&demo_path)
-        .arg("--report-out").arg(&report_path)
-        .status()
-        .map_err(|error| format!("run {DESCRIBER}: {error}"))?;
-    if !status.success() {
-        return Err(format!("{DESCRIBER} failed ({status})"));
-    }
-    let report: ImageReport = serde_json::from_slice(
-        &std::fs::read(&report_path).map_err(|error| format!("read {}: {error}", report_path.display()))?,
-    )
-    .map_err(|error| format!("parse image report: {error}"))?;
-    let _ = std::fs::remove_file(&report_path);
+    std::fs::write(&demo_path, &report.demo_config)
+        .map_err(|error| format!("write {}: {error}", demo_path.display()))?;
     let selection_recorded: BTreeSet<String> = report.selection.iter().cloned().collect();
     if selection_recorded != selection {
         return Err(format!(
@@ -589,8 +565,12 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
         bytes: bytes.len() as u64,
         packages: request.packages.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect(),
         selection: selection.iter().cloned().collect(),
-        activities: report.included,
-        excluded_activities: report.excluded,
+        activities: report.activities,
+        excluded_activities: report
+            .excluded
+            .into_iter()
+            .map(|(profile, missing)| ExcludedActivity { profile, missing })
+            .collect(),
         built_at: now_rfc3339(),
     };
     let manifest_path = out_dir.join(MANIFEST_NAME);
@@ -692,7 +672,7 @@ mod tests {
             format!(
                 r#"{{"name": "{name}", "role": "lazy-archive", "id": "{name}",
                     "resolverPath": "programs/wasm32/{name}.zip", "mountPrefix": "/usr/",
-                    "requiredMember": "bin/{name}", "requires": [{requires}]}}"#
+                    "requires": [{requires}]}}"#
             )
         };
         OptionalPackages::parse(&format!(

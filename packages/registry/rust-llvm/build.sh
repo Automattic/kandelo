@@ -18,6 +18,9 @@ export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
 export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-llvm "$repo/sysroot" libcxx)"
 
+# Off here as in the clang package: LLVM 23 precompiles headers by default,
+# and a unit that reuses a PCH gets different AST-side compiler facts
+# (docs/sdk-guide.md, "Compiler facts for fork instrumentation").
 # TableGen runs on the build machine. No native executable enters the package.
 common=(
   -DCMAKE_BUILD_TYPE=MinSizeRel -DLLVM_TARGETS_TO_BUILD=WebAssembly
@@ -29,6 +32,7 @@ common=(
   -DLLVM_ENABLE_EH=OFF -DLLVM_ENABLE_RTTI=OFF
   -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_BUILD_LLVM_DYLIB=OFF
   -DLLVM_LINK_LLVM_DYLIB=OFF -DBUILD_SHARED_LIBS=OFF
+  -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
 )
 cmake -G Ninja -S "$src/llvm" -B "$work/native" "${common[@]}"
 cmake --build "$work/native" --target llvm-tblgen llvm-config -j 3

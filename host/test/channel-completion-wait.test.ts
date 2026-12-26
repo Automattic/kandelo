@@ -10,14 +10,20 @@ import ts from "typescript";
 import { waitForChannelCompletion, waitForGroupedChannelCompletion } from "../src/channel-completion-wait";
 import { WorkerChannelIPC } from "../src/worker-channel-ipc";
 import {
+  CH_SIG_SIGNUM,
+  CH_SIG_SI_CODE,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
+  MEMORY_GROUP_PROTOCOL,
 } from "../src/generated/abi";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+// A whole channel (CH_TOTAL_SIZE) spans more than one Wasm page.
+const channelMemory = () => new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+
 it('keeps native channel publication, completion and reset on the original word', () => {
-  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  const memory = channelMemory();
   const channel = new WorkerChannelIPC(memory, 64), words = new Int32Array(memory.buffer);
   const wait = vi.spyOn(Atomics, 'wait').mockImplementation((view, index, expected) => {
     expect(view.buffer).toBe(memory.buffer); expect(index).toBe(16);
@@ -30,6 +36,23 @@ it('keeps native channel publication, completion and reset on the original word'
   expect(words[16]).toBe(CHANNEL_STATUS_COMPLETE);
   channel.resetStatus();
   expect(words[16]).toBe(0);
+});
+
+it('unwinds the Worker when exec retires the request it waited on', () => {
+  const memory = channelMemory();
+  const channel = new WorkerChannelIPC(memory, 64), view = new DataView(memory.buffer);
+  vi.spyOn(Atomics, 'wait').mockImplementation((array, index, expected) => {
+    if (Atomics.load(array, index) !== expected) return 'not-equal';
+    // Rust answered with the exec retirement marker (kernel_image_request).
+    view.setUint32(64 + CH_SIG_SIGNUM, 9, true);
+    view.setUint32(64 + CH_SIG_SI_CODE, MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec, true);
+    Atomics.store(array, index, CHANNEL_STATUS_COMPLETE);
+    return 'ok';
+  });
+  expect(() => channel.publishAndWait()).toThrow(WebAssembly.RuntimeError);
+  // The marker stays for the Worker boundary, which reports exec_retired.
+  expect(view.getUint32(64 + CH_SIG_SI_CODE, true))
+    .toBe(MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec);
 });
 
 describe("translated worker channel completion", () => {

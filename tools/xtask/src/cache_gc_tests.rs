@@ -371,6 +371,49 @@ fn a_held_build_lock_makes_collection_skip() {
 }
 
 #[test]
+fn build_locks_stay_with_their_generation_and_go_only_when_idle() {
+    use crate::cache_key_lock::{KeyBuildLock, build_lock_path};
+    let cache = cache();
+    let libs = cache.compiled.join("libs");
+    let two_days_ago = SystemTime::now() - 2 * DAY;
+    // The generation is cached and recently used: its lock stays at any age.
+    let cached = generation(&cache, "libs", "zlib", &key(40), HOUR);
+    // The generation is collected in this pass: its idle lock goes with it.
+    let collected = generation(&cache, "libs", "zlib", &key(41), 90 * DAY);
+    // No generation: an old idle lock goes, a held or young one stays.
+    let idle = libs.join(format!("zlib-1.0-rev1-wasm32-{}", key(42)));
+    let held = libs.join(format!("zlib-1.0-rev1-wasm32-{}", key(43)));
+    let young = libs.join(format!("zlib-1.0-rev1-wasm32-{}", key(44)));
+    let lock = |canonical: &Path| build_lock_path(canonical).unwrap();
+    for canonical in [&cached, &collected, &idle, &held, &young] {
+        fs::write(lock(canonical), b"").unwrap();
+    }
+    for canonical in [&cached, &collected, &idle, &held] {
+        set_mtime(&lock(canonical), two_days_ago);
+    }
+    let (holder, waited) = KeyBuildLock::acquire(&held, |_| {}).unwrap();
+    assert!(!waited);
+
+    let report = apply(&cache, &policy());
+
+    assert!(lock(&cached).is_file(), "a cached generation keeps its lock");
+    assert!(!collected.exists() && !lock(&collected).exists());
+    assert!(!lock(&idle).exists(), "an idle orphan lock is reclaimed");
+    assert!(lock(&held).is_file(), "a held lock must never be removed");
+    assert!(lock(&young).is_file(), "an orphan lock younger than a day stays");
+    assert_eq!(report.plan.unrecognized_entries, 0, "lock files are recognized");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let reclaimed_locks = report
+        .plan
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.category == Category::BuildLock)
+        .count();
+    assert_eq!(reclaimed_locks, 2);
+    drop(holder);
+}
+
+#[test]
 fn dry_run_removes_nothing() {
     let cache = cache();
     let old_key = key(13);

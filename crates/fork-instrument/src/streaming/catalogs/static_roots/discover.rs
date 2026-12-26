@@ -10,7 +10,7 @@ struct Discovery<'s, 'a> {
     roots: Vec<Root>,
     globals: BTreeMap<u32, u32>,
     metadata: usize,
-    work: usize,
+    work: crate::limits::Work,
 }
 #[derive(Clone, Copy)]
 enum Initializer {

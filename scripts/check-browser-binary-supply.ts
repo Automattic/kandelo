@@ -1,7 +1,7 @@
 /**
- * Does the supported build supply every binary something needs?
+ * Which built files does something need, and did a build publish them all?
  *
- * Two kinds of consumer name package outputs and expect their bytes at
+ * Three kinds of consumer name package outputs and expect their bytes at
  * runtime:
  *   - VFS images record lazy files and lazy archives. What an image needs is
  *     declared before it is built, as the image package's dependency closure,
@@ -9,18 +9,17 @@
  *     image itself lists exactly what it references.
  *   - The browser app imports some outputs directly (`@binaries/...`, or a
  *     relative import into a binary mirror), as
- *     apps/browser-demos/browser-binary-imports.mjs finds them. Nothing else
- *     declares those, so they are checked here.
+ *     apps/browser-demos/browser-binary-imports.mjs finds them.
  *   - The Node CLI declares package-backed built-ins with optionalBinary.
  *     Each path is resolved during startup, so those owners are selected too.
  *
  * Modes (repo root, inside scripts/dev-shell.sh):
- *   node node_modules/tsx/dist/cli.mjs scripts/check-browser-binary-supply.ts
- *       Each browser import must be an output of a package the supported set
- *       builds. On success, print `name/arch` for the package owning each
- *       browser import: a default build seeds its selection with these
- *       beside the products. The local-build engine runs this once, before
- *       a whole-tree build.
+ *   node node_modules/tsx/dist/cli.mjs scripts/check-browser-binary-supply.ts \
+ *       --demands
+ *       Print the files the browser app and the Node CLI name directly, as
+ *       JSON. Nothing else declares that need, so before a whole-tree build
+ *       the local-build engine (tools/xtask/src/local_build.rs) checks that a
+ *       supported package produces each one, and selects those packages.
  *   ... --published <dir>
  *       After a build: each browser import, the artifacts behind the
  *       browser's virtual modules (kernel, rootfs, image writer), and every
@@ -32,11 +31,7 @@ import { parse } from "@babel/parser";
 import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  browserBinariesImports,
-  localOnlyBrowserImports,
-  packageOutputOwners,
-} from "./browser-binary-package-roots.mjs";
+import { browserBinariesImports } from "../apps/browser-demos/browser-binary-imports.mjs";
 import { readLocalSupportedSet } from "./local-supported-set.mjs";
 import { loadVfsProductCatalog } from "./vfs-product-catalog.mjs";
 import { imageLazyReferences, type ImageLazyReference } from "./vfs-image-lazy-references.ts";
@@ -54,7 +49,8 @@ export interface BinaryDemand {
   bytes?: number;
 }
 
-type Owner = { packageName: string; arch: string };
+/** A browser and conformance fixture `scripts/build-programs.sh` builds. */
+const localOnlyBrowserImports = new Set(["programs/wasm32/fbtest.wasm"]);
 
 /** The browser app's required binary imports. Optional gallery globs are
  *  excluded: those artifacts are the app's documented optional boundary, and
@@ -109,61 +105,6 @@ function readSupportedSet(repoRoot: string) {
   return readLocalSupportedSet(
     readFileSync(join(repoRoot, "packages/sets/local-supported.toml"), "utf8"),
   );
-}
-
-/** The packages the supported set builds (see readLocalSupportedSet). */
-export function supportedPackageNames(repoRoot = defaultRepoRoot): Set<string> {
-  return readSupportedSet(repoRoot).builtPackages;
-}
-
-/**
- * Demands no supported package produces, one diagnostic line each. Pure:
- * `owners` maps a mirror path to the registry package whose declared output
- * it is, and `supported` is the set of packages the supported build builds.
- */
-export function classifyUnsupplied(
-  demands: readonly BinaryDemand[],
-  owners: ReadonlyMap<string, { packageName: string }>,
-  supported: ReadonlySet<string>,
-): string[] {
-  const problems: string[] = [];
-  for (const { binary, consumers } of demands) {
-    const owner = owners.get(binary);
-    const neededBy = `needed by ${consumers.join("; ")}`;
-    if (owner === undefined) {
-      problems.push(`${binary}: no registry package declares this output (${neededBy})`);
-    } else if (!supported.has(owner.packageName)) {
-      problems.push(
-        `${binary}: produced by ${owner.packageName}, which packages/sets/local-supported.toml ` +
-          `does not build (${neededBy})`,
-      );
-    }
-  }
-  return problems;
-}
-
-export function unsuppliedBinaryDemands(
-  repoRoot = defaultRepoRoot,
-  demands = hostProgramDemands(repoRoot),
-): string[] {
-  return classifyUnsupplied(
-    demands,
-    packageOutputOwners(repoRoot) as Map<string, Owner>,
-    supportedPackageNames(repoRoot),
-  );
-}
-
-/** `name/arch` of the package owning each demand, sorted and distinct. */
-export function demandedPackages(
-  demands: readonly BinaryDemand[],
-  owners: ReadonlyMap<string, Owner>,
-): string[] {
-  const nodes = new Set<string>();
-  for (const { binary } of demands) {
-    const owner = owners.get(binary);
-    if (owner !== undefined) nodes.add(`${owner.packageName}/${owner.arch}`);
-  }
-  return [...nodes].sort();
 }
 
 /**
@@ -315,7 +256,7 @@ export function unpublishedBinaryDemands(
 }
 
 function main(argv: string[]): number {
-  const usage = "usage: check-browser-binary-supply.ts [--published <dir>]\n";
+  const usage = "usage: check-browser-binary-supply.ts <--demands | --published <dir>>\n";
   if (argv.length === 2 && argv[0] === "--published") {
     const published = resolve(argv[1]!);
     const unpublished = unpublishedBinaryDemands(published, mergeDemands([
@@ -331,23 +272,12 @@ function main(argv: string[]): number {
     );
     return 1;
   }
-  if (argv.length !== 0) {
-    process.stderr.write(usage);
-    return 2;
-  }
-  const demands = hostProgramDemands();
-  const owners = packageOutputOwners(defaultRepoRoot) as Map<string, Owner>;
-  const unsupplied = classifyUnsupplied(demands, owners, supportedPackageNames());
-  if (unsupplied.length === 0) {
-    for (const node of demandedPackages(demands, owners)) process.stdout.write(`${node}\n`);
+  if (argv.length === 1 && argv[0] === "--demands") {
+    process.stdout.write(`${JSON.stringify(hostProgramDemands())}\n`);
     return 0;
   }
-  process.stderr.write(
-    "Binaries a host consumer names that no supported package produces:\n" +
-      unsupplied.map((line) => `  ${line}\n`).join("") +
-      "Add the producing package to packages/sets/local-supported.toml, or remove the import.\n",
-  );
-  return 1;
+  process.stderr.write(usage);
+  return 2;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

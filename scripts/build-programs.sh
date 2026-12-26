@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build user programs (programs/*.c) into local-binaries/programs/.
-# The resolver (host/src/binary-resolver.ts) prefers local-binaries/
+# The resolver (crates/artifact-resolver) prefers local-binaries/
 # over binaries/, so locally-built binaries automatically override
 # whatever the fetcher placed under `binaries/`.
 # Compiles and links through this checkout's SDK drivers (sdk/bin/), the
@@ -26,6 +26,10 @@ for archive in libc libdrm libgbm libEGL libGLESv2; do
 done
 
 python3 "$REPO_ROOT/scripts/build-program-baseline.py"
+# Record what this build compiles before it starts: a source edited while it
+# runs then misses the stamp, and the next run.sh check rebuilds.
+source "$REPO_ROOT/scripts/program-build-inputs.sh"
+PROGRAM_BUILD_INPUTS="$(program_build_input_hash "$REPO_ROOT")"
 BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$REPO_ROOT"
 BROWSER_MEMORY64_FIXTURES_MANIFEST="$REPO_ROOT/scripts/browser-memory64-example-fixtures.txt"
 # shellcheck source=/dev/null
@@ -53,17 +57,11 @@ if [ -L "$PROGRAM_PACKAGE_INDEX" ]; then
     echo "Error: program package ownership index must be a regular file, not a symlink: $PROGRAM_PACKAGE_INDEX" >&2
     exit 1
 fi
-if [ ! -f "$PROGRAM_PACKAGE_INDEX" ]; then
-    # The index is a generated artifact (gitignored). build.sh / local-build
-    # normally emit it first; regenerate it here so a standalone invocation
-    # still derives the ownership set from an up-to-date projection.
-    HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-    cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
-        build-deps program-index \
-        --source-repo-root "$REPO_ROOT" \
-        "$REPO_ROOT/packages/registry" \
-        "$PROGRAM_PACKAGE_INDEX"
-fi
+# The index is generated (gitignored) and may describe an older registry.
+"$(bash "$REPO_ROOT/scripts/prepare-xtask.sh")" build-deps program-index \
+    --source-repo-root "$(cd "$REPO_ROOT" && pwd -P)" \
+    "$REPO_ROOT/packages/registry" \
+    "$PROGRAM_PACKAGE_INDEX"
 PACKAGE_OWNED_PROGRAM_MIRRORS="$(
     node - "$PROGRAM_PACKAGE_INDEX" <<'NODE'
 const fs = require("node:fs");
@@ -996,6 +994,10 @@ for src in "$REPO_ROOT/programs/"*.c; do
             build_program "$src" "$OUT_DIR_32" \
                 --kandelo-thread-slots 8
             ;;
+        thread-limit.c)
+            build_program "$src" "$OUT_DIR_32" \
+                --kandelo-thread-slots 2
+            ;;
         *)
             build_program "$src" "$OUT_DIR_32"
             ;;
@@ -1573,4 +1575,6 @@ fi
 echo "==> Stamping ABI contract digest on locally built programs..."
 stamp_built_program_outputs
 
+mkdir -p "$(dirname "$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP")"
+write_build_stamp "$REPO_ROOT/$PROGRAM_BUILD_INPUT_STAMP" "$PROGRAM_BUILD_INPUTS"
 echo "Programs built."

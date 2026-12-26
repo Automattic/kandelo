@@ -105,11 +105,9 @@ export const FORTRAN_SMOKE_OUTPUT = /^fortran-spike-ok 42$/m;
 
 /**
  * The guest Zig smoke project (sdk/zig/guest/smoke): a single-file build and a
- * `zig build` project, each linked through the guest SDK and run. Without
- * `zigBuild` only the single-file build runs (WebKit's native stack cannot
- * compile the build runner; docs/browser-support.md "Engine stack depth").
+ * `zig build` project, each linked through the guest SDK and run.
  */
-export function zigSmokeProbe(repoRoot: string, zigBuild = true): string {
+export function zigSmokeProbe(repoRoot: string): string {
   const smoke = join(repoRoot, "sdk/zig/guest/smoke");
   return [
     "mkdir -p zig-smoke",
@@ -120,7 +118,8 @@ export function zigSmokeProbe(repoRoot: string, zigBuild = true): string {
     "zig version",
     "zig build-exe main.zig -femit-bin=main.wasm",
     "./main.wasm",
-    ...(zigBuild ? ["zig build -j1", "./zig-out/bin/guest-zig-smoke.wasm"] : []),
+    "zig build -j1",
+    "./zig-out/bin/guest-zig-smoke.wasm",
     "cd ..",
   ].join("\n");
 }

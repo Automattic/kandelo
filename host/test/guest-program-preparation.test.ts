@@ -16,7 +16,7 @@ describe("normal-package guest preparation", () => {
   let sequence = 0;
   const input = frozenPreparationSource();
   const originalPath = `/work/originals/${createHash("sha256").update(input).digest("hex")}.wasm`;
-  const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
+  const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
 
   async function run(argv: string[], path = "/bin/wasm-fork-instrument", uid = 1000) {
     const id = `guest-preparation-${++sequence}`;
@@ -54,7 +54,7 @@ describe("normal-package guest preparation", () => {
     writeFileSync(join(work, "input.wasm"), input, { mode: 0o755 });
     execFileSync(resolve(import.meta.dirname, "../../scripts/run-wasm-fork-instrument.sh"), [
       join(work, "input.wasm"), "-o", join(work, "output.wasm"), "--original-store", work,
-      "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
+      "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
     ], { timeout: 120_000, stdio: "pipe", env: { ...process.env, BINARYEN_CORES: "1" } });
     expected = readFileSync(join(work, "output.wasm"));
     image = await createProgramCompatibilityImage();

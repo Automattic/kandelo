@@ -5394,7 +5394,6 @@ describe("WebAssembly memory write audit", () => {
         "runtime/g.mjs",
         "runtime/h.cjs",
         "runtime/vitest.graphics.config.ts",
-        "scripts/resolve-binary.ts",
       ];
       for (const relative of expected) {
         mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
@@ -5409,15 +5408,6 @@ describe("WebAssembly memory write audit", () => {
       writeFileSync(
         path.join(runtime, "generated", "ignored.js"),
         "export {};\n",
-      );
-      mkdirSync(path.join(root, "scripts"), { recursive: true });
-      writeFileSync(
-        path.join(root, "scripts", "resolve-binary.ts"),
-        "export {};\n",
-      );
-      writeFileSync(
-        path.join(root, "scripts", "resolve-binary.bundle.mjs"),
-        "// generated fixture\nexport {};\n",
       );
       mkdirSync(path.join(root, "dist"), { recursive: true });
       writeFileSync(path.join(root, "dist", "ignored.js"), "export {};\n");

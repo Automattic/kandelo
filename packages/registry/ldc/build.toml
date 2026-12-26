@@ -13,6 +13,7 @@ inputs = [
   # (docs/package-management.md, "Building inside Kandelo").
   "scripts/guest-build.sh",
   "scripts/guest-build.ts",
+  "tools/xtask/src/guest_build.rs",
   "host/src",
   "cargo:runtime-core",
   "scripts/run-wasm-fork-instrument.sh",
@@ -39,4 +40,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "6cb69d76fc8645e46239a18b6c4962b33b898912"
-revision = 1
+revision = 2

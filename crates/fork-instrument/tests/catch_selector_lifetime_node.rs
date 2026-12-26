@@ -285,7 +285,7 @@ const MERGED_NORMAL_AFTER_CATCH: &str = r#"
 
 fn instrument_fixture(source: &str) -> Vec<u8> {
     let input = wat::parse_str(source).expect("parse catch lifetime fixture");
-    instrument(&input, &Options::default()).expect("instrument catch lifetime fixture")
+    instrument(&input, &Options::replay()).expect("instrument catch lifetime fixture")
 }
 
 #[test]

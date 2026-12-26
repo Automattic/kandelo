@@ -23,7 +23,6 @@ import {
 import { ForkFunctionCatalog } from "./fork-function-catalog";
 import {
   FORK_GC_FIELD_ALLOCATION_DEPENDENCY,
-  FORK_GC_FIELD_MUTABLE,
   FORK_GC_FIELD_REFERENCE,
   FORK_GC_LAYOUT_DEFAULTABLE_SHELL,
   FORK_GC_LAYOUT_REQUIRES_PROVENANCE,
@@ -951,6 +950,25 @@ export class ForkReferenceTransaction {
       this.scratchChunks.pop();
       this.scratchCapacityBytes -= tail.size;
       this.deallocateScratch!(tail.addr, tail.size);
+    }
+  }
+
+  /**
+   * Return the chunk kept for the next reservation. A vfork child calls this
+   * when it has attached: restoring a reference table can have decoded through
+   * the child's bounded workspace, which must end the attach unused.
+   */
+  releaseIdleScratch(): void {
+    this.requireActivePhase("release idle reference scratch");
+    if (this.scratchReservations.length !== 0) {
+      throw new Error(
+        `${this.label} has ${this.scratchReservations.length} live scratch reservation(s)`,
+      );
+    }
+    while (this.scratchChunks.length > 0) {
+      const chunk = this.scratchChunks.pop()!;
+      this.scratchCapacityBytes -= chunk.size;
+      this.deallocateScratch!(chunk.addr, chunk.size);
     }
   }
 

@@ -102,6 +102,36 @@ impl Declaration {
         })
     }
 
+    /// The tree's declared fields for `vfs-image entries --json`.
+    pub(super) fn describe(&self, out: &mut serde_json::Map<String, serde_json::Value>) {
+        out.insert("artifact".into(), self.name.clone().into());
+        if let Some(relative) = &self.relative {
+            out.insert(
+                "artifactSrc".into(),
+                relative.to_string_lossy().into_owned().into(),
+            );
+        }
+        let modes = match self.modes {
+            Modes::Default => "default",
+            Modes::Executable => "preserve-executable",
+            Modes::Preserve => "preserve",
+        };
+        out.insert("treeModes".into(), modes.into());
+        let symlinks = match self.symlinks {
+            Symlinks::Reject => "reject",
+            Symlinks::Preserve => "preserve",
+            Symlinks::Dereference => "dereference",
+        };
+        out.insert("treeSymlinks".into(), symlinks.into());
+        if !self.exclusions.is_empty() {
+            let patterns = self.exclusions.iter().map(|exclusion| match exclusion {
+                Exclusion::Path(path) | Exclusion::Descendants(path) => path.clone(),
+                Exclusion::Suffix(suffix) => format!("*{suffix}"),
+            });
+            out.insert("treeExclude".into(), patterns.collect::<Vec<_>>().into());
+        }
+    }
+
     fn child_mode(&self, stat: &fs::Metadata) -> u32 {
         let mode = stat.permissions().mode();
         match self.modes {

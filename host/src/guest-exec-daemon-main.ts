@@ -4,7 +4,7 @@
  * The first guest shim of a container starts it, with only
  * `KANDELO_GUEST_SOCKET` in its environment; everything else comes from the
  * configuration file the image carries (`KANDELO_GUEST_CONFIG`, default
- * `/opt/kandelo/etc/guest-daemon.json`). It boots one machine, then serves
+ * `/etc/opt/kandelo/guest-daemon.json`). It boots one machine, then serves
  * shims on the socket until it is stopped.
  *
  * `--seed` boots the machine and stops it again. Booting creates each
@@ -20,9 +20,8 @@ import { setFlagsFromString } from "node:v8";
 
 import { GuestExecDaemon } from "./guest-exec-daemon";
 import { NodeKernelHost } from "./node-kernel-host";
-import { SDK_DRIVER_PROGRAMS } from "./sdk-tool-delegation";
 
-/** `/opt/kandelo/etc/guest-daemon.json`, written when the image is built. */
+/** `/etc/opt/kandelo/guest-daemon.json`, written when the image is built. */
 export interface GuestDaemonConfig {
   /** The guest root image (`.kandelo-disk`). */
   image: string;
@@ -44,17 +43,11 @@ export interface GuestDaemonConfig {
    * Docker build has none of the runner's), unless `seedFromImage` creates
    * it from the image.
    *
-   * `exclusiveNativeWriters` lets guest programs append (`>>`, logs,
-   * git's reflogs, `$GITHUB_ENV`): the host can report where an append
-   * ended only when no native writer races the guest's. In a job container
-   * the native writers are the runner between steps and delegated tools
-   * writing their own outputs.
-   *
    * `nativePermissions` writes the guest's permission bits to the native
    * files too, for a directory that outlives the daemon: a Docker build
    * keeps /usr/local as the next image layer.
    */
-  mounts: Array<{ path: string; readonly?: boolean; seedFromImage?: boolean; exclusiveNativeWriters?: boolean; nativePermissions?: boolean }>;
+  mounts: Array<{ path: string; readonly?: boolean; seedFromImage?: boolean; nativePermissions?: boolean }>;
   /** Run the guest's SDK compiler and linker natively (docs/sdk-guide.md). */
   sdkToolDelegation?: {
     /** The native `kandelo-cc`. */
@@ -96,7 +89,7 @@ async function main(): Promise<void> {
   // The shebang that starts the daemon can pass only one argument to node.
   setFlagsFromString("--no-lazy");
   const seedOnly = process.argv.includes("--seed");
-  const configPath = process.env.KANDELO_GUEST_CONFIG || "/opt/kandelo/etc/guest-daemon.json";
+  const configPath = process.env.KANDELO_GUEST_CONFIG || "/etc/opt/kandelo/guest-daemon.json";
   const socketPath = process.env.KANDELO_GUEST_SOCKET || "/run/kandelo/guest.sock";
   const config = readConfig(configPath);
   Object.assign(process.env, config.env ?? {});
@@ -119,11 +112,9 @@ async function main(): Promise<void> {
       uid: config.uid,
       gid: config.gid,
       seedFromImage: mount.seedFromImage,
-      exclusiveNativeWriters: mount.exclusiveNativeWriters,
       nativePermissions: mount.nativePermissions,
     })),
     sdkToolDelegation: delegation === undefined ? undefined : {
-      programs: SDK_DRIVER_PROGRAMS,
       driver: delegation.driver,
       env: delegation.env,
       onDecision: (decision) => {

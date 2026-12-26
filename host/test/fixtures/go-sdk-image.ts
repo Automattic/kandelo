@@ -9,6 +9,10 @@ export const goSdkProbeOutput = [
   "Go file I/O OK",
   "Go loopback TCP OK",
   "Go subprocess OK",
+  "Go exec OK",
+  "Go syscall package OK",
+  "Go SA_RESTART OK",
+  "Go system certificate roots OK",
   "Go shutdown OK",
   "Go loop preemption OK",
 ].join("\n") + "\n";

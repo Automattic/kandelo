@@ -498,9 +498,9 @@ if [ ${#SPECIFIC_TESTS[@]} -eq 0 ]; then
     done
 fi
 abi_contract_stamp_prepare || exit 1
-# shellcheck source=scripts/conformance-program-index.sh
-source "$REPO_ROOT/scripts/conformance-program-index.sh"
-conformance_program_index_prepare || exit 1
+# Every case starts its own Node process. Give them all this xtask, so none
+# builds its own.
+export WASM_POSIX_XTASK_BIN="$KANDELO_ABI_STAMP_XTASK"
 conformance_check_node_rootfs || exit 1
 CASE_SETUP_FILE="$(mktemp)"
 trap 'rm -f "$CASE_SETUP_FILE"' EXIT

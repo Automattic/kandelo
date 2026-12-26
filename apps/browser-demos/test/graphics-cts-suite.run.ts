@@ -92,7 +92,7 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
   document.body.replaceChildren(canvas);
   const channel = new MessageChannel();
   scope.__ctsSuiteDisplay = { detach: attachKgpuDisplaySink(canvas, channel.port2), channel };
-  const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append,
+  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: append, onStderr: append,
     gpuExecutorUrl: executorUrl, displayPort: channel.port1,
     onHostDiagnostic: (diagnostic: { source?: string; message?: string }) => {
       if (state.diagnostics.length < 64) state.diagnostics.push(diagnostic);

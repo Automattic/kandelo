@@ -1,7 +1,7 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries.ts";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { withProgramIndexFreshness } from "../../host/src/binary-resolver";
 import { resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
 import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS, SHELL_LAZY_DATA_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
@@ -25,15 +25,17 @@ function member(resolverPath: string): string {
 }
 
 function rootfsLazyAddresses(): string[] {
-  const mapping = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
-  return parseManifest(mapping).flatMap(entry =>
+  return manifestEntries(
+    fileURLToPath(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url)),
+  ).flatMap(entry =>
     entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
 }
 
 describe("lazy deployment URL closure", () => {
   it("binds each lazy URI to a declared member of its actual producer", () => {
-    const index = withProgramIndexFreshness(() =>
-      JSON.parse(readFileSync(new URL("../../packages/registry/program-packages.json", import.meta.url), "utf8")),
+    // The suite's global setup has just generated this file.
+    const index = JSON.parse(
+      readFileSync(new URL("../../packages/registry/program-packages.json", import.meta.url), "utf8"),
     ) as {
       packages: Record<string, { members: { mirrorPath: string }[] }>;
     };

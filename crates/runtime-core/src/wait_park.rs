@@ -83,6 +83,22 @@ pub struct PsyncResume {
     order: u64,
 }
 
+/// A thread that waits for its process to go on.
+struct Held {
+    pid: u32,
+    tid: u32,
+    generation: u64,
+}
+
+/// Process `pid` was stopped or went on, as `si_code` and `si_status` of its
+/// parent's SIGCHLD say.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StopNotice {
+    pub pid: u32,
+    pub code: i32,
+    pub status: i32,
+}
+
 /// How the kernel answers a park, by the way it ends.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Resume {
@@ -129,6 +145,11 @@ pub enum Resume {
     /// one of its kgpu wake sources fires and publishes the result through
     /// the ordinary completion queue.
     Kgpu(crate::dri::kgpu::KgpuPark),
+    /// The caller of `posix_spawn`, while its program with this number starts
+    /// (`crate::program_control`). Only the launch's own answer ends it. No
+    /// signal does: POSIX gives the call no EINTR, and the answer is what says
+    /// whether there is a child.
+    Launch(u64),
 }
 
 impl Resume {
@@ -142,7 +163,8 @@ impl Resume {
             | Resume::SigTimed(_)
             | Resume::Epoll(_)
             | Resume::Retry(_)
-            | Resume::Kgpu(_) => 0,
+            | Resume::Kgpu(_)
+            | Resume::Launch(_) => 0,
         }
     }
 
@@ -155,7 +177,9 @@ impl Resume {
             // A transfer's deadline is SO_RCVTIMEO/SO_SNDTIMEO, which POSIX
             // reports as EAGAIN/EWOULDBLOCK.
             Resume::Retry(crate::wait_retry::RetryOp::Transfer { .. }) => -(Errno::EAGAIN as i32),
-            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) => -(Errno::ETIMEDOUT as i32),
+            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
+                -(Errno::ETIMEDOUT as i32)
+            }
             // POSIX: a sigtimedwait whose timeout passes fails with EAGAIN.
             Resume::SigTimed(_) => -(Errno::EAGAIN as i32),
             // A DRM-style fence wait that runs out reports ETIME.
@@ -180,6 +204,7 @@ impl Resume {
             // The kgpu import returns its result directly and has no libc
             // restart path, so an interrupted wait is EINTR to the driver.
             Resume::Kgpu(_) => wire::FLAG_SUPPRESS_RESTART,
+            Resume::Launch(_) => wire::FLAG_SUPPRESS_RESTART,
         }
     }
 
@@ -255,6 +280,8 @@ pub struct Parks {
     queue: WaitQueue,
     resume: BTreeMap<WaiterId, Resume>,
     completions: VecDeque<Completion>,
+    /// Threads of stopped processes that came to the kernel ([`Self::hold`]).
+    held: Vec<Held>,
     /// Set by every signal generation; cleared by the sweep that consumes it.
     signals_dirty: bool,
     /// Processes a new park asked to have swept (see [`Self::park`]); a
@@ -269,8 +296,10 @@ pub struct Parks {
     /// pass that re-polls parked `wait4`/`waitid` callers.
     children_dirty: bool,
     /// Processes whose exit is recorded but not yet announced to the parent
-    /// (SIGCHLD, or the SA_NOCLDWAIT auto-reap); see [`note_child_exited`].
+    /// (SIGCHLD, or the SA_NOCLDWAIT auto-reap); see [`note_process_ended`].
     exit_notices: Vec<u32>,
+    /// Stops and continues that are not yet announced to the parent.
+    stop_notices: Vec<StopNotice>,
     /// Wake sources that fired since the last re-execution pass: advisory
     /// lock state, a pipe's readiness. Parked re-executable calls waiting on
     /// one of them are re-run by the next settle.
@@ -285,6 +314,28 @@ pub struct Parks {
     epoll_dirty: bool,
     epoll_probe_at: Option<MonotonicNs>,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
+    /// Parks whose thread sleeps in a direct syscall (the in-thread kernel)
+    /// instead of on a channel, by generation: the task, and its result once
+    /// decided. Finishing one stores the result and wakes the sleeper; no
+    /// completion is queued for a host to publish.
+    direct: BTreeMap<u64, DirectPark>,
+    /// A direct park with a deadline was added since the last check: the
+    /// host must re-arm its park timer (`kernel_wait_next_timeout_ns`).
+    direct_deadlines_changed: bool,
+}
+
+/// A park claimed by a direct sleeper; see [`Parks::claim_direct`].
+#[derive(Clone, Copy, Debug)]
+struct DirectPark {
+    pid: u32,
+    tid: u32,
+    result: Option<(i32, u32)>,
+    /// The blocked-retry token of a decided request that pins its
+    /// descriptor (a blocking lock request), which the sleeper releases
+    /// before its call returns; 0 for none. A channel waiter's pin is
+    /// released through `take_released_retry_bindings` when its completion
+    /// is drained, but a direct sleeper queues no completion.
+    retry_token: i64,
 }
 
 impl Default for Parks {
@@ -299,12 +350,14 @@ impl Parks {
             queue: WaitQueue::new(),
             resume: BTreeMap::new(),
             completions: VecDeque::new(),
+            held: Vec::new(),
             signals_dirty: false,
             sweep_pids: Vec::new(),
             last_park: None,
             eagain_final: false,
             children_dirty: false,
             exit_notices: Vec::new(),
+            stop_notices: Vec::new(),
             dirty_sources: Vec::new(),
             released_retry_bindings: Vec::new(),
             next_psync_order: 0,
@@ -313,7 +366,72 @@ impl Parks {
             epoll_dirty: false,
             epoll_probe_at: None,
             finished_epoll: Vec::new(),
+            direct: BTreeMap::new(),
+            direct_deadlines_changed: false,
         }
+    }
+
+    /// The park `generation` belongs to a thread that sleeps on its own
+    /// wake word in a direct syscall. Whatever ends it -- a wake, a deadline,
+    /// a signal or cancellation sweep -- stores the result for that thread
+    /// ([`Self::take_direct`]) and wakes it through the sleep queue.
+    /// Returns whether the park has a deadline, which the host's park timer
+    /// must then cover (see [`Self::take_direct_deadlines_changed`]).
+    pub fn claim_direct(&mut self, generation: u64) -> bool {
+        let Some(park) = self.queue.iter().find(|park| park.channel.0 == generation) else {
+            return false;
+        };
+        let deadline = park.deadline.is_some();
+        let (pid, tid) = (park.pid, park.tid);
+        self.direct.insert(generation, DirectPark { pid, tid, result: None, retry_token: 0 });
+        self.direct_deadlines_changed |= deadline;
+        deadline
+    }
+
+    /// The result of the direct park `generation` once something ended it:
+    /// the syscall's value and completion flags, and the blocked-retry token
+    /// the caller must release before the call returns (0 for none; see
+    /// `DirectPark::retry_token`). Releases the claim.
+    pub fn take_direct(&mut self, generation: u64) -> Option<(i32, u32, i64)> {
+        let park = self.direct.get(&generation)?;
+        let (value, flags) = park.result?;
+        let token = park.retry_token;
+        self.direct.remove(&generation);
+        Some((value, flags, token))
+    }
+
+    /// The direct sleeper of `generation` ends its wait itself (a signal,
+    /// a cancellation, a deadline it observed, or a fallback): drop the park
+    /// without a result. A result already decided is dropped too; the caller
+    /// checks [`Self::take_direct`] first.
+    ///
+    /// Returns the blocked-retry token of a dropped request that pins its
+    /// descriptor (a blocking lock request), which the caller must release:
+    /// a completion queues that release (`take_released_retry_bindings`),
+    /// but a withdrawn park is not completed. Otherwise 0.
+    pub fn withdraw_direct(&mut self, generation: u64) -> i64 {
+        let Some(park) = self.direct.remove(&generation) else { return 0 };
+        if park.result.is_some() {
+            // Decided but not taken: the decision already removed the park,
+            // and its pin is the caller's to release.
+            return park.retry_token;
+        }
+        let token = self
+            .queue
+            .iter()
+            .find(|sleeper| sleeper.channel.0 == generation)
+            .and_then(|sleeper| match self.resume.get(&sleeper.id) {
+                Some(Resume::Retry(op)) if op.pins_descriptor() => Some(op.token()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        self.retire_task(park.pid, park.tid);
+        token
+    }
+
+    /// Whether a direct park with a deadline was added since the last call.
+    pub fn take_direct_deadlines_changed(&mut self) -> bool {
+        core::mem::take(&mut self.direct_deadlines_changed)
     }
 
     pub fn len(&self) -> usize {
@@ -329,8 +447,47 @@ impl Parks {
             || self.completions.iter().any(|completion| completion.pid == pid && completion.tid == tid)
     }
 
+    /// Whether a process ended that its parent was not told of yet. That can
+    /// be too early for a child that `posix_spawn` has not returned.
+    pub fn exits_unannounced(&self) -> bool {
+        !self.exit_notices.is_empty()
+    }
+
     pub fn pending_completions(&self) -> usize {
         self.completions.len()
+    }
+
+    /// Keep thread `tid` of the stopped process `pid` from going on, at the
+    /// boundary of a system call. Returns the generation of its wait, which
+    /// ends with `FLAG_CONTINUED` once the process goes on.
+    ///
+    /// A process cannot be stopped anywhere else: a thread that computes
+    /// comes here with its next call.
+    pub fn hold(&mut self, pid: u32, tid: u32) -> u64 {
+        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid) {
+            return held.generation;
+        }
+        let channel = self.queue.open_channel();
+        self.queue.release_channel(channel);
+        self.held.push(Held { pid, tid, generation: channel.0 });
+        channel.0
+    }
+
+    /// The threads that are held, with their processes.
+    pub fn held(&self) -> Vec<(u32, u32)> {
+        self.held.iter().map(|held| (held.pid, held.tid)).collect()
+    }
+
+    /// Let every thread of `pid` go on that is held.
+    pub fn let_go(&mut self, pid: u32) {
+        let completions = &mut self.completions;
+        self.held.retain(|&Held { pid: of, tid, generation }| {
+            if of == pid {
+                let flags = wire::FLAG_CONTINUED;
+                completions.push_back(Completion { generation, pid, tid, value: 0, flags, remainder: None });
+            }
+            of != pid
+        });
     }
 
     /// Park `(pid, tid)` until one of `sources` fires or `deadline` passes.
@@ -382,7 +539,13 @@ impl Parks {
     }
 
     fn finish_with(&mut self, wakeup: Wakeup, value: i32, flags: u32, remainder: Option<Remainder>) {
+        let direct = self.direct.contains_key(&wakeup.channel.0);
+        let mut retry_token = 0;
         match self.remove_resume(wakeup.id) {
+            // A direct sleeper releases its own pin before its call returns
+            // (`take_direct`); a channel waiter's is released when its
+            // completion is drained.
+            Some(Resume::Retry(op)) if op.pins_descriptor() && direct => retry_token = op.token(),
             Some(Resume::Retry(op)) if op.pins_descriptor() => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
@@ -395,6 +558,13 @@ impl Parks {
             _ => {}
         }
         self.queue.release_channel(wakeup.channel);
+        if let Some(park) = self.direct.get_mut(&wakeup.channel.0) {
+            park.result = Some((value, flags));
+            park.retry_token = retry_token;
+            #[cfg(feature = "direct-entry")]
+            crate::sleepq::wake_park(wakeup.channel.0);
+            return;
+        }
         self.completions.push_back(Completion {
             generation: wakeup.channel.0,
             pid: wakeup.pid,
@@ -828,11 +998,46 @@ impl Parks {
         }
     }
 
+    /// The task that waits for program `id` to start, if it still does.
+    pub fn launch_waiter(&self, id: u64) -> Option<(u32, u32)> {
+        let source = WakeSource::Launch(id);
+        self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| (sleeper.pid, sleeper.tid))
+    }
+
+    /// Answer the call that waits for program `id` to start.
+    pub fn finish_launch(&mut self, id: u64, value: i32) {
+        let source = WakeSource::Launch(id);
+        let waiter = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| sleeper.id);
+        if let Some(wakeup) = waiter.and_then(|waiter| self.queue.remove_with_reason(waiter, WakeReason::Source(source))) {
+            self.finish(wakeup, value, 0);
+        }
+    }
+
     /// Record that `source` fired, if anything is parked to care.
     pub fn note_source_ready(&mut self, source: WakeSource) {
-        if !self.queue.is_empty() && !self.dirty_sources.contains(&source) {
+        // A source no park waits for is dropped, so it leaves nothing to
+        // settle. A kgpu source can concern a park registered on another
+        // one (`KgpuPark::concerned_by`), so it is kept for any park.
+        let concerns = |sleeper: &crate::wait_queue::Sleeper| {
+            crate::dri::kgpu::is_kgpu_source(source) || sleeper.sources.contains(&source)
+        };
+        if !self.dirty_sources.contains(&source) && self.queue.iter().any(concerns) {
             self.dirty_sources.push(source);
         }
+    }
+
+    /// Whether something happened that the next settle must act on for a
+    /// parked call: a source fired, a signal was generated or a child
+    /// changed. A park that nothing has touched is no work, however many
+    /// there are. Nor is the sweep a new park asks for (`sweep_pids`): the
+    /// host settles right after a channel call parks, and an in-thread call
+    /// looks for its own pending signal before it sleeps.
+    pub fn awaits_settle(&self) -> bool {
+        !self.queue.is_empty()
+            && (!self.dirty_sources.is_empty()
+                || self.epoll_dirty
+                || self.signals_dirty
+                || self.children_dirty)
     }
 
     /// Decide the re-executed call `id` of `(pid, tid)`.
@@ -912,8 +1117,10 @@ impl Parks {
                 stops.push((sleeper.pid, sleeper.tid, signum));
                 continue;
             }
-            if matches!(self.resume.get(&sleeper.id), Some(Resume::Retry(op)) if !op.signal_interrupts()) {
-                continue;
+            match self.resume.get(&sleeper.id) {
+                Some(Resume::Retry(op)) if !op.signal_interrupts() => continue,
+                Some(Resume::Launch(_)) => continue,
+                _ => {}
             }
             interrupt.push((sleeper.id, matches!(handler, SignalHandler::Handler(_))));
         }
@@ -951,7 +1158,8 @@ impl Parks {
     }
 
     /// `pthread_cancel` reached a thread parked here: end the park with
-    /// `EINTR`. Returns whether a park existed.
+    /// `EINTR`. Returns whether a park existed. A thread that is held stays
+    /// held, and acts on the cancellation when it goes on.
     pub fn cancel_task(&mut self, pid: u32, tid: u32) -> bool {
         if let Some(id) = self.psync_task_waiter(pid, tid) {
             if crate::psync::condition_ended(self, id, ConditionWake::Cancelled, i64::MIN) {
@@ -975,6 +1183,8 @@ impl Parks {
         for wakeup in self.queue.cancel_task(pid, tid) {
             self.forget(wakeup);
         }
+        self.held.retain(|held| held.pid != pid || held.tid != tid);
+        self.retire_direct(|park| park.pid == pid && park.tid == tid);
     }
 
     /// The process image is gone (exit, exec, removal): drop every park
@@ -983,12 +1193,35 @@ impl Parks {
         for wakeup in self.queue.retire_process(pid) {
             self.forget(wakeup);
         }
-        self.completions.retain(|c| c.pid != pid);
+        self.completions.retain(|c| c.pid != pid || c.flags & wire::FLAG_ENDED != 0);
+        self.held.retain(|held| held.pid != pid);
+        self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
         self.finished_epoll.retain(|&(p, _, _, _)| p != pid);
     }
 
-    /// Move up to `max` records into `out`; the rest stay queued in order.
+    /// Drop the direct claims `retired` selects, and wake each sleeper. A
+    /// channel waiter of a retired image is ended by the host's retirement
+    /// marker, but a direct sleeper waits on its own wake word, which only
+    /// the kernel notifies: left asleep, it would hold its Worker until the
+    /// host gave up and terminated it. Woken, it finds no result and its
+    /// call no longer eligible, and goes back to the channel, which answers
+    /// it with that marker.
+    fn retire_direct(&mut self, mut retired: impl FnMut(&DirectPark) -> bool) {
+        self.direct.retain(|&generation, park| {
+            if !retired(park) {
+                return true;
+            }
+            #[cfg(feature = "direct-entry")]
+            crate::sleepq::wake_park(generation);
+            #[cfg(not(feature = "direct-entry"))]
+            let _ = generation;
+            false
+        });
+    }
+
+    /// Move up to `max` records into `out`; the rest stay queued in order. So
+    /// do those of processes that are `stopped`.
     ///
     /// A record that owes a `rem` write gets it first, through
     /// `write_guest(pid, addr, bytes)` (the kernel's cross-memory write);
@@ -1000,21 +1233,25 @@ impl Parks {
         out: &mut [u8],
         max: u32,
         now_ns: MonotonicNs,
+        stopped: &dyn Fn(u32) -> bool,
         write_guest: &mut dyn FnMut(u32, u64, &[u8]) -> bool,
     ) -> u32 {
         let fit = (out.len() / wire::RECORD_BYTES).min(max as usize);
-        let count = fit.min(self.completions.len());
-        for i in 0..count {
-            let mut completion = self
-                .completions
-                .pop_front()
-                .expect("count is bounded by the queue length");
+        let (mut count, mut kept) = (0, 0);
+        while count < fit && kept < self.completions.len() {
+            if stopped(self.completions[kept].pid) {
+                kept += 1;
+                continue;
+            }
+            let mut completion = self.completions.remove(kept).expect("it was just looked at");
+            let i = count;
             if let Some(remainder) = completion.remainder.take() {
                 if !write_guest(completion.pid, remainder.addr, &remainder.timespec_at(now_ns)) {
                     completion.value = -(Errno::EFAULT as i32);
                 }
             }
             completion.encode(&mut out[i * wire::RECORD_BYTES..(i + 1) * wire::RECORD_BYTES]);
+            count += 1;
         }
         count as u32
     }
@@ -1048,7 +1285,7 @@ pub fn signal_targets_task(proc: &Process, tid: u32) -> bool {
     targeted_signal(proc, tid).is_some()
 }
 
-fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
+pub(crate) fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
     if proc.state == ProcessState::Stopped {
         return None;
     }
@@ -1200,7 +1437,8 @@ pub fn note_children_changed() {
     with(|p| p.note_children_changed());
 }
 
-/// A process's exit was just recorded. Its parent is told (SIGCHLD, or an
+/// The exit of process `pid`, a child of `parent`, was just recorded. The host
+/// learns of it with the next completions. The parent is told (SIGCHLD, or an
 /// SA_NOCLDWAIT/SIG_IGN auto-reap) by the kernel's next exit-notice pass,
 /// which always runs before any wait is re-decided, so a parent's `wait`
 /// never returns an exit whose SIGCHLD has not been generated (Linux's
@@ -1209,11 +1447,24 @@ pub fn note_children_changed() {
 /// WHY a queue and not an inline signal: the exit is recorded on the child's
 /// `Process`, which has no access to its parent; the pass runs where the
 /// process table is in hand.
-pub fn note_child_exited(pid: u32) {
+pub fn note_process_ended(pid: u32, parent: u32, status: i32) {
     with(|p| {
+        let flags = wire::FLAG_ENDED;
+        p.completions.push_back(Completion { generation: 0, pid, tid: parent, value: status, flags, remainder: None });
         p.exit_notices.push(pid);
         p.children_dirty = true;
     });
+}
+
+/// A process was stopped or went on. The kernel tells its parent at the next
+/// settle, when the process table is in hand.
+pub fn note_child_stopped(notice: StopNotice) {
+    with(|p| p.stop_notices.push(notice));
+}
+
+/// Take the queued stops and continues, oldest first.
+pub fn take_stop_notices() -> Vec<StopNotice> {
+    with(|p| core::mem::take(&mut p.stop_notices))
 }
 
 /// Advisory-lock state changed (a lock was released or downgraded, an owner
@@ -1250,8 +1501,28 @@ pub fn note_signal_generated() {
     with(|p| p.note_signal_generated());
 }
 
+/// A pending process-directed signal of `pid` may now target another of its
+/// threads, though nothing was generated: a mask changed, or the thread it
+/// targeted exited. The next sweep re-decides the parks; a thread asleep in a
+/// direct syscall has none the sweep could end, so wake it to check for
+/// itself, as generation does.
+pub fn note_signal_retargeted(pid: u32) {
+    note_signal_generated();
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_process(pid);
+    #[cfg(not(feature = "direct-entry"))]
+    let _ = pid;
+}
+
 pub fn retire_process(pid: u32) {
     with(|p| p.retire_process(pid));
+    // A thread of the image asleep in a direct pipe read has no park, so
+    // `retire_direct` above does not reach it, and no channel request for
+    // the host to answer. Wake every direct sleeper of the image: each finds
+    // its image retired and takes its call to the channel, where exec's
+    // retirement marker or the exit ends it.
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_process(pid);
     // Host-retried DRM sync-object waits keep their fence snapshot outside
     // this queue; the same lifecycle ends them.
     crate::dri::syncobj::forget_process(pid);
@@ -1262,6 +1533,10 @@ pub fn retire_process(pid: u32) {
 
 pub fn retire_task(pid: u32, tid: u32) {
     with(|p| p.retire_task(pid, tid));
+    // As for `retire_process`: a direct sleeper of the task must wake to
+    // leave its dropped park.
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_task(pid, tid);
     crate::dri::syncobj::forget_task(pid, tid);
 }
 
@@ -1398,6 +1673,110 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_park_keeps_its_result_for_its_sleeper() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        let other = futex(&mut parks, 1, 3, 0x10, None);
+        assert!(!parks.claim_direct(waiter), "no deadline to cover");
+        assert_eq!(parks.take_direct(waiter), None, "nothing decided yet");
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 2);
+        // The direct sleeper takes its own result; only the channel waiter's
+        // completion is queued for a host.
+        assert_eq!(parks.take_direct(waiter), Some((0, 0, 0)));
+        assert_eq!(parks.take_direct(waiter), None, "the claim is released");
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, other);
+    }
+
+    #[test]
+    fn a_requeued_direct_park_answers_to_its_new_word() {
+        // musl's condition variables requeue a woken waiter from its
+        // predecessor's barrier onto the mutex. The in-thread kernel runs
+        // that requeue, so a direct sleeper and a channel waiter can move
+        // together, and whichever path wakes the new word ends both.
+        let mut parks = Parks::new();
+        let direct = futex(&mut parks, 1, 2, 0x10, None);
+        let channel = futex(&mut parks, 1, 3, 0x10, None);
+        let stays = futex(&mut parks, 1, 4, 0x10, None);
+        parks.claim_direct(direct);
+        assert_eq!(parks.futex_requeue(1, 0x10, 0x20, 2), 2, "the two oldest move");
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 1, "only the third is left on the old word");
+        assert_eq!(parks.take_direct(direct), None, "a requeue wakes nobody");
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, stays);
+        assert_eq!(parks.futex_wake(1, 0x20, usize::MAX, ANY), 2);
+        assert_eq!(parks.take_direct(direct), Some((0, 0, 0)));
+        let done = parks.take_completions();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].generation, channel);
+        assert!(parks.is_empty());
+    }
+
+    #[test]
+    fn a_direct_park_with_a_deadline_asks_for_the_timer() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, Some(50 * MS));
+        assert!(parks.claim_direct(waiter));
+        assert!(parks.take_direct_deadlines_changed());
+        assert!(!parks.take_direct_deadlines_changed());
+        // Its expiry is decided here, as a channel park's is.
+        parks.expire(60 * MS);
+        assert_eq!(parks.take_direct(waiter), Some((-(Errno::ETIMEDOUT as i32), 0, 0)));
+        assert!(parks.take_completions().is_empty());
+    }
+
+    #[test]
+    fn a_direct_sleeper_owns_the_pin_of_its_finished_lock_request() {
+        let flock_wait = |parks: &mut Parks, tid: u32, token: i64| {
+            let op = crate::wait_retry::RetryOp::Flock { fd: 3, operation: 2, token };
+            let generation = parks
+                .park(1, tid, WaitKind::AdvisoryLock, alloc::vec![op.source()], None, Resume::Retry(op))
+                .unwrap();
+            (generation, op)
+        };
+        let mut parks = Parks::new();
+        let (direct, _) = flock_wait(&mut parks, 2, 7);
+        let (channel, _) = flock_wait(&mut parks, 3, 8);
+        parks.claim_direct(direct);
+        parks.note_advisory_lock_changed_for_test();
+        for (id, _, _, op) in parks.take_dirty_retry_waiters() {
+            assert!(parks.finish_retry_waiter(id, op, 0));
+        }
+        // The direct sleeper gets its token to release before its call
+        // returns; only the channel waiter's pin waits for the drain.
+        assert_eq!(parks.take_direct(direct), Some((0, 0, 7)));
+        assert_eq!(parks.take_released_retry_bindings(), alloc::vec![(1, 3, 8)]);
+        assert_eq!(parks.take_completions()[0].generation, channel);
+
+        // A request withdrawn before anything decided it hands back its
+        // token too: no completion will release it.
+        let (withdrawn, _) = flock_wait(&mut parks, 2, 9);
+        parks.claim_direct(withdrawn);
+        assert_eq!(parks.withdraw_direct(withdrawn), 9);
+        assert!(parks.is_empty());
+        assert!(parks.take_released_retry_bindings().is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_or_retired_direct_park_leaves_nothing() {
+        let mut parks = Parks::new();
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        parks.claim_direct(waiter);
+        parks.withdraw_direct(waiter);
+        assert!(parks.is_empty());
+        assert_eq!(parks.futex_wake(1, 0x10, usize::MAX, ANY), 0);
+        assert!(parks.take_completions().is_empty());
+
+        let waiter = futex(&mut parks, 1, 2, 0x10, None);
+        parks.claim_direct(waiter);
+        parks.retire_process(1);
+        assert!(parks.is_empty());
+        assert_eq!(parks.take_direct(waiter), None);
+    }
+
+    #[test]
     fn cancellation_ends_a_park_with_eintr_and_says_so() {
         let mut parks = Parks::new();
         futex(&mut parks, 1, 3, 0x10, None);
@@ -1428,12 +1807,44 @@ mod tests {
         futex(&mut parks, 7, 9, 0x10, None);
         parks.futex_wake(7, 0x10, usize::MAX, ANY);
         let mut out = [0u8; wire::RECORD_BYTES];
-        assert_eq!(parks.drain(&mut out, 8, 0, &mut |_, _, _| unreachable!()), 1, "only one record fits");
+        assert_eq!(parks.drain(&mut out, 8, 0, &|_| false, &mut |_, _, _| unreachable!()), 1, "only one record fits");
         assert_eq!(u64::from_le_bytes(out[0..8].try_into().unwrap()), a);
         assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 7);
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), 8);
         assert_eq!(i32::from_le_bytes(out[16..20].try_into().unwrap()), 0);
         assert_eq!(parks.pending_completions(), 1, "the other record stays queued");
+    }
+
+    #[test]
+    fn threads_of_a_stopped_process_wait_until_it_goes_on() {
+        let mut parks = Parks::new();
+        let held = parks.hold(1, 1);
+        assert_eq!(parks.hold(1, 1), held, "it waits once");
+        parks.hold(1, 2);
+        parks.hold(1, 3);
+        parks.hold(2, 2);
+        parks.retire_task(1, 3);
+        assert_eq!(parks.held(), [(1, 1), (1, 2), (2, 2)]);
+        // What the kernel decides meanwhile waits too, but not for others.
+        futex(&mut parks, 1, 4, 0x10, None);
+        futex(&mut parks, 3, 3, 0x10, None);
+        parks.futex_wake(1, 0x10, 1, ANY);
+        parks.futex_wake(3, 0x10, 1, ANY);
+        let mut out = [0u8; 8 * wire::RECORD_BYTES];
+        let mut drain = |parks: &mut Parks, stopped: u32| {
+            let count = parks.drain(&mut out, 8, 0, &|pid| pid == stopped, &mut |_, _, _| true) as usize;
+            out[..count * wire::RECORD_BYTES].chunks(wire::RECORD_BYTES).map(|record| {
+                let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+                (word(wire::PID_OFFSET), word(wire::TID_OFFSET), word(wire::FLAGS_OFFSET))
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(drain(&mut parks, 1), [(3, 3, 0)]);
+        parks.let_go(1);
+        assert_eq!(drain(&mut parks, 1), []);
+        let continued = wire::FLAG_CONTINUED;
+        assert_eq!(drain(&mut parks, 0), [(1, 4, 0), (1, 1, continued), (1, 2, continued)]);
+        parks.retire_process(2);
+        assert_eq!(parks.held(), []);
     }
 
     fn table_with_process() -> (ProcessTable, u32) {
@@ -1528,6 +1939,30 @@ mod tests {
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty());
         assert_eq!(parks.len(), 1);
+    }
+
+    #[test]
+    fn only_its_answer_ends_the_wait_for_a_launch() {
+        let (mut table, pid) = table_with_process();
+        let mut parks = Parks::new();
+        let mut launch = |id| {
+            parks.park(pid, pid, WaitKind::Launch, vec![WakeSource::Launch(id)], None, Resume::Launch(id)).unwrap()
+        };
+        let generation = launch(7);
+        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        parks.note_signal_generated();
+        parks.sweep_signals(&table);
+        parks.finish_launch(8, 0);
+        assert!(parks.take_completions().is_empty());
+        assert_eq!(parks.launch_waiter(7), Some((pid, pid)));
+
+        parks.finish_launch(7, -(Errno::ENOENT as i32));
+        let [done] = &parks.take_completions()[..] else { panic!("one answer") };
+        assert_eq!((done.generation, done.value, done.flags), (generation, -(Errno::ENOENT as i32), 0));
+        assert_eq!(parks.launch_waiter(7), None);
+        // The caller is gone, or was answered.
+        parks.finish_launch(7, 0);
+        assert!(parks.take_completions().is_empty());
     }
 
     #[test]
@@ -1693,7 +2128,7 @@ mod tests {
 
         let mut writes = Vec::new();
         let mut out = [0u8; wire::RECORD_BYTES];
-        let drained = parks.drain(&mut out, 1, 1_000 * MS, &mut |p, addr, bytes| {
+        let drained = parks.drain(&mut out, 1, 1_000 * MS, &|_| false, &mut |p, addr, bytes| {
             writes.push((p, addr, bytes.to_vec()));
             true
         });
@@ -1724,7 +2159,7 @@ mod tests {
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         let mut out = [0u8; wire::RECORD_BYTES];
-        parks.drain(&mut out, 1, 0, &mut |_, _, _| false);
+        parks.drain(&mut out, 1, 0, &|_| false, &mut |_, _, _| false);
         assert_eq!(
             i32::from_le_bytes(out[16..20].try_into().unwrap()),
             -(Errno::EFAULT as i32)
@@ -1746,7 +2181,7 @@ mod tests {
     }
 
     #[test]
-    fn process_exit_retires_its_child_waits_without_touching_live_waiters() {
+    fn process_exit_is_reported_and_retires_its_child_waits_without_touching_live_waiters() {
         use crate::wait_child::{ChildWait, P_ALL};
         use wasm_posix_shared::{signal::{SIGKILL, SIGTERM}, wait::WEXITED};
 
@@ -1770,11 +2205,15 @@ mod tests {
                 with(|parks| {
                     assert_eq!(parks.len(), 1);
                     assert!(!parks.cancel_task(42, 42), "dead image has no wait");
-                    assert!(parks.take_completions().is_empty());
                     assert!(parks.cancel_task(7, 7), "live waiter survives");
+                    // The host learns of the end first, also of a process that
+                    // is gone by then.
+                    parks.retire_process(42);
                     let done = parks.take_completions();
-                    assert_eq!(done.len(), 1);
-                    assert_eq!((done[0].generation, done[0].pid), (live, 7));
+                    assert_eq!(done.len(), 2);
+                    let status = signal.map_or(0, |signal| 128 + signal as i32);
+                    assert_eq!((done[0].flags, done[0].pid, done[0].value), (wire::FLAG_ENDED, 42, status));
+                    assert_eq!((done[1].generation, done[1].pid), (live, 7));
                 });
             }
         }

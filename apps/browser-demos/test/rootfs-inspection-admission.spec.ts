@@ -35,7 +35,7 @@ for (const variant of ["directory", "resources"] as const) {
               const result = await new Promise<Record<string, any>>((resolve, reject) => {
                 worker.onmessage = event => resolve(event.data);
                 worker.onerror = event => reject(new Error(event.message));
-                worker.postMessage({ source, kernelWasm, binding: parameters.binding, name,
+                worker.postMessage({ source, kernelWasm, name,
                   variant: parameters.variant, phase });
               });
               clean = result.closed === true;
@@ -53,7 +53,7 @@ for (const variant of ["directory", "resources"] as const) {
             }
           }
         }
-      }, { imageUrl, kernelUrl, binding: fixture.binding, variant,
+      }, { imageUrl, kernelUrl, variant,
         workerUrl: new URL(`/@fs/${join(repository, "apps/browser-demos/test/fixtures/inspection-admission-worker.ts")}`, baseURL).href });
       expect(results).toHaveLength(2);
       expect(results[0].failure).toMatchObject({ code: "ENOMEM", errno: 12 });
@@ -61,7 +61,6 @@ for (const variant of ["directory", "resources"] as const) {
       expect(results[0].state).toBe("original");
       expect(results[0].mode).toBe(0o640);
       expect(results[0].entries).toBeGreaterThan(0);
-      expect(results[0].urls).toBeGreaterThan(0);
       expect(results[0].remaining).toBe(results[0].before);
       expect(results[0].ioAfter).toBe(results[0].ioBefore);
       expect(results[1].marker).toBe("usable journal");

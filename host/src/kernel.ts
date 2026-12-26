@@ -1,6 +1,8 @@
 import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-resources";
+import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
+import { fillMemoryBytes } from "./memory-fill";
 import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 /**
@@ -16,7 +18,6 @@ import { MemoryGroupProtocolFault } from "./memory-group-protocol";
  *   env.host_append_position(handle: i64, written) -> i64
  *   env.host_pread(handle: i64, buf_ptr, buf_len, offset_lo, offset_hi) -> i32
  *   env.host_pwrite(handle: i64, buf_ptr, buf_len, offset_lo, offset_hi) -> i32
- *   env.host_seek(handle: i64, offset_lo, offset_hi, whence) -> i64
  *   env.host_fstat(handle: i64, stat_ptr) -> i32
  *   env.host_statfs(path_ptr, path_len, statfs_ptr) -> i32
  *   env.host_fstatfs(handle, statfs_ptr) -> i32
@@ -25,20 +26,19 @@ import { MemoryGroupProtocolFault } from "./memory-group-protocol";
  */
 
 import type {
-  AppendOutcome,
   HostFileOffset,
   KernelConfig,
+  HostFiles,
   PlatformIO,
   StatResult,
   StatfsResult,
   GuestTcpPeer,
   NetworkAddress,
 } from "./types";
-import { checkedHostFileOffset } from "./file-offset";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import type { RootfsResolution } from "./vfs/rootfs-lazy-archives";
-import { isHostAppendContractError } from "./append-contract";
+import { type DiskFiles, OpenFiles } from "./vfs/disk-files";
+import type { RootfsResolution } from "./vfs/deferred-fetch";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { KmsRegistry } from "./dri/kms-registry";
@@ -71,10 +71,10 @@ import {
 } from "./generated/abi";
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
-import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
+import { DEFAULT_KERNEL_MAX_PAGES, readImportedMemoryLimits } from "./constants";
+import { createHeapSafepointImport } from "./heap-safepoint";
 import {
   allocateKernelScratchRegion,
-  checkedKernelExportPointer,
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
@@ -84,7 +84,6 @@ import {
 } from "./kernel-scratch";
 import {
   createKernelEntryGatedInstance,
-  createKernelEntryScopedInstance,
   KernelEntryGate,
 } from "./kernel-entry-gate";
 
@@ -99,6 +98,27 @@ interface WasmPosixKernelRuntimeAccess {
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
   readonly onGroupMemoryDropped: (listener: (resource: bigint) => void) => void;
+  /** Compiled kernel module (in-thread kernel instances). */
+  readonly module: () => WebAssembly.Module | null;
+  /** TLS block size and alignment for in-thread instances, or null. */
+  readonly directTls: () => { size: number; align: number } | null;
+  /** Address of the kernel memory's grow gate (in-thread kernels only). */
+  readonly directGrowGate: () => number | null;
+  /** The kernel module's import signatures (in-thread kernels only). */
+  readonly directImports: () => ImportSignature[] | null;
+  /** Install the probe for "this Worker holds parked channel requests". */
+  readonly setDirectHostInterest: (probe: () => boolean) => void;
+  /**
+   * Without taking the kernel lock: if the Worker `owner` holds it,
+   * poison it (the Worker died inside kernel code). Returns whether it did;
+   * always false for kernels without direct entries.
+   */
+  readonly directPoisonIfHolder: (owner: number) => boolean;
+  /**
+   * Install how a kernel lock holder's owner id is named when taking the
+   * lock traps because a Worker died holding it (the process and thread).
+   */
+  readonly setDirectLockHolderName: (name: (owner: number) => string | undefined) => void;
 }
 
 // Package-private authority used by kernel-worker.ts. It is intentionally not
@@ -132,7 +152,6 @@ const intrinsicApply = Reflect.apply;
 const intrinsicBigInt = BigInt;
 const intrinsicNumber = Number;
 const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const INTRINSIC_NUMBER_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 const intrinsicWeakMapGet = WeakMap.prototype.get;
 const intrinsicWeakMapSet = WeakMap.prototype.set;
 const intrinsicArrayBufferIsView = ArrayBuffer.isView;
@@ -183,21 +202,11 @@ const IntrinsicWasmMemory = WebAssembly.Memory;
 const intrinsicUint8ArraySet = Uint8Array.prototype.set;
 const intrinsicUint8ArraySlice = Uint8Array.prototype.slice;
 const intrinsicUint8ArraySubarray = Uint8Array.prototype.subarray;
-const intrinsicDataViewGetInt16 = DataView.prototype.getInt16;
-const intrinsicDataViewGetInt32 = DataView.prototype.getInt32;
-const intrinsicDataViewGetUint8 = DataView.prototype.getUint8;
-const intrinsicDataViewGetUint32 = DataView.prototype.getUint32;
 const intrinsicDataViewSetBigInt64 = DataView.prototype.setBigInt64;
 const intrinsicDataViewSetBigUint64 = DataView.prototype.setBigUint64;
-const intrinsicDataViewSetInt16 = DataView.prototype.setInt16;
 const intrinsicDataViewSetInt32 = DataView.prototype.setInt32;
-const intrinsicDataViewSetUint8 = DataView.prototype.setUint8;
-const intrinsicDataViewSetUint16 = DataView.prototype.setUint16;
 const intrinsicDataViewSetUint32 = DataView.prototype.setUint32;
-const intrinsicAtomicsCompareExchange = Atomics.compareExchange;
-const intrinsicAtomicsLoad = Atomics.load;
 const intrinsicAtomicsStore = Atomics.store;
-const intrinsicAtomicsWait = Atomics.wait;
 const intrinsicAtomicsNotify = Atomics.notify;
 const intrinsicReflectConstruct = Reflect.construct;
 const intrinsicObjectCreate = Object.create;
@@ -323,16 +332,6 @@ function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBufferLike {
   ) as ArrayBufferLike;
 }
 
-function wasmInstanceExports(
-  instance: WebAssembly.Instance,
-): WebAssembly.Exports {
-  return intrinsicApply(
-    intrinsicWasmInstanceExports,
-    instance,
-    [],
-  ) as WebAssembly.Exports;
-}
-
 function bufferByteLength(buffer: ArrayBufferLike): number {
   try {
     return intrinsicApply(
@@ -360,13 +359,6 @@ function typedArrayBuffer(view: Uint8Array): ArrayBufferLike {
   ) as ArrayBufferLike;
 }
 
-function typedArrayByteOffset(view: Uint8Array): number {
-  return intrinsicApply(
-    intrinsicTypedArrayByteOffset,
-    view,
-    [],
-  ) as number;
-}
 
 function typedArrayByteLength(view: Uint8Array): number {
   return intrinsicApply(
@@ -402,50 +394,6 @@ function subarrayUint8Array(
   ) as Uint8Array;
 }
 
-function dataViewGetInt16(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetInt16,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
-function dataViewGetInt32(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetInt32,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
-function dataViewGetUint8(view: DataView, byteOffset: number): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint8,
-    view,
-    [byteOffset],
-  ) as number;
-}
-
-function dataViewGetUint32(
-  view: DataView,
-  byteOffset: number,
-  littleEndian = false,
-): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint32,
-    view,
-    [byteOffset, littleEndian],
-  ) as number;
-}
-
 function dataViewSetBigInt64(
   view: DataView,
   byteOffset: number,
@@ -472,19 +420,6 @@ function dataViewSetBigUint64(
   );
 }
 
-function dataViewSetInt16(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  intrinsicApply(
-    intrinsicDataViewSetInt16,
-    view,
-    [byteOffset, value, littleEndian],
-  );
-}
-
 function dataViewSetInt32(
   view: DataView,
   byteOffset: number,
@@ -493,27 +428,6 @@ function dataViewSetInt32(
 ): void {
   intrinsicApply(
     intrinsicDataViewSetInt32,
-    view,
-    [byteOffset, value, littleEndian],
-  );
-}
-
-function dataViewSetUint8(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-): void {
-  intrinsicApply(intrinsicDataViewSetUint8, view, [byteOffset, value]);
-}
-
-function dataViewSetUint16(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  intrinsicApply(
-    intrinsicDataViewSetUint16,
     view,
     [byteOffset, value, littleEndian],
   );
@@ -719,6 +633,12 @@ const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
   EINPROGRESS: -115,
 };
 
+/** {@link negErrno} for a file of a saved computer: no quota left is no space left. */
+export function storageErrno(error: unknown): number {
+  const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
+  return quota ? -28 : negErrno(error);
+}
+
 export function negErrno(err: unknown): number {
   if (err && typeof err === "object" && "code" in err) {
     const code = (err as { code: string | number }).code;
@@ -810,6 +730,9 @@ export interface KernelCallbacks {
    * This alone does not enable grouped launch or adapt graphics consumers.
    */
   getProcessAddressSpace?: (pid: number) => ProcessAddressSpace | WebAssembly.Memory | undefined;
+  /** Make a process's memory reach `end`. Returns its size from before, or a
+   * negated errno. */
+  growProcessMemory?: (pid: number, end: number) => number;
   /**
    * The mutation epoch of `pid`'s memory while the process is provably
    * quiescent (every thread parked in a syscall, no vfork child borrowing
@@ -850,14 +773,46 @@ export interface KernelCallbacks {
   onKgpuKick?: () => void;
 }
 
+/** What the kernel's `host_disk_*` imports reach that ask for a file by name. */
+export interface DiskHost {
+  files: DiskFiles;
+  loadImage(): void;
+  note(text: string): void;
+  done(operation: number, how: number, detail: number): void;
+}
+
 export class WasmPosixKernel {
   private config: KernelConfig;
   private io: PlatformIO;
+  /** The kernel calls these only below a mount the host published. */
+  get #files(): HostFiles {
+    return this.io as HostFiles;
+  }
   private callbacks: KernelCallbacks;
   #instance: WebAssembly.Instance | null = null;
+  #module: WebAssembly.Module | null = null;
+  #directTls: { size: number; align: number } | null = null;
+  #directGrowGate: number | null = null;
+  #directPoisonIfHolder: ((owner: number) => number) | null = null;
+  #directLockHolder: (() => number) | null = null;
+  #directLockHolderName: ((owner: number) => string | undefined) | null = null;
+  #directImports: ImportSignature[] | null = null;
+  #directHostInterest: (() => boolean) | null = null;
   #memory: WebAssembly.Memory | null = null;
   #memoryGeneration: object = intrinsicObjectFreeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
+
+  /** Why taking the kernel lock trapped, naming the holder that died. */
+  #directLockEntryFailure(): string {
+    const holder = (this.#directLockHolder?.() ?? 0) >>> 0;
+    const who = holder > 1
+      ? this.#directLockHolderName?.(holder) ?? `the Worker with owner id ${holder}`
+      : undefined;
+    return who === undefined
+      ? "taking the kernel lock trapped"
+      : `the kernel lock is poisoned: ${who} trapped or ended while holding it inside a direct syscall; `
+        + "the kernel state it was changing is unknown";
+  }
   #kernelPtrWidth: 4 | 8 = 4;
   #testEngine: WasmPosixKernelTestHarnessOptions["engine"] | undefined;
   /**
@@ -884,6 +839,7 @@ export class WasmPosixKernel {
   #rootfsResolution: RootfsResolution | undefined = undefined;
   #resolvedStore: ResolvedStore | undefined = undefined;
   #kernelWake: ((events: number) => void) | undefined = undefined;
+  #kernelAlarm: ((milliseconds: number) => void) | undefined = undefined;
   #taskCpuTime: TaskCpuTimeSource | undefined = undefined;
   #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
@@ -908,9 +864,9 @@ export class WasmPosixKernel {
   #rootfsImageProvider:
     | ((offset: bigint, dest: Uint8Array) => number)
     | undefined = undefined;
-  #persistentOverlayStorage: PersistentOverlayStorage | null = null;
-  #persistentOverlayTargetStorage: PersistentOverlayStorage | null = null;
-  #persistentOverlayCompactionStorage: PersistentOverlayStorage | null = null;
+  #disk: DiskHost | null = null;
+  /** Files behind the `host_disk_*` calls that name one by number. */
+  readonly openFiles = new OpenFiles();
   #reportedStorageReadFailure = false;
   #reportedStorageSpaceFailure = false;
   #storageReadStaging: Uint8Array | null = null;
@@ -1067,11 +1023,16 @@ export class WasmPosixKernel {
 
   /**
    * Where the kernel's `host_kernel_wake` events go: bit 1, background work
-   * is pending; bit 2, something a parked reader waits on settled. The
-   * handler runs inside a kernel call, so it may only record or schedule.
+   * is pending; bit 2, something a parked reader waits on settled; bit 4,
+   * nothing is left to wait for. `alarm` gets `host_kernel_alarm`'s times. The
+   * handlers run inside a kernel call, so they may only record or schedule.
    */
-  setKernelWake(wake: ((events: number) => void) | undefined): void {
+  setKernelWake(
+    wake: ((events: number) => void) | undefined,
+    alarm: ((milliseconds: number) => void) | undefined,
+  ): void {
     this.#kernelWake = wake;
+    this.#kernelAlarm = alarm;
   }
 
   /**
@@ -1099,32 +1060,13 @@ export class WasmPosixKernel {
     this.#rootfsImageProvider = provider;
   }
 
-  setPersistentOverlayStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayStorage = storage;
-  }
-
-  setPersistentOverlayTargetStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayTargetStorage = storage;
-  }
-
-  setPersistentOverlayCompactionStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayCompactionStorage = storage;
-  }
-
-  withInactiveKifsPair<Result>(
-    checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage, run: () => Result,
-  ): Result {
-    // 2026-12-02: Boot can verify a staged pair in a synchronous entry
-    // while the legacy mount keeps its exact storage slots for retry.
-    const previousCheckpoint = this.#persistentOverlayStorage;
-    const previousRedo = this.#persistentOverlayCompactionStorage;
-    this.#persistentOverlayStorage = checkpoint;
-    this.#persistentOverlayCompactionStorage = redo;
-    try { return run(); }
-    finally {
-      this.#persistentOverlayStorage = previousCheckpoint;
-      this.#persistentOverlayCompactionStorage = previousRedo;
-    }
+  /**
+   * The files behind the kernel's `host_disk_*` imports. `loadImage` serves
+   * `host_disk_load_image` on a later turn. `done` runs inside a kernel call,
+   * so it may only record.
+   */
+  setDisk(disk: DiskHost): void {
+    this.#disk = disk;
   }
 
   constructor(
@@ -1167,6 +1109,15 @@ export class WasmPosixKernel {
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
           onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
+          module: () => this.#module,
+          directTls: () => this.#directTls,
+          directGrowGate: () => this.#directGrowGate,
+          directImports: () => this.#directImports,
+          setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; },
+          directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1,
+          setDirectLockHolderName: (name: (owner: number) => string | undefined) => {
+            this.#directLockHolderName = name;
+          },
         },
       ],
     );
@@ -1389,30 +1340,32 @@ export class WasmPosixKernel {
     this.retainedHostFileHandles.delete(handle);
     if (!retained.descriptorClosePending) return 0;
     try {
-      return this.io.close(handle);
+      return this.#files.close(handle);
     } catch (e) {
       return negErrno(e);
     }
   }
 
-  #createKernelMemory(pointerWidth: 4 | 8): WebAssembly.Memory {
+  #createKernelMemory(pointerWidth: 4 | 8, initialPages: number): WebAssembly.Memory {
     // The ceiling is a host budget, not a kernel requirement: the kernel Wasm
-    // starts at 24 pages and grows on demand. Engines that charge a declared
-    // `maximum` against a reservation pool pass a smaller one.
+    // starts at its declared minimum and grows on demand. Engines that charge
+    // a declared `maximum` against a reservation pool pass a smaller one.
     const maximumPages = this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES;
-    if (!Number.isSafeInteger(maximumPages) || maximumPages < 24) {
-      throw new Error(`invalid kernel maximum pages: ${maximumPages}`);
+    if (!Number.isSafeInteger(maximumPages) || maximumPages < initialPages) {
+      throw new Error(
+        `invalid kernel maximum pages: ${maximumPages} (the kernel needs ${initialPages})`,
+      );
     }
     const memory = pointerWidth === 8
       ? new IntrinsicWasmMemory({
-          initial: 24n,
+          initial: intrinsicBigInt(initialPages),
           maximum: intrinsicBigInt(maximumPages),
           shared: true,
           address: "i64",
         } as unknown as WebAssembly.MemoryDescriptor)
       : new IntrinsicWasmMemory({
-          // The linker minimum is 24 pages; the ceiling remains the host budget.
-          initial: 24,
+          // The linker's minimum; the ceiling remains the host budget.
+          initial: initialPages,
           maximum: maximumPages,
           shared: true,
         });
@@ -1420,43 +1373,6 @@ export class WasmPosixKernel {
     return memory;
   }
 
-  /**
-   * Push one PS/2 mouse packet into the kernel's `/dev/input/mice`
-   * queue. Silently dropped if the kernel module hasn't been
-   * instantiated yet — a canvas can fire `mousemove` before the program
-   * registers the device. `dy` is in PS/2 sense (positive-up); the
-   * caller must invert browser deltaY before calling.
-   */
-  injectMouseEvent(dx: number, dy: number, buttons: number): void {
-    this.#kernelEntryGate.runOrDeferVoidIngress(
-      "mouse input",
-      (scope) => {
-        if (!this.#instance) return;
-        const scoped = createKernelEntryScopedInstance(
-          this.#instance,
-          scope,
-        );
-        const inject = scoped.exports.kernel_inject_mouse_event as
-          | ((dx: number, dy: number, buttons: number) => void)
-          | undefined;
-        if (!inject) return;
-        inject(dx, dy, buttons);
-      },
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // /dev/dsp — host-drained PCM audio
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Lazily-allocated kernel-memory scratch region for audio drains. We
-   * allocate on first use so the kernel module doesn't reserve audio
-   * memory in processes that never play sound. ~64 KiB is comfortably
-   * larger than any single drain call would ask for.
-   */
-  #audioScratchRegion: KernelScratchRegion | null = null;
-  private static readonly AUDIO_SCRATCH_SIZE = 65536;
   #apiScratchRegion: KernelScratchRegion | null = null;
   private static readonly API_SCRATCH_SIZE = 65536;
 
@@ -1482,92 +1398,6 @@ export class WasmPosixKernel {
     return this.#apiScratchRegion;
   }
 
-  #ensureAudioScratch(): boolean {
-    if (this.#audioScratchRegion) return true;
-    if (!this.#memory) return false;
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    const alloc = exports?.kernel_alloc_scratch as
-      | ((size: number) => bigint | number)
-      | undefined;
-    if (!alloc) return false;
-    try {
-      this.#audioScratchRegion = allocateKernelScratchRegion(
-        this.#memory,
-        alloc,
-        WasmPosixKernel.AUDIO_SCRATCH_SIZE,
-        this.#kernelPtrWidth,
-        "kernel audio scratch",
-        this.#instance!,
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Drain up to `out.byteLength` bytes of PCM audio buffered in
-   * `/dev/dsp` into the host-provided buffer. Returns the number of
-   * bytes copied. Reads stop at whole-frame boundaries so the host
-   * never receives a torn L/R pair.
-   *
-   * Returns 0 if the kernel hasn't been instantiated, no scratch
-   * buffer can be allocated, or the ring is empty — the caller doesn't
-   * have to special-case any of those.
-   */
-  drainAudio(out: Uint8Array): number {
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    if (
-      typeof exports?.kernel_drain_audio !== "function"
-      || !this.#memory
-      || !this.#ensureAudioScratch()
-    ) return 0;
-    // Cap the request at our scratch size. Typical drain rates
-    // (~22 ms of stereo S16 @ 44.1 kHz = ~7.7 KiB per call) are well
-    // under the cap; callers needing more invoke drainAudio in a loop.
-    const region = this.#audioScratchRegion!;
-    const want = Math.min(typedArrayByteLength(out), region.capacity);
-    return region.withLease((scratch) => {
-      const n = scratch.invokeKernelExport("kernel_drain_audio", [
-        scratch.exportPointer(0, want),
-        want,
-      ]);
-      if (!Number.isSafeInteger(n) || n < 0 || n > want) return 0;
-      if (n > 0) scratch.copyTo(out, 0, 0, n);
-      return n;
-    });
-  }
-
-  /**
-   * Currently-configured `/dev/dsp` sample rate (Hz). 0 if the kernel
-   * isn't instantiated yet.
-   */
-  audioSampleRate(): number {
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    const fn = exports?.kernel_audio_sample_rate as (() => number) | undefined;
-    return fn ? fn() : 0;
-  }
-
-  /**
-   * Currently-configured `/dev/dsp` channel count (1 = mono, 2 = stereo).
-   * 0 if the kernel isn't instantiated yet.
-   */
-  audioChannels(): number {
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    const fn = exports?.kernel_audio_channels as (() => number) | undefined;
-    return fn ? fn() : 0;
-  }
-
-  /**
-   * Bytes currently buffered in the `/dev/dsp` ring. Lets the host
-   * estimate how much audio is queued ahead of the AudioContext clock.
-   */
-  audioPending(): number {
-    const exports = this.#instance?.exports as Record<string, unknown> | undefined;
-    const fn = exports?.kernel_audio_pending as (() => number) | undefined;
-    return fn ? fn() : 0;
-  }
-
   registerSharedPipe(handle: number, sab: SharedArrayBuffer, end: "read" | "write"): void {
     this.sharedPipes.set(handle, { pipe: SharedPipeBuffer.fromSharedBuffer(sab), end });
   }
@@ -1589,10 +1419,10 @@ export class WasmPosixKernel {
   async init(wasmBytes: BufferSource): Promise<void> {
     this.#beginInitialization();
     try {
-      const { module, pointerWidth } =
+      const { module, pointerWidth, initialPages } =
         await this.#compileKernelModule(wasmBytes);
       this.#kernelPtrWidth = pointerWidth;
-      const memory = this.#createKernelMemory(pointerWidth);
+      const memory = this.#createKernelMemory(pointerWidth, initialPages);
       this.#memoryGeneration = intrinsicObjectFreeze({});
       this.#memory = memory;
       const importObject = this.#buildImportObject(memory);
@@ -1608,6 +1438,55 @@ export class WasmPosixKernel {
         rawInstance,
         this.#kernelEntryGate,
       );
+      this.#module = module;
+      // In-thread kernel (`direct-entry` kernels, the shipped default): every
+      // entry from this Worker takes the big kernel lock that process
+      // Workers take in their own kernel instances. Recursive for this
+      // Worker, so nested export calls inside one ingress are free of
+      // self-deadlock. Kernels without the export keep today's behavior.
+      const rawExports = rawInstance.exports as Record<string, unknown>;
+      if (
+        typeof rawExports.kernel_direct_bkl_enter === "function"
+        && typeof rawExports.kernel_direct_bkl_exit === "function"
+      ) {
+        const enter = rawExports.kernel_direct_bkl_enter as () => void;
+        const exit = rawExports.kernel_direct_bkl_exit as () => void;
+        const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
+        const lockHolder = rawExports.kernel_direct_lock_holder;
+        if (typeof lockHolder === "function") this.#directLockHolder = lockHolder as () => number;
+        let depth = 0;
+        this.#kernelEntryGate.setKernelLock({
+          enter: () => { enter(); depth++; },
+          // A poisoned lock traps in enter (also when this Worker was asleep
+          // waiting for it); its word still names the holder that died.
+          describeEntryFailure: () => this.#directLockEntryFailure(),
+          exit: () => {
+            // Last act of an outermost entry, still under the lock: tell
+            // direct entries whether this Worker holds parked requests.
+            if (depth === 1 && setInterest && this.#directHostInterest) {
+              setInterest(this.#directHostInterest() ? 1 : 0);
+            }
+            depth--;
+            exit();
+          },
+        });
+        // Raw, like the lock's enter and exit: it must run while a dead
+        // Worker holds the lock, so it cannot go through a locked entry.
+        // It touches only the lock's atomics.
+        const poisonIfHolder = rawExports.kernel_direct_poison_if_holder;
+        if (typeof poisonIfHolder === "function") {
+          this.#directPoisonIfHolder = poisonIfHolder as (owner: number) => number;
+        }
+        const size = rawExports.__tls_size as WebAssembly.Global | undefined;
+        const align = rawExports.__tls_align as WebAssembly.Global | undefined;
+        this.#directTls = {
+          size: Number(size?.value ?? 0),
+          align: Number(align?.value ?? 1),
+        };
+        this.#directImports = readImportSignatures(bufferSourceToArrayBuffer(wasmBytes));
+        const growGate = rawExports.kernel_memory_grow_gate_addr;
+        this.#directGrowGate = typeof growGate === "function" ? Number((growGate as () => number | bigint)()) : null;
+      }
       this.#initializationState = "initialized";
       this.#publishHostDirectoryRoots();
     } catch (error) {
@@ -1640,7 +1519,7 @@ export class WasmPosixKernel {
     if (typeof exports?.kernel_rootfs_set_foreign_mount_roots !== "function") {
       return;
     }
-    const roots = this.io.foreignMountRoots();
+    const roots = this.io.foreignMountRoots?.() ?? [];
     if (roots.length === 0) return;
 
     const encoder = new TextEncoder();
@@ -1658,13 +1537,24 @@ export class WasmPosixKernel {
       offset += 1;
     }
 
-    this.#requireApiScratch().withLease((scratch) => {
+    const mounted = this.#requireApiScratch().withLease((scratch) => {
       scratch.copyFrom(payload, 0, 0, total);
-      scratch.invokeKernelExport("kernel_rootfs_set_foreign_mount_roots", [
+      return scratch.invokeKernelExport("kernel_rootfs_set_foreign_mount_roots", [
         scratch.exportPointer(0, total),
         total,
       ]);
     });
+    if (Number(mounted) !== roots.length) {
+      throw new Error("The kernel refused a host mount. Each needs a canonical absolute path of its own, "
+        + `outside the kernel's scratch directories: ${roots.map((root) => root.prefix).join(", ")}`);
+    }
+    const setAttributes = exports.kernel_set_mount_root_attributes as
+      ((handle: bigint, mode: number, uid: number, gid: number) => number) | undefined;
+    for (const { handle, attributes, prefix } of roots) {
+      if (attributes === undefined) continue;
+      const result = setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid) ?? -38;
+      if (result < 0) throw new Error(`cannot set the mode and owner of ${prefix}: errno ${-result}`);
+    }
   }
 
   #beginInitialization(): void {
@@ -1682,12 +1572,14 @@ export class WasmPosixKernel {
 
   async #compileKernelModule(
     wasmBytes: BufferSource,
-  ): Promise<{ module: WebAssembly.Module; pointerWidth: 4 | 8 }> {
-    // WHY: view subclasses can spoof public span getters. Pointer-width
+  ): Promise<{ module: WebAssembly.Module; pointerWidth: 4 | 8; initialPages: number }> {
+    // WHY: view subclasses can spoof public span getters. Memory-import
     // parsing and engine compilation must consume one identical immutable
     // snapshot or imports can normalize every pointer for the wrong Wasm ABI.
     const wasmSnapshot = bufferSourceToArrayBuffer(wasmBytes);
-    const pointerWidth = detectPtrWidth(wasmSnapshot);
+    const limits = readImportedMemoryLimits(wasmSnapshot);
+    if (limits === null) throw new Error("kernel Wasm imports no memory");
+    const pointerWidth = (limits.flags & 0x04) !== 0 ? 8 : 4;
     const module = this.#testEngine === undefined
       ? await intrinsicApply(
           intrinsicWasmCompile,
@@ -1695,7 +1587,7 @@ export class WasmPosixKernel {
           [wasmSnapshot],
         ) as WebAssembly.Module
       : await this.#testEngine.compile(wasmSnapshot);
-    return { module, pointerWidth };
+    return { module, pointerWidth, initialPages: limits.minimum };
   }
 
   #abortInitialization(error: unknown): never {
@@ -1748,26 +1640,8 @@ export class WasmPosixKernel {
         host_write: (handle: bigint, bufPtr: KernelPointer, bufLen: number): number => {
           return this.#hostWrite(handle, bufPtr, bufLen);
         },
-        host_append: (
-          handle: bigint,
-          bufPtr: KernelPointer,
-          bufLen: number,
-          limitLo: number,
-          limitHi: number,
-        ): number => {
-          return this.#hostAppend(
-            handle,
-            bufPtr,
-            bufLen,
-            limitLo,
-            limitHi,
-          );
-        },
-        host_append_position: (
-          handle: bigint,
-          written: number,
-        ): bigint => {
-          return this.#hostAppendPosition(handle, written);
+        host_append: (handle: bigint, bufPtr: KernelPointer, bufLen: number): number => {
+          return this.#hostWriteAt(handle, bufPtr, bufLen, "append");
         },
         host_pread: (
           handle: bigint,
@@ -1896,10 +1770,11 @@ export class WasmPosixKernel {
           try { this.#rootfsResolution?.cancel(request >>> 0); }
           catch (error) { console.error("Deferred resolution cancel failed", error); }
         },
-        host_resolution_rejected: (uriPtr: KernelPointer, uriLen: number): void => {
+        host_resolution_failed: (uriPtr: KernelPointer, uriLen: number, errno: number): void => {
           const uri = this.#readComponentFromMemory(uriPtr, uriLen);
-          try { this.#rootfsResolution?.rejected(uri); }
-          catch (error) { console.error("Deferred resolution rejection report failed", error); }
+          try { this.#rootfsResolution?.failed(uri, errno >>> 0); }
+          catch (error) { console.error("Deferred resolution failure report failed", error); }
+          if (errno !== 0) return;
           // WHY: libraries may recover from EIO with missing fonts or data.
           // Native integrity rejection must still be visible to the operator,
           // not remain a successful download followed by silent degradation.
@@ -1936,9 +1811,17 @@ export class WasmPosixKernel {
             return this.#persistentWriteErrno("resolved-resource write", error);
           }
         },
+        // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The kernel
+        // lock's bounded waits (in-thread kernel) call this when a bound
+        // expires; it returns the next bound, or -1 on engines that need none.
+        host_heap_safepoint: createHeapSafepointImport(),
         host_kernel_wake: (events: number): void => {
           try { this.#kernelWake?.(events >>> 0); }
           catch (error) { console.error("Kernel wake handler failed", error); }
+        },
+        host_kernel_alarm: (milliseconds: number): void => {
+          try { this.#kernelAlarm?.(milliseconds >>> 0); }
+          catch (error) { console.error("Kernel alarm handler failed", error); }
         },
         host_resolve_export_lazy_url: (
           uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,
@@ -1980,101 +1863,60 @@ export class WasmPosixKernel {
             return -14; // EFAULT
           }
         },
-        host_overlay_len: (): bigint => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
+        host_disk_open: (request: number, namePtr: KernelPointer, nameLen: number, create: number): void => {
+          this.#requireDisk().files.open(request, this.#readComponentFromMemory(namePtr, nameLen), create !== 0);
         },
-        host_overlay_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
+        host_disk_remove: (request: number, namePtr: KernelPointer, nameLen: number): void => {
+          this.#requireDisk().files.remove(request, this.#readComponentFromMemory(namePtr, nameLen));
+        },
+        host_disk_list: (request: number): void => {
+          this.#requireDisk().files.list(request);
+        },
+        host_disk_load_image: (request: number): void => {
+          const { files, loadImage } = this.#requireDisk();
+          files.ask(request, () => { loadImage(); return 0; });
+        },
+        host_disk_len: (handle: number): bigint => {
+          try { return BigInt(this.openFiles.get(handle).len()); }
+          catch (error) { return BigInt(this.#diskErrno("read", error)); }
+        },
+        host_disk_read: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
           try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_read destination");
-            return this.#readOverlayIntoDestination("overlay", storage, offset, destination);
+            const destination = this.#rustLentKernelDestination(ptr, len, "host_disk_read destination");
+            return this.#readOverlayIntoDestination("disk", this.openFiles.get(handle), offset, destination);
           } catch (error) {
-            this.#reportStorageReadFailure("overlay read", offset, len, error);
-            return negErrno(error);
+            this.#reportStorageReadFailure("disk read", offset, len, error);
+            return this.#diskErrno("read", error);
           }
         },
-        host_overlay_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write", error); }
+        host_disk_write: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
+          try { this.openFiles.get(handle).writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
+          catch (error) { return this.#diskErrno("write", error); }
         },
-        host_overlay_flush: (): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush", error); }
+        host_disk_flush: (handle: number): number => {
+          try { this.openFiles.get(handle).flush(); return 0; }
+          catch (error) { return this.#diskErrno("flush", error); }
         },
-        host_overlay_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate", error); }
+        host_disk_truncate: (handle: number, length: bigint): number => {
+          try { this.openFiles.get(handle).truncate(length); return 0; }
+          catch (error) { return this.#diskErrno("truncate", error); }
         },
-        host_overlay_target_len: (): bigint => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
+        host_disk_close: (handle: number): void => {
+          // The storage close ledger remembers a file that did not close.
+          try { this.openFiles.release(handle).close(); }
+          catch (error) { console.error("A disk file could not be closed", error); }
         },
-        host_overlay_target_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_target_read destination");
-            return this.#readOverlayIntoDestination("overlay target", storage, offset, destination);
-          } catch (error) {
-            this.#reportStorageReadFailure("overlay target read", offset, len, error);
-            return negErrno(error);
-          }
+        host_disk_flush_names: (): number => {
+          try { this.#requireDisk().files.flushNames(); return 0; }
+          catch (error) { return this.#diskErrno("flush", error); }
         },
-        host_overlay_target_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write staging", error); }
+        host_disk_note: (textPtr: KernelPointer, textLen: number): void => {
+          const text = this.#readComponentFromMemory(textPtr, textLen);
+          try { this.#requireDisk().note(text); }
+          catch (error) { console.error("A disk message could not be delivered", text, error); }
         },
-        host_overlay_target_flush: (): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush staging", error); }
-        },
-        host_overlay_target_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate staging", error); }
-        },
-        host_overlay_compaction_len: (): bigint => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
-        },
-        host_overlay_compaction_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_compaction_read destination");
-            return this.#readOverlayIntoDestination("overlay compaction", storage, offset, destination);
-          } catch (error) {
-            this.#reportStorageReadFailure("overlay compaction read", offset, len, error);
-            return negErrno(error);
-          }
-        },
-        host_overlay_compaction_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write compaction", error); }
-        },
-        host_overlay_compaction_flush: (): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush compaction", error); }
-        },
-        host_overlay_compaction_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate compaction", error); }
+        host_disk_done: (operation: number, how: number, detail: number): void => {
+          this.#requireDisk().done(operation, how, detail);
         },
         host_pwrite: (
           handle: bigint,
@@ -2090,9 +1932,6 @@ export class WasmPosixKernel {
             offsetLo,
             offsetHi,
           );
-        },
-        host_seek: (handle: bigint, offsetLo: number, offsetHi: number, whence: number): bigint => {
-          return this.#hostSeek(handle, offsetLo, offsetHi, whence);
         },
         host_fstat: (handle: bigint, statPtr: KernelPointer): number => {
           try {
@@ -2264,16 +2103,6 @@ export class WasmPosixKernel {
         ): number => {
           return this.#hostFchmodat(dir, namePtr, nameLen, mode);
         },
-        host_fchownat: (
-          dir: bigint,
-          namePtr: KernelPointer,
-          nameLen: number,
-          uid: number,
-          gid: number,
-          flags: number,
-        ): number => {
-          return this.#hostFchownat(dir, namePtr, nameLen, uid, gid, flags);
-        },
         host_readdir: (dirHandle: bigint, direntPtr: KernelPointer, namePtr: KernelPointer, nameLen: number): number => {
           try {
             return this.#hostReaddir(
@@ -2345,9 +2174,6 @@ export class WasmPosixKernel {
         },
         host_fchmod: (handle: bigint, mode: number): number => {
           return this.#hostFchmod(handle, mode);
-        },
-        host_fchown: (handle: bigint, uid: number, gid: number): number => {
-          return this.#hostFchown(handle, uid, gid);
         },
         host_set_alarm: (seconds: number): number => {
           return this.#hostSetAlarm(seconds);
@@ -2725,6 +2551,24 @@ export class WasmPosixKernel {
           snapshot_ptr: KernelPointer,
           len: number,
         ): number => this.#compareProcessSnapshot(pid, addr, snapshot_ptr, len),
+        host_proc_grow_memory: (pid: number, end: bigint): bigint => {
+          try {
+            this.callbacks.onProcessMemoryChanged?.(pid);
+            return BigInt(this.callbacks.growProcessMemory?.(pid, Number(end)) ?? -38);
+          } catch { return -12n; }
+        },
+        host_proc_clear_memory: (pid: number, addr: bigint, len: bigint): number =>
+          this.#changeProcessMemory(pid, "host_proc_clear_memory", (memory) => {
+            const range = checkedWasmImportMemoryRange(memory, addr, Number(len), 8, "host_proc_clear_memory range", true);
+            fillMemoryBytes(memory, range.pointer, range.length, 0);
+          }),
+        host_proc_copy_memory: (pid: number, from: bigint, to: bigint, len: bigint): number =>
+          this.#changeProcessMemory(pid, "host_proc_copy_memory", (memory) => {
+            const source = checkedWasmImportMemoryRange(memory, from, Number(len), 8, "host_proc_copy_memory source", true);
+            const target = checkedWasmImportMemoryRange(memory, to, Number(len), 8, "host_proc_copy_memory target", true);
+            new IntrinsicUint8Array(wasmMemoryBuffer(memory))
+              .copyWithin(target.pointer, source.pointer, source.pointer + source.length);
+          }),
         // -1 (never provably quiescent) unless the embedder tracks epochs.
         host_proc_quiescent_epoch: (pid: number): bigint =>
           this.callbacks.getProcessQuiescentEpoch?.(pid) ?? -1n,
@@ -2851,6 +2695,20 @@ export class WasmPosixKernel {
     return explicit
       ? intrinsicApply(explicit, this.callbacks, [pid]) as ProcessAddressSpace | WebAssembly.Memory | undefined
       : this.callbacks.getProcessMemory?.(pid);
+  }
+
+  /** Let `change` write to the memory of an ordinary process. */
+  #changeProcessMemory(pid: number, name: string, change: (memory: WebAssembly.Memory) => void): number {
+    try {
+      this.callbacks.onProcessMemoryChanged?.(pid);
+      const memory = this.#resolveProcessAddressSpace(pid);
+      if (!(memory instanceof IntrinsicWasmMemory)) return -14;
+      change(memory);
+      return 0;
+    } catch (error) {
+      console.error(`${name}: ${String(error)}`);
+      return -14;
+    }
   }
 
   /** Compare a Rust-lent initialized snapshot without copying either side.
@@ -3051,7 +2909,7 @@ export class WasmPosixKernel {
     }
 
     try {
-      return this.io.close(h);
+      return this.#files.close(h);
     } catch (e) {
       return negErrno(e);
     } finally {
@@ -3200,8 +3058,7 @@ export class WasmPosixKernel {
   }
 
   #persistentWriteErrno(operation: string, error: unknown): number {
-    const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
-    const status = quota ? -28 : negErrno(error);
+    const status = storageErrno(error);
     if (status === -28 && !this.#reportedStorageSpaceFailure) {
       this.#reportedStorageSpaceFailure = true;
       const message = `Host storage refused a filesystem ${operation} because its available space or quota was exhausted.`;
@@ -3211,6 +3068,17 @@ export class WasmPosixKernel {
       } catch { /* Keep the original storage errno if a diagnostic sink fails. */ }
     }
     return status;
+  }
+
+  #requireDisk(): DiskHost {
+    if (this.#disk === null) throw new Error("the kernel has no saved computer");
+    return this.#disk;
+  }
+
+  /** The kernel gets an errno. What happened stays with the files, for people. */
+  #diskErrno(operation: string, error: unknown): number {
+    this.openFiles.failure = error;
+    return operation === "read" ? negErrno(error) : this.#persistentWriteErrno(operation, error);
   }
 
   #readOverlayIntoDestination(stage: string, storage: PersistentOverlayStorage, offset: bigint, destination: RustLentKernelDestination): number {
@@ -3336,12 +3204,12 @@ export class WasmPosixKernel {
       // Host handle 0 is the stdin a process has when the host supplied
       // none. Host-supplied stdin is a kernel pipe installed at spawn
       // (kernel_install_host_stdin_pipe), so reads of it never reach here.
-      if (h === 0) return 0; // EOF
+      return h === 0 ? 0 : -9; // EOF or EBADF
     }
 
     try {
       return publish(
-        this.io.read(h, staged, offset, destinationCapacity),
+        this.#files.read(h, staged, offset, destinationCapacity),
       );
     } catch (e) {
       return negErrno(e);
@@ -3379,122 +3247,15 @@ export class WasmPosixKernel {
   }
 
   /**
-   * Append to a regular backing in one backend operation. Rust owns the live
-   * O_APPEND bit and chooses this import per write; no persistent host flag is
-   * changed when F_SETFL toggles.
-   */
-  #appendOutcomeLatch: {
-    readonly handle: bigint;
-    readonly written: number;
-    readonly end: bigint;
-  } | null = null;
-
-  #hostAppend(
-    handle: bigint,
-    bufPtr: KernelPointer,
-    bufLen: number,
-    limitLo: number,
-    limitHi: number,
-  ): number {
-    // WHY: a failed append attempt must invalidate any abandoned result from
-    // an earlier call before Rust can ask for a position.
-    this.#appendOutcomeLatch = null;
-    const h = intrinsicNumber(handle);
-    let data: Uint8Array;
-    try {
-      data = this.#readKernelBytes(bufPtr, bufLen);
-    } catch (error) {
-      return negErrno(error);
-    }
-
-    const encodedLimit = signedI64FromWords(limitLo, limitHi);
-    if (encodedLimit < -1n) {
-      throw new Error("kernel append limit is not -1 or a file position");
-    }
-    const limit: HostFileOffset | null = encodedLimit === -1n
-      ? null
-      : encodedLimit <= intrinsicBigInt(INTRINSIC_NUMBER_MAX_SAFE_INTEGER)
-        ? intrinsicNumber(encodedLimit)
-        : encodedLimit;
-
-    let outcome: AppendOutcome;
-    try {
-      outcome = this.io.append(
-        h,
-        data,
-        typedArrayByteLength(data),
-        limit,
-      );
-    } catch (error) {
-      if (isHostAppendContractError(error)) throw error;
-      return negErrno(error);
-    }
-
-    // Backend contract violations are not ordinary I/O failures: the backing
-    // may already have mutated. Throwing through the active Wasm export lets
-    // the kernel entry gate poison this generation instead of returning EIO
-    // and continuing with an unknowable cursor.
-    const written = outcome.written;
-    if (
-      !intrinsicNumberIsSafeInteger(written)
-      || written < 0
-      || written > typedArrayByteLength(data)
-    ) {
-      throw new Error("backend returned an invalid append byte count");
-    }
-    const checkedEnd = checkedHostFileOffset(outcome.end);
-    const end = intrinsicBigInt(checkedEnd);
-    if (end < intrinsicBigInt(written)) {
-      throw new Error("backend returned an append end before its written bytes");
-    }
-    if (encodedLimit >= 0n) {
-      const start = end - intrinsicBigInt(written);
-      if (start >= encodedLimit) {
-        if (written !== 0) {
-          throw new Error(
-            "backend mutated an append that began at its size limit",
-          );
-        }
-      } else if (end > encodedLimit) {
-        throw new Error("backend append exceeded its exclusive size limit");
-      }
-    }
-
-    this.#appendOutcomeLatch = { handle, written, end };
-    return written;
-  }
-
-  /**
-   * Consume the exact end paired with the immediately preceding append.
-   *
-   * A scalar one-shot latch avoids adding another host-to-kernel memory write
-   * while still binding the result to the handle and byte count Rust saw.
-   */
-  #hostAppendPosition(handle: bigint, written: number): bigint {
-    const outcome = this.#appendOutcomeLatch;
-    this.#appendOutcomeLatch = null;
-    if (
-      outcome === null
-      || outcome.handle !== handle
-      || !intrinsicNumberIsSafeInteger(written)
-      || written < 0
-      || outcome.written !== written
-    ) {
-      throw new Error("missing or mismatched append outcome");
-    }
-    return outcome.end;
-  }
-
-  /**
    * Read one allocation-proved source and issue one scalar write. Positioned
-   * writes bypass stream-only stdout/shared-pipe behavior and preserve the
+   * writes and appends bypass stream-only stdout/shared-pipe behavior and preserve the
    * open file description's current offset.
    */
   #hostWriteAt(
     handle: bigint,
     bufPtr: KernelPointer,
     bufLen: number,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset | "append" | null,
   ): number {
     const h = Number(handle);
     let data: Uint8Array;
@@ -3532,11 +3293,14 @@ export class WasmPosixKernel {
         }
         return bufLen;
       }
+      return -9; // EBADF: the kernel owns the position of every file
     }
 
     try {
       const dataLength = typedArrayByteLength(data);
-      const written = this.io.write(h, data, offset, dataLength);
+      const written = offset === "append"
+        ? this.#files.append(h, data, dataLength)
+        : this.#files.write(h, data, offset, dataLength);
       return Number.isSafeInteger(written)
         && written >= 0
         && written <= dataLength
@@ -3544,33 +3308,6 @@ export class WasmPosixKernel {
         : -5;
     } catch (e) {
       return negErrno(e);
-    }
-  }
-
-  /**
-   * host_seek(handle: i64, offset_lo, offset_hi, whence) -> i64
-   *
-   * Combines the low and high 32-bit parts into a 64-bit offset.
-   */
-  #hostSeek(
-    handle: bigint,
-    offsetLo: number,
-    offsetHi: number,
-    whence: number,
-  ): bigint {
-    const h = Number(handle);
-    const offset = signedI64FromWords(offsetLo, offsetHi);
-
-    try {
-      const result = checkedHostFileOffset(this.io.seek(h, offset, whence));
-      const exactResult = BigInt(result);
-      // WHY: negative i64 values on this import encode errno for Rust. A
-      // backend seek result is a file position, so accepting one would let a
-      // malformed backend forge an errno (and i64::MIN cannot be negated in
-      // Rust). Collapse the broken backend contract to EIO.
-      return exactResult < 0n ? -5n : exactResult;
-    } catch (e) {
-      return BigInt(negErrno(e));
     }
   }
 
@@ -3598,7 +3335,7 @@ export class WasmPosixKernel {
     }
 
     try {
-      const stat = this.io.fstat(h);
+      const stat = this.#files.fstat(h);
       this.#writeStatToMemory(destination, stat);
       if (this.fstatHandleCapture) this.fstatHandleCapture.handle = h;
       return 0;
@@ -3685,7 +3422,7 @@ export class WasmPosixKernel {
   ): bigint {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const handle = this.io.openat(Number(dir), name, flags, mode);
+      const handle = this.#files.openat(Number(dir), name, flags, mode);
       // Backends may reuse numeric handles after close. Never let an entry
       // staged for an older iterator leak into a new handle with the same id.
       this.pendingDirectoryEntries.delete(handle);
@@ -3704,7 +3441,7 @@ export class WasmPosixKernel {
   ): number {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const stat = this.io.fstatat(Number(dir), name, flags);
+      const stat = this.#files.fstatat(Number(dir), name, flags);
       this.#writeStatToMemory(destination, stat);
       return 0;
     } catch (e) {
@@ -3721,12 +3458,11 @@ export class WasmPosixKernel {
   ): number {
     try {
       const statsCap = Math.floor(statsDestination.capacity / WASM_STAT_SIZE);
-      if (this.io.lstatComponents === undefined) return NEG_ERRNO_BY_NAME.ENOSYS!;
       // The one import that takes several components: plain names joined by
       // `/`, which `lstatComponents` checks and looks up without following
       // any symlink. See `HostIO::host_lstat_components`.
       const names = this.#readComponentFromMemory(namesPtr, namesLen).split("/");
-      const walk = this.io.lstatComponents(Number(dir), names.slice(0, statsCap));
+      const walk = this.#files.lstatComponents(Number(dir), names.slice(0, statsCap));
       const count = Math.min(walk.stats.length, statsCap);
       const stats = new IntrinsicUint8Array(count * WASM_STAT_SIZE);
       const statsView = new IntrinsicDataView(typedArrayBuffer(stats));
@@ -3757,7 +3493,7 @@ export class WasmPosixKernel {
     mode: number,
   ): number {
     try {
-      this.io.mkdirat(
+      this.#files.mkdirat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         mode,
@@ -3775,7 +3511,7 @@ export class WasmPosixKernel {
     flags: number,
   ): number {
     try {
-      this.io.unlinkat(
+      this.#files.unlinkat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         flags,
@@ -3795,7 +3531,7 @@ export class WasmPosixKernel {
     newLen: number,
   ): number {
     try {
-      this.io.renameat(
+      this.#files.renameat(
         Number(oldDir),
         this.#readComponentFromMemory(oldPtr, oldLen),
         Number(newDir),
@@ -3817,7 +3553,7 @@ export class WasmPosixKernel {
     _flags: number,
   ): number {
     try {
-      this.io.linkat(
+      this.#files.linkat(
         Number(oldDir),
         this.#readComponentFromMemory(oldPtr, oldLen),
         Number(newDir),
@@ -3840,7 +3576,7 @@ export class WasmPosixKernel {
       // The target is opaque data stored verbatim — never a path this host
       // resolves — while `name` is the entry to create.
       const target = this.#readComponentFromMemory(targetPtr, targetLen);
-      this.io.symlinkat(
+      this.#files.symlinkat(
         target,
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
@@ -3859,7 +3595,7 @@ export class WasmPosixKernel {
   ): number {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const target = this.io.readlinkat(Number(dir), name);
+      const target = this.#files.readlinkat(Number(dir), name);
       const encoded = new TextEncoder().encode(target);
       const n = Math.min(encoded.length, destination.capacity);
       this.#writeKernelBytes(destination, subarrayUint8Array(encoded, 0, n));
@@ -3876,34 +3612,12 @@ export class WasmPosixKernel {
     mode: number,
   ): number {
     try {
-      this.io.fchmodat(
+      const recorded = this.#files.fchmodat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         mode,
       );
-      return 0;
-    } catch (e) {
-      return negErrno(e);
-    }
-  }
-
-  #hostFchownat(
-    dir: bigint,
-    namePtr: KernelPointer,
-    nameLen: number,
-    uid: number,
-    gid: number,
-    flags: number,
-  ): number {
-    try {
-      this.io.fchownat(
-        Number(dir),
-        this.#readComponentFromMemory(namePtr, nameLen),
-        uid,
-        gid,
-        flags,
-      );
-      return 0;
+      return recorded ? 0 : 1;
     } catch (e) {
       return negErrno(e);
     }
@@ -3920,7 +3634,7 @@ export class WasmPosixKernel {
     flags: number,
   ): number {
     try {
-      this.io.utimensatAt(
+      this.#files.utimensatAt(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         Number(atimeSec),
@@ -3948,9 +3662,8 @@ export class WasmPosixKernel {
       });
       return 0;
     }
-    if (!this.io.fstatfs) return -38; // ENOSYS
     try {
-      const statfs = this.io.fstatfs(Number(handle));
+      const statfs = this.#files.fstatfs(Number(handle));
       this.#writeStatfsToMemory(destination, statfs);
       return 0;
     } catch (e) {
@@ -3964,7 +3677,7 @@ export class WasmPosixKernel {
     destination: RustLentKernelDestination,
   ): number {
     try {
-      const value = this.io.fpathconf(Number(handle), name);
+      const value = this.#files.fpathconf(Number(handle), name);
       const bytes = new IntrinsicUint8Array(8);
       dataViewSetBigInt64(
         new IntrinsicDataView(typedArrayBuffer(bytes)),
@@ -3994,7 +3707,7 @@ export class WasmPosixKernel {
       const h = Number(dirHandle);
       let dirEntry = this.pendingDirectoryEntries.get(h);
       if (dirEntry === undefined) {
-        const next = this.io.readdir(h);
+        const next = this.#files.readdir(h);
         if (next === null) return 0; // end of directory
         this.pendingDirectoryEntries.set(h, next);
         dirEntry = next;
@@ -4086,7 +3799,7 @@ export class WasmPosixKernel {
     if (length < 0n) return -22; // EINVAL
     if (length > BigInt(Number.MAX_SAFE_INTEGER)) return -75; // EOVERFLOW
     try {
-      this.io.ftruncate(Number(handle), Number(length));
+      this.#files.ftruncate(Number(handle), Number(length));
       return 0;
     } catch {
       return -1;
@@ -4095,7 +3808,7 @@ export class WasmPosixKernel {
 
   #hostFsync(handle: bigint): number {
     try {
-      this.io.fsync(Number(handle));
+      this.#files.fsync(Number(handle));
       return 0;
     } catch {
       return -1;
@@ -4107,22 +3820,9 @@ export class WasmPosixKernel {
    */
   #hostFchmod(handle: bigint, mode: number): number {
     try {
-      this.io.fchmod(Number(handle), mode);
-      return 0;
-    } catch {
-      return -1;
-    }
-  }
-
-  /**
-   * host_fchown(handle: i64, uid: u32, gid: u32) -> i32
-   */
-  #hostFchown(handle: bigint, uid: number, gid: number): number {
-    try {
-      this.io.fchown(Number(handle), uid, gid);
-      return 0;
-    } catch {
-      return -1;
+      return this.#files.fchmod(Number(handle), mode) ? 0 : 1;
+    } catch (error) {
+      return negErrno(error);
     }
   }
 

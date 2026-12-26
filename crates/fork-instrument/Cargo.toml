@@ -20,6 +20,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo
 [dependencies]
 wasm-posix-program-abi = { path = "../program-abi" }
 wasm-artifact = { path = "../wasm-artifact" }
+# The resume map format and the functions-table narrowing, shared with the
+# generator and the shared-memory translator so all three agree.
+fork-resume = { path = "../fork-resume" }
 
 # anyhow — ergonomic error chaining for a CLI / build tool.
 anyhow = "1"

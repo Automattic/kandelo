@@ -1,0 +1,149 @@
+syscall: Issue Kandelo syscalls through Syscall and RawSyscall
+
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 991e13ec..b031bd4a 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -148,6 +148,19 @@ func syscall_kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret in
+ 	return ret, errno
+ }
+ 
++// syscall_kandeloRawSyscall6 backs syscall.RawSyscall: the same channel
++// handshake without entersyscall, for syscalls that do not block. Cgo builds
++// keep libc's typed path, whose cgocall already accounts for the call.
++//
++//go:linkname syscall_kandeloRawSyscall6 syscall.kandeloRawSyscall6
++//go:nosplit
++func syscall_kandeloRawSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno int32) {
++	if iscgo {
++		return syscall_kandeloSyscall6(number, a0, a1, a2, a3, a4, a5)
++	}
++	return doSyscall6(number, a0, a1, a2, a3, a4, a5)
++}
++
+ //go:linkname _cgo_kandelo_syscall _cgo_kandelo_syscall
+ var _cgo_kandelo_syscall unsafe.Pointer
+ 
+diff --git a/src/syscall/channel_kandelo.go b/src/syscall/channel_kandelo.go
+index a324825a..368e9825 100644
+--- a/src/syscall/channel_kandelo.go
++++ b/src/syscall/channel_kandelo.go
+@@ -6,6 +6,8 @@
+ 
+ package syscall
+ 
++import _ "unsafe" // for go:linkname
++
+ // This file gives the syscall package direct access to the Kandelo syscall
+ // channel. The runtime owns the atomic channel handshake (see
+ // runtime/channel_kandelo.go); it exposes the six-argument entry point below
+@@ -19,8 +21,21 @@ package syscall
+ // exactly as os_wasm.go supplies syscall.now. It returns the kernel's raw
+ // (return value, errno) pair, where errno uses the Linux/musl numbering
+ // mirrored in tables_kandelo.go.
++//
++// golang.org/x/sys/unix reaches this entry and kandeloRawSyscall6 through
++// linkname: its generated wrappers place each argument in its i64 channel
++// word, which Syscall's uintptr arguments cannot do for 64-bit values on
++// wasm32. Do not change their signatures.
++//
++//go:linkname kandeloSyscall6
+ func kandeloSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno int32)
+ 
++// kandeloRawSyscall6 is kandeloSyscall6 without the scheduler's blocking
++// syscall notification, for RawSyscall. The runtime supplies it too.
++//
++//go:linkname kandeloRawSyscall6
++func kandeloRawSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret int64, errno int32)
++
+ // Kandelo kernel syscall numbers. These match crates/shared/src/lib.rs
+ // (enum Syscall / mod extended_syscalls) and the musl overlay's bits/syscall.h;
+ // they are the kernel's own numbering, not the classic Linux amd64 numbers.
+diff --git a/src/syscall/net_types_kandelo.go b/src/syscall/net_types_kandelo.go
+index 1aa40c77..a844ba34 100644
+--- a/src/syscall/net_types_kandelo.go
++++ b/src/syscall/net_types_kandelo.go
+@@ -68,3 +68,42 @@ type Linger struct {
+ 	Onoff  int32
+ 	Linger int32
+ }
++
++// Raw socket address layouts, matching Kandelo's musl <sys/socket.h>,
++// <netinet/in.h> and <sys/un.h>.
++type RawSockaddrInet4 struct {
++	Family uint16
++	Port   uint16
++	Addr   [4]byte
++	Zero   [8]uint8
++}
++
++type RawSockaddrInet6 struct {
++	Family   uint16
++	Port     uint16
++	Flowinfo uint32
++	Addr     [16]byte
++	Scope_id uint32
++}
++
++type RawSockaddrUnix struct {
++	Family uint16
++	Path   [108]int8
++}
++
++type RawSockaddr struct {
++	Family uint16
++	Data   [14]int8
++}
++
++type RawSockaddrAny struct {
++	Addr RawSockaddr
++	Pad  [96]int8
++}
++
++const (
++	SizeofSockaddrInet4 = 0x10
++	SizeofSockaddrInet6 = 0x1c
++	SizeofSockaddrAny   = 0x70
++	SizeofSockaddrUnix  = 0x6e
++)
+diff --git a/src/syscall/syscall_kandelo.go b/src/syscall/syscall_kandelo.go
+index 24d7b290..f5864344 100644
+--- a/src/syscall/syscall_kandelo.go
++++ b/src/syscall/syscall_kandelo.go
+@@ -405,20 +405,32 @@ const (
+ 	LOCK_UN = 8
+ )
+ 
++// Syscall and the related entry points issue a Kandelo kernel syscall by
++// number through this thread's syscall channel. Each uintptr argument fills
++// one i64 channel word, zero-extended; the kernel reads most scalars from the
++// low 32 bits (see crates/shared/src/channel_scalar.rs in Kandelo), so a
++// negative int passed as uintptr keeps its meaning. A 64-bit argument does
++// not fit uintptr on wasm32; callers that need one must use the channel's
++// 64-bit form, as golang.org/x/sys/unix does. r1 and r2 hold the low and high
++// halves of the kernel's 64-bit result, as on other 32-bit ports.
+ func Syscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++	return Syscall6(trap, a1, a2, a3, 0, 0, 0)
+ }
+ 
+ func Syscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++	ret, errno := kandeloSyscall6(int32(trap), int64(a1), int64(a2), int64(a3), int64(a4), int64(a5), int64(a6))
++	return uintptr(ret), uintptr(uint64(ret) >> 32), kandeloErrno(errno)
+ }
+ 
++// RawSyscall and RawSyscall6 do not tell the scheduler that the thread may
++// block. Use them only for syscalls that return without waiting.
+ func RawSyscall(trap, a1, a2, a3 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++	return RawSyscall6(trap, a1, a2, a3, 0, 0, 0)
+ }
+ 
+ func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
+-	return 0, 0, ENOSYS
++	ret, errno := kandeloRawSyscall6(int32(trap), int64(a1), int64(a2), int64(a3), int64(a4), int64(a5), int64(a6))
++	return uintptr(ret), uintptr(uint64(ret) >> 32), kandeloErrno(errno)
+ }
+ 
+ func Sysctl(key string) (string, error) {

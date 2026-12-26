@@ -1,0 +1,1 @@
+**GNU `which` 2.21 is available, and the CI base image includes it.** `which` prints the full path of the commands the shell would run. GitHub Actions expect it as Ubuntu has it: Homebrew's `setup-homebrew` finds `brew` with `which brew`, and in the [CI base image](https://github.com/Automattic/kandelo/blob/main/docs/ci-base-image.md) it failed for lack of it.

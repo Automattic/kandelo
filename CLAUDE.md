@@ -77,6 +77,9 @@ Workarounds are acceptable only at explicit compatibility boundaries: upstream
 defects, browser sandbox limits, host platform constraints, unavailable
 hardware capabilities, or intentionally unsupported behavior. A workaround must
 document the boundary it belongs to and must not hide a platform defect.
+Work the maintainer tolerates for now but wants replaced carries a
+`[KANDELO-MUST-REPLACE]` comment naming its replacement; see
+[work that must be replaced](docs/agent-guidance/packages-and-builds.md#work-that-must-be-replaced).
 
 Demos are consumers of Kandelo, not alternate implementations of Kandelo. Demo
 code must not bypass, simulate, or paper over runtime, VFS, package, libc,
@@ -239,9 +242,17 @@ See [waiting on long builds](docs/agent-guidance/validation.md#waiting-on-long-b
 
 Read [debugging and POSIX guidance](docs/agent-guidance/debugging-and-posix.md)
 before changing syscalls, process lifecycle, VFS, memory or devices. Start
-from POSIX semantics; when designs are otherwise equivalent, prefer
-Linux-observable behavior. Keep process state, descriptors, OFDs, locks,
-sockets, PTYs, memory, signals and zombie/reaping state coherent.
+from POSIX semantics; when designs are otherwise equivalent, prefer the
+behavior Unix systems share (macOS, Linux, the BSDs), and for an interface
+that came from one system, that system's. Keep process state, descriptors,
+OFDs, locks, sockets, PTYs, memory, signals and zombie/reaping state
+coherent.
+
+Avoid fixed waits (sleeps, "settle" delays, bounded polling) wherever
+possible, in code and in tests. They usually mean the system is
+under-modeled or under-specified: find the fact being waited for and have
+its owner report it. See
+[wait for a fact, not for a time](docs/agent-guidance/debugging-and-posix.md#wait-for-a-fact-not-for-a-time).
 
 A workaround for an outside runtime or toolchain defect needs an entry in
 `tests/runtime-workarounds/` and a `[RUNTIME-WORKAROUND: <ID>]` tag at every
@@ -313,7 +324,10 @@ requests, and build canonical products before a PR.
 Kandelo is not Linux. Never define `__linux__` in SDK flags, `config.site` or
 the sysroot. Prefer feature macros or cache variables for upstream probes;
 a per-package `-D__linux__` is a commented last resort requiring a maintainer
-conversation. Package patches must not hide ordinary Kandelo POSIX gaps.
+conversation. In docs, comments, changelog entries and PRs, compare Kandelo
+with several systems, not Linux alone; name Linux alone only as the origin
+of an interface that came from it. Package patches must not hide ordinary
+Kandelo POSIX gaps.
 Every carried patch opens with a comment header giving its purpose, reason,
 justification and exit condition; see
 [patch documentation](docs/agent-guidance/packages-and-builds.md#patch-documentation).
@@ -342,8 +356,9 @@ privacy and verification accurately. Image-owned demo metadata belongs in
 Read [performance guidance](docs/agent-guidance/performance.md) before
 performance claims or syscall hot-path changes. Correctness and host parity
 come first. Explicit performance work, broad claims and syscall hot-path
-changes require all benchmark suites on Node and browser with before/after
-comparison. Bound narrower evidence explicitly; if unmeasured, say so.
+changes require all benchmark suites on Node and in every supported browser
+(Chromium, Firefox, WebKit) with before/after comparison. Bound narrower
+evidence explicitly; if unmeasured, say so.
 
 Do not repeat known-bad `host/src/kernel-worker.ts` changes: syscall argument
 count tables, syscall classification sets, cached channel `DataView` or
@@ -381,10 +396,15 @@ Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
 Explain what is changing in Kandelo and why it matters to users or
 maintainers. State the outcome this PR delivers, how the patch achieves
 it, and what checks ran or were skipped.
-Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
-commit bodies at 72 columns except tables, code, generated text and URLs.
+Keep prose plain and descriptions short: a reviewer should understand the
+change in under a minute. When the branch changes, rewrite the description
+for the current head instead of appending to it. Do not hard-wrap PR
+prose. Wrap commit bodies at 72 columns except tables, code, generated text
+and URLs.
 Preserve human contributor authorship when rewriting history and verify it
 before force-pushing. Never credit AI tools in commits or PR descriptions.
+Title issues `Area: Problem` and say what is wrong, what it compromises and
+how it is known, ideally with a reproduction (the guide's Issues section).
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies

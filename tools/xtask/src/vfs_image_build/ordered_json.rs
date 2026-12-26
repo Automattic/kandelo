@@ -6,25 +6,25 @@ use serde::{
 };
 use std::fmt;
 
-#[derive(Default)]
-pub(super) struct Object(pub(super) Vec<(String, Value)>);
+#[derive(Clone, Default)]
+pub(crate) struct Object(pub(crate) Vec<(String, Value)>);
 
 impl Object {
-    pub(super) fn get(&self, key: &str) -> Option<&Value> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         self.0
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
     }
 
-    pub(super) fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         self.0
             .iter_mut()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
     }
 
-    pub(super) fn insert(&mut self, key: String, value: Value) {
+    pub(crate) fn insert(&mut self, key: String, value: Value) {
         if let Some(existing) = self.get_mut(&key) {
             *existing = value;
         } else {
@@ -73,9 +73,9 @@ impl<'de> Deserialize<'de> for Object {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
-pub(super) enum Value {
+pub(crate) enum Value {
     Object(Object),
     Array(Vec<Value>),
     String(String),

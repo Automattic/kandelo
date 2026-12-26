@@ -1,0 +1,44 @@
+# Upstream defect: pkill's -SIGNAL argument is also matched as a PATTERN
+#
+# toybox's pkill accepts its signal as a leading `-SIGNAL` argument, which
+# its option string lets through as an ordinary argument (`?`). pkill_main()
+# reads the signal from it, but advances only a local copy of the argument
+# pointer, so pgrep_main() still sees the argument in toys.optargs and
+# compiles it as a pattern too:
+#
+#     if (!FLAG(l) && *args && **args=='-') TT.pgrep.L = *(args++)+1;
+#     ...
+#     for (arg = toys.optargs; *arg; arg++) { ... xregcomp(..., *arg, ...) }
+#
+# A process must then match the pattern "-9", which no process name does,
+# so `pkill -9 -P 123` signals nothing and exits 1, as does
+# `pkill -KILL -P 123`. Homebrew's `brew test` runs exactly
+# `pkill -9 -P <pid>` to stop a test's remaining children, and procps'
+# pkill treats -SIGNAL only as the signal.
+#
+# This removes the argument from toys.optargs, so the selection options
+# alone choose the processes and any later PATTERN still applies.
+# toys.optargs holds toys.optc arguments and a terminating null pointer, so
+# moving toys.optc pointers down by one keeps it terminated.
+#
+# Not specific to Kandelo or to wasm.
+#
+# Upstream: toybox 0.8.15 (https://landley.net/toybox/downloads/).
+diff --git a/toys/posix/ps.c b/toys/posix/ps.c
+index 499204f..870cd06 100644
+--- a/toys/posix/ps.c
++++ b/toys/posix/ps.c
+@@ -1997,7 +1997,12 @@ void pkill_main(void)
+ {
+   char **args = toys.optargs;
+ 
+-  if (!FLAG(l) && *args && **args=='-') TT.pgrep.L = *(args++)+1;
++  // A leading -SIGNAL is the signal, not a PATTERN: remove it from the
++  // arguments pgrep_main() compiles as patterns.
++  if (!FLAG(l) && *args && **args=='-') {
++    TT.pgrep.L = *args+1;
++    memmove(args, args+1, toys.optc--*sizeof(*args));
++  }
+   if (!TT.pgrep.L) TT.pgrep.signal = SIGTERM;
+   if (FLAG(V)) TT.tty = 1;
+   pgrep_main();

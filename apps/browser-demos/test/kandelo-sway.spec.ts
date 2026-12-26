@@ -12,7 +12,7 @@ import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machin
 import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 // Browser checks must never take the user's desktop focus.
 test.use({ headless: true });

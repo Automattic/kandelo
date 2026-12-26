@@ -7,7 +7,7 @@
  * as a miniature desktop from its own palette: wallpaper gradient, bar
  * strip, two tiled windows with the active border. Activating a card
  * writes `dispatch theme <name>` to the compositor's kwlctl socket
- * (KWLCTL_SOCKET, default /tmp/kwlctl-0) — the same control surface
+ * (KWLCTL_SOCKET, default kwlctl-0 in XDG_RUNTIME_DIR), the same control surface
  * kwlctl and the CTRL+SHIFT+Space bind use — and the whole desktop
  * repaints from the new palette.
  *
@@ -37,6 +37,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include "../wlcompositor/runtime-path.h"
 
 #include <cstdio>
 #include <cstring>
@@ -137,15 +139,11 @@ Theme loadTheme(const QString &dir, const QString &name)
  * success), or an empty string when the socket is unreachable. */
 QString kwlctlDispatch(const QString &command)
 {
-    const QByteArray env = qgetenv("KWLCTL_SOCKET");
-    const QByteArray path = env.isEmpty() ? QByteArrayLiteral("/tmp/kwlctl-0")
-                                          : env;
+    struct sockaddr_un addr = {};
+    addr.sun_family = AF_UNIX;
+    if (kwlctl_socket_path(addr.sun_path, sizeof(addr.sun_path)) < 0) return QString();
     const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return QString();
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path.constData(), sizeof(addr.sun_path) - 1);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return QString();
@@ -384,7 +382,7 @@ static const char help_text[] =
     "holds a theme.conf. Each card draws a miniature desktop in the theme's\n"
     "colours. Clicking a card, or choosing it with the Left and Right arrows\n"
     "and pressing Enter or Space, asks the compositor to switch to that theme\n"
-    "by sending \"dispatch theme NAME\" to its control socket, /tmp/kwlctl-0\n"
+    "by sending \"dispatch theme NAME\" to kwlctl-0 in XDG_RUNTIME_DIR\n"
     "or the path in KWLCTL_SOCKET. Escape or Q closes the window.\n"
     "\n"
     "qtgallery writes GALLERY_PLATFORM, GALLERY_THEMES, GALLERY_EXPOSED and\n"

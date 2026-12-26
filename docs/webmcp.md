@@ -84,7 +84,7 @@ and ordinary boot services keep their existing output destinations on both hosts
 | `write_file` | absolute `path`, `content`, `encoding?`, explicit `overwrite` | `overwrite:true` creates or replaces; returns bytesWritten. `false` creates with the shell's noclobber option (O_EXCL) and returns `FILE_EXISTS` without altering an existing path or symlink. Parent must exist. The write is a guest process of the agent's account, so it needs that account's permissions and follows symlinks as `open` does; a refusal returns `PERMISSION_DENIED`. |
 | `navigate_preview` | guest URL `path` | Reveals and requests navigation within the existing guest bridge; returns requestedPath, preview and previewProgress. Poll status for HTTP/load/render observations. |
 | `read_logs` | `cursor?`, `limit?`, `level?` | Timestamped entries, nextCursor, truncated, hasMore. Levels: info, warn, err, ok, debug. |
-| `export_disk_image` | none | Prepares a bootable disk image of the running computer as a Kandelo disk (`.kandelo-disk`) and opens the **Export disk image** dialog. Returns `name`, `bytes`, `sha256`, and `downloadReady`. |
+| `export_disk_image` | none | Prepares a bootable disk image of the running computer as a Kandelo disk (`.kandelo-disk`) and opens the **Export disk image** dialog. Returns `name`, `bytes`, and `downloadReady`. |
 | `create_launch_link` | `profileId?`, `startupScript?` | Encoded URL, sizeBytes, explanation of what it reproduces. Does not open, publish or execute it. |
 
 Supported terminal keys: `enter`, `ctrl_c`, `ctrl_d`, `ctrl_z`, `tab`, `escape`,
@@ -183,6 +183,27 @@ contains a single quote, which is exactly what `{pattern:q}` handles.
 
 An unrecognised name is left in place, so `{param}` with no matching argument
 reaches the shell literally.
+
+`command` may instead be a list: an argv that runs with no shell. The first
+item is the program's absolute path, and the program receives the whole list
+as its argv. The job keeps the agent's account, home directory and
+environment, the timeout and the result fields of a string command, and the
+terminal announces the argv joined by spaces.
+
+```json
+{
+  "description": "Print the agent's user and groups",
+  "inputSchema": { "type": "object", "properties": { "flag": { "type": "string" } } },
+  "command": ["/usr/bin/id", "{flag}"]
+}
+```
+
+In a list, `{param}` is filled inside its own item, so a value never splits
+into several arguments or reaches a shell, and `{param:q}` is refused because
+nothing needs quoting. Every placeholder must name a property of
+`inputSchema`, and the program path may hold none. An argument the call
+leaves out deletes every item that holds its placeholder: `{}` runs
+`/usr/bin/id`, and `{"flag": "-u"}` runs `/usr/bin/id -u`.
 
 An image-declared tool goes through the same registration as a built-in one, so
 it gets the same argument validation against its own `inputSchema` and the same

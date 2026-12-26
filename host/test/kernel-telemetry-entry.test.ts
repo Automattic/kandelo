@@ -12,13 +12,15 @@ import {
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { HOST_INPUT_WIRE } from "../src/generated/abi";
+import { evdevRecords } from "../src/input/host-input";
 
 const TELEMETRY_EXPORT_NAMES = [
   "kernel_get_fork_count",
   "kernel_get_memory_pages",
-  "kernel_inject_mouse_event",
+  "kernel_input_report",
   "kernel_process_secure_exec",
-  "kernel_vblank",
+  "kernel_kgpu_state",
 ] as const;
 
 interface TelemetryHarness {
@@ -47,9 +49,9 @@ function makeHarness(
   const implementations: Record<string, unknown> = {
     kernel_get_fork_count: () => 11n,
     kernel_get_memory_pages: () => 321,
-    kernel_inject_mouse_event: () => 0,
+    kernel_input_report: () => 0,
     kernel_process_secure_exec: () => 0,
-    kernel_vblank: () => 0,
+    kernel_kgpu_state: () => 0,
     ...options.implementations,
   };
   const memory = new WebAssembly.Memory({
@@ -137,7 +139,7 @@ describe("kernel telemetry entry authority", () => {
         kernel_get_fork_count: forkCount,
         kernel_get_memory_pages: memoryPages,
         kernel_process_secure_exec: secureExec,
-        kernel_vblank: () => {
+        kernel_kgpu_state: () => {
           for (const query of [
             () => harness.worker.getForkCount(51),
             () => harness.worker.getKernelMemoryPages(),
@@ -155,7 +157,7 @@ describe("kernel telemetry entry authority", () => {
     });
 
     (
-      harness.gatedInstance.exports.kernel_vblank as () => number
+      harness.gatedInstance.exports.kernel_kgpu_state as () => number
     )();
     await Promise.resolve();
 
@@ -175,8 +177,8 @@ describe("kernel telemetry entry authority", () => {
   it("materializes optional/missing-export outcomes after scope revocation", () => {
     const vblank = vi.fn(() => 0);
     const harness = makeHarness(4, {
-      exportNames: ["kernel_vblank"],
-      implementations: { kernel_vblank: vblank },
+      exportNames: ["kernel_kgpu_state"],
+      implementations: { kernel_kgpu_state: vblank },
     });
 
     expect(harness.worker.getForkCount(9)).toBe(0n);
@@ -186,14 +188,14 @@ describe("kernel telemetry entry authority", () => {
 
     // Missing optional/mismatched diagnostics must not poison the entry gate.
     expect(
-      (harness.gatedInstance.exports.kernel_vblank as () => number)(),
+      (harness.gatedInstance.exports.kernel_kgpu_state as () => number)(),
     ).toBe(0);
     expect(vblank).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])("keeps ordered mouse packets and schedules one detached wake (batch=%s)", (batch) => {
+  it("reports a list of input events once and schedules one detached wake", () => {
     const gate = new KernelEntryGate();
-    const injectMouse = vi.fn(() => 0);
+    const report = vi.fn((_pointer: number, _length: number) => 0);
     const schedulingPhaseErrors: unknown[] = [];
     const originalDescriptor = Object.getOwnPropertyDescriptor(
       globalThis,
@@ -218,9 +220,9 @@ describe("kernel telemetry entry authority", () => {
     try {
       harness = makeHarness(4, {
         gate,
-        exportNames: ["kernel_inject_mouse_event"],
+        exportNames: ["kernel_input_report"],
         implementations: {
-          kernel_inject_mouse_event: injectMouse,
+          kernel_input_report: report,
         },
       });
     } finally {
@@ -239,16 +241,8 @@ describe("kernel telemetry entry authority", () => {
     };
     state.pendingPipeReaders.set(1, new Set());
 
-    if (batch) {
-      harness.worker.injectMouseEventBatch([
-        { dx: 127, dy: -128, buttons: 3 },
-        { dx: 1, dy: -2, buttons: 3 },
-      ]);
-      expect(injectMouse.mock.calls).toEqual([[127, -128, 3], [1, -2, 3]]);
-    } else {
-      harness.worker.injectMouseEvent(1, 2, 3);
-      expect(injectMouse.mock.calls).toEqual([[1, 2, 3]]);
-    }
+    harness.worker.reportInput(evdevRecords([1, 2, 0, 3], [1, 0, 0, 0]));
+    expect(report.mock.calls.map(([, length]) => length)).toEqual([2 * HOST_INPUT_WIRE.headerBytes]);
 
     expect(schedulingPhaseErrors).toHaveLength(1);
     expect(schedulingPhaseErrors[0]).toBeInstanceOf(

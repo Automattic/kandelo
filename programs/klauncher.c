@@ -41,7 +41,7 @@
 #include <wpkdraw/wpkdraw.h>
 #include <wpkdraw/wpkfont.h>
 
-#define KWLCTL_SOCKET_PATH "/tmp/kwlctl-0"
+#include "wlcompositor/runtime-path.h"
 /* Entry + theme roots; KLAUNCHER_APPS_DIR / KANDELO_THEME_DIR override them
  * for tests. */
 #define APPS_DIR           "/usr/share/kandelo/apps"
@@ -141,7 +141,10 @@ static int kwlctl_send_cmd(const char *cmd, char *out, size_t cap) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, KWLCTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    if (kwlctl_socket_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
+        close(fd);
+        return -1;
+    }
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return -1;
@@ -377,7 +380,7 @@ static const char help_text[] =
     "each file holds a \"name = ...\" and an \"exec = ...\" line, and at most\n"
     "32 are read.\n"
     "Choosing an application asks the compositor to run its exec command by\n"
-    "sending \"dispatch exec COMMAND\" to the kwlctl socket " KWLCTL_SOCKET_PATH ";\n"
+    "sending \"dispatch exec COMMAND\" to the kwlctl socket in XDG_RUNTIME_DIR;\n"
     "klauncher itself starts no process. It takes its colours from the\n"
     "theme the compositor reports on that socket, reading\n"
     THEME_DIR "/NAME/theme.conf, or\n"

@@ -26,7 +26,6 @@ const EIO = 5;
 const MAP_SHARED = 1;
 const MAP_PRIVATE = 2;
 const MAP_FIXED = 0x10;
-const MAP_ANONYMOUS = 0x20;
 const PROT_READ = 1;
 const PROT_WRITE = 2;
 const REGULAR_MODE = 0o100644;
@@ -100,22 +99,6 @@ function createFileHarness() {
         ctimeMs: 0,
       };
     }),
-    stat: vi.fn((_path: string) => ({
-      dev: 7,
-      ino: 99,
-      mode: REGULAR_MODE,
-      nlink: 1,
-      uid: 0,
-      gid: 0,
-      size: logicalSize,
-      atimeMs: 0,
-      mtimeMs: 0,
-      ctimeMs: 0,
-    })),
-    fileIdentity: vi.fn((_path: string, dev: bigint, ino: bigint) =>
-      ino === 0n ? null : `test:${dev}:${ino}`),
-    fileHandleIdentity: vi.fn((_handle: number, dev: bigint, ino: bigint) =>
-      ino === 0n ? null : `test:${dev}:${ino}`),
   };
   const kernel = createWasmPosixKernelTestHarness({
     config: {
@@ -128,11 +111,7 @@ function createFileHarness() {
   });
   const retainHostFileHandle = vi.spyOn(kernel, "retainHostFileHandle");
   const releaseHostFileHandle = vi.spyOn(kernel, "releaseHostFileHandle");
-  const fdIdentity = new Map<number, string>([
-    [4, "/dev/shm/php-cache"],
-    [9, "/dev/shm/php-cache"],
-  ]);
-  const onFork = vi.fn();
+  const launchFork = vi.fn(() => 1n);
   const processes = new Map(pids.map((pid) => [pid, {
     pid,
     memory: memories.get(pid)!, source: memories.get(pid)!,
@@ -158,24 +137,21 @@ function createFileHarness() {
         : { kind: "error" as const, errno: 9 };
     },
   );
+  // The kernel resolves the path. Every fixture names the one file.
+  const getPathStatForSharedMapping = vi.fn((_channel: unknown, path: Uint8Array) =>
+    new TextDecoder().decode(path) === "/dev/shm/php-cache\0"
+      ? getFdStatForSharedMapping(_channel, 4)
+      : { kind: "error" as const, errno: 2 });
   // Kernel-owned (rootfs/tmpfs/memfd) files are kept coherent by the
   // kernel's shared-mapping table; this stands in for its entry points.
   const kernelShared = createKernelSharedMappingStub();
-  const getFdPathForSharedMapping = vi.fn(
-    (_channel: unknown, fd: number) =>
-      fdIdentity.has(fd)
-        ? { kind: "ok" as const, value: fdIdentity.get(fd)! }
-        : { kind: "error" as const, errno: 9 },
-  );
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble({
     io: io as any,
-    callbacks: { onFork },
   }), {
     processes,
     activeChannels: Array.from(channels.values()),
     channelTids: new Map(),
     sharedMappings: new Map(),
-    anonymousSharedBackings: new Map(),
     sharedMmapBackings: new Map(),
     sharedMmapFdCache: new Map(),
   });
@@ -184,7 +160,7 @@ function createFileHarness() {
     fdSupportsMmapWriteback,
     getFdAccessModeForSharedMapping,
     getFdStatForSharedMapping,
-    getFdPathForSharedMapping,
+    getPathStatForSharedMapping,
   });
   installKernelWorkerTestScratch(
     kw as unknown as Record<string, unknown>,
@@ -192,8 +168,22 @@ function createFileHarness() {
     128,
     4,
     {
-      kernelExports: kernelShared.exports,
-      kernelExportNames: [...SYSV_MIRROR_EXPORT_NAMES],
+      // The kernel records each syscall for its trace and history; this
+      // fixture keeps none. Added to the stub's own exports, which tests
+      // reconfigure after this.
+      kernelExports: Object.assign(kernelShared.exports, {
+        kernel_trace_syscall: () => undefined,
+        kernel_launch_fork: launchFork,
+        kernel_syscall_history: () => 0,
+        kernel_syscall_history_forget: () => undefined,
+      }),
+      kernelExportNames: [
+        ...SYSV_MIRROR_EXPORT_NAMES,
+        "kernel_trace_syscall",
+        "kernel_launch_fork",
+        "kernel_syscall_history",
+        "kernel_syscall_history_forget",
+      ],
     },
   );
 
@@ -223,11 +213,10 @@ function createFileHarness() {
     close,
     kernelShared,
     fdHostHandles,
-    fdIdentity,
     fdSupportsMmapWriteback,
     getFdAccessModeForSharedMapping,
-    getFdPathForSharedMapping,
     getFdStatForSharedMapping,
+    getPathStatForSharedMapping,
     io,
     kernel,
     kw,
@@ -235,7 +224,7 @@ function createFileHarness() {
     map,
     mapResult,
     memories,
-    onFork,
+    launchFork,
     open,
     pids,
     releaseHostFileHandle,
@@ -270,7 +259,6 @@ function configureKernelSyscallHarness(h: FileHarness, pid: number) {
   const completeChannel = vi.fn();
   Object.assign(h.kw as any, {
     config: {},
-    syscallTraceEnabled: false,
   });
   h.kw.testAuthority.configureScratchBoundaryHooksForTest({
     synchronizeSharedMemoryForBoundary: () => {},
@@ -312,7 +300,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect(h.retainHostFileHandle).toHaveBeenCalledOnce();
     expect(h.retainHostFileHandle).toHaveBeenCalledWith(100);
     expect(h.getFdStatForSharedMapping).toHaveBeenCalledTimes(1);
-    expect(h.getFdPathForSharedMapping).not.toHaveBeenCalled();
     expect(h.getFdAccessModeForSharedMapping).toHaveBeenCalledTimes(1);
   });
 
@@ -451,31 +438,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
       args, undefined, -1, errno);
     expect(harness.kernelShared.fileMappings.get(pid)?.has(address)).toBe(true);
     expect(harness.kernelShared.callsTo("kernel_shared_mapping_unmap")).toEqual([]);
-  });
-
-  it("fails MAP_FIXED before the kernel when process memory cannot cover it", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const oldAddr = 0x1000;
-    const fixedAddr = 0x10000;
-    const channel = h.channels.get(pid)!;
-    expect(h.map(pid, 4, oldAddr)).toBe(true);
-    const originalMap = (h.kw as any).sharedMappings.get(pid);
-    const backing = Array.from((h.kw as any).sharedMmapBackings.values())[0];
-    const { completeChannel, kernelHandle } = configureKernelSyscallHarness(h, pid);
-    const args = [fixedAddr, 4096, PROT_WRITE, MAP_SHARED | MAP_FIXED, 9, 0];
-    writeChannelSyscall(channel, ABI_SYSCALLS.Mmap, args);
-
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel as any);
-
-    expect(kernelHandle).not.toHaveBeenCalled();
-    expect(h.io.write).not.toHaveBeenCalled();
-    expect(completeChannel).toHaveBeenCalledWith(
-      channel, ABI_SYSCALLS.Mmap, args, undefined, -1, 12,
-    );
-    expect((h.kw as any).sharedMappings.get(pid)).toBe(originalMap);
-    expect(backing.refCount).toBe(1);
-    expect(h.close).not.toHaveBeenCalledWith(backing.handle);
   });
 
   it("releases a prepared reservation when pre-kernel MAP_FIXED flush fails", () => {
@@ -636,7 +598,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     const pid = h.pids[0];
     const addr = 0x2000;
     // The pathname is gone before mmap, as in POSIX munmap/3-1 and 9-1.
-    h.fdIdentity.delete(4);
+    h.getPathStatForSharedMapping.mockReturnValue({ kind: "error", errno: 2 });
     expect(h.map(pid, 4, addr)).toBe(true);
     const stableHandle = Array.from((h.kw as any).sharedMmapBackings.values())[0].handle;
 
@@ -830,37 +792,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     )[0].size).toBe(0);
   });
 
-  it("copies shared-memory pathnames before browser TextDecoder decoding", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const pathPtr = 0x7000;
-    const path = "/dev/shm/php-cache";
-    new Uint8Array(h.memories.get(pid)!.buffer).set(
-      new TextEncoder().encode(`${path}\0`),
-      pathPtr,
-    );
-
-    const originalDecode = TextDecoder.prototype.decode;
-    const decode = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(
-      function (this: TextDecoder, input?: any, options?: any) {
-        if (ArrayBuffer.isView(input)
-          && input.buffer instanceof SharedArrayBuffer) {
-          throw new TypeError("browser TextDecoder rejects shared views");
-        }
-        return originalDecode.call(this, input, options);
-      },
-    );
-
-    try {
-      expect((h.kw as any).resolveSharedMmapPath(
-        h.channels.get(pid),
-        pathPtr,
-      )).toEqual({ kind: "ok", value: path });
-    } finally {
-      decode.mockRestore();
-    }
-  });
-
   it("balances backing references across partial unmap splits", () => {
     const h = createFileHarness();
     const pid = h.pids[0];
@@ -933,7 +864,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect(() => (h.kw as any).handleFork(channel, [])).toThrow(
       /fork publication failed/,
     );
-    expect(h.onFork).not.toHaveBeenCalled();
+    expect(h.launchFork).not.toHaveBeenCalled();
   });
 
   it("reports handle-retention and initial-read failures without leaking a backing", () => {
@@ -1022,7 +953,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     (allowed.kw as any).handleSharedMappingsAfterFileSyscall(
       allowed.channels.get(allowed.pids[0]), ABI_SYSCALLS.Close, [4], 0, 0,
     );
-    allowed.fdIdentity.delete(4);
+    allowed.getPathStatForSharedMapping.mockReturnValue({ kind: "error", errno: 2 });
     expect((allowed.kw as any).prepareFileSharedMappingsForWrite(
       allowed.pids[0], 0x1000, 4096,
     )).toBe(0);
@@ -1300,8 +1231,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     const relistenChannel = vi.fn();
     Object.assign(h.kw as any, {
       config: {},
-      syscallTraceEnabled: false,
-      pendingCancels: new Set(),
+        pendingCancels: new Set(),
     });
     h.kw.testAuthority.configureScratchBoundaryHooksForTest({
       relistenChannel,
@@ -1583,7 +1513,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
 
   it("rejects a backend that cannot promise stable file identity", () => {
     const h = createFileHarness();
-    h.io.fileHandleIdentity.mockReturnValue(null);
+    h.io.fstat.mockReturnValue({ ...h.io.fstat(100), ino: 0 });
     expect(h.mapResult(h.pids[0], 4, 0x1000))
       .toEqual({ kind: "error", errno: 95 });
     expect(h.retainHostFileHandle).not.toHaveBeenCalled();
@@ -1664,7 +1594,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     );
 
     expect(h.getFdStatForSharedMapping).not.toHaveBeenCalled();
-    expect(h.getFdPathForSharedMapping).not.toHaveBeenCalled();
     expect(h.io.read).not.toHaveBeenCalled();
     expect(h.io.write).not.toHaveBeenCalled();
     expect(cache.get(`${pid}:4`)).toBe(sentinel);
@@ -1696,30 +1625,5 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect((h.kw as any).sharedMmapBackings.size).toBe(0);
     expect(h.releaseHostFileHandle).toHaveBeenCalledWith(backing.handle);
     expect(h.close).not.toHaveBeenCalledWith(backing.handle);
-  });
-
-  it("releases mixed anonymous and file mappings through their own backings", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const fileAddr = 0x1000;
-    const anonymousAddr = 0x3000;
-    expect(h.map(pid, 4, fileAddr)).toBe(true);
-    const fileBacking = Array.from((h.kw as any).sharedMmapBackings.values())[0];
-    (h.kw as any).trackAnonymousSharedMapping(
-      h.channels.get(pid),
-      anonymousAddr,
-      [0, 4096, PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0],
-    );
-    expect((h.kw as any).sharedMappings.get(pid).size).toBe(2);
-    expect((h.kw as any).anonymousSharedBackings.size).toBe(1);
-
-    (h.kw as any).releaseAllSharedMemoryForProcess(pid, false);
-
-    expect((h.kw as any).sharedMappings.has(pid)).toBe(false);
-    expect((h.kw as any).sharedMmapBackings.size).toBe(0);
-    expect((h.kw as any).anonymousSharedBackings.size).toBe(0);
-    expect(fileBacking.refCount).toBe(0);
-    expect(h.releaseHostFileHandle).toHaveBeenCalledWith(fileBacking.handle);
-    expect(h.close).not.toHaveBeenCalledWith(fileBacking.handle);
   });
 });

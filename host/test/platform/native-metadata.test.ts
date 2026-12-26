@@ -1,10 +1,17 @@
 import { afterEach, describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  modeAfterRegularFileMutation,
-  NativeMetadataOverlay,
+  stampNativeStatusChange,
   synthesizePosixMode,
 } from "../../src/platform/native-metadata";
 
@@ -19,44 +26,62 @@ afterEach(() => {
   }
 });
 
-describe("modeAfterRegularFileMutation", () => {
-  it.each(["content", "ownership"] as const)(
-    "clears both set-ID bits after a regular-file %s mutation",
-    (kind) => {
-      expect(modeAfterRegularFileMutation(S_IFREG | 0o6755, kind)).toBe(
-        S_IFREG | 0o755,
-      );
-      expect(modeAfterRegularFileMutation(S_IFREG | 0o6600, kind)).toBe(
-        S_IFREG | 0o600,
-      );
-    },
-  );
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "kandelo-native-metadata-"));
+  roots.push(root);
+  return root;
+}
 
-  it.each([
-    ["directory", S_IFDIR],
-    ["symlink", S_IFLNK],
-  ] as const)("leaves a %s unchanged", (_name, type) => {
-    expect(modeAfterRegularFileMutation(type | 0o6755, "ownership")).toBe(
-      type | 0o6755,
-    );
-  });
-});
+const posixHost = process.platform !== "win32";
 
-describe("NativeMetadataOverlay content transactions", () => {
-  it("prepares invalidation without exposing it before content changes", () => {
-    const root = mkdtempSync(join(tmpdir(), "kandelo-native-metadata-"));
-    roots.push(root);
+// A guest chmod or chown changes a file's ctime. macOS, Linux and the BSDs
+// stamp every timestamp from one clock, so a ctime is never earlier than the
+// mtime of a file created before the change; gnulib's test-stat-time checks
+// exactly that. So the change time comes from the host file system's own clock.
+describe.runIf(posixHost)("stampNativeStatusChange", () => {
+  it("has the host file system stamp the change, and changes nothing else", () => {
+    const root = tempRoot();
+    const earlier = join(root, "earlier");
     const path = join(root, "file");
-    writeFileSync(path, "content");
-    const stat = statSync(path, { bigint: true });
-    const metadata = new NativeMetadataOverlay();
-    metadata.chmod(stat, 0o6755);
+    writeFileSync(path, "");
+    chmodSync(path, 0o640);
+    writeFileSync(earlier, "");
+    const before = statSync(path, { bigint: true });
 
-    const commit = metadata.prepareNativeContentChange(stat);
-    expect(metadata.toStatResult(stat).mode & 0o7777).toBe(0o6755);
+    expect(stampNativeStatusChange(before, (mode) => chmodSync(path, mode))).toBe(true);
 
-    commit();
-    expect(metadata.toStatResult(stat).mode & 0o7777).toBe(0o755);
+    const after = statSync(path, { bigint: true });
+    expect(Number(after.mode) & 0o7777).toBe(0o640);
+    expect(after.mtimeNs).toBe(before.mtimeNs);
+    expect(after.ctimeNs).toBeGreaterThanOrEqual(statSync(earlier, { bigint: true }).mtimeNs);
+  });
+
+  it("leaves a symlink and a set-ID file to the caller", () => {
+    const root = tempRoot();
+    const target = join(root, "target");
+    const link = join(root, "link");
+    writeFileSync(target, "");
+    symlinkSync(target, link);
+    let chmods = 0;
+    const counting = () => { chmods += 1; };
+
+    expect(stampNativeStatusChange(lstatSync(link, { bigint: true }), counting)).toBe(false);
+    chmodSync(target, 0o2644);
+    const setId = statSync(target, { bigint: true });
+    if ((Number(setId.mode) & 0o2000) !== 0) {
+      expect(stampNativeStatusChange(setId, counting)).toBe(false);
+    }
+    expect(chmods).toBe(0);
+  });
+
+  it("leaves a chmod the host refuses to the caller", () => {
+    const root = tempRoot();
+    const path = join(root, "file");
+    writeFileSync(path, "");
+    const s = statSync(path, { bigint: true });
+    const refusing = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
+
+    expect(stampNativeStatusChange(s, refusing)).toBe(false);
   });
 });
 

@@ -1315,6 +1315,7 @@ static int run_nested_siglongjmp_cleanup_case(void)
 {
     sigset_t jump_mask;
     sigset_t outer_original;
+    sigset_t helper_mask;
     sigset_t replacement;
     sigset_t later_original;
     struct sigaction outer_action;
@@ -1346,7 +1347,13 @@ static int run_nested_siglongjmp_cleanup_case(void)
         return -1;
 
     if (sigsetjmp(nonlocal_landing, 1) == 0) {
-        if (sigprocmask(SIG_SETMASK, &outer_original, NULL) != 0)
+        /*
+         * SIGALRM is for the process, so any thread that does not block it
+         * may catch it. The helper starts with it blocked.
+         */
+        helper_mask = outer_original;
+        sigaddset(&helper_mask, SIGALRM);
+        if (sigprocmask(SIG_SETMASK, &helper_mask, NULL) != 0)
             return -1;
         nested_wait_failed = 0;
         nested_target_thread = pthread_self();
@@ -1358,7 +1365,8 @@ static int run_nested_siglongjmp_cleanup_case(void)
                 NULL,
                 send_nested_wakeup,
                 NULL
-            ) != 0)
+            ) != 0 ||
+            sigprocmask(SIG_SETMASK, &outer_original, NULL) != 0)
             return -1;
         if (mark_wait_about_to_block() != 0)
             return -1;

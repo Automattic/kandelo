@@ -13,7 +13,7 @@ import {
   ensureDirRecursive,
   writeVfsBinary,
   writeVfsFile,
-} from "../../../../../host/src/vfs/image-helpers";
+} from "../../../../../images/vfs/lib/image-helpers";
 import kernelWasmUrl from "@kernel-wasm?url";
 import rootfsVfsUrl from "@rootfs-vfs?url";
 import imageModuleUrl from "@kandelo-image-module32-wasm?url";
@@ -120,7 +120,6 @@ async function runPhp(
   const vfsImage = await memfs.saveImage();
 
   const kernel = new BrowserKernel({
-    kernelOwnedFs: true,
     maxWorkers: 2,
     onStdout: (data) => { stdout += decoder.decode(data); },
     onStderr: (data) => { stderr += decoder.decode(data); },
@@ -168,7 +167,7 @@ async function main() {
     // `KandeloImageFs.create()` is synchronous and a fetch is not, so a browser
     // page installs the image-writer module once before the first create. Node
     // reads it off disk; the browser cannot, and the bridge says so by name
-    // rather than falling back to a reader that cannot see an `SDEF` section.
+    // rather than falling back.
     KandeloImageFs.installModuleBytes(new Uint8Array(imageModuleBytes));
 
     // Run the dedicated intl/fork contract only for its Playwright case. The
@@ -221,6 +220,54 @@ async function main() {
       stderrEl.textContent = intlResult.stderr;
       exitCodeEl.textContent = String(intlResult.exitCode);
       resultsEl.textContent = JSON.stringify({ intlFork: intlResult.stdout.trim() });
+      statusEl.textContent = "done";
+      return;
+    }
+
+    // Fibers on their own too, so the case can run in every engine: switches
+    // between fibers, one of them suspended below libcurl's frames in curl.so,
+    // and a fork inside a fiber that both processes resume.
+    if (new URL(window.location.href).searchParams.has("fibers")) {
+      const curl = await fetch("/php-artifacts/curl.so").then((r) => r.arrayBuffer());
+      const result = await runPhp(
+        phpBytes,
+        kernelBytes,
+        rootfsBytes,
+        { "/home/fixture.txt": "from-libcurl", "/home/fibers.php": `<?php
+          $mapped = new Fiber(fn () => array_map(fn ($x) => Fiber::suspend($x) + $x, [1, 2, 3]));
+          $transfer = new Fiber(function () {
+              $ch = curl_init("file:///home/fixture.txt");
+              $got = "";
+              curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $bytes) use (&$got) {
+                  $got .= Fiber::suspend() . $bytes;
+                  return strlen($bytes);
+              });
+              return var_export(curl_exec($ch), true) . " " . $got;
+          });
+          $transfer->start();
+          for ($v = $mapped->start(); !$mapped->isTerminated(); $v = $mapped->resume($v * 10));
+          echo implode(",", $mapped->getReturn()), "\n";
+          $transfer->resume("resumed ");
+          echo $transfer->getReturn(), "\n";
+
+          $forked = new Fiber(function () {
+              $pid = pcntl_fork();
+              Fiber::suspend($pid);
+              return "done";
+          });
+          $pid = $forked->start();
+          $forked->resume();
+          if ($pid === 0) exit($forked->getReturn() === "done" ? 3 : 4);
+          pcntl_waitpid($pid, $status);
+          echo pcntl_wexitstatus($status), " ", $forked->getReturn(), "\n";
+        ` },
+        ["php", "-n", "-d", "extension_dir=/usr/lib/php/extensions", "-d", "extension=curl.so", "/home/fibers.php"],
+        { "/usr/lib/php/extensions/curl.so": { bytes: curl, mode: 0o755 } },
+      );
+      stdoutEl.textContent = result.stdout;
+      stderrEl.textContent = result.stderr;
+      exitCodeEl.textContent = String(result.exitCode);
+      resultsEl.textContent = JSON.stringify({ fibers: result.stdout.trim() });
       statusEl.textContent = "done";
       return;
     }

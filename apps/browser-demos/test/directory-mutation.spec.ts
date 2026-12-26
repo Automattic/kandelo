@@ -34,7 +34,7 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
       const [{ BrowserKernel }, { readRustCompilerJob }] = await Promise.all([
         import(options.kernelModule), import(options.jobModule),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true });
+      const host = new BrowserKernel();
       const name = `directory-mutation-${crypto.randomUUID()}`;
       try {
         await host.initFromImage({

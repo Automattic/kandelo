@@ -8,7 +8,6 @@
 
 /** Mirrors the host's `ClipboardOfferFailure`. */
 export type ClipboardPasteFailureReason =
-  | "unsupported"
   | "no-agent"
   | "too-large"
   | "invalid-text"
@@ -25,7 +24,6 @@ export interface ClipboardPasteFailure {
 }
 
 const CAUSES: Record<ClipboardPasteFailureReason, string> = {
-  "unsupported": "this machine's kernel has no host clipboard device",
   "no-agent": "the clipboard agent is not running in this machine",
   "too-large": "the clipboard holds more than 1 MiB of text",
   "invalid-text": "the clipboard text is not valid UTF-8",

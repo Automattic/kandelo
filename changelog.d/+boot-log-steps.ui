@@ -1,0 +1,1 @@
+**The boot log shows one line when an image step starts and one when it ends.** A large image used to add a line for every chunk downloaded and decompressed, which buried the lines around it. The progress bars still show every update.

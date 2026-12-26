@@ -8,7 +8,7 @@
  * immediate kernel entry inside the spawn's protocol transaction once failed
  * with `KernelReentrantEntryError`, surfacing as `posix_spawn` -> EIO and
  * breaking PHP-FPM/nginx/WordPress worker spawning. The kernel now resolves
- * the target itself, inside `kernel_spawn_process`.
+ * the target itself, inside `kernel_launch_spawn`.
  *
  * This boots the real Node kernel worker (the path that wires the overlay) and
  * stages BOTH the spawner and its child as overlay-resident programs. The child
@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(

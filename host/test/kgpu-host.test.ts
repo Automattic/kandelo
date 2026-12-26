@@ -15,27 +15,12 @@ import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
-  KGPU_ACCESS_BO,
-  KGPU_ACCESS_READ,
-  KGPU_ACCESS_WRITE,
-  KGPU_BUFFER_HEADER_SIZE,
-  KGPU_COMPLETION_CONTEXT_LOST,
-  KGPU_COMPLETION_CONTEXT_READY,
-  KGPU_COMPLETION_RETIRED,
-  KGPU_COMPLETION_SIZE,
-  KGPU_EXTENT_SIZE,
-  KGPU_RECORD_FIELDS,
-  KGPU_MAX_PAYLOAD,
-  KGPU_SUBMISSION_BO_CREATE,
-  KGPU_SUBMISSION_CONTEXT_CREATE,
-  KGPU_SUBMISSION_HEADER_SIZE,
-  KGPU_SUBMISSION_SUBMIT,
+  KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_CONTEXT_READY, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_CONTEXT_CREATE, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
-import { RecordAssembler } from '../src/kgpu/records';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import type { KgpuWebgl2Context } from '../src/kgpu/gl-imports';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 import { kgpuStreamConstant } from './support/kgpu-stream-header';
 import {
@@ -384,6 +369,9 @@ describe('kgpu host', () => {
         await exit;
         // A restart is one restarting and one up; the fourth loss is down.
         await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
+        // An exit is reported a moment before the program's group ends. Wait
+        // for the end itself, so the next step finds no group with the GPU.
+        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       }
       const restarted = { state: 'restarting', delayMs: 100 };
       expect(states).toEqual([
@@ -397,6 +385,7 @@ describe('kgpu host', () => {
       // was over either way. The same holds for the embedder's own restart
       // of the device the kernel kept down: no group has the GPU now, so
       // the device leaves the limit and waits for one, with no worker.
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'down', resets: 4, workersStarted: 4 });
       await host.restartGpu();
       await settled(8);
       expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });
@@ -662,75 +651,6 @@ describe('kandelo-gl on the kgpu host', () => {
   }, 240_000);
 });
 
-describe('kgpu record assembly', () => {
-  /** A submit record with `buffers` one-extent buffers, encoded with the
-   * generated field offsets. */
-  function submit(context: number, seqno: number, buffers: number): Uint8Array {
-    const length = KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE + buffers * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE);
-    const bytes = new Uint8Array(length), view = new DataView(bytes.buffer), f = KGPU_RECORD_FIELDS;
-    view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
-    view.setUint32(f.submission.context, context, true);
-    view.setBigUint64(f.submission.seqno, BigInt(seqno), true);
-    view.setUint32(f.submission.streamExtentCount, 1, true);
-    view.setUint32(f.submission.bufferCount, buffers, true);
-    let at = KGPU_SUBMISSION_HEADER_SIZE;
-    view.setBigUint64(at + f.extent.offset, 0x10000n, true); view.setUint32(at + f.extent.len, 16, true);
-    at += KGPU_EXTENT_SIZE;
-    for (let i = 0; i < buffers; i++) {
-      view.setUint32(at + f.buffer.access, 1, true); view.setUint32(at + f.buffer.extentCount, 1, true);
-      at += KGPU_BUFFER_HEADER_SIZE;
-      view.setBigUint64(at + f.extent.offset, BigInt(0x20000 + i * 64), true); view.setUint32(at + f.extent.len, 64, true);
-      at += KGPU_EXTENT_SIZE;
-    }
-    return bytes;
-  }
-
-  it('reassembles records split anywhere across ring chunks', () => {
-    const create = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
-    new DataView(create.buffer).setUint32(KGPU_RECORD_FIELDS.submission.kind, KGPU_SUBMISSION_CONTEXT_CREATE, true);
-    const stream = [create, submit(1, 1, 0), submit(1, 2, 64), submit(1, 3, 3)];
-    const joined = new Uint8Array(stream.reduce((n, r) => n + r.byteLength, 0));
-    stream.reduce((at, r) => { joined.set(r, at); return at + r.byteLength; }, 0);
-    for (const chunk of [1, 7, 24, 25, 1000, joined.byteLength]) {
-      const assembler = new RecordAssembler();
-      const out: Uint8Array[] = [];
-      for (let at = 0; at < joined.byteLength; at += chunk) {
-        assembler.append(joined.subarray(at, at + chunk));
-        for (let record; (record = assembler.next()) !== null;) out.push(record.slice());
-      }
-      expect(out, `chunk ${chunk}`).toEqual(stream);
-      expect(assembler.pending).toBe(0);
-    }
-  });
-
-  it('counts a protocol 2 payload, padded to 4 bytes, in the record length', () => {
-    // A BoCreate record: header and a 6-byte payload padded to 8.
-    const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + 8), view = new DataView(record.buffer);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.kind, KGPU_SUBMISSION_BO_CREATE, true);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, 6, true);
-    const next = submit(1, 2, 1);
-    const assembler = new RecordAssembler();
-    assembler.append(record.subarray(0, KGPU_SUBMISSION_HEADER_SIZE + 4));
-    expect(assembler.next()).toBeNull();
-    assembler.append(record.subarray(KGPU_SUBMISSION_HEADER_SIZE + 4));
-    assembler.append(next);
-    expect(assembler.next()).toEqual(record);
-    expect(assembler.next()).toEqual(next);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, KGPU_MAX_PAYLOAD + 1, true);
-    const bad = new RecordAssembler();
-    bad.append(record);
-    expect(() => bad.next()).toThrow(/payload/);
-  });
-
-  it('refuses a record whose counts exceed the wire limits', () => {
-    const bad = submit(1, 1, 0);
-    new DataView(bad.buffer).setUint32(KGPU_RECORD_FIELDS.submission.bufferCount, 65, true);
-    const assembler = new RecordAssembler();
-    assembler.append(bad);
-    expect(() => assembler.next()).toThrow(/kgpu record/);
-  });
-});
-
 // The GPU worker's upload path on its own, with no kernel: records go into
 // its submission ring as KgpuHost would put them, over the real executor
 // and the WebGL 2 backend on the test double. This pins what the shell
@@ -939,14 +859,13 @@ describe('GPU worker uploads', () => {
     const submissions = ByteRing.create();
     const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
     const channel = new MessageChannel();
-    let shell: GpuShell | null = null;
-    const backend = createWebgl2Backend({ gl: gl as KgpuWebgl2Context['gl'], canvas: double.canvas }, () => shell!.rendererLost());
-    shell = new GpuShell({
+    const context = { gl: gl as KgpuWebgl2Context['gl'], canvas: double.canvas };
+    const shell = new GpuShell({
       type: GPU_WORKER_INIT, groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: submissions.buffer, completions: ByteRing.create().buffer, port: channel.port2, renderer: 'webgl2',
-    }, backend, memory, error => failures.push({ message: String((error as Error).message), inside }));
+    }, context, memory, error => failures.push({ message: String((error as Error).message), inside }));
     const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
-      { env: { memory }, kgpu_backend: shell.imports() });
+      { env: { memory }, ...shell.imports() });
     shell.attach(instance.exports as never);
     // A context, then a stream that clears a surface (no readback, so its
     // batch is fenced). The stream sits at offset 0 of the group backing.
@@ -1024,13 +943,12 @@ describe('kgpu run checks', () => {
     const posted: any[] = [];
     channel.port1.onmessage = event => { if (event.data !== null) posted.push(event.data); };
     const failures: unknown[] = [];
-    const backend = createWebgl2Backend(double, () => {});
     const shell = new GpuShell({
       type: GPU_WORKER_INIT, groupMemory, submissions: submissions.buffer, completions: completions.buffer,
       port: channel.port2, renderer: 'webgl2',
-    }, backend, memory, error => failures.push(error));
+    }, double, memory, error => failures.push(error));
     const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
-      { env: { memory }, kgpu_backend: shell.imports() });
+      { env: { memory }, ...shell.imports() });
     shell.attach(instance.exports as never);
     const entries = [vertices, vertex, fragment, iface];
     const at: number[] = [], extraAt: number[] = [];

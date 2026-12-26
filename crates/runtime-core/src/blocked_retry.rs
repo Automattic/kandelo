@@ -262,15 +262,31 @@ impl BlockingRetryTarget {
             ),
             Self::SysvSemaphore(_) => operation == BlockingRetryOperation::Semop,
             // The vector syscalls normalize onto the same four scalar
-            // operations as their scalar twins, so this target answers for
-            // exactly those and nothing else.
+            // operations as their scalar twins, and the socket transfers
+            // with one buffer and no address use the same engine
+            // (`syscalls::sys_guest_io`), so this target answers for exactly
+            // those and nothing else.
             Self::Vector { .. } => matches!(
                 operation,
                 BlockingRetryOperation::Read
                     | BlockingRetryOperation::Write
                     | BlockingRetryOperation::Pread
                     | BlockingRetryOperation::Pwrite
+                    | BlockingRetryOperation::Send
+                    | BlockingRetryOperation::Recv
+                    | BlockingRetryOperation::Sendto
+                    | BlockingRetryOperation::Recvfrom
             ),
+        }
+    }
+
+    /// The one open file description this target pins, if it pins one.
+    pub fn single_ofd(&self) -> Option<StableOfdTarget> {
+        match self {
+            Self::Ofd(target)
+            | Self::Sendmsg { carrier: target, .. }
+            | Self::Vector { carrier: target, .. } => Some(*target),
+            Self::OfdPair { .. } | Self::Mqueue(_) | Self::SysvMessage { .. } | Self::SysvSemaphore(_) => None,
         }
     }
 }

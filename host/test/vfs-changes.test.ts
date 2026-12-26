@@ -70,6 +70,24 @@ describe("native filesystem change events", () => {
     } finally { await host.destroy(); }
   }, 60_000);
 
+  it("reports a change that no later call of the program follows", async () => {
+    const bytes = readFileSync(resolveBinary("programs/file-change-then-block.wasm"));
+    let stdout = "";
+    const host = new NodeKernelHost({ onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); } });
+    const events: VfsChangeEvent[] = [];
+    try {
+      await host.init();
+      let pid = 0;
+      void host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["file-change-then-block"], {
+        onStarted: started => { pid = started; },
+      });
+      await expect.poll(() => stdout, { timeout: 10_000 }).toBe("ready\n");
+      host.subscribeVfsChanges("/tmp", event => events.push(event));
+      host.appendStdinData(pid, new Uint8Array([10]));
+      await expect.poll(() => paths(events), { timeout: 5_000 }).toEqual([{ kind: "modify", path: "/tmp/watched" }]);
+    } finally { await host.destroy(); }
+  }, 60_000);
+
   it("delivers a new write made by a change observer", async () => {
     const host = await boot();
     const events: VfsChangeEvent[] = [];

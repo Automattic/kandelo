@@ -4,6 +4,13 @@
  * manager: many files with a few records each, and one file with many
  * separated records.  OFD locks let a second independent open description
  * probe real conflicts without adding fork/worker startup to the timings.
+ *
+ * Engines compile each of the kernel's functions, or start interpreting it,
+ * on its first call, so a program's first lock calls cost several times what
+ * later ones do. The first call of each kind is timed on its own
+ * (lock_first_use_us). The other lock metrics are warmed: each case runs
+ * LOCK_WARMUP_ROUNDS times untimed, then its times are averaged over
+ * LOCK_TIMED_ROUNDS more, which also spans many ticks of a browser clock.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +25,8 @@
 /* Two retained OFDs per file must fit SharedFS's 160-handle browser limit. */
 #define MANY_FILE_COUNT 64
 #define DENSE_RANGE_COUNT 256
+#define LOCK_WARMUP_ROUNDS 16
+#define LOCK_TIMED_ROUNDS 16
 
 #ifndef F_OFD_GETLK
 #define F_OFD_GETLK 36
@@ -58,11 +67,24 @@ static int find_ofd_conflict(int fd, off_t start) {
     return 0;
 }
 
-static double elapsed_per_operation(long long start, long long end, int operations) {
-    return (double)(end - start) / (double)operations;
+/* Time spent in each kind of lock call, and how many were made. */
+struct lock_times {
+    long long acquire;
+    long long conflict;
+    long long replace;
+    long long unlock;
+    int operations;
+};
+
+static void report_lock_times(const char *shape, const struct lock_times *times) {
+    double operations = times->operations;
+    printf("lock_%s_acquire_warm_us_per_op=%f\n", shape, times->acquire / operations);
+    printf("lock_%s_conflict_warm_us_per_op=%f\n", shape, times->conflict / operations);
+    printf("lock_%s_replace_warm_us_per_op=%f\n", shape, times->replace / operations);
+    printf("lock_%s_unlock_warm_us_per_op=%f\n", shape, times->unlock / operations);
 }
 
-static int benchmark_many_file_locks(void) {
+static int many_file_locks(struct lock_times *times) {
     int owners[MANY_FILE_COUNT];
     int probes[MANY_FILE_COUNT];
     char paths[MANY_FILE_COUNT][64];
@@ -98,8 +120,7 @@ static int benchmark_many_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_many_files_acquire_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, records));
+    times->acquire += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < MANY_FILE_COUNT; i++) {
@@ -112,8 +133,7 @@ static int benchmark_many_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_many_files_conflict_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, records));
+    times->conflict += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < MANY_FILE_COUNT; i++) {
@@ -126,8 +146,7 @@ static int benchmark_many_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_many_files_replace_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, records));
+    times->replace += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < MANY_FILE_COUNT; i++) {
@@ -140,8 +159,8 @@ static int benchmark_many_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_many_files_unlock_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, records));
+    times->unlock += t1 - t0;
+    times->operations += records;
 
     for (i = 0; i < MANY_FILE_COUNT; i++) {
         close(probes[i]);
@@ -151,7 +170,7 @@ static int benchmark_many_file_locks(void) {
     return 0;
 }
 
-static int benchmark_dense_file_locks(void) {
+static int dense_file_locks(struct lock_times *times) {
     const char *path = "/tmp/bench_lock_dense";
     int owner = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     int probe;
@@ -177,8 +196,7 @@ static int benchmark_dense_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_dense_file_acquire_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, DENSE_RANGE_COUNT));
+    times->acquire += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < DENSE_RANGE_COUNT; i++) {
@@ -188,8 +206,7 @@ static int benchmark_dense_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_dense_file_conflict_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, DENSE_RANGE_COUNT));
+    times->conflict += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < DENSE_RANGE_COUNT; i++) {
@@ -199,8 +216,7 @@ static int benchmark_dense_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_dense_file_replace_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, DENSE_RANGE_COUNT));
+    times->replace += t1 - t0;
 
     t0 = now_us();
     for (i = 0; i < DENSE_RANGE_COUNT; i++) {
@@ -210,12 +226,54 @@ static int benchmark_dense_file_locks(void) {
         }
     }
     t1 = now_us();
-    printf("lock_dense_file_unlock_us_per_op=%f\n",
-           elapsed_per_operation(t0, t1, DENSE_RANGE_COUNT));
+    times->unlock += t1 - t0;
+    times->operations += DENSE_RANGE_COUNT;
 
     close(probe);
     close(owner);
     unlink(path);
+    return 0;
+}
+
+/* The process's first lock calls: one of each kind the cases below time. */
+static int first_lock_use(void) {
+    const char *path = "/tmp/bench_lock_first";
+    int owner = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    int probe = open(path, O_RDWR);
+    long long t0;
+    long long t1;
+
+    if (owner < 0 || probe < 0) {
+        perror("open first-use lock file");
+        return -1;
+    }
+    t0 = now_us();
+    if (set_ofd_lock(owner, F_WRLCK, 0) < 0 || find_ofd_conflict(probe, 0) < 0
+        || set_ofd_lock(owner, F_RDLCK, 0) < 0 || set_ofd_lock(owner, F_UNLCK, 0) < 0) {
+        perror("first-use lock call");
+        return -1;
+    }
+    t1 = now_us();
+    printf("lock_first_use_us=%lld\n", t1 - t0);
+    close(probe);
+    close(owner);
+    unlink(path);
+    return 0;
+}
+
+static int benchmark_warm_locks(const char *shape, int (*run)(struct lock_times *)) {
+    struct lock_times times;
+    int round;
+
+    memset(&times, 0, sizeof(times));
+    for (round = 0; round < LOCK_WARMUP_ROUNDS; round++)
+        if (run(&times) < 0)
+            return -1;
+    memset(&times, 0, sizeof(times));
+    for (round = 0; round < LOCK_TIMED_ROUNDS; round++)
+        if (run(&times) < 0)
+            return -1;
+    report_lock_times(shape, &times);
     return 0;
 }
 
@@ -261,9 +319,11 @@ int main(void) {
     printf("file_read_mbps=%f\n", read_mbps);
 
     unlink(path);
-    if (benchmark_many_file_locks() < 0)
+    if (first_lock_use() < 0)
         return 1;
-    if (benchmark_dense_file_locks() < 0)
+    if (benchmark_warm_locks("many_files", many_file_locks) < 0)
+        return 1;
+    if (benchmark_warm_locks("dense_file", dense_file_locks) < 0)
         return 1;
     return 0;
 }

@@ -1,5 +1,5 @@
 //! Reuse canonical scalar signatures and staged imports before freezing.
-use super::planning::spend;
+use super::planning::{spend, spend_work};
 use super::*;
 
 pub(super) fn function(
@@ -7,11 +7,11 @@ pub(super) fn function(
     inputs: &mut RuntimeInputs,
     name: &str,
     parameters: &[ValType],
-    work: &mut usize,
+    work: &mut crate::limits::Work,
     metadata: &mut usize,
 ) -> Result<Binding> {
     let signature = ty(scan, inputs, parameters, &[ValType::I32], work, metadata)?;
-    spend(
+    spend_work(
         work,
         scan.imported_functions as usize + inputs.imports.len(),
     )?;
@@ -58,11 +58,11 @@ pub(super) fn ty(
     inputs: &mut RuntimeInputs,
     parameters: &[ValType],
     results: &[ValType],
-    work: &mut usize,
+    work: &mut crate::limits::Work,
     metadata: &mut usize,
 ) -> Result<u32> {
     let source = scan.types.as_ref();
-    spend(
+    spend_work(
         work,
         source.core_type_count_in_module() as usize + inputs.types.len(),
     )?;

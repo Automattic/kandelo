@@ -83,43 +83,11 @@ describe("SpareWorkerPool", () => {
     expect(pool.take()?.id).toBe(1);
   });
 
-  it("hands out a given Worker first and keeps at most twice its size", () => {
+  it("ends its spares on dispose and starts no more", () => {
     const { pool, started } = fakePool();
     pool.take();
     vi.runAllTimers();
-    const given = [10, 11, 12].map((id) => ({ id, fail: () => {}, discarded: false }));
-
-    expect(pool.give(given[0], () => {})).toBe(true);
-    expect(pool.give(given[1], () => {})).toBe(true);
-    // Two started spares and two given Workers fill a pool of size 2.
-    expect(pool.give(given[2], () => {})).toBe(false);
-
-    expect(pool.take()?.id).toBe(11);
-    expect(pool.take()?.id).toBe(10);
-    expect(pool.take()?.id).toBe(started[0].id);
-  });
-
-  it("discards a given Worker that failed while it waited", () => {
-    const { pool } = fakePool();
-    const given = { id: 10, fail: () => {}, discarded: false };
-    pool.give(given, (failed) => { given.fail = failed; });
-    given.fail();
-
-    expect(pool.take()).toBeUndefined();
-    expect(given.discarded).toBe(true);
-  });
-
-  it("refuses a given Worker after dispose", () => {
-    const { pool } = fakePool();
-    pool.dispose();
-    expect(pool.give({ id: 10, fail: () => {}, discarded: false }, () => {})).toBe(false);
-  });
-
-  it("terminates its spares on dispose and starts no more", () => {
-    const { pool, started } = fakePool();
-    pool.take();
-    vi.runAllTimers();
-    pool.dispose();
+    void pool.dispose();
 
     expect(started.every((worker) => worker.discarded)).toBe(true);
     expect(pool.take()).toBeUndefined();
@@ -127,10 +95,51 @@ describe("SpareWorkerPool", () => {
     expect(started).toHaveLength(2);
   });
 
+  it("resolves dispose only once every spare has ended", async () => {
+    const ends: Array<() => void> = [];
+    const failures: boolean[] = [];
+    let id = 0;
+    const pool = new SpareWorkerPool<{ id: number; fail?: () => void }>(
+      2,
+      (failed) => ({ id: ++id, fail: failed }),
+      (_worker, failed) => {
+        failures.push(failed);
+        return new Promise<void>((resolve) => ends.push(resolve));
+      },
+    );
+    pool.take();
+    vi.runAllTimers();
+    let disposed = false;
+    const disposal = pool.dispose().then(() => { disposed = true; });
+
+    expect(failures).toEqual([false, false]);
+    ends[0]();
+    await Promise.resolve();
+    expect(disposed).toBe(false);
+    ends[1]();
+    await disposal;
+    expect(disposed).toBe(true);
+  });
+
+  it("tells discard which spares already failed", () => {
+    const failures: boolean[] = [];
+    const workers: { fail: () => void }[] = [];
+    const pool = new SpareWorkerPool<{ fail: () => void }>(
+      2,
+      (failed) => { const worker = { fail: failed }; workers.push(worker); return worker; },
+      (_worker, failed) => { failures.push(failed); },
+    );
+    pool.take();
+    vi.runAllTimers();
+    workers[1].fail();
+    void pool.dispose();
+    expect(failures).toEqual([false, true]);
+  });
+
   it("cancels a scheduled refill on dispose", () => {
     const { pool, started } = fakePool();
     pool.take();
-    pool.dispose();
+    void pool.dispose();
     vi.runAllTimers();
     expect(started).toEqual([]);
   });

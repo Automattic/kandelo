@@ -60,7 +60,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
     const results = await page.evaluate(async ({ moduleUrl, abiModuleUrl, kernelUrl, imageUrl, lazyUrlMap, env, testArgs, failingArgs, wrongPanicArgs, diagnostics }) => {
       const { BrowserKernel } = await import(moduleUrl);
       const { assertRustProgramAbi } = await import(abiModuleUrl);
-      const createHost = () => new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8,
+      const createHost = () => new BrowserKernel({ maxWorkers: 8,
         onHostDiagnostic: (event: unknown) => console.info("[cargo host diagnostic]", JSON.stringify(event)),
         onProcessEvent: diagnostics ? (event: unknown) => console.info("[cargo process]", JSON.stringify(event)) : undefined,
       });
@@ -109,8 +109,8 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
         }
       }
       const name = `cargo-${crypto.randomUUID()}`;
-      // Toolchain files belong on disk: an ephemeral rootfs retains every
-      // hydrated archive member in the kernel's linear memory.
+      // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
+      // archive members in kernel memory, up to a quarter of it.
       const bootOptions = {
         kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,
@@ -161,7 +161,7 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
       abiModuleUrl: new URL(`/@fs/${abiModulePath}`, baseURL).href, kernelUrl, imageUrl, lazyUrlMap,
       env: rustCompilerEnv, testArgs: cargoTestArgs, failingArgs: cargoFailingTestArgs,
       wrongPanicArgs: cargoWrongPanicArgs, diagnostics: process.env.KANDELO_CARGO_DIAGNOSTICS === "1" });
-    expect(results[0]!.stdout).toContain("cargo 1.97.0-nightly");
+    expect(results[0]!.stdout).toContain("cargo 1.102.0-nightly");
     expect(results[1]!.stdout).toContain('"name":"message"');
     expect(results[3]!.stdout).toContain(cargoProjectOutput);
     expect(results[4]!.stderr).not.toContain("Compiling");

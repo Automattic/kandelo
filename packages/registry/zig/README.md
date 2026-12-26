@@ -26,5 +26,5 @@ reference, which embeds the build directory. It omits `lib/zig/libc`,
 C++ sources when it builds a libc or C++ runtime for a target. This compiler
 is built without LLVM and cannot compile C objects; `zig cc` reports that
 Aro does not support that yet. Zig delegates object lowering and the final
-link to the guest C/C++ SDK (`kandelo-sdk-browser-bundle`) and prepares
-executables for fork with the guest `wasm-fork-instrument`.
+link to the guest C/C++ SDK (`kandelo-sdk-browser-bundle`), which also
+prepares executables for fork.

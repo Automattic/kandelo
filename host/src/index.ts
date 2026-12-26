@@ -5,15 +5,13 @@ export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
 export type {
   CentralizedKernelCallbacks,
-  ForkContinuationContext,
-  ForkLaunchRequest,
   ProcessSnapshot,
   SyscallTraceEvent,
   ThreadChannelAttachment,
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
 export { SyscallChannel, ChannelStatus } from "./channel";
-export { NodePlatformIO } from "./platform/node";
+export { NodePlatformIO } from "./vfs/host-directories";
 export { SharedPipeBuffer } from "./shared-pipe-buffer";
 export { NodeWorkerAdapter, MockWorkerAdapter, MockWorkerHandle } from "./worker-adapter";
 export { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
@@ -75,21 +73,16 @@ export {
 export { parseDylinkSection, loadSharedLibrary, loadSharedLibrarySync, DynamicLinker } from "./dylink";
 export type { DylinkMetadata, LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
 export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
-export { ThreadPageAllocator } from "./thread-allocator";
-export type { ThreadAllocation, ThreadPageAllocatorOptions } from "./thread-allocator";
+export type { KernelThreadSlot, ThreadSlot } from "./thread-slots";
+export type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 export {
-  computeProcessMemoryLayout,
-  createProcessMemory,
   growMemoryToCover,
-  importedMemoryMinimumPages,
-  PROCESS_MMAP_BASE,
 } from "./process-memory";
 export type { ForkAddressSpaceCopy, ProcessMemoryLayout } from "./process-memory";
 export { WasiShim, WasiExit } from "./wasi-shim";
 export { isWasiModule, wasiModuleImportsMemory, wasiModuleDefinesMemory } from "./wasi-detect";
 export { NodeKernelHost } from "./node-kernel-host";
 export type { NodeKernelHostOptions, SpawnOptions } from "./node-kernel-host";
-export { SDK_DRIVER_PROGRAMS } from "./sdk-tool-delegation";
 export type { SdkToolDecision, SdkToolDelegationOptions } from "./sdk-tool-delegation";
 export type {
   ClipboardOfferFailure,

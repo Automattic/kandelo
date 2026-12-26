@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { MYSQL_BENCHMARK_PHP } from "../lib/init/mysql-benchmark";
 import {
   patchWordPressMysqliPersistentSource,
-  wordpressConfigTemplate,
+  wordpressConfig,
 } from "../lib/init/wordpress-runtime-config";
 
 test("wordpress mariadb config uses Unix sockets with persistent mysqli", () => {
-  const config = wordpressConfigTemplate("mariadb");
+  const config = wordpressConfig("mariadb");
 
   expect(config).toContain("define('DB_HOST', 'localhost');");
   expect(config).toContain("define('KANDELO_MYSQLI_PERSISTENT', true);");
@@ -41,14 +41,13 @@ test("generated mariadb launchers start threaded servers by default", () => {
   }
 });
 
-test("mariadb test page consumes the canonical VFS executable and mounts", () => {
+test("mariadb test page consumes the canonical VFS executable", () => {
   const source = readFileSync(
     new URL("../pages/mariadb-test/main.ts", import.meta.url),
     "utf8",
   );
 
   expect(source).toContain('spawnFromVfs("/usr/bin/mysqltest"');
-  expect(source).toContain("rootfsMountSpec: MARIADB_MOUNTS");
   expect(source).not.toContain("mysqltest.wasm?url");
   expect(source).not.toContain("kernel.spawn(mysqlTestBytes");
 });

@@ -20,11 +20,9 @@
 //! `OpenFileDesc::offset` field (like host files), so tmpfs is not a
 //! shared-cursor backing.
 //!
-//! # NOTE on the mount table
-//! The scratch mount layout is currently mirrored from
-//! `host/src/vfs/default-mounts.ts`. The host does not pass mount config to the
-//! kernel, so this list is the single Rust-side source of truth and must be
-//! kept in sync with that file.
+//! # The mount table
+//! `SCRATCH_MOUNTS` is the only list of scratch mounts. No host passes one, and
+//! the build tools read it here ([`scratch_mount_points`]).
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -118,8 +116,6 @@ struct LayoutNode {
 const TMPFS_MAGIC: u32 = 0x0102_1994;
 const NO_LAYOUT: &[LayoutNode] = &[];
 
-/// Mirror of the `scratch` entries in `host/src/vfs/default-mounts.ts`, plus
-/// the kernel-owned exchange mount, which has no host counterpart.
 const SCRATCH_MOUNTS: &[ScratchMount] = &[
     // A host may serve /tmp from its own directory instead, so that tools run
     // natively on the host see the same files (SDK tool delegation requires
@@ -162,12 +158,18 @@ pub(crate) fn mounts() -> impl Iterator<Item = (&'static [u8], u64, &'static str
     mounts_with(crate::rootfs::is_foreign_mount_point)
 }
 
+/// Whether `mount` is in the namespace: every scratch mount is, and the
+/// exchange mount while [`crate::exchange::is_mounted`].
+fn is_mounted(mount: &ScratchMount) -> bool {
+    mount.prefix != crate::exchange::MOUNT_PATH || crate::exchange::is_mounted()
+}
+
 fn mounts_with(
     is_foreign_mount_point: impl Fn(&[u8]) -> bool,
 ) -> impl Iterator<Item = (&'static [u8], u64, &'static str)> {
     SCRATCH_MOUNTS
         .iter()
-        .filter(move |mount| !replaced_by_host(mount, &is_foreign_mount_point))
+        .filter(move |mount| is_mounted(mount) && !replaced_by_host(mount, &is_foreign_mount_point))
         .map(|mount| (mount.prefix, mount.st_dev, mount.fs_type))
 }
 
@@ -180,10 +182,12 @@ fn replaced_by_host(mount: &ScratchMount, is_foreign_mount_point: impl Fn(&[u8])
     mount.host_may_replace && is_foreign_mount_point(mount.prefix)
 }
 
-// Protected boot-lifetime state for the OS's connected-name publisher. Use the
-// existing tmpfs layout owner so image-less boots also have this directory.
 const RUN_LAYOUT: &[LayoutNode] = &[
+    // Protected boot-lifetime state for the OS's connected-name publisher.
     LayoutNode { path: b"kandelo", type_bits: S_IFDIR, mode: 0o755, uid: 0, gid: 0 },
+    // Boot launchers use this socket directory with previously saved service
+    // images that predate the matching Dinit manifest entry.
+    LayoutNode { path: b"kandelo-services", type_bits: S_IFDIR, mode: 0o700, uid: 0, gid: 0 },
 ];
 
 const EXCHANGE_LAYOUT: &[LayoutNode] = {
@@ -761,6 +765,9 @@ fn split_components(rel: &[u8]) -> Vec<&[u8]> {
 fn match_mount(path: &[u8]) -> Option<(usize, &[u8])> {
     let mut best: Option<(usize, &[u8])> = None;
     for (idx, mount) in SCRATCH_MOUNTS.iter().enumerate() {
+        if !is_mounted(mount) {
+            continue;
+        }
         let p = mount.prefix;
         let is_match = path == p
             || (path.len() > p.len() && path.starts_with(p) && path[p.len()] == b'/');
@@ -836,9 +843,31 @@ fn claims_path_with(path: &[u8], is_foreign_mount_point: impl Fn(&[u8]) -> bool)
         .is_some_and(|(index, _)| !replaced_by_host(&SCRATCH_MOUNTS[index], is_foreign_mount_point))
 }
 
+/// Where the kernel serves its own memory unless the host replaces it.
+pub fn scratch_mount_points() -> impl Iterator<Item = &'static str> {
+    SCRATCH_MOUNTS.iter().map(|mount| core::str::from_utf8(mount.prefix).unwrap_or_default())
+}
+
+/// Whether a mount there would be hidden by a scratch mount, given the host's
+/// mount points.
+pub(crate) fn hides(path: &[u8], is_foreign_mount_point: impl Fn(&[u8]) -> bool) -> bool {
+    claims_path_with(path, is_foreign_mount_point)
+}
+
 /// Whether a host handle names an open tmpfs regular file.
 pub fn is_tmpfs_file_handle(handle: i64) -> bool {
     handle <= -TMPFS_FILE_HANDLE_BASE && handle > -TMPFS_DIR_HANDLE_BASE
+}
+
+/// Whether a host handle names an open tmpfs regular file whose bytes all
+/// live in kernel memory: not host-backed (an exchange source) and not in
+/// shared group storage. Reading or writing one never reaches the host.
+pub fn is_kernel_data_file_handle(handle: i64) -> bool {
+    if !is_tmpfs_file_handle(handle) { return false; }
+    let Ok(index) = file_handle_to_inode(handle) else { return false };
+    TMPFS.with(|state| state.get(index).is_some_and(|inode| {
+        inode.group_storage.is_none() && matches!(inode.kind, InodeKind::Regular(_))
+    }))
 }
 
 /// Whether a host handle names an open tmpfs directory stream.
@@ -1517,6 +1546,16 @@ fn truncate_handle_inner(handle: i64, length: i64) -> Result<(), Errno> {
         }
         inode.touch_modified();
         Ok(())
+    })
+}
+
+/// `EPERM` for a file whose content nobody may change: a host-backed one or a
+/// frozen one. The other checks of a writing [`open`] are the caller's.
+pub(crate) fn check_writable(handle: i64) -> Result<(), Errno> {
+    let idx = file_handle_to_inode(handle)?;
+    TMPFS.with(|state| match state.get(idx).ok_or(Errno::EBADF)? {
+        inode if matches!(inode.kind, InodeKind::HostBacked { .. }) => Err(Errno::EPERM),
+        inode => inode.check_mutable(),
     })
 }
 
@@ -2861,6 +2900,14 @@ mod tests {
         let nested = |path: &[u8]| path == b"/tmp/data" || path == b"/tmpdata";
         assert!(claims_path_with(b"/tmp/data/x", nested));
         assert!(claims_path_with(b"/tmp/x", nested));
+    }
+
+    #[test]
+    fn fresh_run_mount_supplies_private_service_socket_directory() {
+        let stat = lstat(b"/run/kandelo-services").unwrap();
+        assert_eq!(stat.st_mode, S_IFDIR | 0o700);
+        assert_eq!((stat.st_uid, stat.st_gid), (0, 0));
+        assert!(matches!(lstat(b"/run/kandelo-services/dinitctl"), Err(Errno::ENOENT)));
     }
 
     #[test]

@@ -6,8 +6,9 @@ use anyhow::Context;
 use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 
 // NativeRuntime's seven public controls occupy the first helper ordinals.
-// Guest-local continuations append their own runtime helpers after them.
-const CONTROLS: u32 = 7;
+// Guest-local continuations append their own runtime helpers after them, and
+// on-demand output its memory accessors.
+use super::super::runtime::helper_count;
 
 pub(super) fn plan<'a>(
     scan: &Scan<'a>,
@@ -19,23 +20,14 @@ pub(super) fn plan<'a>(
     let source_types = SourceTypes::new(scan);
     let gc_plan =
         NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
-    let mut inputs = RuntimeInputs::default();
+    let mut inputs = RuntimeInputs {
+        on_demand: options.on_demand,
+        ..RuntimeInputs::default()
+    };
     let combined_source = options.combined.clone();
     if let Some(source) = &combined_source {
-        // Slot zero means "no saved frame"; activation ordinals start at 1.
-        let resume_slots = u32::try_from(reaching.activations.len())?
-            .checked_add(1)
-            .context("local continuation resume table overflow")?;
-        inputs.combined = Some(super::super::combined::CombinedInputs {
-            source: source.clone(),
-            resume_slots,
-        });
+        inputs.combined = Some(super::continuations::inputs(source, &reaching)?);
     }
-    let controls = if combined_source.is_some() {
-        super::super::combined::HELPERS
-    } else {
-        CONTROLS
-    };
     if let Some(memory) = options.staging_memory {
         ensure!(
             scan.types.as_ref().memory_count() == 0,
@@ -48,6 +40,12 @@ pub(super) fn plan<'a>(
             ty: EntityType::Memory(memory),
         });
     }
+    inputs.library = options.side_module
+        && options.on_demand
+        && inputs
+            .process_memory_binding(scan)?
+            .is_some_and(|memory| memory.pointer == wasm_encoder::ValType::I32);
+    let controls = helper_count(combined_source.is_some(), inputs.library, options.on_demand);
     let loader_plan = LegacyLoaderPlan::reserve(scan, &mut inputs, controls, limits.loader)?;
     for source in loader_plan.source_functions() {
         ensure!(
@@ -139,10 +137,11 @@ pub(super) fn plan<'a>(
         &mut cursor,
         limits,
         options.side_module,
-        reaching
-            .activations
-            .iter()
-            .any(|&function| function >= scan.imported_functions),
+        !options.continuations_only
+            && reaching
+                .activations
+                .iter()
+                .any(|&function| function >= scan.imported_functions),
     )?;
     let boundary = boundary
         .map(|ordinal| {
@@ -150,7 +149,16 @@ pub(super) fn plan<'a>(
                 .index(ordinal)
                 .context("native pipeline boundary import disappeared")
         })
-        .transpose()?;
+        .transpose()?
+        // An on-demand sink saves its frame and calls the in-place resume
+        // import, which forks and hands back the generated continuation of
+        // the sink and the frames below it.
+        .or_else(|| {
+            options
+                .on_demand
+                .then(|| runtime.indices().resume_in_place)
+                .flatten()
+        });
     let activations = NativeActivations::plan(
         scan,
         &mut runtime,
@@ -170,37 +178,12 @@ pub(super) fn plan<'a>(
                 .iter()
                 .map(|&function| (function, boundary.expect("reserved boundary callback")))
                 .collect(),
+            on_demand: options.on_demand,
         },
         limits.activations,
     )?;
     cursor.advance(activations.declarations())?;
-    if let Some(combined) = runtime.indices().combined {
-        // Local resume slots are activation ordinal + 1, as the SDK
-        // provider's `resume_peek` reports them from a frame's first word.
-        let mut resumes = vec![None; activations.entries().count()];
-        for (_, entry) in activations.entries() {
-            let slot = resumes
-                .get_mut(entry.ordinal as usize)
-                .context("activation ordinal outside the local resume table")?;
-            ensure!(slot.is_none(), "duplicate activation ordinal");
-            *slot = Some(entry.resume);
-        }
-        let resumes = resumes
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .context("activation ordinals are not dense")?;
-        ensure!(
-            u32::try_from(resumes.len())? < combined.local_resume_slots,
-            "local continuation resume table is too small"
-        );
-        module.element(
-            ElementMode::Active {
-                table: combined.local_resume_table,
-                offset: wasm_encoder::ConstExpr::i32_const(1),
-            },
-            ElementValues::Functions(resumes),
-        )?;
-    }
+    super::continuations::fill_resume_table(&runtime, &activations, &mut module)?;
     let environment = runtime.frame_environment(scan, limits.metadata_bytes)?;
     let loader_activation = loader.plan_activation(
         &runtime,
@@ -211,6 +194,7 @@ pub(super) fn plan<'a>(
             first_function: cursor.function,
             table_guard: Some(state.tables.reconcile),
             shared_codecs: options.shared_codecs,
+            on_demand: options.on_demand,
         },
         limits.activations.continuation,
     )?;
@@ -236,6 +220,7 @@ pub(super) fn plan<'a>(
         scan,
         &mut runtime,
         &options.boundaries,
+        options.on_demand,
         &activations,
         &mut module,
         &mut cursor,
@@ -252,6 +237,7 @@ pub(super) fn plan<'a>(
         &mut module,
         &mut cursor,
         limits,
+        options.on_demand,
     )?;
     let mut parts = vec![
         runtime.function_declarations(),
@@ -272,18 +258,21 @@ pub(super) fn plan<'a>(
     let declarations = FrozenDeclarations::concatenate(&parts, limits.metadata_bytes)?;
     Ok(Components {
         runtime,
-        loader,
-        loader_activation,
-        entries,
-        abi_marker,
-        sinks,
-        gc_plan,
-        constructors,
-        gc,
-        exception,
-        state,
         activations,
-        catalogs,
+        nullary_type: None,
+        fork: Some(ForkComponents {
+            loader,
+            loader_activation,
+            entries,
+            abi_marker,
+            sinks,
+            gc_plan,
+            constructors,
+            gc,
+            exception,
+            state,
+            catalogs,
+        }),
         declarations,
         module: module.freeze(),
     })

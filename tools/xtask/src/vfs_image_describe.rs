@@ -6,23 +6,21 @@
 //!
 //! # Why decode rather than compare bytes
 //!
-//! Two images can differ in their container bytes while holding the same
-//! filesystem: deferred-file metadata may be carried in the body's SDEF section
-//! or in the trailing KLZY section, and the order a writer lays blocks out in
-//! is not part of what a guest observes. A byte comparison says "different"
+//! Two images can differ in their bytes while holding the same filesystem: the
+//! order a writer lays blocks out in is not part of what a guest observes. A byte comparison says "different"
 //! without saying where; a decoded comparison says which path, mode, owner or
 //! content moved, which is what a reader diagnosing a non-reproducible build
 //! needs.
 //!
 //! It reads an image the way the kernel does -- through
-//! `runtime_core::kandelo_image_fs` -- rather than reimplementing the format,
+//! `runtime_core::image_reader` -- rather than reimplementing the format,
 //! so the description cannot disagree with what the kernel would mount.
 //!
 //! # What "the same thing" means, concretely
 //!
-//! The description is deliberately carrier-blind. Deferred files are
-//! normalised to `(path, real size, payload digest)` whether the image
-//! describes them through the KLZY section or through SDEF.
+//! The description does not depend on how a format stores something. Deferred
+//! files are normalised to `(path, real size, payload digest)`, and a directory
+//! has no size.
 //!
 //! Hardlinks are reported as inode groups rather than per-path, so that two
 //! images agree only when the same set of paths shares the same inode -- a
@@ -34,13 +32,8 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use runtime_core::kandelo_image_fs::{self, KandeloImageFs};
+use runtime_core::{image_reader::{ImageReader, file_type}, kifs_v3::ROOT_INODE};
 use wasm_posix_shared::Errno;
-
-/// Offset of the container flags word. `kandelo_image_span` validates magic and
-/// version and hands back the body span; the flags are read here because the
-/// description reports them and a changed flag word is a real difference.
-const VFSI_FLAGS_OFFSET: usize = 8;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
@@ -50,7 +43,7 @@ pub struct ImageDescription {
     /// Every path in the image, sorted, with its POSIX metadata.
     pub entries: Vec<Entry>,
     /// Inode -> the sorted paths sharing it, for inodes with more than one.
-    pub hardlink_groups: BTreeMap<u32, Vec<String>>,
+    pub hardlink_groups: BTreeMap<u64, Vec<String>>,
     /// Deferred files normalised across whichever carrier describes them.
     pub deferred: Vec<Deferred>,
     /// The lazy archives the image declares, as `archive_id -> bytes`. Part of
@@ -59,13 +52,11 @@ pub struct ImageDescription {
     /// lengths differ are not interchangeable, and an equivalence bar that
     /// cannot see the difference is answering a different question.
     pub archives: BTreeMap<u32, u64>,
-    pub deferred_carrier: &'static str,
 }
 
 #[derive(Serialize)]
 pub struct Container {
-    pub flags: u32,
-    pub body_bytes: u64,
+    pub image_bytes: u64,
     /// The encoded growth ceiling. Part of the description because it is a
     /// published property of the artifact -- two images with identical trees
     /// but different ceilings are not interchangeable, and the equivalence bar
@@ -88,8 +79,9 @@ pub struct Entry {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// The length a program sees. Zero for a directory.
     pub size: u64,
-    pub ino: u32,
+    pub ino: u64,
     pub nlink: u32,
     /// `None` for anything that is not a symlink.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,16 +100,13 @@ pub struct Deferred {
     /// sha256 of the opaque fetch description. Digested rather than reproduced
     /// because the kernel never inspects it and neither should this.
     pub payload_sha256: String,
-    /// Archive linkage, when the carrier reports it (KLZY does; SDEF keeps it
-    /// inside the opaque payload).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archive_id: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_path: Option<String>,
+    /// The archive it is a member of, or 0.
+    pub archive_id: u32,
+    pub source_path: String,
 }
 
 fn kind_of(mode: u32) -> &'static str {
-    match kandelo_image_fs::file_type(mode) {
+    match file_type(mode) {
         0x8000 => "file",
         0x4000 => "dir",
         0xa000 => "symlink",
@@ -136,7 +125,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Decompress when the file is zstd-wrapped, otherwise take it as-is. A raw
 /// container is accepted so an intermediate can be inspected without a
 /// compression round trip.
-fn load_container(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn load_container(path: &Path) -> Result<Vec<u8>, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if raw.len() >= 4 && raw[..4] == ZSTD_MAGIC {
         zstd::decode_all(&raw[..]).map_err(|e| format!("{}: zstd decode: {e}", path.display()))
@@ -157,42 +146,19 @@ pub fn describe(path: &Path) -> Result<ImageDescription, String> {
 /// only be tested against artifacts that already exist, which is the wrong way
 /// round for a gate whose job is to notice a change.
 pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription, String> {
-    let path = std::path::PathBuf::from(label);
-    let path = path.as_path();
-    let (body_offset, body_len) = kandelo_image_fs::kandelo_image_span(&image)
-        .map_err(|e| format!("{}: not a VFS image container: {e:?}", path.display()))?;
-    let flags = u32::from_le_bytes(
-        image
-            .get(VFSI_FLAGS_OFFSET..VFSI_FLAGS_OFFSET + 4)
-            .ok_or_else(|| format!("{}: truncated container header", path.display()))?
-            .try_into()
-            .expect("4 bytes"),
-    );
-
-    let body = image
-        .get(body_offset as usize..(body_offset + body_len) as usize)
-        .ok_or_else(|| format!("{}: body span outside image", path.display()))?
-        .to_vec();
-    let fs =
-        KandeloImageFs::mount(body).map_err(|e| format!("{}: mount: {e:?}", path.display()))?;
-
-    // Deferred set first: an entry's digest depends on knowing whether it is
-    // deferred, and asking the image twice would let the two answers drift.
-    let (deferred_by_ino, archives, carrier) = read_deferred(&fs, &image)?;
+    let fs = ImageReader::open(&image).map_err(|e| match e {
+        Errno::EOPNOTSUPP => {
+            format!("{label}: this image is in a format from before KIFS v3, which Kandelo no longer reads; rebuild it")
+        }
+        e => format!("{label}: not a readable image: {e:?}"),
+    })?;
 
     let mut entries = Vec::new();
-    let mut by_ino: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    walk(
-        &fs,
-        fs_root(&fs),
-        "",
-        &mut entries,
-        &mut by_ino,
-        &deferred_by_ino,
-    )?;
+    let mut by_ino: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    walk(&fs, ROOT_INODE, "", &mut entries, &mut by_ino)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let hardlink_groups: BTreeMap<u32, Vec<String>> = by_ino
+    let hardlink_groups: BTreeMap<u64, Vec<String>> = by_ino
         .into_iter()
         .filter(|(_, paths)| paths.len() > 1)
         .map(|(ino, mut paths)| {
@@ -201,47 +167,42 @@ pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription,
         })
         .collect();
 
-    let ino_to_path: BTreeMap<u32, String> =
-        entries.iter().map(|e| (e.ino, e.path.clone())).collect();
-    let mut deferred: Vec<Deferred> = deferred_by_ino
-        .into_iter()
-        .map(|(ino, d)| Deferred {
-            path: ino_to_path
-                .get(&ino)
-                .cloned()
-                .unwrap_or_else(|| format!("<unreachable ino {ino}>")),
-            ..d
+    let ino_to_path: BTreeMap<u64, &str> =
+        entries.iter().map(|e| (e.ino, e.path.as_str())).collect();
+    let mut deferred: Vec<Deferred> = fs
+        .deferred_files()
+        .iter()
+        .map(|file| Deferred {
+            path: ino_to_path.get(&file.inode).map_or_else(
+                || format!("<unreachable ino {}>", file.inode),
+                |path| path.to_string(),
+            ),
+            real_size: file.size,
+            payload_sha256: hex(&Sha256::digest(&file.payload)),
+            archive_id: file.archive,
+            source_path: spell_source_path(&file.path),
         })
         .collect();
     deferred.sort_by(|a, b| a.path.cmp(&b.path));
 
     Ok(ImageDescription {
         container: Container {
-            flags,
-            body_bytes: body_len,
+            image_bytes: image.len() as u64,
             growth_ceiling_bytes: fs
-                .growth_ceiling_bytes()
-                .map_err(|e| format!("{}: growth ceiling: {e:?}", path.display()))?,
-            metadata: kandelo_image_fs::metadata_section(&image)
-                .map_err(|e| format!("{}: metadata section: {e:?}", path.display()))?
+                .capacity_bytes()
+                .map_err(|e| format!("{label}: growth ceiling: {e:?}"))?,
+            metadata: fs
+                .metadata()
                 .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
         },
         entries,
         hardlink_groups,
         deferred,
-        archives,
-        deferred_carrier: carrier,
+        archives: fs.archives().iter().map(|archive| (archive.id, archive.size)).collect(),
     })
 }
 
-fn fs_root<S: kandelo_image_fs::BlockSource>(_fs: &KandeloImageFs<S>) -> u32 {
-    // KIFS fixes the root inode at 1; `KandeloImageFs` exposes lookup from a directory
-    // inode rather than a root accessor.
-    1
-}
-
-/// A member path for display and comparison. SDEF carries bytes; KLZY carries a
-/// validated UTF-8 string. Non-UTF-8 bytes are spelled in hex under a prefix no
+/// A member path for display and comparison. Non-UTF-8 bytes are spelled in hex under a prefix no
 /// real path can produce, so two different paths never compare equal here.
 fn spell_source_path(bytes: &[u8]) -> String {
     match core::str::from_utf8(bytes) {
@@ -250,82 +211,28 @@ fn spell_source_path(bytes: &[u8]) -> String {
     }
 }
 
-/// Read the deferred set from the image's `SDEF` section.
-///
-/// An image carrying a `KLZY` section is refused, as the kernel's loader
-/// refuses it: that reader was removed on 2026-10-02 (nothing has written the
-/// section since the TypeScript writer was deleted), so such an image is a
-/// stale artifact to rebuild, not something to describe as if it loaded.
-fn read_deferred<S: kandelo_image_fs::BlockSource>(
-    fs: &KandeloImageFs<S>,
-    image: &[u8],
-) -> Result<(BTreeMap<u32, Deferred>, BTreeMap<u32, u64>, &'static str), String> {
-    let mut out = BTreeMap::new();
-    let mut archives = BTreeMap::new();
-
-    if kandelo_image_fs::kernel_lazy_section(image)
-        .map_err(|e| format!("KLZY: {e:?}"))?
-        .is_some()
-    {
-        return Err(
-            "image carries a KLZY section, which the kernel no longer reads \
-                    and refuses at load; rebuild the image"
-                .to_string(),
-        );
-    }
-
-    if let Some(section) = fs.deferred_section().map_err(|e| format!("SDEF: {e:?}"))? {
-        for record in &section.records {
-            out.insert(
-                record.ino,
-                Deferred {
-                    path: String::new(),
-                    real_size: record.size,
-                    payload_sha256: hex(&Sha256::digest(&record.payload)),
-                    // The archive linkage is a field on both carriers, which is
-                    // what makes this comparison carrier-blind: the same
-                    // archive member compares equal whether the image
-                    // describes it in KLZY or in SDEF.
-                    archive_id: Some(record.archive_id),
-                    source_path: Some(spell_source_path(&record.source_path)),
-                },
-            );
-        }
-        for archive in &section.archives {
-            archives.insert(archive.archive_id, archive.bytes);
-        }
-        return Ok((out, archives, "sdef"));
-    }
-
-    Ok((out, archives, "none"))
-}
-
-fn walk<S: kandelo_image_fs::BlockSource>(
-    fs: &KandeloImageFs<S>,
-    ino: u32,
+fn walk(
+    fs: &ImageReader<'_, &[u8]>,
+    ino: u64,
     prefix: &str,
     entries: &mut Vec<Entry>,
-    by_ino: &mut BTreeMap<u32, Vec<String>>,
-    deferred: &BTreeMap<u32, Deferred>,
+    by_ino: &mut BTreeMap<u64, Vec<String>>,
 ) -> Result<(), String> {
     let dirents = fs
         .read_dir(ino)
         .map_err(|e| format!("readdir {prefix}: {e:?}"))?;
     for dirent in dirents {
         let name = String::from_utf8_lossy(&dirent.name).to_string();
-        if name == "." || name == ".." {
-            continue;
-        }
         let path = format!("{prefix}/{name}");
         let st = fs
-            .stat_ino(dirent.ino)
+            .stat(dirent.inode)
             .map_err(|e| format!("stat {path}: {e:?}"))?;
         let kind = kind_of(st.mode);
 
         let symlink_target = if kind == "symlink" {
             Some(
                 String::from_utf8_lossy(
-                    &fs.read_link(dirent.ino)
+                    &fs.read_link(dirent.inode)
                         .map_err(|e| format!("readlink {path}: {e:?}"))?,
                 )
                 .to_string(),
@@ -334,13 +241,13 @@ fn walk<S: kandelo_image_fs::BlockSource>(
             None
         };
 
-        let content_sha256 = if kind == "file" && !deferred.contains_key(&dirent.ino) {
-            Some(digest_file(fs, dirent.ino, st.size, &path)?)
+        let content_sha256 = if kind == "file" && fs.deferred_file(dirent.inode).is_none() {
+            Some(digest_file(fs, dirent.inode, st.size, &path)?)
         } else {
             None
         };
 
-        by_ino.entry(dirent.ino).or_default().push(path.clone());
+        by_ino.entry(dirent.inode).or_default().push(path.clone());
         entries.push(Entry {
             path: path.clone(),
             kind,
@@ -348,22 +255,22 @@ fn walk<S: kandelo_image_fs::BlockSource>(
             uid: st.uid,
             gid: st.gid,
             size: st.size,
-            ino: dirent.ino,
-            nlink: st.nlink,
+            ino: dirent.inode,
+            nlink: st.links,
             symlink_target,
             content_sha256,
         });
 
         if kind == "dir" {
-            walk(fs, dirent.ino, &path, entries, by_ino, deferred)?;
+            walk(fs, dirent.inode, &path, entries, by_ino)?;
         }
     }
     Ok(())
 }
 
-fn digest_file<S: kandelo_image_fs::BlockSource>(
-    fs: &KandeloImageFs<S>,
-    ino: u32,
+fn digest_file(
+    fs: &ImageReader<'_, &[u8]>,
+    ino: u64,
     size: u64,
     path: &str,
 ) -> Result<String, String> {
@@ -384,7 +291,7 @@ fn digest_file<S: kandelo_image_fs::BlockSource>(
     Ok(hex(&hasher.finalize()))
 }
 
-/// Load a whole VFSI container into the kernel, the way a host does.
+/// Load a whole image into the kernel, the way a host does.
 ///
 /// Shared by both loads in [`roundtrip`] so the re-entry cannot drift into
 /// asking an easier question than the first load asked. `what` names which load
@@ -422,8 +329,7 @@ fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
 ///
 /// The comparison is the decoded description `diff` uses, minus inode numbers
 /// (an export assigns its own) and container fields (an export chooses its own
-/// capacity and carrier). It is not byte equality, and must not be: the
-/// export may describe its deferred files in SDEF where the input used KLZY.
+/// capacity). It is not byte equality, and must not be.
 fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     // `load_container` already handles the `.kandelo-disk` every production image
     // but the rootfs ships as; reusing it rather than writing a second reader
@@ -438,7 +344,11 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     println!("  loaded {entries} entries");
 
-    let exported = drain_container(&original)?;
+    let mut exported = crate::vfs_image_build::MemoryVolume::default();
+    let source = crate::vfs_image_build::compose::image_source(&original);
+    runtime_core::rootfs::export_volume(&mut exported, None, source)
+        .map_err(|e| format!("export failed: {e:?}"))?;
+    let exported = exported.0;
     println!("  exported {} bytes", exported.len());
 
     if let Some(out) = out {
@@ -471,48 +381,15 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     let before = describe_container(&original, "original")?;
     let after = describe_container(&exported, "exported")?;
 
-    // Inode NUMBERS are not part of equivalence, and comparing them says
-    // "not equivalent" about every entry in every image. An export assigns its
-    // own numbering — that is exactly why a deferred file's identity cannot be
-    // carried by inode across a rewrite — so a comparison that includes them is
-    // measuring the renumbering rather than the tree.
-    //
-    // What inodes DO carry is hard-link grouping, and that is compared below as
-    // sets of paths rather than as numbers, which is the property that survives
-    // renumbering.
-    let strip_ino = |entries: &[Entry]| -> Result<serde_json::Value, String> {
-        let mut out = serde_json::to_value(entries).map_err(|e| e.to_string())?;
-        if let Some(list) = out.as_array_mut() {
-            for entry in list {
-                if let Some(map) = entry.as_object_mut() {
-                    map.remove("ino");
-                }
-            }
-        }
-        Ok(out)
-    };
-    let ja = strip_ino(&before.entries)?;
-    let jb = strip_ino(&after.entries)?;
-    let da = serde_json::to_value(&before.deferred).map_err(|e| e.to_string())?;
-    let db = serde_json::to_value(&after.deferred).map_err(|e| e.to_string())?;
-
-    // Hard-link groups as sets of paths: same files sharing an inode, whatever
-    // that inode is called on either side.
-    let groups = |g: &BTreeMap<u32, Vec<String>>| -> std::collections::BTreeSet<Vec<String>> {
-        g.values().cloned().collect()
-    };
-
     println!(
-        "  {} entries / {} deferred in, {} entries / {} deferred out (carriers: {} -> {})",
+        "  {} entries / {} deferred in, {} entries / {} deferred out",
         before.entries.len(),
         before.deferred.len(),
         after.entries.len(),
         after.deferred.len(),
-        before.deferred_carrier,
-        after.deferred_carrier,
     );
 
-    if ja == jb && da == db && groups(&before.hardlink_groups) == groups(&after.hardlink_groups) {
+    if trees_match(&before, &after)? {
         println!("EQUIVALENT: the exported image decodes to the tree that was loaded");
         return Ok(());
     }
@@ -523,51 +400,28 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     ))
 }
 
-/// Drain the whole exported container, the way a builder saves one.
+/// Whether two images hold the same tree.
 ///
-/// `image` is the source the export reads CONTENT from. A file inherited from
-/// the loaded image keeps its bytes there — that is what `BaseSource::Image`
-/// means — so the export streams them out through the same positioned read the
-/// loader used. Refusing this source does not test anything stricter; it just
-/// fails at the first content byte, which is how this was first written.
-fn drain_container(image: &[u8]) -> Result<Vec<u8>, String> {
-    const CHUNK: usize = 1 << 20;
-    // Bounded: an export that stops advancing would otherwise spin here growing
-    // a buffer instead of failing.
-    const SANE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
-    let mut out: Vec<u8> = Vec::new();
-    let mut offset = 0i64;
-    loop {
-        let mut buf = vec![0u8; CHUNK];
-        let n = runtime_core::rootfs::export_container_read(offset, &mut buf, &mut |req, dst| {
-            match req {
-                runtime_core::rootfs::ByteReq::Image { offset } => {
-                    let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-                    if start >= image.len() {
-                        return Ok(0);
-                    }
-                    let end = core::cmp::min(start.saturating_add(dst.len()), image.len());
-                    let n = end - start;
-                    dst[..n].copy_from_slice(&image[start..end]);
-                    Ok(n)
-                }
-                // A host blob store or an archive fetch. Neither is available
-                // here, and an image that needs one cannot round-trip through
-                // this command — which is worth failing on rather than hiding.
-                _ => Err(Errno::ENOSYS),
+/// Inode NUMBERS are not part of that. An export assigns its own, which is
+/// exactly why a deferred file's identity cannot be carried by inode across a
+/// rewrite. What inodes DO carry is hard-link grouping, compared here as sets
+/// of paths: the same files share an inode, whatever each side calls it.
+fn trees_match(a: &ImageDescription, b: &ImageDescription) -> Result<bool, String> {
+    let entries = |image: &ImageDescription| -> Result<serde_json::Value, String> {
+        let mut out = serde_json::to_value(&image.entries).map_err(|e| e.to_string())?;
+        for entry in out.as_array_mut().into_iter().flatten() {
+            if let Some(map) = entry.as_object_mut() {
+                map.remove("ino");
             }
-        })
-        .map_err(|e| format!("export failed at {offset}: {e:?}"))?;
-        if n == 0 {
-            break;
         }
-        out.extend_from_slice(&buf[..n]);
-        offset += n as i64;
-        if out.len() > SANE_LIMIT {
-            return Err("the export is not advancing; some chunk is being served again".into());
-        }
-    }
-    Ok(out)
+        Ok(out)
+    };
+    let groups = |image: &ImageDescription| -> std::collections::BTreeSet<Vec<String>> {
+        image.hardlink_groups.values().cloned().collect()
+    };
+    let deferred =
+        |image: &ImageDescription| serde_json::to_value(&image.deferred).map_err(|e| e.to_string());
+    Ok(entries(a)? == entries(b)? && deferred(a)? == deferred(b)? && groups(a) == groups(b))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -575,19 +429,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("build") => crate::vfs_image_build::run(&args[1..]),
         Some("build-shell") => crate::vfs_image_build::shell::run(&args[1..]),
         Some("prepare-perl-source") => crate::vfs_image_build::perl_source::run(&args[1..]),
+        Some("stage-node-archives") => crate::vfs_image_build::node_archives::run(&args[1..]),
         Some("prepare-rootfs") => crate::vfs_image_build::rootfs_packages::run(&args[1..]),
         Some("prepare-shell-demo") => crate::vfs_image_build::shell_demo::run(&args[1..]),
         Some("prepare-shell-sdk") => crate::vfs_image_build::shell_sdk::run(&args[1..]),
         Some("prepare-shell-scummvm") => crate::vfs_image_build::scummvm::run(&args[1..]),
-        Some("describe") => {
-            let path = args.get(1).ok_or("usage: xtask vfs-image describe <image>")?;
-            let desc = describe(Path::new(path))?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&desc).map_err(|e| e.to_string())?
-            );
-            Ok(())
-        }
+        Some("check-layout") => crate::vfs_image_build::layout::run(&args[1..]),
+        Some("check-ci-base-guest") => crate::vfs_image_build::ci_base::run(&args[1..]),
+        Some("entries") => crate::vfs_image_build::entries::run(&args[1..]),
+        Some("extract") => crate::vfs_image_build::edit::run_extract(&args[1..]),
+        Some("add") => crate::vfs_image_build::edit::run_add(&args[1..]),
+        Some("describe") => run_describe(&args[1..]),
         Some("diff") => {
             let a = args.get(1).ok_or("usage: xtask vfs-image diff <a> <b>")?;
             let b = args.get(2).ok_or("usage: xtask vfs-image diff <a> <b>")?;
@@ -611,8 +463,149 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|describe|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|stage-node-archives|check-layout|check-ci-base-guest|entries|describe|extract|add|diff|roundtrip> ...".to_string()),
     }
+}
+
+const DESCRIBE_USAGE: &str = "usage: xtask vfs-image describe <image> [--format json|table]\n\
+Loads the image as the kernel does, refusing one built for another kernel ABI\n\
+or whose archive seals do not authenticate, and describes it.\n\
+json (the default) is the canonical description `vfs-image diff` compares.\n\
+table prints the image metadata, then one row per path: type, mode, UID, GID,\n\
+size of a regular file, and path (with `-> target` for a symlink).";
+
+fn run_describe(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help") {
+        println!("{DESCRIBE_USAGE}");
+        return Ok(());
+    }
+    let mut path = None;
+    let mut table = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--format" if table.is_none() => {
+                table = Some(match args.next() {
+                    Some("json") => false,
+                    Some("table") => true,
+                    other => return Err(format!("--format expects json or table, got {other:?}")),
+                });
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!(
+                    "unknown or repeated option {arg}\n{DESCRIBE_USAGE}"
+                ));
+            }
+            _ if path.is_none() => path = Some(arg),
+            _ => return Err(DESCRIBE_USAGE.into()),
+        }
+    }
+    let path = Path::new(path.ok_or(DESCRIBE_USAGE)?);
+    // Authenticate before printing anything: a description of an image whose
+    // sealed claims were altered would repeat those claims as fact.
+    let image = {
+        let result = crate::vfs_image_build::edit::load_checked(path);
+        runtime_core::rootfs::reset();
+        result?
+    };
+    let label = path.display().to_string();
+    let output = if table.unwrap_or(false) {
+        describe_table(&image, &label)?
+    } else {
+        let desc = describe_container(&image, &label)?;
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&desc).map_err(|e| e.to_string())?
+        )
+    };
+    print_stdout(&output)
+}
+
+/// Write to stdout, treating a closed pipe as a reader that has seen enough
+/// (`describe ... | head`) rather than an error.
+pub(crate) fn print_stdout(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("stdout: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The human-readable form: a metadata line, then aligned rows sorted by path.
+fn describe_table(image: &[u8], label: &str) -> Result<String, String> {
+    let desc = describe_container(image, label)?;
+    let root = ImageReader::open(&image)
+        .and_then(|fs| fs.stat(ROOT_INODE))
+        .map_err(|e| format!("{label}: stat /: {e:?}"))?;
+    let letter = |kind: &str| match kind {
+        "file" => "f",
+        "dir" => "d",
+        "symlink" => "l",
+        "fifo" => "p",
+        "chardev" => "c",
+        "blockdev" => "b",
+        "socket" => "s",
+        _ => "?",
+    };
+    let mut rows = vec![[
+        "type".to_owned(),
+        "mode".to_owned(),
+        "uid".to_owned(),
+        "gid".to_owned(),
+        "size".to_owned(),
+        "path".to_owned(),
+    ]];
+    rows.push([
+        "d".into(),
+        format!("{:04o}", root.mode & 0o7777),
+        root.uid.to_string(),
+        root.gid.to_string(),
+        "-".into(),
+        "/".into(),
+    ]);
+    for entry in &desc.entries {
+        let path = match &entry.symlink_target {
+            Some(target) => format!("{} -> {target}", entry.path),
+            None => entry.path.clone(),
+        };
+        rows.push([
+            letter(entry.kind).into(),
+            format!("{:04o}", entry.mode & 0o7777),
+            entry.uid.to_string(),
+            entry.gid.to_string(),
+            if entry.kind == "file" {
+                entry.size.to_string()
+            } else {
+                "-".into()
+            },
+            path,
+        ]);
+    }
+    let mut widths = [0; 5];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    let mut out = format!(
+        "metadata {}\n",
+        desc.container.metadata.as_deref().unwrap_or("null")
+    );
+    for row in rows {
+        for (width, cell) in widths.iter().zip(&row) {
+            out.push_str(&format!("{cell:<width$}  "));
+        }
+        out.push_str(&row[5]);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) fn describe_table_for_test(image: &[u8]) -> String {
+    describe_table(image, "test image").unwrap()
 }
 
 /// Say which files INSIDE two images differ, for a caller that already knows
@@ -678,19 +671,6 @@ fn report_difference(a: &ImageDescription, b: &ImageDescription) {
             b.container.metadata.as_deref().unwrap_or("<none>")
         );
     }
-    if a.container.flags != b.container.flags {
-        eprintln!(
-            "container flags: {:#x} vs {:#x}",
-            a.container.flags, b.container.flags
-        );
-    }
-    if a.deferred_carrier != b.deferred_carrier {
-        eprintln!(
-            "deferred carrier: {} vs {} (the carrier may differ; the deferred \
-             SET below must still agree)",
-            a.deferred_carrier, b.deferred_carrier
-        );
-    }
     let pa: BTreeMap<_, _> = a.entries.iter().map(|e| (&e.path, e)).collect();
     let pb: BTreeMap<_, _> = b.entries.iter().map(|e| (&e.path, e)).collect();
     let mut shown = 0;
@@ -742,46 +722,25 @@ fn report_difference(a: &ImageDescription, b: &ImageDescription) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime_core::kandelo_image_write::{
-        Content, KandeloImageConfig, KandeloImageWriter, NoContent,
-    };
-
-    /// Wrap a raw KIFS body in the minimal VFS image container.
-    ///
-    /// This exists only for the tests. It is deliberately NOT a general
-    /// container writer: writing containers belongs with the image writer in
-    /// runtime-core, and a helper that grew into one would be a second
-    /// implementation of the layout.
-    fn wrap_vfsi(body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(body.len() + 20);
-        out.extend_from_slice(&0x5646_5349u32.to_le_bytes()); // "VFSI"
-        out.extend_from_slice(&1u32.to_le_bytes()); // version
-        out.extend_from_slice(&0u32.to_le_bytes()); // flags: no lazy sections
-        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        out.extend_from_slice(body);
-        out.extend_from_slice(&0u32.to_le_bytes()); // empty lazy section
-        out
-    }
+    use runtime_core::rootfs;
 
     /// One small tree, with the two knobs the sensitivity tests turn.
     fn build(hello_mode: u32, hello_body: &[u8]) -> Vec<u8> {
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 128 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 128 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
-        let hello = w
-            .create_file(root, b"hello.txt", hello_mode, Content::Bytes(hello_body))
-            .expect("create");
-        w.set_mode(hello, hello_mode).expect("chmod");
-        let dir = w.mkdir(root, b"dir", 0o755).expect("mkdir");
-        w.symlink(dir, b"link", b"../hello.txt").expect("symlink");
-        let image = w.finish().expect("finish");
-        wrap_vfsi(&image.to_vec(&NoContent).expect("to_vec"))
+        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
+        let none = |_: rootfs::ByteReq, _: &mut [u8]| Err(Errno::EIO);
+        rootfs::reset();
+        rootfs::write_file_at(b"/hello.txt", 0, hello_body, hello_mode, true, &mut { none }).unwrap();
+        rootfs::mkdir(b"/dir", 0o755, 0, 0).unwrap();
+        rootfs::symlink(b"../hello.txt", b"/dir/link", 0, 0).unwrap();
+        rootfs::set_image_capacity(CEILING).unwrap();
+        rootfs::set_export_timestamp(Some(0)).unwrap();
+        let mut image = crate::vfs_image_build::MemoryVolume::default();
+        rootfs::export_volume(&mut image, None, none).unwrap();
+        rootfs::reset();
+        image.0
     }
+
+    const CEILING: u64 = 512 * 1024;
 
     fn describe_ok(bytes: &[u8]) -> ImageDescription {
         describe_container(bytes, "test").expect("describe")
@@ -819,13 +778,7 @@ mod tests {
     #[test]
     fn the_description_carries_the_growth_ceiling() {
         let d = describe_ok(&build(0o644, b"hello image\n"));
-        // `build` asks for no explicit maximum, and mkfs then uses the
-        // vendor's default of four times the initial size: 128 KiB -> 512 KiB.
-        assert_eq!(
-            d.container.growth_ceiling_bytes,
-            512 * 1024,
-            "the ceiling must be read from the image, not defaulted",
-        );
+        assert_eq!(d.container.growth_ceiling_bytes, CEILING);
     }
 
     #[test]
@@ -884,24 +837,13 @@ mod tests {
         );
     }
 
-    /// The refusal the round trip's second load exists to hear.
-    ///
-    /// The loader refuses an image that describes its deferred files nowhere
-    /// (neither SDEF nor KLZY) as a stale artifact. If it accepted one, the
-    /// round trip's re-entry would stop being able to fail on that shape.
+    /// An image from before KIFS v3 is told apart from a damaged one.
     #[test]
-    fn an_image_describing_its_deferred_files_nowhere_is_refused() {
-        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
-        // `build` writes a small tree and never calls `declare_deferred_section`,
-        // which is the shape the loader must refuse.
-        let image = wrap_vfsi(&build(0o644, b"hello"));
-
-        let err = load_into_kernel(&image, "refused")
-            .expect_err("an image that describes its deferred files nowhere must be refused");
-        assert!(
-            err.contains("EINVAL"),
-            "refused for the stale-artifact reason, got {err}",
-        );
+    fn an_image_in_an_older_format_says_so() {
+        let mut image = b"VFSI".to_vec();
+        image.resize(4096, 0);
+        let error = describe_container(&image, "old").err().unwrap();
+        assert!(error.contains("before KIFS v3"), "{error}");
     }
 }
 

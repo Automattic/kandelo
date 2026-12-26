@@ -29,7 +29,7 @@ use wasm_posix_program_abi::abi::{
 
 fn instrument_wat(wat: &str) -> Vec<u8> {
     let input = wat::parse_str(wat).expect("parse WAT fixture");
-    instrument(&input, &Options::default()).expect("instrument fixture")
+    instrument(&input, &Options::replay()).expect("instrument fixture")
 }
 
 fn validate(bytes: &[u8]) {

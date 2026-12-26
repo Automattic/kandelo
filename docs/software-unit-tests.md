@@ -424,7 +424,11 @@ directory at `/kandelo-bin`, and runs tests from `/php-src` to match upstream
 `run-tests.php` working-directory semantics. The browser host uses the
 `php-test` Vite page and `apps/browser-demos/public/php-test.kandelo-disk`. The
 harness fingerprints the inputs and rebuilds a stale image automatically;
-`--rebuild-vfs` forces a rebuild when diagnosing the builder itself.
+`--rebuild-vfs` forces a rebuild when diagnosing the builder itself. Both hosts
+run a copy of php-src with Kandelo's fixture maintenance applied by
+`xtask php-test prepare-fixtures` (`tools/xtask/src/php_test/fixtures.rs`);
+`images/vfs/scripts/build-php-test-vfs-image.sh` stages the image's PHPT tree
+from such a copy with `xtask php-test stage`.
 
 Recommended commands while iterating:
 
@@ -1002,6 +1006,9 @@ scripts/run-mariadb-tests.sh --stock --list main.shutdown_not_windows
 scripts/run-browser-mariadb-tests.sh --stock --list main.shutdown_not_windows
 ```
 
+`xtask mariadb-test` (`tools/xtask/src/mariadb_test.rs`) stages the image's
+tests and fixtures, the stock runners' fixture copy, and the expected results
+the direct Node runner compares, so every runner sees the same fixture edits.
 Both runners use the storage-engine, statistics, and stored-function defaults
 from the pinned upstream mysql-test-run configuration. The packaged
 `have_stat_tables.inc` applies its companion upstream option to the current

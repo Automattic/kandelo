@@ -1,6 +1,6 @@
 import { MAX_RESOLVED_STORE_IO_BYTES } from "./resolved-store";
 import type { TemporaryImageStorage } from "./staged-rootfs-image";
-import { browserComputerDirectory, browserComputerIdForStorageName } from "../browser-computer-storage";
+import { browserComputerDirectory, browserComputerIdForStorageName, browserStorageStepFailure } from "../browser-computer-storage";
 
 const DIRECTORY = "kandelo-deferred-bytes";
 const CLEANUP_LOCK = "kandelo-deferred-bytes-cleanup";
@@ -59,7 +59,7 @@ export async function openOpfsDeferredByteStorage(computerName?: string): Promis
     } catch (error) {
       await directory.removeEntry(name).catch(() => {});
       await releaseOwner();
-      throw error;
+      throw browserStorageStepFailure(`Creating deferred byte spool ${name}`, error);
     }
     let closing: Promise<void> | undefined;
     const live = () => {
@@ -93,7 +93,9 @@ export async function openOpfsDeferredByteStorage(computerName?: string): Promis
               closingHandle?.close();
               await navigator.locks.request(CLEANUP_LOCK, { mode: "exclusive" }, async () => {
                 try { await directory.removeEntry(name); } catch (error) {
-                  if (!isNamedError(error, "NotFoundError")) throw error;
+                  if (!isNamedError(error, "NotFoundError")) {
+                    throw browserStorageStepFailure(`Removing deferred byte spool ${name}`, error);
+                  }
                 }
               });
             } finally {

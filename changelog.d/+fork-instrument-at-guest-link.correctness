@@ -1,0 +1,1 @@
+Programs that call `fork()` now run when they are compiled inside Kandelo: the SDK instruments them as it links them, as `wasm-fork-instrument` would, so `make` can build and run them there, and delegated links do the same on the build machine.

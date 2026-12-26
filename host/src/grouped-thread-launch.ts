@@ -1,4 +1,5 @@
 import { GroupedWorkerObjects } from './grouped-worker-objects';
+import type { LibraryImage } from './library-image';
 import type { CentralizedKernelWorker, GroupedThreadChannelAttachment, GroupedThreadLaunch } from './kernel-worker';
 import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerRuntime } from './fork-host-import-runtime';
@@ -7,12 +8,14 @@ import type { WorkerAdapter } from './worker-adapter';
 import { patchWasmForThread } from './worker-main';
 
 export interface GroupedThreadWorkerOptions {
+  /** The compiled libraries its Worker receives (shared-libraries.ts). */
+  readonly libraries: readonly LibraryImage[];
   readonly kernel: CentralizedKernelWorker;
   readonly attachment: GroupedThreadChannelAttachment;
   readonly adapter: WorkerAdapter;
   readonly imports: ForkHostImportOwnerRuntime;
   readonly generation: ForkExternrefGeneration;
-  readonly programBytes: ArrayBuffer;
+  readonly programBytes: SharedArrayBuffer;
   readonly terminationProvesQuiescence: boolean;
   readonly isCurrent: (thread: GroupedWorkerObjects) => boolean;
   readonly retain: (thread: GroupedWorkerObjects) => void;
@@ -52,6 +55,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         try {
           if (message.type === 'fork_host_import') {
             if (!endpoint.dispatch(message.wake)) throw Error('Stale grouped thread host-import wake');
+          } else if (message.type === 'fork_resume_connect') {
+            kernel.connectForkResume(message);
           } else {
             if (message.type === 'memory_quiescent') exact.acceptQuiescence(message);
             if (forward) options.onMessage(message, exact); else messages.push(message);
@@ -75,7 +80,9 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
         fnPtr: plan.entry.fnPtr, argPtr: plan.entry.argPtr, stackPtr: plan.entry.stackPtr, tlsPtr: plan.entry.tlsPtr,
         ctidPtr: plan.entry.ctidPtr, tls: plan.allocation.tls,
         ptrWidth: 4, kernelAbiVersion: kernel.getKernelAbiVersion(),
-        kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined };
+        kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
+        syscallSubmit: kernel.syscallSubmitModules(), forkResumeStatus: kernel.forkResumeStatus(), libraries: options.libraries };
+      kernel.sharedLibraries.listen(ownership.worker);
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native pthread constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,
@@ -93,7 +100,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
     },
     deliverLaunch: () => {
       if (!options.isCurrent(ownership) || !threadModule) throw Error('Native pthread delivery lost its Worker or module');
-      ownership.deliverLaunch(init, kernel.wasmModules);
+      ownership.deliverLaunch({ ...init,
+        direct: kernel.directAttachmentForGroupedTask(ownership.receipt.pid, ownership.receipt.tid) }, kernel.wasmModules);
     },
     cancelNativeObservers: () => {
       forward = false;

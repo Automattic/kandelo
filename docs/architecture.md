@@ -109,8 +109,7 @@ The Node/browser process entries share a memory-free prepare/ready exchange
 before one backing is transported on the authenticated parent channel. They
 validate the versioned artifact, reject an implicit Wasm start, and bind replica
 controls before initialization. The kernel names the group of every launch
-from the root's exec memory group (`kernel_memory_group_launch_target`,
-`kernel_exec_target_backend`); both public hosts relay a host-launched root's
+from the root's exec memory group (`kernel_memory_group_launch_target`); both public hosts relay a host-launched root's
 `memoryGroup` launch attribute to the kernel and select nothing themselves.
 Ordinary artifacts retain their ordinary backend. Commit owns the executable descriptor and advances generation before
 execution admission reserves its receipt. Grouped-parent `posix_spawn` also
@@ -168,35 +167,35 @@ kernel_create_process() → assigned_pid | -errno
 kernel_create_process_with_stdio(stdin_kind, stdout_kind, stderr_kind) → assigned_pid | -errno
 kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
-kernel_fork_process(parent_pid, caller_tid, mode) → assigned_child_pid | -errno
-kernel_spawn_process(parent_pid, caller_tid, path_addr, path_len, blob_addr, blob_len) → assigned_child_pid | -errno
+kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
+kernel_fork_launch(program, out_ptr, out_len) → 0 | -errno
+kernel_hold_if_stopped(pid, tid) → wait_generation | 0
+kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
+kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
 kernel_handle_channel(channel_offset, channel_capacity, pid, retry_token) → result
 kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
 kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
-kernel_exec_target_prepare(pid, caller_tid, dirfd, path_ptr, path_len, flags) → opaque_target | -errno
-kernel_spawn_exec_target_prepare(parent_pid, child_pid, path_ptr, path_len) → opaque_target | -errno
+kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
+kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
+kernel_exec_request_caller(pid, request_token) → tid | -errno
+kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
+kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
-kernel_exec_target_read(owner_pid, opaque_target, offset_lo, offset_hi, dst_ptr, dst_capacity) → bytes_read | -errno
-kernel_exec_target_admit(owner_pid, opaque_target, expected_abi, out_ptr, out_capacity) → record_bytes | -errno
+kernel_exec_target_read(owner_pid, opaque_target, offset, dst_ptr, dst_capacity) → bytes_read | -errno
 kernel_exec_target_cancel(owner_pid, opaque_target) → 0 | -errno
-kernel_exec_commit(pid, caller_tid, opaque_target) → 0 | -errno
-kernel_spawn_exec_commit(parent_pid, child_pid, opaque_target) → 0 | -errno
-kernel_publish_spawn_child(parent_pid, child_pid) → disposition | -errno
 kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
 kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | -errno
-kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park deadline or armed timerfd expiry)
+kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd or device deadline)
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
-kernel_ipc_shmat_for_task(pid, tid, shmid, addr, flags) → segment_size | -errno
-kernel_ipc_shm_record_mapping_for_task(pid, tid, addr, shmid, size) → 0 | -errno
-kernel_ipc_shm_lookup_mapping_for_task(pid, tid, addr) → packed_size_and_shmid | -errno
-kernel_ipc_shmdt_addr_for_task(pid, tid, addr) → 0 | -errno
-kernel_ipc_shmat_for_process(pid, shmid, addr, flags) → segment_size | -errno
-kernel_ipc_shm_record_mapping_for_process(pid, addr, shmid, size) → 0 | -errno
-kernel_ipc_shmdt_addr_for_process(pid, addr) → 0 | -errno
+kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
+kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
+kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
+kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
+kernel_give_back_thread_slot(pid, slot) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 kernel_transfer_scratch_begin(minimum_capacity) → reservation_token | -errno
 kernel_transfer_scratch_pointer(reservation_token) → kernel_owned_pointer | 0
@@ -207,19 +206,12 @@ kernel_transfer_channel_execute(pid, tid, reservation_token, retry_token) → 0 
 kernel_handle_guest_io(scratch_ptr, capacity, pid, retry_token) → result (private guest-pointer transport)
 kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
 kernel_entropy_read_cancel(pid, tid, token) → 0
-kernel_get_cwd(pid, buf, capacity) → required_or_written_bytes | -errno
-kernel_get_fd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
-kernel_get_dirfd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
 kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
 kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
 kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
-kernel_process_metadata_read(pid, kind, index, buf, capacity) → entry_bytes | -errno
 kernel_set_max_addr(pid, addr) → 0
-kernel_set_brk_base(pid, addr) → 0
-kernel_set_mmap_base(pid, addr) → 0
-kernel_set_process_pointer_width(pid, width) → 0 | -errno
 kernel_is_fd_nonblock(pid, fd) → 1 | 0 | -1
 kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
 kernel_epoll_wait_retry_state(pid, tid, token, deadline_handle) → 1 still blocked | 0 replay | -errno (optional)
@@ -257,7 +249,7 @@ host_close(handle) → 0
 host_fstatat(dir_handle, name, flags, buf) → 0
 host_fstat(handle, buf) → 0
 host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
-host_resolve_resource(request, uri, size, reload) → 0 | -errno (start resolving a file the image only names)
+host_resolve_resource(request, uri, size, reload) → ms | -errno (try once to resolve a file the image only names)
 host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
 host_getrandom(buf, len) → bytes
 host_connect(addr, port) → handle
@@ -352,18 +344,27 @@ Key host components:
 |-----------|------|---------|
 | CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
-| NodePlatformIO | `platform/node.ts` | Node.js handle-only `*at` filesystem calls, networking, clocks, random |
-| VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
-| HostFileSystem | `vfs/host-fs.ts` | Backend that proxies to a Node host directory |
-| OpfsFileSystem | `vfs/opfs.ts` | Origin Private File System (browser persistence) |
-| Image transport | `vfs/vfs-image-transport.ts`, `vfs/rootfs-lazy-archives.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
+| HostDirectories | `vfs/host-directories.ts` | Native directories the kernel mounts, one entry of an open directory at a time. Node only |
+| NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
+| Image transport | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
-| Default mount spec | `vfs/default-mounts.ts` (+ `default-mounts-node.ts`) | Canonical mount layout + per-host resolvers |
 | SharedPipeBuffer | `shared-pipe-buffer.ts` | Cross-worker pipe ring buffers via SharedArrayBuffer |
 | SharedIpcTable | `shared-ipc-table.ts` | SysV IPC (msg queues, semaphores, shm) |
 | NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
 | BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
 | SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
+| Worker supervisor | `worker-supervisor.ts`, `supervised-worker-adapter.ts` | The kernel Worker's sibling that owns every process and thread Worker |
+
+Process and thread Workers are not children of the kernel Worker. The host
+starts a Worker supervisor beside the kernel Worker; the supervisor creates
+every process and thread Worker through the adapter above (with its spare
+pool), hands each its own channel from the kernel Worker for the init and
+the kernel's later messages, relays the Worker's messages, errors and exit
+back to the kernel Worker, and never takes the kernel lock, so it sees a Worker die even while the kernel Worker is
+blocked on that lock ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)).
+The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
+synchronous. Other Workers (GPU, program policy, the browser's process-memory
+factory) belong to the kernel Worker.
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
 host package. In a source checkout without `host/dist`, it bundles the
@@ -372,33 +373,43 @@ process workers; if bundling is unavailable, it falls back to the `tsx`
 loader. Browser worker entries are bundled by the browser build and do not use
 this Node-only source fallback.
 
-Both adapters keep up to two spare Workers (`SpareWorkerPool`). A spare has
+Both adapters keep up to four spare Workers (`SpareWorkerPool`). A spare has
 evaluated the worker entry and waits in its event loop for its one init
 message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
 takes a spare when one is ready, so starting the Worker realm is not on its
 launch path. The pool starts its first spares after the first launch, and
 refills on a later task, after the taking launch has posted its init. A spare
-holds no Memory, program, channel, or pid, and it is never parked in
+holds no process Memory, program, channel, or pid, and it is never parked in
 `Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
-Machine destroy terminates the spares first. Node uses spares only for the
+With the in-thread kernel, the adapter (in the supervisor) first sends a new
+spare the kernel module and memory, and the spare instantiates its kernel instance while it
+waits ([in-thread kernel](in-thread-kernel.md#attaching-a-worker)).
+Machine destroy ends the spares first and waits until each has ended. A
+browser Worker loads its entry module graph after construction, and
+`terminate()` cancels whatever part of that load is still in flight, so the
+browser adapter first posts `spare_retire`. The entry answers from its event
+loop, after the load, and closes; the adapter then terminates it. A spare that
+already failed is terminated at once. A Node Worker has no module requests to
+cancel, so Node terminates its spares directly and waits for each thread to
+stop. Node uses spares only for the
 built-in entry, which reads its init as a message; an unused spare is
 `unref()`'d so it does not keep the Node process alive. A spare that fails to
 start before a launch takes it is terminated, and the launch takes the next
 spare or constructs its own Worker.
 
-On Node, a process Worker whose process ends idle becomes a spare again.
-When worker-main returns, after the process exits or execs, the built-in
-entry checks that the realm holds nothing but its parent port: no timer,
-handle, request or other port, and no listener on the parent port. Its
-`memory_quiescent` fence then says `reusable`, the realm keeps the port open
-and waits for another init message, and the handle `unref()`s it. When the
-kernel retires the process, `NodeWorkerHandle.terminate()` detaches the
-owner's listeners, gives the Worker to the pool (first in line, at most
-twice the pool's size), and reports the exit `terminate()` would have
-caused. An exec replacement therefore usually starts on the Worker its
-process just left. A failed activation, a grouped-memory realm, or a Worker
-from a custom entry is terminated as before; the browser adapter does not
-reuse Workers.
+**Workers are never reused.** A process or thread Worker runs one program and
+then ends, on every host. Launches are made faster with spares, each of which
+is also used once, and by making a Worker cheaper to start.
+
+Node Workers share one V8 code cache (`node-worker-code-cache.ts`). A Worker
+whose program has ended stores its compiled entry in shared memory, with the
+functions that program used, and Workers started later begin from it. It is
+stored twice, by an ordinary program and by a fork child, because they use
+different code; the second copy holds both. The cache belongs to one adapter
+and is never written to a file. V8 checks it against its version, its flags
+and the source, and compiles the entry again if they differ. Node starts the
+entry as CommonJS for this, because `node:vm` cannot start a module from
+cached code. Browsers offer pages no such interface.
 
 When the parent's `process.execArgv` loads `tsx` (the `tsx` CLI, or `node
 --import tsx`), the kernel worker and the process workers that start from a
@@ -684,29 +695,6 @@ entering exactly one kernel operation. A normal return, including an errno,
 changes it to `Ready`; cancellation then drops the allocation. No pointer-only
 execute path exists.
 
-Canonical CWD and open-file-description path snapshots use the same allocation
-owner with a deliberately different `Reserved`-state lifetime. The host first
-tries its ordinary main region. `ERANGE` triggers a zero-capacity required-size
-query, followed by an exact `TransferScratch` reservation when necessary.
-`kernel_get_cwd`, `kernel_get_fd_path`, or `kernel_get_dirfd_path` then writes
-the complete result while that token remains `Reserved`; the host detaches the
-bytes, revokes the region, and cancels the token before leaving the same
-synchronous kernel entry. No promise, callback, or second reservation can
-overlap that snapshot. A positive short capacity writes nothing and returns
-`ERANGE`; zero capacity never dereferences its pointer. The directory-only
-export additionally returns `ENOTDIR` for a non-directory descriptor, so
-relative `execveat` and shared-mapping lookup cannot join a path against an
-ordinary file.
-
-These returned canonical paths are not capped by `PATH_MAX`. That limit
-constrains one caller-supplied pathname, not the absolute spelling produced by
-resolving a short relative name from an already-deep CWD. Treating the
-canonical output as a 4,096-byte object would either produce a false failure
-or, worse, publish a prefix that names a different executable or mapping
-backing. Host admission therefore requires all three complete-copy exports in
-ABI 43 and retains only detached bytes across the later spawn, exec, or
-mapping callback.
-
 A host-import trap can prevent Rust from leaving `Executing`. Cancellation
 must not free or reuse a region whose callback may have observed only a prefix,
 so this state poisons the complete kernel generation. `KernelEntryGate`
@@ -746,10 +734,29 @@ teardown can complete the channel while the registration still exists.
 If that image was removed, replaced, or interrupted during asynchronous
 preparation, the host cancels its target and returns `ESRCH` before Rust
 commits. It preserves any transition already belonging to a successor.
-Once replacement is registered, the discarded image's lease retires through
-the same exact-generation ledger used by exit, termination, and destroy.
-Overlapping cleanup paths therefore consume the lease once without removing
-or reaping the replacement's persistent process ID.
+Once replacement is registered, the discarded image ends as any other program
+does. Overlapping cleanup paths therefore consume its lease once, without
+removing or reaping the replacement's persistent process ID.
+
+The kernel decides how a program ends, whether it exits, crashes, is killed,
+is replaced by exec, never started, or is left when the machine shuts down.
+The host reports what it saw (`kernel_program_report`): that a program ended,
+that a Worker sent its last message, that a timer ran out. The kernel answers
+with what the host does next, in order: publish the exit, wake the program's
+threads, end its Workers, detach it, give up its memory. A Worker's *fence* is
+its own message that it can no longer reach the memory. Fences get 100 ms, or
+5 s for a Worker that was still loading or that exec replaced. Memory whose
+Workers all sent one is released exactly; otherwise it counts as forced and is
+never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
+can reap it. The rules and their tests are in
+`crates/runtime-core/src/program_control/`; `host/src/program-driver.ts` does
+the work on Node and in browsers. A parent learns of the exit at once, before
+the Workers have stopped. Starting another program does not wait for them
+either: it shares neither memory nor Worker with the one that ends, and what
+both need, room for a memory, the kernel hands out. No engine tells when a
+Worker has stopped after `terminate()`, so no host waits a fixed time for it.
+Programs in memory groups still end through their
+own retirement commands.
 
 NodeKernelHost and BrowserKernel expose an optional
 `onProcessGenerationEvent` observer selected before initialization. Without an
@@ -799,14 +806,24 @@ operation leaves the shared open-file-description cursor unchanged. A backend
 that cannot represent an offset exactly returns `EOVERFLOW` instead of
 rounding it or emulating it with seek/read-or-write/seek.
 
-Host-backed `O_APPEND` uses a separate exact-outcome contract. Rust passes the
-complete payload and optional `RLIMIT_FSIZE` ceiling to `host_append`; the
-backend owns EOF selection, clipping, mutation, and ending-position
-observation as one serialized operation. `host_append_position` consumes the
-matching one-shot ending offset, and Rust validates the written prefix and
-derived start before publishing the cursor. Backends that cannot prove that
-pair return `EOPNOTSUPP` before mutation. They do not infer ownership from a
-later `stat`.
+The kernel owns the position of every host file, and a host opens, creates and
+writes only what it is told. `O_APPEND` goes through `host_append`, the host's
+own append, so guest programs and programs on the host can append to one file.
+The kernel clips the write to `RLIMIT_FSIZE` beforehand and reads the size
+afterwards for the new position. Both are off by what another program on the
+host appended at the same moment, and exact otherwise. `O_CREAT` reaches the
+host only with `O_EXCL`, which is what tells the kernel that it made the file;
+`O_TRUNC` is an open and a truncate.
+
+A guest's `chmod`, `chown` and `utimensat` on a host file stay in the kernel
+(`crates/runtime-core/src/hostdir/metadata.rs`). The host reports its own mode,
+the owner its mount is configured with, and its own times; the kernel lays over
+them what guests set, by device and inode, so every name and open handle of a
+file agrees. The host's file keeps its mode unless the mount asks for guest
+modes (`nativePermissions`), but its change time moves, so that it comes from
+the clock that stamps the file's other times. Times a guest set hold until the
+host's own times show that the file was used or changed. What guests set is
+gone when the machine stops.
 
 For `sendfile`, `copy_file_range`, and `splice` into such an append
 destination, the source is staged without publishing its cursor or consuming
@@ -816,7 +833,7 @@ that the destination did not publish.
 
 A `posix_spawn` request is not staged through the host at all: the kernel
 copies the caller's blob straight out of the caller's memory inside
-`kernel_spawn_process`, bounded by the 8,417,320-byte whole-request ceiling.
+`kernel_launch_spawn`, bounded by the 8,417,320-byte whole-request ceiling.
 
 Rust-lent host-import destinations are deliberately separate. Rust supplies a
 pointer and capacity valid for that synchronous import, so
@@ -922,7 +939,6 @@ old method spellings as fail-closed regression seeds so reintroducing an
 unreviewed raw accessor becomes a contract failure.
 
 Current host-adapter admission requires `kernel_set_cwd`,
-`kernel_get_cwd`, `kernel_get_fd_path`, `kernel_get_dirfd_path`,
 `kernel_process_metadata_begin`, `kernel_process_metadata_stage`,
 `kernel_process_metadata_commit`, and `kernel_process_metadata_cancel`.
 Initial cwd and process argv/environment therefore cannot silently fall back
@@ -1055,10 +1071,9 @@ kernel heap capacity.
 Each host-backed regular file is identified by the exact `(st_dev, st_ino)`
 returned by `host_fstat` on its live open handle. The open file description
 caches that identity; remembered pathnames and pathname hashes are never lock
-identity. `VirtualPlatformIO` qualifies device IDs by backend object and
-backend-local device, so mounting the same backend object twice preserves
-aliases while different backend objects cannot collide. Node obtains device
-and inode values from bigint-native stat calls. In-kernel memfds, procfs
+identity. The host reports its own device and inode numbers, exactly, and the
+kernel gives each host device a number apart from those of its own file
+systems, so two mounts that reach one file agree on it. In-kernel memfds, procfs
 regular objects, and read-only synthetic regular files use explicit tagged
 kernel-object identities; none derive identity from a pathname hash.
 
@@ -1183,7 +1198,7 @@ Compiled into every user program. Three main files:
 |------|---------|
 | `channel_syscall.c` | Channel-based syscall dispatcher. Writes syscall number + args to SharedArrayBuffer, notifies kernel via `Atomics.store` + `Atomics.notify`, waits for response via `Atomics.wait`. Also handles fork (`wasm-fork-instrument` save/restore), clone (thread setup), exec, and signal delivery. |
 | `compiler_rt.c` | Compiler runtime: soft-float (`__floatditf`, `__fixunstfdi`, etc.) and 64-bit builtins needed by musl on wasm32. |
-| `dlopen.c` | Dynamic loading glue for `dlopen`/`dlsym` via host. |
+| `dlopen.c` | Process-owned `dlopen`/`dlsym`: handles, scopes and symbol binding in libc; the host maps the selected module through `kandelo.loader.v3`. |
 
 ## Syscall Channel Protocol
 
@@ -1254,9 +1269,10 @@ reason to stop the kernel worker, because every process shares it.
 `TEARDOWN` is not a syscall outcome. The host publishes it, with an
 `Atomics.notify`, to unwind a guest thread parked in the channel wait without
 letting it resume an image that is being replaced or rolled back (an
-abandoned `execve`, a fork-replay teardown, a `posix_spawn` rollback). The glue
-traps as soon as it observes the value and never reads `return_value` or
-`errno_value`.
+abandoned `execve`, a fork-replay teardown, a `posix_spawn` rollback). The
+waiter (the host's syscall submit module, or the glue of a program linked
+before it) traps as soon as it observes the value and never returns to the
+program.
 
 A blocked syscall is not a status value either: the kernel answers it with
 `EAGAIN` and the host parks the channel (see "Blocking Syscalls and Retry").
@@ -1267,7 +1283,8 @@ A blocked syscall is not a status value either: the kernel answers it with
 Process Worker                          Kernel Worker (host)
 ─────────────                          ────────────────────
 1. Write syscall_number + args + request_flags
-   to channel
+   to channel; call kandelo.syscall-submit.v2
+   (steps 2-4 run in the host's submit module)
 2. Atomics.store(status, SYSCALL_READY)
 3. Atomics.notify(status)
 4. Atomics.wait(status, SYSCALL_READY)
@@ -1290,10 +1307,23 @@ Process Worker                          Kernel Worker (host)
 15. Return to caller
 ```
 
+Steps 2-4 run in the syscall submit module the kernel carries
+(`crates/syscall-submit`), which the host instantiates on the program's
+memory and passes to the program as its `kandelo.syscall-submit.v2` import
+(`.v1` for programs linked before host adapter 64;
+[program extensions](program-extensions.md)). With the in-thread kernel,
+which is on by default, the module runs an eligible call there instead and
+skips steps 2-13 ([in-thread kernel](in-thread-kernel.md)); memory64
+programs always use the channel. The kernel carries one module for memory32
+programs and one for memory64 programs. The host compiles the memory64 one
+only on an engine with memory64; an engine without it, such as Bun's
+JavaScriptCore, runs only memory32 programs. Programs linked before the
+extension run steps 2-4 in their own glue.
+
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the
-request still pending, the glue calls the host import
-`kernel.kernel_heap_safepoint`, which allocates from JavaScript so the
+request still pending, the waiter calls the host's heap safepoint
+(`kernel.kernel_heap_safepoint` for the glue), which allocates from JavaScript so the
 worker's VM can finish a garbage collection that is suspected to have been
 handed to the blocked thread, and waits again on the same request. The host
 answers V8 and SpiderMonkey with an unbounded wait, so there the step is a
@@ -1368,9 +1398,8 @@ caller's data model.
 **The caller's data model is per-process kernel state.** One kernel instance
 serves wasm32 and wasm64 processes at once, so the kernel cannot use its own
 compilation target to size a caller-native structure. `Process` carries
-`pointer_width`. The host sets it with `kernel_set_process_pointer_width`
-whenever it registers an address space it instantiated (process creation and
-the image an `exec` installs), a `fork` child inherits it through the fork
+`pointer_width`. The kernel reads it from the program, at the commit of an
+`exec` or when a host attaches a program it holds as bytes. A `fork` child inherits it through the fork
 state record, and the dispatcher reads it once per syscall. No channel
 argument slot carries it: slot 5 belongs to the caller, which is what gives
 `preadv2`/`pwritev2` their `flags` argument (`RWF_NOWAIT` is implemented;
@@ -1388,13 +1417,20 @@ caught signal into `CH_SIG`, that channel is the signal record's sole owner
 until libc runs the handler and clears it. If the syscall would otherwise
 remain blocked, the host captures and releases its exact retry authority, then
 completes the channel with `EINTR` before it can park again. Public nonblocking
-`EAGAIN` outcomes remain `EAGAIN`. After the handler, libc resubmits only its
-reviewed zero-progress `SA_RESTART` allowlist, including `accept`, `accept4`,
+`EAGAIN` outcomes remain `EAGAIN`. When the handler returns, its
+`rt_sigreturn` reports the interrupted call, and the kernel decides whether
+`SA_RESTART` applies (`crates/runtime-core/src/syscall_restart.rs`, see
+[syscall submit version 2](program-extensions.md#syscall-submit-version-2)).
+Only zero-progress calls on that list restart, including `accept`, `accept4`
 and `ppoll`. POSIX does not give `ppoll` the `pselect`
-restart-versus-`EINTR` exception, so it remains on that list; Kandelo
+restart-versus-`EINTR` exception, so it is on the list; Kandelo
 deliberately selects `EINTR` for `pselect`, whose `SA_RESTART` outcome POSIX
-makes implementation-defined. Other timeout-bearing operations remain out
-when a new submission would reset their deadline. The shared
+makes implementation-defined. `connect` returns `EINTR` with the connection
+in progress, as POSIX requires. Other timeout-bearing operations stay off
+the list where a new submission would reset their deadline, and the host
+tells the kernel when a delivered signal interrupted a timed wait or a
+socket with a send or receive timeout (`kernel_signal_suppress_restart`).
+This holds for memory32 and memory64 programs alike. The shared
 `CentralizedKernelWorker` state machine provides the same behavior in Node.js
 and browser hosts.
 
@@ -1610,6 +1646,15 @@ nesting rule), so successive expiries of a periodic timerfd shorter than
 4 ms are delivered about 4 ms apart in a browser; the expiration count read
 from the descriptor stays exact.
 
+### In-thread kernel
+
+Kernels built with the `direct-entry` cargo feature, a default feature that
+shipped kernels have, let a process Worker run some system calls itself, in
+its own instance of the kernel module on the shared kernel memory, under one
+kernel lock. A call
+it cannot run there uses the channel above unchanged. See
+[In-thread kernel](in-thread-kernel.md).
+
 ## Multi-Process Model
 
 ### Task identity allocation
@@ -1691,7 +1736,7 @@ already allocated.
 A task-binding rejection while the Process is live is a fatal host/kernel
 protocol failure: the host marks the process crashed and terminates its Workers
 without returning a synthetic guest error. Rust must accept that signal-death
-transition before the host records the process as reaped or wakes its parent;
+transition before the host retires its channels or wakes its parent;
 a missing or rejected transition remains a loud protocol failure. Neither a
 normal return nor a legacy compatibility trap from the kernel exit transaction
 is sufficient by itself: the host verifies the Process is actually `Exited`
@@ -1708,7 +1753,7 @@ continuations must still own their original request and a live process, and
 cannot publish after terminal admission. Computing workers without a pending
 boundary still require bounded forced retirement; cooperative wake is not
 proof that every worker stopped. Final teardown removes all PID-prefixed
-thread channel, fork-context, and clear-TID metadata.
+thread channel and clear-TID metadata.
 
 ### fork()
 
@@ -1735,13 +1780,18 @@ apply the same policy.
    accepted frame names a module-instance reference-table slot.
 4. Once `_start` returns (top-of-stack), the host sends `SYS_FORK` through the
    channel for the captured ordinary-fork mode.
-5. Kernel's `kernel_fork_process(parent_pid, caller_tid, mode)` validates the caller,
-   allocates the child PID from the global task-ID sequence, and copies process
-   metadata and the fd/OFD tables. The child receives the calling task's blocked
+5. The kernel runs the call from here (`kernel_launch_fork`), as it runs
+   `posix_spawn`: it parks the caller and tells the host what to do. It checks
+   that the caller's channel names a saved stack, publishes what the caller
+   wrote to shared mappings, allocates the child PID from the global task-ID
+   sequence, and copies process metadata and the fd/OFD tables. If a pthread
+   forks, the child keeps that thread's slot and remembers its start routine
+   (`runtime_core::fork_start`). The child receives the calling task's blocked
    signal mask, while inherited stateful descriptors retain references to their
    existing kernel-global backings.
-6. Host copies the parent's linear memory, including continuation mappings, to
-   a new `WebAssembly.Memory` and spawns a child worker. Kernel mmap metadata is
+6. The effect `FORK` has the host copy the parent's linear memory, including
+   continuation mappings, to a new `WebAssembly.Memory` and spawn a child worker.
+   `kernel_fork_launch` says where the saved stack is and where it begins. Kernel mmap metadata is
    inherited with the process state. The worker creates a fresh Wasm instance:
    mutable globals, tables, exception references, and Store-owned references
    are not copied and are not evidence that replay state survived.
@@ -1755,13 +1805,19 @@ apply the same policy.
    depending on identities retained from the original parent.
    The host then calls `setupChannelBase(...)` (which reads the now-correct
    `__tls_base`) and invokes the selected main or pthread resume root.
-8. Each instrumented function's preamble requests and validates the next committed frame, then re-enters the call site where the parent was interrupted. Eventually it reaches the `kernel_fork` call site in the leaf function, which returns 0. Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
-9. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
+8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). A program instrumented with `--resume replay` instead re-enters its own functions: each one's preamble requests and validates the next committed frame and goes to the interrupted call. Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
+   In the child, the leaf waits until the kernel lets it go on.
+9. The host reports that the child stands where its parent forked. The kernel
+   answers the parent with the child's pid and lets the child go on (`START`).
+   If the host could not make the child, the kernel removes it and answers with
+   the errno. If the child ended on the way, the parent gets its pid and waits
+   for it as for any other. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
 
 ABI 43 also lets libc call `kernel_fork(VFORK)`, which remains the same exact
 mode through unwind/replay and reaches `SYS_VFORK`, the kernel export, and the
 child Worker initialization record. After admission and kernel child creation,
-that mode branches away from ordinary step 6: the host retains an exact alias
+that mode branches away from ordinary step 6: the kernel lends the child a slot
+of the parent's memory, one at a time (`runtime_core::thread_slots`), and the host retains an exact alias
 to the parent's existing `Shared WebAssembly.Memory` and launches a separate
 child Worker without constructing or copying a child process Memory. The child
 receives its own syscall channel, host-reserved replay workspace, Wasm
@@ -1779,18 +1835,20 @@ channel, because the process anchor still belongs to the parked parent. It
 takes no archive lock, since the parent's reader already pins the snapshot.
 The grandchild adopts that root as a thread fork does. Failed exec preserves
 the marker and returns to the child. Successful exec commit, `_exit()`, and exact
-signal/trap teardown quiesce the borrowing Worker, release its alias and
-workspace, and resume the exact parked caller once. An ambiguous forced Worker
-termination cannot prove that shared-memory access stopped, so the host
-contains the complete address-space owner group rather than resuming the
-parent unsafely. Ordinary fork continues to use only the ordinary mode and the
+signal/trap teardown quiesce the borrowing Worker and release its alias; the
+host reports `RETURNED`, and the kernel takes the slot back and answers the
+parked caller once. An ambiguous forced Worker termination cannot prove that
+shared-memory access stopped. The host reports that too, and the kernel has it
+end child and parent (`CONTAIN`) rather than resuming the parent unsafely. A
+vfork child cannot map `/dev/fb0` (`EAGAIN`), because the display would go on
+reading its parent's memory. Ordinary fork continues to use only the ordinary mode and the
 independent-memory path above.
 
 After vfork capture seals, its process Worker reports two exact workspace
 requirements in host-intercepted syscall arguments: all active activation
 prefixes after alignment and the reference/exception codec scratch high-water.
-The centralized host accepts one four-page control slot and returns `EAGAIN`
-before allocating the kernel child when the 61,440-byte prefix region or
+The kernel lends one four-page control slot and returns `EAGAIN` before it
+makes the child when the 61,440-byte prefix region or
 65,536-byte scratch page would be exceeded. This preflight is connected, but
 the workspace belongs to host-reserved control storage rather than a second
 process address space.
@@ -1807,8 +1865,7 @@ non-forking `posix_spawn()` path avoids that copy when the caller can describe
 the requested child entirely with spawn actions and attributes.
 
 The copy has two modes, selected with the `forkCopy` option of
-`NodeKernelHost` and `BrowserKernel` and passed to the kernel worker's
-`ProcessMemoryAllocator`. Both modes give the child the same bytes; they
+`NodeKernelHost` and `BrowserKernel`. Both modes give the child the same bytes; they
 trade memory for fork latency:
 
 - `"sparse"` (the default) skips each 64 KiB page that is all zero in the
@@ -1896,6 +1953,22 @@ export-info flag that marks a thread-local export is LLVM's
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
+Current libc owns dynamic loading in the process
+([side module mapping version 3](program-extensions.md#side-module-mapping-version-3)).
+It reads each module's import rows and dynamic symbol index through the
+loader's Inspect action, chooses a provider for every row (the executable,
+then `RTLD_GLOBAL` modules, then the module's own dependency scope) and hands
+the host a binding vector to Map. The host binds a row the executable
+provides to the function in the table slot its index row names; it never
+looks an executable symbol up by Wasm export name, and the symbols
+`-rdynamic` or `--export-all` selects are not Wasm exports. A row from an import module other than `env` and
+`GOT.*`, such as N-API's `napi`, binds only from a module whose index
+declares that it provides that import module. Advance runs each initializer
+as an ordinary Wasm call from libc, so the property below holds for this
+path too. The host still serves loader versions 1 (export binding) and 2 for
+programs built with them, and the ABI-56 host loader described next for
+artifacts that import it.
+
 ABI 43 libc drives dynamic initialization as a non-reentrant transaction.
 `__wasm_dlopen_prepare` validates and owns a private transaction without
 entering guest code. Each `__wasm_dlopen_next` advances host-only compilation
@@ -1974,7 +2047,7 @@ process-local because their handles and pending records cannot be owned by two
 processes safely; a shared position generation makes a stale iterator close,
 reopen, and replay at the authoritative cookie before its next read. Stateful
 objects additionally retain their kernel-global backings: eventfd counters,
-timerfd timers, signalfd masks, memfd contents and cursors, procfs snapshots,
+timerfd timers, signalfd masks, memfd contents, procfs snapshots,
 pipes, sockets, PTYs, terminal devices, and listener queues.
 
 Descriptor-backing arenas retain ordinary I/O credit for their actual slot
@@ -2024,111 +2097,100 @@ normal compiled guest and real Foot/Bash validation remain pending.
 
 ### exec()
 
-Every result-bearing target operation runs immediately or refuses a busy
-kernel gate without queueing work. After an asynchronous fetch, compilation,
-or memory allocation, the shared Node/browser launcher retries this temporary
-contention on a later worker turn. A refusal does not allocate or consume a
-token and does not retain a read destination. Successful commit and replacement
-start still run on the same stack; a consumed token is never retried.
+The kernel runs `execve`, `execveat` and the first program of a process as it
+runs `posix_spawn` (below): it parks the caller, finds and judges the program,
+tells the host what to compile and which memory to make, commits it, and says
+when to start it. When a step finds the kernel busy, the host tries it again on
+a later turn.
 
 Executing `/proc/self/fd/N` retains the actual open file description through
 the same path as `execveat(AT_EMPTY_PATH)`, rather than resolving the text
 reported by `readlink`. Unlinking or replacing the old pathname does not select
 another program. Positioned observations preserve the shared file offset;
 live execute permissions, nofollow and final source revalidation still apply.
-Foreign-process descriptor execution is refused. This does not add general
-procfd open or directory traversal, nor change the documented `/dev/fd` gap.
+Foreign-process descriptor execution is refused. This does not add directory
+traversal through the link, nor change the documented `/dev/fd` gap.
 
-Kernel-host adapter 4 adds `kernel_spawn_exec_target_prepare_handle` for a
-trusted runtime tool whose bytes have no guest pathname. The shared host
-wrapper snapshots nonshared bytes only after an immediate entry is admitted.
-Rust consumes the anonymous readonly, non-set-ID handle exactly once, binds
-it to a pending child's initial generation and retains it as an ordinary
-prepared target. It is not `attachProgram`: full observations, artifact/fork
-admission, compilation and normal spawn commit must precede worker launch.
-Once a child has committed an image, it cannot use this initial-tool entry
-again, even if its pending publication has not finished. Program ABI 55 and
-its supported digest are unchanged.
+Opening `/proc/self/fd/N` makes a new open file description of the object `N`
+refers to, with its own offset and the access the caller asks for, as on
+Linux, where the interface comes from. The kernel goes from the descriptor to
+the object and never through the `readlink` text, so an unlinked file, a pipe,
+a memfd or a program the host supplied opens too, and a file that has since
+taken the name does not. The object's current permissions apply. A socket,
+eventfd, epoll set, timerfd or signalfd has no open and is `ENXIO`; a closed
+`N` is `ENOENT`; another process's descriptor is `EACCES`. `/dev/fd/N` is a
+`dup` instead, sharing `N`'s offset, as on macOS, the BSDs and illumos.
 
-The host's handoff marker runs only after scratch pointers, arguments and
-entry ownership have been checked. It runs under serialized host exclusion
-before any scoped export permission is granted. Pre-handoff failure discards
-the unclaimed host image; an exception after handoff must not close a handle
-that Rust may already have consumed. A refused busy entry registers no image.
+A host opens names, not handles. For a file the host holds, the new
+description therefore shares the kernel's handle when that handle already
+gives the access asked for. Otherwise the kernel opens the name again and
+keeps the result only if it is the same device and inode; if it is not, the
+open is `EOPNOTSUPP`. A stream the host gave the program, such as its standard
+output, can be opened only for access it already has (`EACCES`).
 
 Anonymous host program bytes report their own readonly/nosuid storage view
 (`f_type = 0x4b505247`), not the guest root filesystem or an unimplemented
 host `fstatfs`. That stable view lets source authority be rechecked at commit.
-This launch primitive is implemented; the automatic preparation controller,
-private workspace, helper-family completion and cache publication are not yet
-connected to ordinary execution.
 
-Top-level `programPath` launches also retain their exact executable through
-this pipeline, on Node and browser. The host creates the process and installs
-its requested credentials and working directory before lookup. Rust's normal
-target preparation, bounded reads and admission select the program or its
-single shebang interpreter. The host compiles only those observed bytes.
-`kernel_initial_exec_commit` consumes a process-owned target only for an
-unregistered first generation: no previous executable, syscall channel or
-pending guest spawn may exist. It rechecks execute permission in the current
-credentials and uses ordinary final content revalidation and exec cleanup.
-Commit captures secure-exec state and invokes the actual launch action before
-yielding; a failed launch retires its new process and owned-job registration.
+A top-level `programPath` launch works in the same way, on Node and in
+browsers. The host makes the process, with its credentials and working
+directory, and asks for the program (`kernel_launch_first`). The commit is
+only for a process without a program, a syscall channel or a guest parent that
+waits. If the program cannot start, the process stays until the host has read
+why, and the host then removes it with its owned-job registration.
 
 This does not replace the by-reference `programBytes` launch path. Anonymous
 host-supplied programs still do not copy their whole contents into kernel
 memory. The compiler service and automatic source/image binding remain
 separate, unfinished work.
 
-1. A process calls `execve()` or `execveat()`. The centralized kernel worker
-   reads the pathname arguments and derives a `diagnosticPath`. For
-   `AT_EMPTY_PATH` and relative `execveat()`, path getters may help produce that
-   display string. The host may pass it to `preparePath()` as a lazy VFS
-   materialization hint. Both uses are diagnostic-only: neither the string, a
-   path getter, nor a host program map authorizes the executable.
-2. While the old image is live, the same kernel-worker entry calls
-   `kernel_exec_target_prepare(pid, caller_tid, dirfd, path, flags)`. Rust
-   validates the exact caller and `execveat()` lookup rules, resolves the
-   executable from authoritative process/VFS state, checks execute capability,
-   and returns an owner-bound one-shot token retaining the exact open file
-   description (OFD), bytes, and security metadata.
-3. The host queries `kernel_exec_target_size` and copies the retained target
-   through bounded `kernel_exec_target_read` calls into only the explicitly
-   lent destination. A precommit failure calls `kernel_exec_target_cancel`
-   exactly once. Whether the target is a `#!` script, and which interpreter
-   and single optional argument it names, is decided by the kernel
-   (`kernel_exec_target_admit`) from the bytes the retained target
-   committed to; the host parses no program bytes for it. For a shebang, the script token is
-   canceled, `argv` is rewritten once from the kernel's answer, and a
-   separately prepared interpreter becomes the sole final target; script
-   set-ID state is never applied. An interpreter the kernel decodes as itself
-   a script fails `ENOEXEC` (one level of `#!`, where Linux allows several).
-4. For a program, the same answer judges the exact bytes the kernel retained
+1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
+   `argv` and `envp` from the caller's memory once
+   (`kernel_launch_exec`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
+   `E2BIG` for the 4 MiB total, the vector caps and the 64 KiB limit on each
+   string. The host copies the checked request out
+   and never reads the caller's memory for it. The request also has the
+   program's name: the pathname as given, or a full path when it was looked up
+   through a descriptor. That name is for a script's interpreter and for
+   messages; it does not authorize the executable, and neither does a host
+   program map.
+2. While the old image is live, the kernel finds the program. It checks the
+   exact caller and the
+   `execveat()` lookup rules, finds the file from its own process and VFS state,
+   checks execute permission, and keeps the open file description (OFD), bytes
+   and security metadata as an owner-bound one-shot target. It reads the whole
+   file. When bytes are still arriving, the host waits for them and the kernel
+   goes on from where it stopped.
+3. If the file is a `#!` script, the kernel gives it up, so its set-ID bits are
+   never applied, and changes the request to one for the interpreter: `argv`
+   becomes the interpreter, the single optional argument, the script's name and
+   the caller's remaining arguments, checked against the same limits. An
+   interpreter that is itself a script fails with `ENOEXEC` (one level of `#!`,
+   where Linux allows several). The kernel then judges the program's exact bytes
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
-   Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
-   runs the one check the kernel does not yet own, the fork-instrumentation
-   contract (`describeWasmArtifactPolicyFailures`), obtains the module for
+   Asyncify, the expected ABI marker, the fork-instrumentation contract); a
+   refusal is `ENOEXEC`. A request that
+   finds no program keeps no file.
+4. The host takes the request's final arguments and, with
+   `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
+   bytes the kernel holds. It skips the copy when a running or recent program
+   with the same content identity already shares one. It obtains the module for
    those same bytes from the kernel worker's compiled module cache (see
-   [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
-   combined argv/environment
-   representation and generated vector caps, and completes replacement
+   [Compiled module sharing](#compiled-module-sharing)), and completes replacement
    `WebAssembly.Memory` allocation/layout preflight before the irreversible
-   transition. Each metadata string must also fit the current 64 KiB transfer.
-   Any failure here cancels the token and returns to the old image.
-5. Still before commit, the host publishes and flushes writable tracked
+   transition. The host reports the errno of any failure here. The kernel then
+   gives up the retained target and its request, and the caller gets the errno
+   in the old image.
+5. Last before the commit, the host publishes and flushes writable tracked
    mappings. A failed flush leaves the old mapping trackers and SysV
    attachments in place. Tracked shared mappings retain a lifetime-stable host
    handle independent of the guest fd, so closing that fd does not prevent
    writeback.
-6. The asynchronous host callback receives target-derived data but no token or
-   commit closure, and returns a bounded replacement-memory launch plan. The
-   shared launcher then invokes
-   `kernel_exec_commit(pid, caller_tid, opaque_target)` synchronously through
-   the same centralized entry and starts the returned postcommit action before
-   yielding. Rust consumes the token,
+6. The kernel commits the program unless the caller or its process ended
+   meanwhile, or another thread's exec came first. It consumes the target,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. On the kernel's own filesystems an unchanged file
+   process transition, the request's `argv` and environment included. On the kernel's own filesystems an unchanged file
    version proves the bytes, because every write retires the version, so
    they are not read again. A bound shared-memory pair uses its source and
    image content generations the same way. Files on host filesystems have
@@ -2145,11 +2207,24 @@ separate, unfinished work.
 7. After commit, the host retires the old process and sibling-thread workers,
    detaches old SysV mappings, installs the preflighted replacement memory, and
    starts the replacement Worker. Failure to construct or initialize that
-   Worker is fatal because the committed old image cannot return. The host
-   parses the replacement's `__heap_base` and registers it so `brk(0)` starts
-   above the new data and stack layout. `alarm()`/`ITIMER_REAL` survives, while
+   Worker is fatal because the committed old image cannot return. The
+   commit installed the new program's memory layout, so `brk(0)` starts
+   above its data and stack. `alarm()`/`ITIMER_REAL` survives, while
    `timer_create()` timers are deleted. The remaining descriptor, signal, and
    mapping gaps are tracked in [posix-status.md](posix-status.md).
+
+   Every other thread of the old image ends, as on Linux. A thread blocked in
+   a syscall at commit is completed at once with `EINTR` and the private exec
+   retirement marker, so its Worker unwinds without `SYS_EXIT`. A thread
+   running guest code at commit ends at its next syscall. The host keeps
+   watching that thread's channel, hands any request on it to
+   `kernel_image_request`, and Rust decides what it means: a request from an
+   image exec replaced gets the same marker and never runs against the new
+   image. The same Rust answer covers the threads blocked at commit, including
+   one waiting in a host import such as `kernel_clone`: the import unwinds its
+   Worker on the marker instead of returning to guest code. A thread
+   that makes no further syscall, such as one in a long compute loop, is
+   terminated when the host's five-second retirement limit expires.
 8. The new program starts from `_start` with the given argv/envp. The process
    worker holds one immutable UTF-8 snapshot for the complete launch. The CRT
    first queries every entry length with zero destination capacity, verifies
@@ -2163,7 +2238,7 @@ separate, unfinished work.
    This is guest-process memory, not kernel scratch, and it avoids reserving a
    4 MiB worst-case static buffer in every program.
 
-The `__heap_base` registration in step 7 is required: without it,
+The layout has to follow `__heap_base`: without it,
 `MemoryManager` falls back to a hardcoded 16MB `INITIAL_BRK`, which can land
 *inside* the stack region of programs whose data section pushes `__heap_base`
 above 16MB (mariadbd's `__heap_base ≈ 16.32MB`). Heap allocations there collide
@@ -2184,25 +2259,16 @@ caller now take.
    issues `__syscall6(SYS_SPAWN, path, path_len, blob, blob_len,
    &pid_out, 0)`. Wire format documented in
    `docs/plans/2026-05-04-non-forking-posix-spawn-design.md` Section 1.
-2. Host (`handleSpawn` in `kernel-worker.ts`) passes the caller's path and
-   blob addresses and lengths, unread, to
-   `kernel_spawn_process(parent_pid, caller_tid, path_addr, path_len,
-   blob_addr, blob_len)`. The kernel copies both out of the caller's memory
-   once (`spawn::read_request`), so the host never copies or interprets the
-   spawn wire format, and validates argv + envp against the same 4 MiB
-   `ARG_MAX` contract as `execve`, counted at the caller's pointer width, plus
-   the separate 64 KiB per-entry process-metadata transport limit (an
-   implementation ceiling, not `ARG_MAX`). Before anything changes it refuses
-   a target a launch could not run (`exec_target::probe_spawn_target`): the
-   path from the caller's CWD with execute permission, a WebAssembly or `#!`
-   header, and one `#!` level whose interpreter must itself be a program.
-   That keeps a failed `posix_spawnp` PATH probe from creating a child or
-   running its file actions; it retains nothing and is never launch
-   authority. A target whose bytes are still being fetched returns `EAGAIN`
-   with nothing changed, and the host retries once the fetch settles. The
-   explicit 8,417,320-byte whole-blob ceiling also bounds file-action data
-   that `ARG_MAX` does not count. The advertised 4 MiB `ARG_MAX`,
-   4,096-byte `PATH_MAX`, and 1,024-entry `IOV_MAX` live in
+2. The host passes the caller's addresses and lengths, unread, to
+   `kernel_launch_spawn`. The kernel copies the path and the blob out of the
+   caller's memory once (`spawn::read_request`, `spawn::parse_blob`: the trust
+   boundary, which answers `EINVAL` to any malformed offset). It validates
+   argv + envp against the same 4 MiB `ARG_MAX` contract as `execve`, counted
+   at the caller's pointer width, plus the separate 64 KiB per-entry
+   process-metadata transport limit (an implementation ceiling, not
+   `ARG_MAX`). The explicit 8,417,320-byte whole-blob ceiling also bounds
+   file-action data that `ARG_MAX` does not count. The advertised 4 MiB
+   `ARG_MAX`, 4,096-byte `PATH_MAX`, and 1,024-entry `IOV_MAX` live in
    `crates/shared/src/lib.rs::platform_limits` and generate the Rust,
    TypeScript, and musl consumers. The same platform module owns the defensive
    4,096-entry process-startup caps; the spawn parser aliases them rather than
@@ -2218,12 +2284,21 @@ caller now take.
    argv/environment count caps defend the admitted process representation and
    are not additional POSIX `ARG_MAX` promises. The action count remains a
    spawn-parser limit.
-3. The kernel parses the blob (`crates/runtime-core/src/spawn.rs::parse_blob`
-   — the trust boundary; bails with EINVAL on any malformed offset),
-   validates `caller_tid` as a live task belonging to the parent, and calls
-   `ProcessTable::spawn_child_for_caller`. The host reads the child's argv
-   and environment back with `kernel_process_metadata_read`.
-4. `spawn_child_for_caller` allocates the child PID from the same global task-ID sequence
+3. The caller is parked, and the kernel launches the program
+   (`runtime_core::program_control::launching`; the steps in the kernel are in
+   `crates/kernel/src/wasm_api/program_launch.rs`). No signal interrupts the
+   wait, because `posix_spawn` has no `EINTR`. What only a host can do comes
+   as effects of `kernel_program_report`, and the host reports how each went.
+   When a step needs bytes that are still being fetched, the kernel changes
+   nothing, asks the host to wait for them (`AWAIT_CONTENT`), and tries again.
+4. Before anything changes the kernel refuses
+   a target a launch could not run (`exec_target::probe_spawn_target`): the
+   path from the caller's CWD with execute permission, a WebAssembly or `#!`
+   header, and one `#!` level whose interpreter must itself be a program.
+   That keeps a failed `posix_spawnp` PATH probe from creating a child or
+   running its file actions; it retains nothing and is never launch
+   authority.
+5. `spawn_child_for_caller` allocates the child PID from the same global task-ID sequence
    used by top-level creation, fork, and clone, then consumes that opaque
    allocation token to build the child Process plus selective inheritance from the
    parent (the complete real/effective/saved uid/gid and supplementary-group
@@ -2235,51 +2310,34 @@ caller now take.
    effective IDs to the inherited real IDs and `POSIX_SPAWN_SETSIGMASK`
    replaces the inherited caller mask, then applies file actions once in
    forward order. Failure on any action rolls back via `remove_process`.
-5. In the resulting child CWD, descriptor, and credential state, the host asks
-   Rust to prepare an exact executable target. The host reads those retained
-   bytes, the kernel admits them exactly as for `execve`
-   (`kernel_exec_target_admit`), and the host compiles them through the
-   content-addressed module cache. The opaque child-bound token is
-   committed with `kernel_spawn_exec_commit`, which evaluates set-ID and
+   The host learns of the child (`CHILD`) and copies what it keeps for the
+   parent's listening sockets.
+6. In the resulting child CWD, descriptor, and credential state, the kernel
+   finds, reads and judges the program exactly as for `execve`. The host
+   compiles its bytes through the content-addressed module cache and makes the
+   child's memory (`PREPARE`).
+7. The kernel commits the program: it evaluates set-ID and
    trusted-mount/nosuid policy and closes remaining `FD_CLOEXEC` descriptors.
-   Any prepare, read, policy, compile, or commit failure cancels the exact
-   target and removes the pending child and its host mirrors without replaying
-   file actions or mutating the parent.
-6. Only after exact commit does the host's `onSpawn` callback (Node:
-   `host/src/node-kernel-worker-entry.ts::handlePosixSpawn`; Browser:
-   `host/src/browser-kernel-worker-entry.ts::handlePosixSpawn`)
-   receive the target-derived bytes and module and instantiate a fresh Worker
-   for the child. Until that callback succeeds, the kernel marks the child as
-   an unpublished spawn transaction: it remains signalable and retains real
-   exit status, but sibling `waitpid()` calls cannot select or reap it.
-   Completion calls the parent-bound `kernel_publish_spawn_child` exactly once
-   in the same serialized kernel entry that publishes the spawn result, then
-   wakes queued waiters. A child that died during asynchronous target work is
-   therefore returned successfully to `posix_spawn()` and becomes a waitable
-   zombie only after its PID is published. Ordinary failure removes the hidden
-   child and wakes parked waiters to observe `ECHILD`. Existing target commit
-   cannot provide this seam because it runs before Worker launch, while
-   `kernel_remove_process` is failure-only; neither can atomically change wait
-   visibility and return the final disposition after host launch.
-   If the parent exits before publication, Rust returns `ECHILD` while retaining
-   exact ownership of the hidden child so the same rollback seam removes it
-   once; an absent child instead returns `ESRCH` and is never removed again.
-   The detached completion enters the serialized kernel directly rather than
-   through the parent's mailbox registration, so parent Worker teardown cannot
-   drop that final removal. Parent memory is written only after the completion
-   separately proves that the exact channel registration is still active.
-   The host registers the Worker's memory and channels against the Process the
-   kernel already inserted; registration does not create or select the child
-   identity. The kernel returns the allocated pid via `pid_out_ptr` only after
-   this launch and publication succeed. A parented `proc_event` spawn
-   notification remains a separate observer effect.
+   Then it writes the pid, makes the child visible to `waitpid()`, and ends
+   the caller's wait, all in one step. Until then the child is hidden but can
+   get signals. One that died meanwhile is still returned, and its parent
+   reaps it. Any failure before this point, including a memory that cannot be
+   made, reaches the caller as an errno, and the child is removed. So is a
+   child whose caller is gone.
+8. The host starts the child's Worker (`START`; `ProgramLauncher` in
+   `host/src/program-launcher.ts`, on both hosts). If that fails, the child
+   dies of `SIGKILL`. A program for a memory group is the exception: the group
+   can have no room for it after the commit, so its caller is answered once it
+   has joined the group.
+
+The kernel starts the exchange agent in the same way, without a caller.
 
 PATH search lives in libc (`posix_spawnp.c`); the kernel never sees
 PATH-relative names.
 
 The implementation is regression-guarded by a per-process counter:
 `kernel_get_fork_count(pid)` returns the number of times that pid has
-called `kernel_fork_process`. The vitest harness snapshots this monotonic
+called `fork()`. The vitest harness snapshots this monotonic
 counter after each guest child-creation event, while the parent still exists,
 and asserts every sample is 0. Any non-zero value means the path silently fell
 back to fork. Sampling before parent exit is required because the host reaps a
@@ -2302,9 +2360,6 @@ completed top-level process after consuming its exit status.
   test asserts stdout contains `OK` + `Hello from`, exit code 0, and
   `data-fork-count=0` on the page (guardrail mirroring the Node
   vitest assertion).
-* The structural source-text test (`host/test/spawn-host-parity.test.ts`)
-  remains as a fast-CI tripwire for someone removing one of the
-  parallel wires.
 
 ### Host-owned top-level process lifecycle
 
@@ -2335,8 +2390,7 @@ SIGCHLD, so the kernel reaps them as they exit, as a Linux init does. They
 are the kernel-started Kandelo exchange agent and every orphan adopted as
 described next.
 
-The lifecycle exports (`kernel_exec_commit`, `kernel_spawn_exec_commit`,
-the exit, signal-exit, thread-exit, removal, reap and blocking-retry release
+The lifecycle exports (exit, signal-exit, thread-exit, removal, reap and blocking-retry release
 exports) validate their request and commit it in one synchronous call
 (`crates/kernel/src/lifecycle.rs`). Production GL and DRI run synchronously
 in the kernel worker, and device cleanup reports its real outcome from
@@ -2391,20 +2445,18 @@ An exit that an unguarded export produces is applied when the next guarded
 scope begins. Every guest observation of a parent (`getppid()`, `wait()`,
 `/proc`) is a guarded syscall, so no guest can see the dead parent.
 
-Only reaping waits for the host. The host discovers a death by finding the
-zombie record, then retires the process's Workers, so init must not reap a
-zombie before the host has seen it. Every host exit path (normal `exit`,
-signal death, Worker crash, exec-handoff death, and a spawn child that exits
-before its spawn result is published) goes through one host function, and
-that function first calls `kernel_publish_process_exit(pid)`. The call
-acknowledges the exit. If init is already `pid`'s parent, init reaps `pid`
-now; the host's parent lookup then finds no process, so no SIGCHLD is sent
-and no wait is woken. The former parent of an adopted child is never
-signalled. The call also returns how many processes applied exits have hung
-up since the previous acknowledgement. When that is positive, the host
-applies the same follow-up as a guest group `kill()`: it resumes the
-continued members, retries their blocked syscalls, and retires any member
-that the default SIGHUP action terminated.
+The kernel tells the host about every exit, whatever caused it (normal `exit`,
+a signal, a Worker that crashed). `kernel_drain_wait_completions` returns a
+record with `FLAG_ENDED` that holds the pid, the exit status and the parent. It
+comes before anything that the exit lets others do, so the host has retired the
+process's channels before a parent's `wait()` returns. The record says all the
+host needs, so the process can be reaped by then. Taking the record publishes
+the exit: from then on init reaps the process if it is its parent. The former
+parent of an adopted child is never signalled.
+
+A program in a memory group keeps its place there until its Workers have
+stopped. Its host publishes the exit after that, with
+`kernel_publish_process_exit(pid)`.
 
 Reaping on init's behalf uses the same Rust removal and host-cleanup path as a
 `waitpid()` reap, including the resource-free `Limbo` record kept for a
@@ -2415,9 +2467,8 @@ process, so `kernel_get_parent_pid` reports `ESRCH` for it, as
 reaped leader for a live process and miss its exit notification while
 another group member remains alive. The leader's timers ended with the
 reaped process; the host retires its own timer handles for that pid when
-the take reports `ESRCH`. Only the first acknowledgement of an exit has
-effects; a repeat, such as the second arrival for a spawn child that exited
-before its spawn result was published, changes nothing. Removing a process
+the take reports `ESRCH`. Only the first publication of an exit has effects.
+Removing a process
 record for any other reason (for example forced teardown) also reparents
 that process's remaining children to init.
 
@@ -2508,8 +2559,8 @@ rather than simulated Ctrl+C input. No guest ABI or syscall changed.
 
 ### clone() (threads)
 
-1. User calls `clone(CLONE_VM | CLONE_THREAD, ...)` → kernel returns clone request
-2. Host asks the kernel to reserve one dynamic pthread control slot in the same process address space
+1. User calls `clone(CLONE_VM | CLONE_THREAD, ...)`. The host passes the caller's channel to `kernel_thread_create`
+2. The kernel reads and checks the request, makes the thread with a slot in the process's memory and writes its TID to the caller's word (`runtime_core::thread_create`). A request it refuses has changed nothing
 3. Host grows the process `WebAssembly.Memory` only far enough to cover that slot
 4. Host spawns a new worker that shares the parent's `WebAssembly.Memory`
 5. Thread worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS
@@ -2574,6 +2625,12 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone`, including memory-group pthreads | `threadModule(programBytes, patchWasmForThread)` |
 
+On JavaScriptCore the cache compiles each ordinary program with retirement
+checks added, so that a killed thread that is computing leaves its Worker
+([Ending Workers on JavaScriptCore](in-thread-kernel.md#ending-workers-on-javascriptcore)).
+A Worker of the kernel rewrites the program before its first compilation. The
+module keeps the original bytes' identity, so launches share it as elsewhere.
+
 In a memory group, the authenticated launch carries the cached thread variant
 for the exact original buffer. The receiving worker still validates the
 artifact and instantiates fresh thread state against the group's memory.
@@ -2599,15 +2656,20 @@ last name is unlinked. The cache keys the program and thread variants
 separately using the same executable identity. When the thread patch leaves
 the bytes unchanged, the thread module is the program module itself.
 
-**Admission is never skipped.** Exec and spawn read the current target on
-each launch. The cache reuses compilation and recognizes verified archive
-extents and unchanged file versions.
-The ABI marker and artifact-policy checks still run on every launch's bytes
-before the lookup, exec permission and set-ID policy are still decided by the
-kernel's prepared target, and the process worker still re-runs the artifact
-policy and fork-instrumentation validation on the module it is given. A
-compile failure is reported to every caller waiting on it and is never
-cached.
+**The same bytes are judged once.** Exec and spawn read the current target on
+each launch, and the kernel's prepared target decides exec permission and
+set-ID policy each time. The two checks of the program's bytes, the kernel's
+ABI and artifact policy and the host's fork-artifact policy, run on every
+launch unless the kernel can prove the bytes already passed. The kernel's check
+relies on the file version alone: it keeps the versions that passed
+(`PASSED` in `exec_target.rs`), a version is never reused, and any change to
+the file retires it. The host's check relies on the identity above and on the
+stored result for the module it compiled from those bytes. Neither keeps a
+refusal, and neither applies one answer to both an ordinary launch and a
+memory-group launch. A file without a kernel identity, such as one on a host
+mount, is checked on every launch. The process Worker still refuses a program
+whose stored result failed. A compile failure is reported to every caller
+waiting on it and is never cached.
 
 Within one artifact-policy check, the import declarations, export names,
 and custom-section names are read once for the checks that use them. The
@@ -2707,6 +2769,32 @@ compilations and reuse counted separately) for diagnostics.
 in a real browser that three processes running the same threaded program
 compile one thread module between them.
 
+**Libraries programs load.** The kernel worker compiles the libraries a
+program was linked against before it starts the program, so programs that
+start together wait for one compilation. A library opened with `dlopen` is compiled by
+the first process that opens it. That process reports the module, and the
+kernel worker gives it to every program launched later that can load
+libraries (`host/src/shared-libraries.ts`). A library is named by the
+kernel's version of its file, so a replaced library is compiled again and
+running programs keep the old one.
+
+- The kernel worker checks each report by reading the file itself. A process
+  chooses what it reports, and other users' programs will run the result.
+- A process, its threads and its fork children hold the same libraries. The
+  fork archive in process memory then names such a library instead of
+  carrying its bytes.
+- A module stays while a process holds it, and for 30 seconds after, within
+  128 MiB of Wasm bytes.
+- Memory groups run translated code, so a library has a second module for them
+  ([side modules](shared-memory-groups.md#side-modules)).
+- Each process compiles its own copy of a library that only some users may
+  read, that lies on a host mount, or that is opened by a relative path. Two programs that `dlopen` a new library
+  at the same moment can each compile it. A thread or fork child whose process
+  compiled a library compiles it again unless the report arrived first.
+
+`getWasmModuleCacheStats().libraries` counts the compilations and the
+libraries a new program would receive.
+
 ## Memory Layout
 
 Opt-in shared-memory groups belong to Rust's `ProcessTable` and `MemoryGroups`, separately from POSIX process groups. The kernel owns admission and budgets, backing resource leases, physical page custody, image roots and replica scratch, shared objects, mapping transactions, barriers and exact retirement. Prepared construction can roll back; live, stopping or quarantined Workers prevent reuse. Old exec-image custody remains distinct from its successor. SDK private-memory growth sends its unsigned page delta through the admitted syscall channel. The kernel's existing storage owner allocates and zeroes frames, retains image custody and publishes the new virtual extent; the SDK does not allocate physical pages.
@@ -2751,11 +2839,13 @@ mmap_base         First automatic mmap address; normally equals brk_base
 MAX_PAGES         End of memory (1GB default)
 ```
 
-For current binaries, `control_base` is page-aligned from the larger of the imported-memory minimum and the program's `__heap_base`. The host installs only the main control pages before `_start` can run, then calls `kernel_set_brk_base(pid, control_end)` and `kernel_set_mmap_base(pid, control_end)`. `__heap_base` is therefore treated as "first byte available to the host layout" rather than the value returned by guest `brk(0)`.
+The kernel decides this layout (`runtime_core::process_layout`). It reads what a program needs in one pass over its file: the size of the memory it imports, its `__heap_base`, how many threads it may have, and the size and alignment of its TLS. `control_base` is page-aligned from the larger of the imported-memory minimum and `__heap_base`. `__heap_base` is therefore "first byte available to the kernel's layout" rather than the value that guest `brk(0)` returns. The host asks for the layout before it makes the memory (`kernel_exec_target_layout`), and learns four things: the pointer width, the memory's initial and maximum size, and the address of the main syscall channel. The kernel installs the layout itself when the program is committed. For a program that the host holds as bytes, `kernel_host_program_layout` does both. Memory groups place the control area with the same code.
 
-The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the host gives each worker a distinct dynamically reserved slot and returns the slot to that process's allocator after thread exit.
+The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
 
-On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable.
+The kernel keeps the slots of each process (`runtime_core::thread_slots`). It takes one when `clone` makes a thread, and `clone` fails with `EAGAIN` when the process has as many live threads as it may, or `ENOMEM` when its address space has no room. The host grows the memory over the slot and clears it, then gives the slot back once it has proof that the thread's Worker can no longer write there. A joined thread that still holds its slot does not count towards the limit. A `vfork` child runs in its parent's memory and gets a slot of the parent the same way; it does not count as a thread. Slot ids are never used twice, so a late return from an image that exec replaced cannot free a slot of the new one.
+
+On ABI 56 the kernel reads `__tls_size` and `__tls_align` from the executable.
 TLS that fits uses the first page. Larger or over-aligned TLS receives an
 aligned range after the four pages in the same reservation. The worker
 receives the explicit TLS address and length before `__wasm_init_tls` runs.
@@ -2766,7 +2856,7 @@ TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
 
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
-`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The host grows the process `WebAssembly.Memory` after successful brk/mmap/mremap syscalls and after dynamic pthread-slot reservations so returned guest addresses are backed before user code touches them.
+`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The kernel makes the process `WebAssembly.Memory` large enough before it commits a `brk`, `mmap` or `mremap`, so one that cannot be backed fails with `ENOMEM` and changes nothing. It clears only the pages that existed before, since new ones are zero, and moves the bytes of an `mremap` itself. It fills a private file mapping from its file and attaches a SysV segment in the same call. A pthread slot is grown and cleared the same way when the kernel hands it out.
 
 For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
@@ -2850,14 +2940,17 @@ stay distinct: a child that fits its retained allowance must not be refused
 solely because rollback bytes compete for the same live credit.
 
 Who keeps a mapping coherent follows who owns its bytes. The host keeps
-anonymous regions and files on host-mounted directories
-(`host/src/kernel-worker.ts`). The kernel keeps SysV segments and every file
-it owns — the rootfs, the tmpfs scratch mounts including `/dev/shm`, and
-memfds — in `SharedMappingTable` (`crates/runtime-core/src/memory.rs`),
+files on host-mounted directories
+(`host/src/kernel-worker.ts`). The kernel keeps anonymous regions, SysV
+segments and every file it owns — the rootfs, the tmpfs scratch mounts
+including `/dev/shm`, and memfds — in `SharedMappingTable` (`crates/runtime-core/src/memory.rs`),
 which the host drives through `kernel_shared_mapping_*` entry points at the
 same points it publishes its own mappings: after `mmap`, at `msync`,
 `munmap`, `mremap` and `mprotect`, at the syscall boundaries of a process
-that holds such a mapping, across `fork`, and at `exec` and teardown. A
+that holds such a mapping, across `fork`, and at `exec` and teardown. The
+bytes of an anonymous region and each process's snapshot of it count against
+the kernel's I/O budget, so `mmap` of a region that does not fit fails with
+`ENOMEM`. A
 kernel-owned file needs neither a retained host handle nor a per-syscall
 cache policy: the kernel pins the inode for its mappings, observes
 descriptor writes through a content generation its filesystem advances on
@@ -2887,7 +2980,16 @@ is half used, publication to a write-through backing also persists each
 persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
 starts writeback at its dirty limit; a refused early flush keeps its pages
 dirty for the refusal path. Below that, publication adds no per-page
-flush. A failed pressure
+flush. When a full persistent journal refuses the flush and memory is nearly
+used up, publication stops, returns `EAGAIN` and records no loss: the caller
+(`munmap`, `msync`, `MAP_FIXED`) waits for the journal's checkpoint and runs
+again from the unaccepted tail, so a mapping larger than the memory left for
+dirty pages still completes. It stops while an eighth of the budget is free,
+because the checkpoint needs I/O memory itself. The journal's in-memory pages
+follow the same rule: once they hold 1 MiB, memory that refuses their growth
+asks for a checkpoint, which releases them, instead of failing with `ENOMEM`.
+A mapping that was current stays current after such a
+partial publication. Any other failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
@@ -3033,17 +3135,11 @@ were applied, those effects remain visible and the channel reports `EIO`;
 there is no rollback or syscall replay. Raw error completion makes one contained
 synchronization retry, whose ordinary failure is caught before publication.
 
-Host-file mappings add a backend-qualified stable identity and retain the
+Host-file mappings add a stable identity and retain the
 original fd's host handle for the mapping lifetime. Identity is derived and
 revalidated through that live handle, never by reopening its remembered path.
-Node uses native device/inode identity; VFS backends scope device/inode identity
-to the handle's backend object, so hard links and the same backend mounted at
-more than one path alias correctly without colliding with a different backend.
-OPFS assigns session-scoped inode tokens in its worker and uses
-`FileSystemHandle.isSameEntry()` to unify simultaneous opens. The token remains
-attached to a live file object across rename and unlink, while unlink followed
-by recreation receives a different token. OPFS stat transport carries device
-and inode as integer `u64` values rather than JavaScript `number`/float64.
+It is the device and inode the host reports, so hard links and one directory
+mounted at two paths alias correctly.
 Dirty mapped data is published before
 direct file reads or writes and before a private mapping takes its snapshot;
 successful direct writes, truncation, allocation, splice, and copy operations
@@ -3161,8 +3257,8 @@ retirement protocol still requires the exact Worker fence or a supported
 native join before reusing that Worker's storage. Exit and exec retire the
 old image's parks, so later handoffs cannot complete retired channels.
 
-Every spawn or exec computes a fresh layout from the target binary's memory
-import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
+For every spawn or exec the kernel makes a new layout from the target binary's
+memory import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
 metadata state is per-process and is reset when ownership changes. Each
 generation receives a newly constructed, exactly sized
 `WebAssembly.Memory`. Retired process memories are never zeroed and handed to a
@@ -3200,8 +3296,9 @@ containment and forced lease retirement. Main-Worker message fences remain actua
 termination drops the kernel realm's aliases but never makes the backing
 eligible for reuse. Whole-host destroy synchronously closes process/pthread
 Worker creation admission, waits for every already-admitted async creator to
-finish or roll back, then terminates every nested process and pthread Worker.
-It finally terminates the containing kernel Worker even if that bounded
+finish or roll back, then terminates every process and pthread Worker.
+It finally terminates the kernel Worker and the Worker supervisor that owns
+those Workers even if that bounded
 graceful detach attempt fails or times out. That realm boundary is the final
 release fallback; a false graceful result never asks the main thread to keep a
 partially detached kernel Worker alive.
@@ -3244,11 +3341,12 @@ child retains its independent lifetime when that caller has already woken.
 Both host adapters publish job-family custody only after creator admission.
 These ownership checks run on fork launch/completion, not unrelated syscalls.
 
-A pthread Worker is terminated when its `memory_quiescent` arrives, except on
-JavaScriptCore browsers: there the exited thread's Worker stays idle, holding
-its instances, and is terminated with its process (exit, exec, forced
-termination or destroy). JavaScriptCore crashes when process memory grows
-while another thread destroys an instance of it
+A pthread Worker is terminated when its `memory_quiescent` arrives. On
+JavaScriptCore browsers the Worker first collects every instance it holds on
+a shared memory, and the Worker supervisor ends it only after that
+([in-thread kernel](in-thread-kernel.md), "Ending Workers on
+JavaScriptCore"): JavaScriptCore crashes when process memory grows while
+another thread destroys an instance of it
 ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)).
 The thread's slot and channel are reclaimed at `memory_quiescent` on every
 host, or after sealing a never-attempted deferred launch. Node may also reclaim
@@ -3258,8 +3356,15 @@ message ACK. A constructor that attempted then threw provides no returned
 handle to join. Node retains that exact ownership row and slot until whole
 process containment, rather than turning a resolved no-op into a join proof.
 
-The allocator applies a hard live-address-space count and samples a live-byte
-admission budget before each new allocation. Uninstrumented
+The kernel decides when a program gets memory
+(`runtime_core::program_control`, `memory.rs`). A host says how much the
+machine has, asks for each memory, and reports what became of it; it makes one
+only when told to (`host/src/process-memories.ts`, and `memories.rs` in the
+Wasmtime host). The kernel limits how many memories there are and, before each
+new one, how many bytes they have together. A request over those limits waits,
+in the order of the requests, as long as some program is ending and may free
+its memory; it fails with `ENOMEM` once none is, or at once if the machine
+could never hold it. Uninstrumented
 `WebAssembly.Memory.grow()` does not call JavaScript, so simultaneous live
 memories can grow past the aggregate byte budget until the next allocation
 observes their current lengths; each memory's configured maximum remains its
@@ -3282,22 +3387,20 @@ dated Node, Chromium, Firefox, and WebKit measurements and their limitations
 are recorded in
 [`docs/measurements/2026-07-28-process-memory-retirement-rss.md`](measurements/2026-07-28-process-memory-retirement-rss.md).
 
-Fork first checks live-memory capacity and the retired-generation count and
-byte thresholds synchronously. If retired debt is already saturated, fork
-returns `EAGAIN` before constructing or copying another address space. It
-cannot wait asynchronously at that point: a sibling thread could mutate the
-parent memory while the caller yielded, changing the purported syscall-time
-snapshot.
+The kernel applies the same limits and thresholds to `fork`. If retired
+generations fill the thresholds, or the engine refuses the new memory while
+retired ones await collection, the calling thread stays parked in `fork`
+until the kernel says to go on. The host then checks the parent's generation
+again and copies with no yield in between: a sibling thread could otherwise
+change the parent between the check and the copy. Fork returns `EAGAIN` only
+when the wait reaches its deadline; see
+[Process memory reclamation](browser-support.md#process-memory-reclamation).
 
-Once admitted, the host captures the parent's current memory length before the
-first asynchronous host operation. The current source candidate acquires and
-populates a fresh shared backing directly on Node and every browser engine.
-It no longer selects WebKit's disposable construction factory, whose separate
-collection realm reproduces native reservation refusal in controlled tests.
-The optional asynchronous allocator boundary still charges its temporary
-snapshot and pending child backing, including concurrent pending allocations,
-and rechecks guest growth before publishing a constructed memory. Native
-constructor exhaustion maps to `ENOMEM` without changing unrelated errors.
+Once the kernel allows it, the host copies the parent's memory before it
+yields. On WebKit, where another Worker makes the child's memory, that copy
+is a snapshot, and the kernel counts it too. An engine's refusal becomes
+`ENOMEM` when no ended memory awaits collection and no program is ending;
+other errors stay as they are.
 Machine shutdown closes creator admission before draining admitted work.
 If Rust exits a fork child while replay readiness is pending, the exact
 process-exit owner cancels that replay with its already-published teardown.
@@ -3334,10 +3437,10 @@ POSIX `fork()` from a multithreaded process creates a child with exactly one liv
 The dynamic slot rules follow that POSIX shape:
 
 - fork from the main thread copies memory and kernel process state but inherits no dynamic pthread slot reservations;
-- every fork resolves the caller's linked-frame anchor before allocating the
-  child and carries it in a `ForkLaunchRequest`; pthread requests additionally
-  carry `fnPtr`, `argPtr`, and the caller's exact slot range;
-- after `kernel_fork_process` creates the child kernel process, the host calls `kernel_reserve_host_region_at(childPid, slotStart, slotLen)` to retain only the caller's copied pthread slot;
+- the kernel checks the caller's linked-frame anchor before it makes the
+  child, and tells the host the address, and for a pthread its start routine
+  and argument (`kernel_fork_launch`);
+- the child's address space keeps only the caller's copied pthread slot (`runtime_core::fork_start::reserve`);
 - the child worker uses the copied pthread fork-save buffer and enters the saved pthread function before `wpk_fork_rewind_begin` replays to the fork call site;
 - all other parent pthread slots become ordinary copied memory bytes in the child and may be reused later by child `brk`, `mmap`, or new pthread slots.
 
@@ -3372,9 +3475,9 @@ host callback or concurrent writer can be rolled back.
 
 ### Heap initialization (brk)
 
-The kernel's `MemoryManager` tracks `program_break` per process. On every `spawn` and `exec`, the host parses `__heap_base` from the new program's exports (`extractHeapBase` in `host/src/constants.ts`), computes the low control slab, and calls `kernel_set_brk_base(pid, control_end)` *before* the new worker can issue its first syscall. The new program's first `brk(0)` returns the first guest-managed byte after host control memory, so musl's malloc places the heap above the data, shadow-stack, and host control regions.
+The kernel's `MemoryManager` tracks `program_break` per process. When a program is committed, the kernel sets the break to the first byte after the control area, which follows the program's `__heap_base` ([memory layout](#memory-layout)). The new program's first `brk(0)` returns that address, so musl's malloc places the heap above the data, shadow stack and control area.
 
-The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and the host installs the new program's computed layout.
+The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and its commit installs the new program's layout.
 
 ### Prepared address-space metadata
 
@@ -3413,10 +3516,10 @@ it:
 Node.js and the browser behave the same: both hosts hand the kernel the boot
 image and neither keeps a filesystem of its own for `/` or the scratch
 prefixes. The only host-backed mounts left are on Node: `extraMounts` (host
-directories), session seed trees, and a scratch mount at a path the tmpfs does
-not own; each becomes a `HostFileSystem` routed by `VirtualPlatformIO`
-(`host/src/vfs/vfs.ts`). The browser has none. Cross-mount operations
-(`rename`, `link`) fail with `EXDEV`.
+directories) and session seed trees; each is a mount of `HostDirectories`
+(`host/src/vfs/host-directories.ts`). The browser has none. The kernel routes
+paths to mounts and fails cross-mount operations (`rename`, `link`) with
+`EXDEV`.
 
 Scratch files retain 64-bit logical lengths and offsets. Writing beyond EOF
 or growing a file with `ftruncate` leaves a hole that reads back as zero;
@@ -3442,14 +3545,15 @@ runtime state, rebuilt with the directory tree at boot; directory file
 descriptions do not survive a machine reboot.
 
 A mounted KIFS v3 volume stores directory entries by name, and its cookies
-are positions in name order. Each `getdents64` call records where it stopped
-(directory, volume revision, cookie and last name, for up to eight
-directories), and a call at that cookie resumes at the next name instead of
-walking from the first entry. Listing a directory of N entries therefore
-costs about N entry lookups rather than N²/2, which held the shared kernel
-Worker for 10 ms per call (113 ms on Firefox) under file-heavy browser loads
-and starved audio. Any committed change to the volume advances its revision,
-so a changed directory falls back to the walk and cookies keep their meaning.
+are positions in name order. Each open directory description records where its
+last `getdents64` call stopped (the cookie and the last name), and a call at
+that cookie resumes at the next name instead of walking from the first entry.
+So removing or adding entries while listing neither skips nor repeats another,
+and listing a directory of N entries costs about N entry lookups rather than
+N²/2, which held the shared kernel Worker for 10 ms per call (113 ms on
+Firefox) under file-heavy browser loads and starved audio. A `seekdir` to any
+other position counts from the first entry, so it is inexact once earlier
+entries have been added or removed.
 
 Persistent-root `statfs` computes the canonical composed-checkpoint footprint
 from live inodes, retaining allocations held by open descriptions or
@@ -3528,8 +3632,7 @@ sizing. Filesystem allocation and I/O sizing have independent units.
 
 | Object | Preferred I/O | Allocation |
 |---|---:|---|
-| Boot image files and legacy persistent rootfs files (KIFS v1/v2) | 32 KiB | Live 4 KiB data blocks and per-file indirect blocks. The legacy mount updates the inode's allocation when writes or truncation change the block tree. |
-| KIFS v3 files | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
+| KIFS v3 files, in an image or a saved computer | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
 | Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
 | Virtual directories and symlinks | 4 KiB | Namespace metadata. There are no separately charged file data blocks. |
 | Procfs, sysfs, generated files, devices, pipes, FIFOs, sockets and PTYs | 4 KiB | Zero filesystem data blocks. Device and IPC buffers belong to the corresponding subsystem. |
@@ -3541,7 +3644,7 @@ kernel accounting as volumes hosted by a Node file. OPFS exposes the backing
 file's length but has no per-file block allocation query. The virtual
 filesystem's accounting covers the KIFS data it owns. Browser storage quota,
 compression, physical pages, and journal or checkpoint copies remain outside
-that accounting. A directly hosted OPFS object has unknown physical allocation.
+that accounting.
 
 The size choices and package consumers are recorded in the
 [file block metadata measurements](measurements/file-block-metadata.md).
@@ -3549,13 +3652,13 @@ The size choices and package consumers are recorded in the
 ### The in-kernel root filesystem
 
 The Rust VFS resolves paths and checks permissions before dispatching
-to the mounted filesystem. KIFS v2 and v3 share the mount interface
-for pathname and descriptor I/O, namespace changes, capacity and
-sync. Backends implement their own allocation and persistence.
-The worker negotiates stat certification after mounting. A mount
+to the mounted filesystem. `/` has two mounts behind one interface: a tree
+in kernel memory over a read-only image, for a computer that keeps nothing,
+and a KIFS v3 volume, for a saved computer. Each does its own allocation and
+persistence. The worker negotiates stat certification after mounting. A mount
 without certification uses the ordinary stat syscall.
 
-An activated KIFS v3 saved computer mounts its own positioned volume.
+A saved computer mounts its own positioned KIFS v3 volume.
 Rust owns the copy-on-write tree of inode records, directory entries and
 file block references. File data and metadata consume one logical capacity.
 The worker supplies positioned I/O through a Node file or an OPFS handle.
@@ -3567,175 +3670,54 @@ The two root replicas recover commits within a volume. Superblocks, records,
 pages, file blocks and the redo journal are checked with CRC32C, which finds
 accidental damage and torn writes but does not authenticate content. Volumes
 from the retired SHA-256 revision 3, which only development builds made from
-2026-11-27 to 2026-12-03 created, are refused with `EOPNOTSUPP`. Separate generation
-controls select a volume during upgrade or compaction. Ordinary v3 boot opens
-the selected volume directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
+2026-11-27 to 2026-12-03 created, are refused with `EOPNOTSUPP`. Compaction
+writes a new volume, and two small records name the one in force. Boot opens it
+directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
 
-Node and browser boot use the same generation selection protocol.
-The worker entries provide their storage handles. The activated
-generation selects the format for a saved computer. A format upgrade
-stages and verifies a successor before publishing it. Worker runtime
-paths use the configured snapshot and writeback capabilities.
+Rust decides which files are a saved computer and in what order they change
+(`crates/runtime-core/src/saved_computer/`), so Node and browser boot are the
+same. The worker entries provide storage handles.
 
-On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
-(`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
-kernel parses the image itself: it mounts the image's KIFS filesystem
-(`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
-image's own description of its deferred files (the in-body `SDEF` section,
-`sdef.rs`). An image without that description, one that still carries the
-retired `KLZY` section, or one whose metadata declares a different
-`kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
-cause; there is no host-side fallback.
+For a computer that keeps nothing, the worker entry hands the kernel worker the
+decoded image bytes (`configureRootfsOverlay`), and `init` calls
+`kernel_rootfs_load_image`. The kernel parses the image itself. It checks the
+volume's tree and takes the directories, metadata, deferred files and archives
+from its records in one pass (`crates/runtime-core/src/rootfs/kifs_image.rs`).
+An image whose metadata declares a different `kernelAbi`, and one in a format
+from before KIFS v3, are refused (`EPROTO` / `EOPNOTSUPP`), and the boot fails
+at that cause; there is no host-side fallback.
 
-On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
-every file the guest creates in its own memory. Unmodified file content stays
-in the image:
+This tree's metadata, every guest change, and every file the guest creates are
+in the kernel's own memory. Unmodified file content stays in the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
 onto the bytes the worker entry holds (`imageReadFromContainer` in
-`host/src/vfs/rootfs-lazy-archives.ts`). Writing to an image-backed file
-copies it into kernel memory first unless experimental fixed-overwrite or
-resizable persistence is enabled.
+`host/src/vfs/deferred-fetch.ts`). Writing to an image-backed file
+copies it into kernel memory first.
 
-The Rust rootfs uses a mounted-filesystem interface for pathname metadata,
-symlink reads and pathname-based directory listing. Its two backends are the replayed
-legacy namespace and the standalone authenticated volume. Create and
-delete permission checks can reuse ancestor search from the current VFS
-resolution on either backend. The worker negotiates fast stat using the
-active mount's certification capability after mount. If the capability
-or the certificate export is unavailable, stat uses the ordinary syscall.
+Create and delete permission checks can reuse ancestor search from the current
+VFS resolution on either mount. If the certification capability or the
+certificate export is unavailable, stat uses the ordinary syscall.
 
-`crates/runtime-core/src/persistent_overlay.rs` prototypes a separate,
-append-only durable overlay bound to a specific base-image SHA-256 digest. It
-records inode metadata, fixed-size file blocks, and directory-entry changes
-in checksummed transactions, publishes them after a storage flush, and drops
-an incomplete trailing transaction during recovery. Its experimental file
-helpers read unchanged blocks from the base image, journal only blocks touched
-by writes, and record logical length separately, so sparse offsets need not
-allocate the gap. Recovery keeps file-block locations and digests, not file-block
-contents, in memory. Reads verify changed blocks against their digests and keep
-at most 64 recently used 4 KiB blocks (256 KiB) in a cache. The metadata and
-block-location maps share the admission budget described below, while indexed
-checkpoints remain on storage with bounded page caches. This does not bound
-all namespace, cache and recovery memory. `host/src/vfs/overlay-storage.ts`
-supplies an exact, positioned I/O adapter over the existing Node and OPFS
-filesystem backends. `crates/overlay-prototype` is a separate Wasm harness that
-connects the Rust journal to this OPFS adapter. Its browser test creates a
-named file, writes across base-image blocks and at an 8 GiB sparse offset,
-restarts both workers, and checks namespace recovery and wrong-base rejection
-in Chromium, Firefox, and WebKit.
-Fixed-overwrite mode is selected with
-`NodeKernelHost.experimentalFixedPersistencePath` or
-`BrowserKernel.experimentalFixedPersistenceName` (on boot or init). It hashes
-the loaded VFS image, opens the corresponding journal, and replays changes to
-existing image-backed regular files. Writes within their original length enter
-a 64-block (256 KiB) dirty cache and are immediately visible to reads. Dirty
-eviction, `fsync`, `fdatasync`, and graceful destroy commit and flush these
-blocks. A crash may lose writes without a successful flush; a failed flush
-reports an error and poisons further writes rather than claiming durability.
-One guest write spanning more than 64 blocks is processed in cache-sized
-chunks; failure after earlier chunks returns their short byte count.
-OPFS quota exhaustion reports `ENOSPC` at the flush or eviction that reaches
-storage, not necessarily at the earlier buffered write.
-The read cache is separately bounded to 64 blocks. Creation, deletion, rename,
-truncation, explicit metadata changes,
-growth past EOF,
-writes to deferred/digest-declared/set-ID files, and writes to files created
-in memory during boot fail with `EROFS` or `EFBIG`. This is an intentionally
-incomplete opt-in filesystem contract, not general persistent POSIX storage.
-Write-induced mtime/ctime updates are visible during a session but not replayed.
-The journal may describe inode and namespace changes, but this mode rejects
-them during recovery until rootfs can replay them accurately.
-
-Browser sessions can restore a saved OPFS image through positioned reads with
-a separate 4 MiB clean-page cache. First installation streams the composed
-image from the Rust writer to a generation file in OPFS in 1 MiB chunks,
-with one acknowledged chunk in flight between composer and page. The page
-checks each chunk from storage, then publishes a manifest only while that boot
-still owns the session, under the same exclusive Web Lock as the write. A
-superseded boot cannot publish its staged image; an interrupted generation
-without a manifest is reclaimed before the next installation of that name.
-Persistent direct and scoped Pages source fetches stage decoded bytes in OPFS
-with bounded chunks, and composition reads the source through positioned calls.
-Aggregate recovery and whole-process memory acceptance remain unfinished, so
-this is not yet general production persistent POSIX storage. Browser sessions use
-an OPFS `FileSystemSyncAccessHandle` in the kernel worker;
-its exclusive handle provides the single-writer lease and is closed on destroy.
-Node sessions use an absolute journal path and an exclusive SQLite transaction
-on a sibling `.lock` file. Concurrent Node sessions fail closed. Closing the
-connection or exiting the process releases the lock, and the lock file stays
-in place for future sessions. Keep journal paths private because both adapters
-assume exclusive access by Kandelo. Offsets must
-fit JavaScript's safe-integer range. Nonpersistent boots still materialize
-source bytes. Journal-tail maps are admitted separately from namespace state;
-indexed checkpoints do not retain a location for every changed block in RAM.
-
-Resizable persistence is selected with
+A saved computer is selected with
 `NodeKernelHost.experimentalResizablePersistencePath` or
-`BrowserKernel.experimentalResizablePersistenceName`. It supports sparse file
-growth and truncation, journal-created files, directory and link mutations,
-inode metadata, and filesystem nodes for FIFOs and sockets. Pipe contents and
-socket endpoints are session-local. Resizable timestamp writeback persists
-bounded batches of inode records; this does not change fixed-overwrite mode's
-restrictions. Logical capacity and resource admission failures remain distinct
-from host storage quota failures. The full POSIX and release acceptance gates
-remain in `docs/persistence-durability.md`.
+`BrowserKernel.experimentalResizablePersistenceName`. Its disk
+[is made of the image](persistence-durability.md#starting-a-computer-from-an-image)
+the first time and opened after that. Browser sessions use an OPFS
+`FileSystemSyncAccessHandle` in the kernel worker; its exclusive handle
+provides the single-writer lease and is closed on destroy. Node sessions use an
+absolute path and an exclusive SQLite transaction on a sibling `.lock` file.
+Concurrent Node sessions fail closed. Closing the connection or exiting the
+process releases the lock, and the lock file stays in place for future
+sessions. Keep these paths private because both adapters assume exclusive
+access by Kandelo. Offsets must fit JavaScript's safe-integer range.
 
-Both hosts stage compacted journals and indexed checkpoints in separate slots.
-The Rust kernel verifies live content and prepares the replacement; the host
-flushes, seals and verifies that target before activating it in the same worker
-turn. Boot prefers the highest verified generation, while kernel replay still
-validates its filesystem semantics. A source-bound seal prevents a rejected
-target from superseding later source writes. Failed or ambiguous recovery must
-not silently create a fresh computer. If a source still has a nonempty invalid
-seal and nonempty journal with a length different from its descendant's source
-binding, recovery refuses that descendant unless a verified different-generation
-identity establishes slot reuse. It must not reinterpret failed verification as
-proof of retirement, or fall through from that unresolved candidate to legacy.
-A newer independently eligible candidate may still boot. Empty/missing source
-seals retain retirement compatibility; this is not a guarantee against arbitrary
-same-length corruption. Live compaction flush-invalidates the reused slot's seal
-before touching its journal or index, so an interrupted reuse does not retain a
-misleading old seal. Rust owns activation-control encoding, checksums, numeric
-and slot validation, generation transitions and selection between the two
-control replicas. Node and browser workers use the same bounded, immediate
-kernel scratch entry; no JavaScript policy fallback is used. The host retains
-control-file publication, repair and close ordering. The source Rust seal
-codec also encodes and checks versioned seal headers, validates their numeric
-and source-slot fields, and computes streaming SHA-256. Hash contexts are
-bounded explicit packets, not retained native handles. The host reuses one
-60 KiB read window and one hash courier for the seal's chunk walk; the native
-entry fits the existing channel-sized scratch region without raising its
-memory ceiling. A capability probe refuses a stale kernel/module as missing
-policy, not as corrupt stored data. Hash-context and resource failures never
-authorize corrupt-generation fallback. Journal header length and base identity
-come from the same Rust parser used by native journal recovery and unindexed
-conversion. It
-checks the complete header's magic, version and SHA-256 before returning the
-identity. A nonempty unsealed journal with a damaged or incomplete header is
-refused before activation controls are created or changed. Header resource,
-transport and unsupported-operation failures remain distinct from corruption.
-The host does not interpret journal field offsets. Checkpoint-index header
-inspection shares Rust's native mount parser, including magic, supported
-version, checksum, journal boundary, sequence and count-overflow checks.
-Rust supplies the conversion threshold and decides whether a checked index
-requires conversion; malformed large-index headers are refused before
-activation publication. Source-binding eligibility is also native policy.
-The host submits bounded evidence about verified predecessors, slot reuse,
-source lengths and retirement; Rust returns eligible, stale, superseded or
-unresolved, or requests a source-digest check before making that decision.
-An ambiguous unverified source cannot become proof of retirement. The codec
-retains no candidate table or opaque native handle. Rust also supplies seal
-chunk geometry and total length, and verifies observed journal/index/seal
-lengths, expected base identity and appended-tail admission. The host submits
-only bounded metadata and performs checksum-slot reads and I/O/publication
-choreography;
-broader candidate selection, fallback retention and cleanup still use shared
-host policy; moving remaining portable policy to Rust
-and completing the crash/handoff failure matrix remain required. There is no
-measured workload-performance claim.
+Pipe contents and socket endpoints are session-local, although the filesystem
+nodes of FIFOs and sockets are saved. Logical capacity and resource admission
+failures remain distinct from host storage quota failures. The full POSIX and
+release acceptance gates remain in `docs/persistence-durability.md`.
 
-The browser worker registers raw OPFS image, journal, index, seal and
-snapshot close obligations before validation or generation publication.
+The browser worker registers the close obligation of every raw OPFS handle
+before anything uses it.
 Its storage-close ledger retains provisional owners and sticky close
 failures, even when higher-level cleanup logs or loses the wrapper.
 Admitted initialization/export operations drain before final storage
@@ -3747,7 +3729,7 @@ Deferred-spool close rejection is also retained rather than cleared.
 A settled persistent `init_error` from the exact current Worker allows
 the main-thread proxy to request the existing bounded destroy handshake
 before readiness. Only an acknowledged storage close plus successful
-realm termination releases its computer/journal leases. Fatal or
+realm termination releases its computer lease. Fatal or
 transport failure, missing/malformed/rejected acknowledgement, or failed
 termination preserves ownership. Old Worker events cannot authorize
 cleanup for a replacement. All three browser engines exercise early and
@@ -3755,111 +3737,13 @@ provisional initialization failure, native close refusal and pending
 snapshot acquisition during shutdown; these cuts are not a complete
 crash-safety or whole-memory acceptance claim.
 
-The host policy has a durable-snapshot crash-cut test that interrupts every
-observed storage/activation boundary before and after its effect, including
-successful operations whose acknowledgement is lost. It reopens the surviving
-bytes through production seal verification and generation selection. The model
-tests flush-only and write-through persistence for legacy, sealed and extended
-slot layouts, including obsolete-generation cleanup. It does not run Rust
-journal replay or simulate arbitrary torn sectors, OS power loss, device flush
-guarantees or browser ownership races; real Node/OPFS acceptance remains separate.
+Stopping compaction starts no new one and joins any operation already in
+flight. Node and browser destruction await that join before syncing or closing
+storage. Disabling a timer alone is not a storage-release fence. Browser
+shutdown without storage acknowledgement continues to retain its writer
+leases; the join does not weaken that guard.
 
-Regular-file allocation traversal uses a positioned Rust cursor with three
-4 KiB pointer-page slots and no heap-owned block list. It skips absent
-indirect branches, clamps ranges to EOF, validates encountered pointers, and
-preserves underlying I/O errors. Image loading records a density flag and
-scalar allocation total per embedded file, including sparse pointer overhead,
-rather than retaining a logical block number for every allocated block.
-Journal recovery computes composed totals from positioned base/index streams
-before publishing namespace or metadata updates. Accepted write prefixes add
-their reserved allocation cost; truncation counts its retained prefix before
-committing and changes the scalar only after success. Cold statistics and
-namespace capacity preflight use these totals without walking file blocks or
-reading image storage. The Rust replay/export APIs receive a borrowed image
-reader; it is not retained on an inode or mount. No host storage ABI changed.
-Regular image reads, buffered read-modify-write batches and streamed export
-reuse one inode and at most three authenticated 4 KiB pointer pages for the
-current source file within each synchronous operation. The cursor is
-stack-owned, smaller than 16 KiB, and discarded on a file switch or at the
-end of the operation. It is not retained per inode or descriptor. Journal-backed
-reads share it across their 4 KiB base callbacks. This avoids cycling inode, indirect-pointer and
-data pages through a two-page checked-data cache for every emitted block;
-it does not increase the configured cache or memory ceiling. Failed pointer
-refills do not publish their partial bytes. Container export reads the same
-prepared structural plan for both its header and body.
-Snapshot sizing uses those scalar totals, with positioned recounts for sparse
-immutable protected content. Sparse output allocations are passed directly
-into the writer by a repeatable visitor, not retained in a file-sized list.
-The visitor validates ordering and EOF before allocating the output inode,
-then traverses again to construct it; storage errors discard the unpublished
-plan without changing the mounted tree or journal. Dense composed files are
-recognized arithmetically from their size and allocation total.
-The journal's composed-allocation walk can consume a positioned base cursor
-while merging checkpoint entries, metadata-tail overrides, dirty blocks, and
-truncate fences. It retains only the next base block, not a copied base list,
-and does not request another source block after an early successful lookup.
-Sparse write admission and partial-tail truncation use positioned image
-metadata rather than searching retained block numbers. Source errors propagate
-before the mutation, and fully fenced base ranges do not read the source.
-Dense allocation checks retain their arithmetic path. There is no retained
-base sparse map to clone during export, and no temporary output block list.
-Namespace, recovery, content extents, and aggregate export metadata still need
-admission budgets before general bounded export is complete.
-
-The image writer is append-only: it never frees an inode or physical block.
-Its first-fit allocation order therefore forms a contiguous prefix, whose end
-is the existing total-minus-free count. The writer and finished image no
-longer retain allocation bitmap buffers. Positioned export synthesizes each
-bitmap slice directly from those scalar prefix counts, including a partial
-last byte and zero-filled unused capacity. The on-disk bitmap regions, inode
-numbers, allocation order, and format are unchanged. Serialized bitmap regions
-still grow with declared capacity, but their bytes need not reside in runtime
-memory. Indirect-pointer pages use runs of consecutive slots and arithmetic
-pointer values, materializing their little-endian bytes only when read. A page
-with more than 64 runs, or an out-of-order insertion, falls back to a single
-4 KiB buffer; it does not grow an unbounded run list. This representation
-preserves the existing physical allocation order and on-disk pointer trees.
-The number of pointer pages and content extents still scales with the output
-layout. Their aggregate admission budgets, inode-table pages, and directory
-metadata remain unfinished whole-system memory bounds.
-
-Stopping the live journal compactor closes its timer admission and joins any
-operation already in flight. Node and browser destruction await that join
-before syncing or closing storage, including post-activation legacy-source
-cleanup and publication of the active handle set. Disabling a timer alone is
-not a storage-release fence. Browser shutdown without storage acknowledgement
-continues to retain its writer leases; the join does not weaken that guard.
-
-In-body deferred metadata (`SDEF`) is decoded through positioned reads of at
-most 4 KiB instead of first allocating its declared file length. Framing and
-field limits are validated before copying field bytes; positive short reads
-are completed and underlying storage errors remain typed. The default
-admission budget charges at most 8 MiB across record/archive models and their
-path, URI, and opaque payload bytes, using portable conservative model charges
-of 128 and 96 bytes respectively. Decoding reserves model vectors fallibly;
-the writer charges its vector capacities before accepting a description and
-uses fallible field copies before creating an output inode. Encoding reserves
-its exact bounded serialized size. Malformed framing returns `EINVAL`;
-admission or allocation exhaustion returns `ENOMEM`, not logical `ENOSPC`.
-This is a metadata admission policy, not an image-capacity or format limit.
-It does not include allocator overhead, rootfs namespace/description clones,
-container JSON/KLZY, long symlinks, or aggregate recovery/snapshot scratch;
-those still need their own admission and peak-memory acceptance.
-
-Image directory loading also streams. One Rust `DirectoryCursor` borrows
-names from a 4 KiB buffer; the rootfs walk descends in on-disk record order
-with the current path and ancestor positions instead of copying/sorting whole
-directories and retaining sibling paths. Each saved position is 144 bytes plus
-its path-length field; stack growth and path construction use fallible reserves.
-Guest inode numbers and hardlinks are preserved, and the mounted namespace and
-export remain name-ordered. Image lookup uses the same cursor while retaining
-full-directory corruption validation before returning a match. Source failures
-preserve the cursor position; a failed rootfs load resets the partial tree.
-This bounds directory-width staging, not the live namespace, traversal depth,
-or aggregate memory. The collecting compatibility directory API, including
-image-publication policy inspection, still requires separate budget review.
-
-Post-load FIFO registration uses a separate borrowed namespace cursor with
+Loading an image registers its FIFOs with a borrowed namespace cursor with
 one active path and depth-only iterator frames, not a queue of sibling paths
 or a complete list of FIFO names. Trees without FIFO inodes skip that walk.
 Reset filters existing registrations by the backing pipe's rootfs device
@@ -3874,16 +3758,9 @@ registry publication performs no allocation. Same-inode rename preserves both
 aliases. Rootfs syscall dispatch applies the same live alias updates as tmpfs
 and host mounts. Registry restoration stages every missing name, alias mapping,
 backing buffer and arena slot before changing registry entries or name counts;
-refusal leaves the existing registry intact. During recovery, a bounded
-projected walk merges base directory entries with sorted replay changes and
-created-inode slot assignments. It stages the future registry, including
-pending metadata updates and final link counts, before namespace-credit
-exchange or publication. Traversal retains one path and depth bookmarks, not a
-copy of the rootfs. Failed preparation releases the staged owners and leaves
-the old namespace/registry usable for retry. Publication then retires old
-rootfs names and installs prepared names/slots without fallible FIFO work,
-preserving foreign registrations and open old backing. This is not an
-allocation-free reset or a whole-process memory bound.
+refusal leaves the existing registry intact. A FIFO on a saved computer's disk
+is registered when a path first opens it, so a boot does not search the disk
+for them; every name of one inode finds the same pipe.
 Restoration excludes shadowed tmpfs paths and requires matching device/inode
 identity before reusing a registration, so a foreign FIFO cannot become an
 alias of an underlying rootfs inode. FD metadata operations on named kernel
@@ -3921,18 +3798,14 @@ Nested DRI/KMS payloads, other guest-pointer/socket/backing storage, wake delive
 allocator/RSS accounting and the remaining aggregate-memory gates are separate
 work; these bounded owners alone do not establish a whole-process ceiling.
 
-Inode arenas have an explicit reservation/publication boundary. Persistent
-creation reserves both inode slots and enough free-index capacity before
-committing its namespace transaction, then publishes into prepared slots.
-Replay reserves all newly described inodes before clearing FIFO registrations
-or applying metadata/namespace changes. Ordinary creation and initial-root
+Inode arenas have an explicit reservation/publication boundary. Ordinary creation and initial-root
 allocation are fallible too. Final inode release and creation rollback can
 return admitted slots without growing the reclamation vector. Memory
 reservation failures report `ENOMEM`, separately from logical inode `ENOSPC`;
 reserved capacity is not counted as allocated disk space. A failed preparation
 can retain spare capacity, which the shared Rust metadata ledger charges.
-The ledger also admits owned directory names before journal publication,
-symlink targets, deferred descriptions, archive descriptors, and image JSON.
+The ledger also admits owned directory names, symlink targets, deferred
+descriptions, archive descriptors, and image JSON.
 `rootfsMetadataBytes` defaults to and cannot exceed the smaller of 64 MiB and
 one eighth of the configured kernel address-space ceiling on either host.
 Temporary metadata reservations have separate headroom of twice that limit.
@@ -3948,17 +3821,15 @@ for inspection, editing or composition must not create `/run` or reject an
 ordinary image file with that name. Both roles share Rust image validation,
 namespace loading and deferred-file verification, not boot-only namespace
 initialization.
-Decoded SDEF fields are admitted before allocation; a resource failure remains
-`ENOMEM`, not image corruption or permission to select stale recovery data.
+Deferred descriptions are admitted before allocation; a resource failure
+remains `ENOMEM`, not image corruption.
 These are modeled charges, not allocator/RSS accounting or a global filesystem
-quota: aggregate journal/index admission, FIFO resources and
-the remaining recovery/snapshot/writer owners still need admission review.
+quota.
 
 `/proc/kandelo/fs_memory` exposes versioned, kernel-lifetime admission
 telemetry through ordinary guest file reads. It reports current live and
 temporary credits, the current live limit, and live/temporary/combined
-high-water credits for namespace, ordinary journal, reserved journal
-writeback, ordinary I/O and reserved I/O writeback. A shared tracker records
+high-water credits for namespace, ordinary I/O and reserved I/O writeback. A shared tracker records
 their simultaneous aggregate high water as ownership changes; it is not the
 sum of independent component peaks. Refused admission does not increase the
 counter; admitted credit can precede an allocation that later fails, so these
@@ -3974,96 +3845,29 @@ lifetime high water. Peaks survive reclaim, filesystem reset and lowered
 limits; they can therefore exceed a newly reduced limit without proving a
 new admission violation. A fresh kernel is required for an independent
 fixed-profile measurement. Neither the counters nor kernel page counts
-measure browser heap, guest memories or composer/codec-worker memory.
+measure browser heap, guest memories or image-worker memory.
 
-Disposable image workers report their own grown native memory in 64 KiB
-pages without exposing their `WebAssembly.Memory` to the main thread.
-Positioned composition additionally reports retained source/frozen-source
-and returned-image byte counts; the normal persistent path returns no whole
-image bytes. Its client attaches the page-level manifest admission snapshot
-before settling. These counts identify owners, not allocator/RSS bytes, and
-separate worker peaks must not be added as simultaneous physical memory.
-
-The browser codec admits at most 16 MiB of module input per private copy.
-Inspection can overlap two such copies; this is not a 16 MiB total limit or
-an image-capacity bound. Control input is copied through an exact 64-byte
-span. Stream input is copied into at most one owned 1 MiB chunk, with an
-additional transferred window of at most 64 KiB. Exhausted chunks are
-released before awaiting another input. Captured, validated lengths and
-fixed-length views keep growable shared backings from enlarging a copy
-after admission. Copying does not provide an atomic snapshot against
-concurrent producer writes. The producer's original buffers and iterator
-retention remain caller-owned and outside these private-copy bounds.
-
-Optional codec memory observations arrive after storage-close processing;
-the client invokes its observer after requesting worker termination.
-Neither that request nor this diagnostic proves physical reclamation.
-Diagnostic failure must not hide a storage error or turn an uncertain close
-into permission to delete the staged target.
+The browser's image stager writes a downloaded image to OPFS in a disposable
+worker. It admits at most 16 MiB of module input. Stream input is copied into
+at most one owned 1 MiB chunk, with an additional transferred window of at most
+64 KiB. Exhausted chunks are released before awaiting another input. Captured,
+validated lengths and fixed-length views keep growable shared backings from
+enlarging a copy after admission. Copying does not provide an atomic snapshot
+against concurrent producer writes. The producer's original buffers and
+iterator retention remain caller-owned and outside these private-copy bounds.
 
 Both host APIs expose `getStorageMetadataMemoryUsage()`, returning
 `used`, `peak` and `limit` for the kernel worker's shared host-storage
 metadata pool. These are modeled JavaScript-retention credits, separate
-from Rust admission and actual process memory. The saved-image manifest
+from Rust admission and actual process memory. The image-metadata
 operation pool and caller-owned results are outside this worker pool.
 
-Snapshot export admits its traversal stacks, visited/emitted inode maps,
-declared-archive identities, copied pending names, symlink/deferred metadata
-and retained content-source records in the common I/O allowance. Move-only
-buffers admit old/new growth overlap before moving owners; refusal destroys
-only the unpublished export plan, leaving the live tree available for retry.
-Traversal credit releases when planning ends. Content-source credit remains
-with the streaming plan until EOF, cancellation, replacement or reset. Writer
-inode-table and superblock payloads use the same admitted storage and retain
-their credit in the finished image. Inode-table growth is prepared before its
-allocator counters change. Materialized writer blocks, compressed pointer-run
-vectors, fallback pointer pages and directory-index vectors use the same
-move-only buffers. Their map nodes and content-extent records use fallible
-prepared AVL entries admitted against that I/O pool, rather than infallible
-standard B-tree insertion. Pointer expansion admits both its old runs and new
-page before replacement. Materialized blocks retain only their occupied byte
-prefix, expanding under old/new admission; emission synthesizes the unchanged
-zero tail rather than retaining a full 4 KiB for every small directory. Legacy image
-export retains one directory cursor per level and keeps content references
-only for files with bytes to stream. If the normal checked-image cache
-cannot admit a page while the export plan is live, the export holds up to
-one data page and one index page in the temporary I/O budget. These pages
-use the same verification as ordinary reads and release with the export
-plan at EOF, cancellation, replacement or reset.
-Directory append, record splitting and indexed-slot reuse prepare destination
-growth before modifying existing records or consuming a valid free slot.
-Directory-index credit ends before deferred-section sealing;
-the finished image retains block, pointer and extent credit until it drops.
-The current deferred-section writer candidate prepares each record/archive's
-node and actual owned field capacity against the same I/O pool before copying
-or namespace publication. The fixed 8 MiB SDEF metadata cap separately charges
-actual record/archive counts and field lengths, not phantom vector capacity.
-Buffered and streaming serialization share validation and field emission.
-Production encoding drains prepared nodes through one admitted 4 KiB packing
-buffer; it does not retain a complete encoded section beside its input fields
-and output blocks. Removed values retain their credit until their bytes drop.
-
-Pending metadata also reserves 256 KiB of finalization headroom plus the
-projected output blocks' concrete map-node charges within the existing I/O
-allowance. Preparation reserves only each increment; publication merges it
-allocation-free. Encoding releases that reservation before actual output
-allocation, while retiring input owners supplies later capacity. The reserve
-covers packing, the superblock and a maximum-sized record's output burst;
-output-node charges account for overhead accumulated across the whole section.
-It is reserved admission capacity, not another resident payload or an increased
-profile limit. Declaring even an empty section is fallible and prepares its
-hidden inode before publishing the declaration. Subsequent inode creation
-prepares backing for the eventual hidden inode without assigning its number or
-extending visible table length. Geometric table growth can fall back to exact
-required capacity under pressure, still admitting old/new backing together.
-
-Snapshot traversal and identity maps retire before writer finalization. A
-failed plan retries once after `ENOMEM` only if reclaiming disposable verified
-read/proof and journal-read caches actually releases I/O credit; ordinary
-dirty data and authoritative journal state are not evicted. The retry returns
-its actual result, including provider failures. These writer changes have
-focused native evidence; current Node/browser/product acceptance is separate.
-They do not establish whole-system memory bounds or RSS accounting.
+Exporting the in-memory tree writes a KIFS v3 volume to positioned storage
+(`crates/runtime-core/src/rootfs/kifs_import.rs`), and by default compares the
+finished volume with the tree before the caller gets it. Its working memory
+spends the common I/O allowance. A failed export discards the unfinished volume
+and leaves the live tree available for retry. A saved computer's disk is copied
+as it is (`crates/runtime-core/src/kifs_v3/image_copy.rs`).
 
 Rootfs directory names own preallocated AVL nodes rather than inserting into
 a standard B-tree after commit. Preparation first admits the existing
@@ -4073,7 +3877,6 @@ allocation returns `ENOMEM` and releases both the name and its credit. A
 compile-time assertion keeps twice the concrete node size within that model.
 Publication only links/rotates prepared nodes; replacement retains the prior
 key and releases unused preparation. Removal frees nodes without allocating.
-Existing namespace/recovery credit exchanges include that prepared ownership.
 
 Directory lookup, insertion, removal and exclusive successor queries are
 ordered tree operations. Forward/reverse iteration uses fixed reference
@@ -4086,169 +3889,45 @@ fallible concrete allocation/initialization transferred into `Box` ownership.
 Depth-first namespace traversal saves compact immutable key-range bookmarks,
 not full iterator stacks at every ancestor. Resume reconstructs the bounded
 iterator paths from those keys. The existing 16 KiB traversal-scratch test
-keeps its original bound. Journal maps and other scratch still need admission;
-these mechanisms do not establish allocator/RSS bounds or measured speed.
+keeps its original bound. These mechanisms do not establish allocator/RSS bounds or measured speed.
 
-Retained base-directory keys used by journal compaction are admitted too.
-They distinguish required base-name tombstones from disposable history.
-Rust stores them in an AVL tree with logarithmic lookup/insertion and
-logarithmic call depth, independent of filesystem path depth. Each prepared
-entry reserves twice its concrete node size and owned name capacity from the
-resident metadata ledger. Both the name reserve and the aligned node allocation
-are fallible; a null allocation returns `ENOMEM` and releases ownership.
-The node is allocated with its exact layout and transferred to `Box` only
-after initialization, so normal drop reclaims both children and its credit.
-Namespace mutation prepares nodes before journal commit, then links them
-without allocating. New directory names and retained nodes are staged against
-temporary headroom, then atomically exchange credits with names the transaction
-removes. Rejected admission leaves the namespace unchanged; a failed commit
-reverses the exchange before returning. Publication consumes the admitted
-removals. This lets unlink reclaim metadata at the resident limit instead of
-requiring extra resident space for its base-name tombstone. Recovery admits
-the retained set before publishing its namespace.
-Compaction filters/rebalances existing nodes without allocating and releases
-removed entries' credits. These charges do not prove a whole-process RSS bound
-or admit the aggregate journal/index state listed above.
+A saved computer records which generation of its disk is in force
+apart from the generation's own seal. Two fixed 128-byte activation
+controls name it by publication sequence, base digest, generation, slot and seal.
+Recovery selects only that generation; a damaged volume or seal does not permit
+mounting an older one. Without controls, unexplained generation files refuse
+recovery.
 
-Journal transaction publication also prepares its metadata, block-location
-and checkpoint-invalidation nodes before writing. These three ordered maps
-use fallibly allocated AVL nodes. All record decoding, owned name/value copies
-and node preparation precede the storage write and flush. Successful flush
-publishes only prepared ownership, cache invalidations and revision scalars;
-zero-fence minima reuse their prepared eight-byte values. A preparation
-failure returns `ENOMEM` without poisoning the writer or publishing the
-transaction, so it may be retried. Storage write/flush errors retain the
-existing sticky-failure behavior. Replay propagates node-allocation failures
-before changing the mounted namespace or truncating a valid journal.
-
-The transaction encoder validates and computes its entire size before
-allocation, rejects frames above 1 MiB, and reserves the encoded output
-fallibly. Decoding validates the whole payload before exposing borrowed
-records, without allocating a decoded record vector or copying its names and
-values. Replay prepares owned metadata only when retaining it, and hashes
-file blocks directly from the frame before preparing their location nodes.
-Indexed verification and legacy-conversion callbacks borrow record payloads.
-Compacted block and metadata index cursors share one fallibly grown frame
-buffer capped by the 1 MiB transaction limit. They emit one record at a time
-rather than retaining a second pending-record vector; only an emitted
-metadata directory key needs a bounded fallible name copy. A malformed record,
-count, checksum or fixed-mode metadata record fails before the cursor emits
-any entry from that transaction. A failed buffer/name allocation terminates
-that cursor with `ENOMEM` without rewriting its source; a fresh cursor can
-retry. No throughput or whole-process peak-memory improvement is implied.
-Checkpoint metadata-key decoding likewise fallibly copies its bounded name;
-the index's two page buffers remain fixed-sized. Journal map iteration and
-bounded block ranges use fixed reference stacks rather than heap traversal
-buffers. These changes remove post-flush allocation from journal state
-publication. Journal map ownership is now charged to a shared profile-aware
-state budget, including preparation and retired replacement ownership;
-remaining cache/scratch and recovery/snapshot peaks still require aggregate
-admission and measured process-memory acceptance.
-
-Journal read-block, dirty-block and metadata-cache slot vectors are now
-fallibly reserved at their 64-entry limits before opening can write even a
-new journal header. The dirty-file-size table is a pre-reserved sorted
-64-entry vector rather than an allocating B-tree. Publication and LRU moves
-assert a reserved slot and cannot grow those tables. Resident block payloads
-are 4 KiB each; metadata values are at most 4 KiB and cached directory keys at
-most 255 bytes. Indexed value lengths are checked before copying. These are
-per-journal entry/payload bounds, not measured allocator/RSS guarantees.
-
-Read misses, returned/cached metadata copies, write-block preparation, sync
-batches and eviction batches use fallible reserves and copies. Metadata
-cache hits clone their result before changing LRU order; a failed miss does
-not evict a valid entry. Eviction stages only victim keys and one copied
-payload per victim, not two copies. All fallible staging precedes victim
-commit, removal and acceptance of the new chunk. Allocation failure preserves
-accepted dirty bytes and sizes for read/retry without poisoning the journal;
-a large write returns only a prefix already accepted by earlier chunks.
-Storage write/flush failures keep their separate sticky-error policy.
-Aggregate profile-aware journal/map/cache budgeting and whole-process peak
-acceptance remain separate work.
-
-Boot can retry a memory-limited journal through the bounded Rust legacy
-converter even below the byte-based conversion threshold. This is permitted
-only when Rust reports that the failed recovery did not publish namespace,
-allocation-statistic or FIFO changes. The host reads that scalar immediately
-after `ENOMEM` in the same kernel entry and attaches it to the rejection;
-an unqualified resource error is not retry authority. Rust clears this state
-before publication, on reset, and when refusing an already active mount.
-The scalar export is included in the branch's ABI 55 snapshot.
-FIFO-registry allocation now completes before this publication boundary.
-A refusal there can therefore qualify as pristine; once namespace changes
-publish, recovery still cannot reuse the kernel after a later failure.
-
-The host attempts at most one conversion for that rejection, into a separate
-slot that preserves verified fallbacks. Rust validates and converts the
-source, then the host seals/verifies the target and mounts it before selecting
-the new generation. Failed conversion, quota exhaustion or rejected target
-leaves the source in place and fails closed; a target rejection alone does not
-prove source corruption. It must not select an older generation merely
-because the newest exhausted memory. A failure after namespace publication
-does not qualify and still requires a fresh machine boot. This retry is not
-an aggregate memory bound or proof that any live namespace fits its profile.
-
-The current candidate records generation activation independently of seals.
-Two fixed 128-byte activation controls bind publication sequence, base digest,
-generation, slot and immutable seal digest. Recovery selects only that
-identity; a damaged activated seal, index or committed journal does not permit
-mounting an older retained journal. Native Rust validation remains authoritative
-for journal and index contents. Without controls, unexplained damaged generation
-data refuses recovery rather than proving that an older source is fresh.
-
-Before target mutation, selection anchors the current source and repairs both
+Before it writes a new generation, compaction repairs both
 control replicas. A degraded pair repairs its missing or stale replica first,
 never overwriting the sole newest record first. Activation and both control
 write/truncate/flush operations run synchronously before guest dispatch. An
-unconfirmed activation synchronously poisons the kernel-entry gate before any
-queued continuation can run, even though worker termination is asynchronous.
-The host retains possibly aliased target handles instead of truncating them.
+unconfirmed activation stops the writer in the same kernel entry, before any
+guest can run, and the host is told to end the machine. The files stay as they
+are: the next start decides from what the disk holds.
 
-Activation owners are terminal after publication failure or close. Failed
-descriptor cleanup retains one bounded, charged quarantine obligation; further
-acquisition refuses rather than losing descriptor ownership or retrying a
-potentially reused numeric descriptor. Realm teardown is the final release
-boundary when close cannot be proven. Generation metadata charges include
-the two controls and their owner.
+A file that cannot be closed or removed is reported and left, and the next
+start or compaction tries again. The host ends the realm that owns a handle it
+could not close.
 
-These host publication changes apply to both Node and OPFS within the
-ABI 55 candidate. Earlier prototype hosts that ignore the controls are
-not supported writers or downgrade targets. Checksums detect damage; they do
+The records apply to both Node and OPFS. Checksums detect damage; they do
 not reconstruct lost data or detect coordinated replay of every control and
 data file. Browser flush still does not establish OS/device power-loss safety.
 The [durability contract](persistence-durability.md#release-acceptance-map) describes
 recovery coverage and the limits of application-level checks.
 
-Journal state has a separate admission budget from live namespace metadata:
-both hosts configure the smaller of 32 MiB and one eighth of the kernel
-address-space ceiling. Each prepared map node reserves twice its concrete
-node size plus twice its owned key/value capacities before allocation; a
-metadata record reserves before copying its borrowed name/value. Published,
-staged and retired replacement nodes all retain credit until their ownership
-drops. Replacement exchanges whole nodes, preserving the credit for the old
-key/value until that retired entry is destroyed. Truncation pruning, checkpoint
-release, failed preparation and mount reset release the corresponding credits.
-
-The journal budget includes a fixed 256 KiB writeback reserve, unavailable to
-ordinary state preparation. Bounded dirty-block/size flushes and at most 64
-small inode timestamp records may use it if ordinary admission is full. These
-already accepted changes can drain without admitting further writes or new
-timestamp owners while the reserve is in use. Timestamp writeback also bypasses
-the active-tail limit, like dirty-block flushing, rather than stranding a
-pending sync behind admission intended for new mutations. Allocation or I/O
-can still fail and must be reported; this reserves admission, not physical RAM.
-
-The 63 MiB active journal tail bounds admission of new persistent mutations;
-it is not filesystem capacity. At that bound Rust returns an internal `EAGAIN`
+The redo log bounds admission of new changes; it is not filesystem capacity.
+When a change does not fit, Rust returns an internal `EAGAIN`
 and records a compaction request. The shared kernel worker consumes the request
 through `kernel_rootfs_take_compaction_request`, retains the syscall's copied
-arguments and existing descriptor retry authority, and asks the live compactor
-to run immediately. Both Node and browser wait for that handoff rather than
-the two-second background poll. Concurrent waiters share one compaction.
+arguments and existing descriptor retry authority, and asks for a compaction
+at once (`kernel_disk_compact`).
+Both Node and browser wait for its end rather than for the check that follows
+every periodic writeback. Concurrent waiters share one compaction.
 The compactor's ordinary failure backoff does not delay a demand request.
 A host write of a whole file (`write_vfs_file`, used for example when an
 Activity installs its assets) waits the same way and then resumes at the
-chunk the overlay refused, which accepted none of that chunk's bytes
+chunk the disk refused, which accepted none of that chunk's bytes
 (`rootfsWriteFileWaitingForCompaction`). Restarting from the file's start
 could never fit a file larger than the bound into one kernel entry.
 
@@ -4259,24 +3938,10 @@ existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity
-checks still reject writes that do not fit. Dirty data and timestamp flushing
-continue to bypass tail admission, so compaction can drain accepted state.
-No journal, checkpoint or activation-control disk format changes.
+checks still reject writes that do not fit.
 
-Rust reports pressure at half the ordinary state allowance or whenever the
-writeback reserve is used. Node and browser boot/live compaction consult that
-decision even below the serialized-byte threshold. Production resizable
-compaction streams its metadata into the target rather than building another
-resident metadata map. At activation, retained base-directory keys validate
-their checkpoint lookup decisions into existing tree nodes first; only after
-all lookups succeed does a no-allocation prune remove keys and release credit.
-A lookup failure leaves all keys/credits intact. The convenience Rust
-`compact_metadata_into` mode still retains its intermediate metadata within
-the same admission limit; production uses the streamed reachable-metadata mode.
-Journal cache slots and clean/dirty payloads, retained metadata-cache ownership,
-encoded/replayed transaction frames and prepared-publication vectors now share
-an I/O admission pool with ordinary and archive verified-read tables, chunks
-and streaming verification buffers. The pool also owns retained mapping
+Buffered file data and metadata, ordinary and archive read tables, chunks and
+buffers share an I/O admission pool. The pool also owns retained mapping
 baselines and inherited child state, not only disposable cache. Both hosts
 configure the smaller of 128 MiB and one eighth of the existing kernel ceiling
 (128 MiB on desktop, 96 MiB on constrained). This changes admission capacity;
@@ -4284,15 +3949,11 @@ it neither preallocates those bytes nor enlarges a Wasm memory maximum. A fixed
 2 MiB slice is reserved for dirty
 writeback cloning, framing and publication scratch; ordinary cache fills cannot
 spend it. Accepted dirty data can drain when ordinary admission is exhausted.
-This is distinct from the journal-state node reserve described above.
 
 Typed I/O buffers reserve twice their actual vector capacity, retain credit
 through consuming iterators, and forbid growth without admission. Frame-buffer
 growth admits both old and replacement allocations before copying, preserving
-the original on refusal. Cached metadata reserves names and values before
-copying them; payload credit lives with the retained cache entry. Failed ordinary
-transaction admission happens before journal publication and does not poison
-the writer. Physical allocation and storage operations can still fail.
+the original on refusal. Physical allocation and storage operations can still fail.
 
 Descriptor heap slots, blocked-FIFO waiter nodes/paths and depth-sized
 namespace-walk buffers also use ordinary I/O admission, never the writeback
@@ -4588,69 +4249,16 @@ allocation-free mutable visitors, and wait selection reads the first matching
 status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
 
-Clean journal reads evict old payloads before retrying admission. Verified reads
-reclaim their local chunks, then can reclaim other read-cache owners. Journal
-cache reclamation uses a nonblocking lock attempt so nested I/O cannot deadlock
-on a journal already borrowed by its caller. Persistent writes reclaim clean
-read caches at half ordinary I/O allowance before staging another chunk. These
-operations never discard dirty data, pending file sizes or journal state.
-No workload-performance or process-RSS claim follows from this policy.
-
-Compaction and legacy-conversion mutation batches also admit their slot arrays
-and owned name/value capacities before copying. Successful flush releases the
-batch payload credit; failed flush retains it with the still-owned records.
-Direct journal writes and truncation use the same ownership discipline. Indexed
-metadata walks admit their value buffer before visiting a record. Inode-record
-encoding uses fallible allocation; bounded timestamp batches and generation
-vectors use writeback-scratch admission, so ordinary exhaustion cannot strand
-already accepted data and timestamps.
-
-Legacy external sorting admits its prescan, run, cursor, serialization, merge
-and copyback buffers. Prescan buffers drop before sorting; run-generation
-buffers drop before merge passes; emission batches/cursors drop before index
-construction. This avoids retaining all phase workspaces simultaneously.
-The 4,096-record sort run and storage formats are unchanged. Native conversion
-tests exercise odd/even merge-pass counts under a 6 MiB ordinary allowance,
-including source preservation and indexed reopen. These are admission-credit
-observations, not process RSS. Rootfs compaction's live-inode planning vector
-uses namespace temporary admission before initializing the target journal.
+Verified reads reclaim their local chunks when admission refuses, then can
+reclaim other read-cache owners. Persistent writes reclaim clean read caches at
+half ordinary I/O allowance before staging another chunk. These operations
+never discard dirty data. No workload-performance or process-RSS claim follows
+from this policy.
 
 This pool does not yet cover every filesystem allocation. Remaining work
-includes caller-owned metadata results and checkpoint-structure ownership,
-snapshot/recovery union peaks, FIFO resources and transport bookkeeping. Some
-internal allocations remain infallible. Actual whole-process peak and workload
-acceptance remain open. ABI stays 51; image, journal and checkpoint formats
-are unchanged.
-
-Namespace recovery prepares its final changes and link counts before clearing
-FIFO registrations or publishing created inodes. Replay vectors, owned key
-copies and iterative directory-graph validation use fallible temporary
-admission; graph validation does not clone the namespace into nested maps.
-Unchanged names need no new ownership, and value-only updates retain their
-existing owned keys. New keys are staged under temporary headroom. Before
-publication, Rust atomically exchanges their credits with credits for base
-keys being removed, checking both resident and temporary limits. A rejected
-exchange restores the old credits without changing the tree. This avoids
-charging both old and replacement names against the resident limit during
-recovery. It does not yet bound every recovery structure or guarantee that
-every live filesystem can reboot at its exact resident budget: the union of
-base and live journal-created inodes and their fields remains a separate peak.
-
-Recovery reconstructs created inodes referenced by the final namespace, not
-every inode ever described in the journal. A bounded metadata cursor merges
-checkpoint and tail records while allowing individual inode lookups between
-steps. Cursor buffers have fallible temporary admission and reject oversized
-values before copying them. Base indices, scalar updates, referenced IDs,
-created descriptors, eligible sizes and allocation totals are also admitted
-temporary vectors. Detached directory tombstones may be skipped only after
-their parent descriptor has been validated as a directory. Unused inode
-descriptors and orphan file-size/block owners still undergo semantic
-validation; malformed, unknown or nonregular data owners remain errors.
-The highest described inode number advances allocation even when its object
-is not reconstructed, preventing reuse against retained journal records.
-This removes the deleted-inode reconstruction peak, not the remaining
-base-plus-live arena/field peak or unadmitted journal structures. Retained
-base-directory keys now use the separately described fallible AVL admission.
+includes caller-owned metadata results, FIFO resources and transport
+bookkeeping. Some internal allocations remain infallible. Actual whole-process
+peak and workload acceptance remain open.
 
 A deferred file is one the image names but does not carry: a URL-backed lazy
 file, or a member of a lazy ZIP archive. The image records its real size, the
@@ -4660,13 +4268,22 @@ kernel to resolve the URI: it asks the host (`host_resolve_resource`), the host
 resolves it through its lazy transport (`buildRootfsResolution`) and hands
 every byte to the kernel (`kernel_resolve_data`), and reads answer `EAGAIN`
 until the kernel holds and has checked the bytes; the guest's ordinary retry
-then finishes the read. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. A member moves out
-of that cache into its file when the file is materialized, so one copy of the
-member stays resident, not two. When the kernel heap cannot hold the archive,
-the extracted member or the materialized file, the read fails with `ENOMEM`;
-the kernel survives and a later read can succeed once memory is free.
-Persistent roots use the bounded positioned path below. Archives may be sealed into atomic
+then finishes the read. Every root decodes archive members through the bounded
+positioned path below, from the resolver's copy of the archive, whose digest is
+checked first. Ephemeral roots also keep whole decoded members in kernel
+memory, because a compiler or linker runs again for each file it builds, and
+decoding it from the start each time took two to three times as long. The kept
+members may take twice the I/O limit, a quarter of kernel memory; past that,
+the least recently read ones are dropped and decoded again when next read. The
+limit exists because the members share kernel memory with the files a guest
+writes: without it, a machine that ran several large compilers in turn filled
+its memory with programs it no longer ran. A member moves out of that cache
+into its file when the file is materialized, so one copy of the member stays
+resident, not two. A read of a member too large to keep, or that the kernel
+heap cannot hold, decodes only what it asks for. When the heap cannot hold a
+file that must be materialized, the operation fails with `ENOMEM`; the kernel
+survives and a later one can succeed once memory is free.
+Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -4684,7 +4301,7 @@ and unlimited scratch mounts currently report nominal, constant capacity and
 free space; they do not measure live allocation or available host memory.
 
 Persistent digest-declared reads do not turn deferred descriptors into embedded
-checkpoint content. A deferred resource belongs to the kernel from its first
+file content. A deferred resource belongs to the kernel from its first
 byte (`runtime-core::resolved`). The host resolves the URI the image recorded
 by whatever means it has and hands the bytes over as they arrive
 (`kernel_resolve_data`, at most 64 KiB per call, a transport limit); the
@@ -4750,12 +4367,12 @@ capacities and overlap separately when measuring filesystem retention.
 Backward seeks resume a retained checkpoint or decode the uncovered prefix
 again; compressed random access is not constant-cost. URI rejection clears
 raw/file proofs, directory indexes, and decoder state together. Activating a
-persistent mount also drops whole-archive caches warmed while ephemeral.
+persistent mount also drops the decoded members kept while ephemeral.
 This cannot shrink a Wasm memory that already grew before activation.
 
 The 96 MiB stored/DEFLATE integration fixtures stream from private server files
-instead of allocating complete bodies, then read through guest `dd`, strict
-journal recovery, and a positioned checkpoint under a 64 MiB kernel ceiling
+instead of allocating complete bodies, then read through guest `dd` and again
+after a restart under a 64 MiB kernel ceiling
 on Node and all three browser engines. These are bounded-path functional
 checks, not aggregate peak-memory or sustained-workload benchmarks.
 Caller-owned closed-asset bundles and aggregate recovery/export scratch still
@@ -4797,166 +4414,68 @@ an unavailable deferred source after reboot, and consume separate physical
 storage quota. Transport storage preserves `ENOSPC`, `ENOMEM`, and `EROFS`
 rather than reporting every failure as `EIO`.
 
-Every deferred `/` fetch, with or without a spool, follows one timing policy
-on both hosts (`withLazyResponse` in `host/src/vfs/lazy-fetch-bytes.ts`). A
-fetch has two phases with separate deadlines:
+The kernel decides how a deferred file is fetched
+(`crates/runtime-core/src/resolved.rs`). A host makes one try per request
+(`host/src/vfs/deferred-fetch.ts`): it hands over each piece with
+`kernel_resolve_data` and reports the outcome with `kernel_resolve_end`.
 
-- **Preparation** is local work a transport must finish before it can request
-  an address. Node uses it for repository-served images: the first lazy read
-  resolves every lazy asset in the image in one batch, which can regenerate
-  the program index. Preparation moves no bytes, so it has no inactivity
-  deadline. It has a 10-minute ceiling so that a wedged resolver fails rather
-  than hangs. It runs once and is not retried.
-- **Transfer** (the request, its retries, and the body) has a 30-second
-  inactivity deadline that starts when preparation ends. Only positive
-  received bytes renew it, after the spool, if any, has staged them. Empty
-  chunks, response headers, observer notifications, and retry attempts do not.
+- **Tries.** A broken connection, a timeout, or a busy source (HTTP 408, 429
+  and 5xx, which a host reports as `EAGAIN`) gets up to three tries, 250 ms
+  and then 500 ms apart. A `Retry-After` replaces the pause, up to 5 seconds.
+  Any other failure is final.
+- **Silence.** A source that delivers no byte for 30 seconds fails with
+  `ETIMEDOUT`. New tries, response headers and empty pieces do not extend
+  that time.
+- **Local work.** `host_resolve_resource` returns how many milliseconds of
+  local work may come first; the 30 seconds start when an empty piece says it
+  is done. Node uses this for repository-served images, where the first lazy
+  read resolves every lazy asset in one batch and may regenerate the program
+  index. It allows 10 minutes, and does not repeat work that failed.
 
-Either deadline reports `ETIMEDOUT`; with a spool, expiry also releases the
-serialized queue. Preparation, fetch, read, retry-delay, and cleanup waits are
-abortable, even if a custom fetcher or preparation ignores its signal or
-cancellation never settles. Late responses are discarded and cannot publish or
-modify staged bytes after cancellation. This cannot force a custom fetcher to
-release its own resources, nor interrupt synchronous work that blocks the
-worker's event loop.
+For the next try and for silence the kernel asks its host for a background
+step at a given time (`host_kernel_alarm`). A cancelled try cannot publish or
+change bytes, even when a custom fetcher ignores its signal. The kernel cannot
+make that fetcher release its own resources, nor interrupt synchronous work
+that blocks the worker's event loop.
 
-Because the transport bounds every fetch in flight, host-side readers that
-retry `EAGAIN` keep no clock of their own while one is in flight. That covers
-inspection, prepared exec, and spawn. They wait for the next settlement and
-read again. Their 30-second budgets count only `EAGAIN` with no deferred fetch
-in flight, which the deferred pipe does not produce. A reader clock that also
-ran during a fetch could only misjudge a slow but healthy fetch as stuck, such
-as a long preparation or a large download.
-Deferred readers share one settlement signal per active cohort. An untimed
-wait holds one promise reaction until that settlement. Timed waits
-(`waitForDeferredFetch`) register admitted, removable listeners rather than
-adding another reaction to every pending fetch. Timeout or settlement removes
-the listener and clears its timer; settlement releases the signal's retained
-metadata.
+Every resolution therefore ends, and host-side readers that retry `EAGAIN`
+keep no clock while one is under way. That covers inspection, prepared exec
+and spawn: `deferredFetchSettled` resolves at the kernel's next settlement
+(`host_kernel_wake` bit 2), and they read again. Their 30-second budgets count
+only `EAGAIN` with nothing under way.
 Shutdown closes creator admission and cancels deferred work before waiting for
 admitted creators to drain; otherwise a blocked lazy exec could prevent the
-normal dirty-file sync from running before forced worker termination. Transfer
-cancellation leaves completed spool sources readable through final mapping
-publication and dirty-file sync. Only final storage retirement closes those
-sources and releases their metadata; late transfers cannot republish entries.
+normal dirty-file sync from running before forced worker termination.
+Cancellation leaves completed files readable through final mapping
+publication and dirty-file sync. Only final storage retirement closes the
+scratch store.
 
 Each kernel worker has one shared host storage-metadata admission ledger,
 limited to the smaller of 16 MiB and one eighth of its configured kernel
 address-space ceiling. This is a separate, conservative JavaScript ownership
 model, not a deduction from Wasm memory and not an allocator/RSS measurement.
-URI limits, pending/ready/failed transport slots, queued spool requests, spool
-span identities and generation-discovery bookkeeping share this ledger.
-Admission precedes retention or storage acquisition and returns `ENOMEM`
-without treating the computer as corrupt or silently selecting an older
-generation. Serialized inspection snapshots and their decoded URI table
+URI limits, pending/ready/failed transport slots, queued spool requests and
+spool span identities share this ledger. Admission precedes retention or
+storage acquisition and returns `ENOMEM` without treating the computer as
+corrupt. Serialized inspection snapshots and their decoded URI table
 overlap while both owners are charged. Discard, failed admission and final
 retirement return the corresponding credit. A canceled custom fetch retains
 its pending ownership until its actual completion; cancellation is not proof
 that a caller-owned asynchronous operation has released its resources.
 
-Generation discovery streams OPFS directory entries or Node directory reads
-instead of collecting an unbounded directory first. A serialized generation
-operation admits identifiers before retaining candidate dictionaries or
-opening generation files. Failure rolls back its new identifiers; successful
-identifiers remain conservatively charged until machine retirement, including
-historical identifiers whose files have been removed. Ordinary compaction
-reuses its ring slots. There is no fixed generation-count cap independent of
-the shared budget. Seal writing, verification and prefix hashing each reuse
-one bounded data scratch buffer rather than allocating a new one per chunk.
-
 New positioned-image exports and decoded source staging use a streaming
 whole-image SHA-256 descriptor, independent of image length, rather than a
-retained array of per-MiB digests. Node and OPFS readers accept either the new
-descriptor or legacy chunk descriptors, but reject mixed metadata. Export
-flushes and reads the staged bytes back through bounded scratch before
-returning integrity metadata; positioned boot verifies the complete stored
-image before publication. These checks do not promise continual detection of
+retained array of per-MiB digests. After an export the kernel reads the
+flushed bytes back and hashes them (`kernel_rootfs_storage_digest`); a
+positioned boot has it check the complete stored image first
+(`kernel_rootfs_check_image`). These checks do not promise continual detection of
 storage changes after a verified immutable image has been opened.
 
-Container export streams length prefixes and borrowed metadata-section bytes
-directly into the caller's output window. It does not clone the retained
-metadata or build a contiguous trailer for each chunk. The original metadata
-owner stays charged; EOF and explicit cancellation release the export plan.
-This preserves ordinary container loading and the existing byte format.
-
-An experimental `runtime-core::persistent_image` envelope supplies Rust-owned
-streaming construction and demand-verified positioned reads for the fast-boot
-work. The new `rootfs::load_persistent_image` path mounts its logical VFSI
-payload and keeps the bounded verified cache for later file reads and image
-export. The source browser composer produces this envelope; the frozen
-WordPress checkpoint has not yet been rebuilt with it.
-Data and index pages are checked with CRC32C for accidental corruption. The
-header records that policy in its canonical identity. Images that recorded
-the retired, opt-in SHA-256 policy are refused with `EOPNOTSUPP`. Both readers
-retain one source and use bounded, I/O-admitted data/index caches whose
-budgets are independent of image size. The core writer owns one target, which may itself be an
-exclusive borrow, and returns an identity after flush. The positioned image
-module adds bounded stored-byte readback before releasing that identity to
-its host caller; crash-safe generation publication remains a separate step.
-CRC does not become cryptographic payload
-protection because the small header identity uses SHA-256.
-
-The positioned module's streaming writer is under integration. Its host
-imports are only positioned source reads and token-bound target size, read,
-write, truncate and flush operations. Rust constructs headers and checking
-trees, checks stored payload blocks in bounded steps, and refuses a nested
-writer operation before retaining any new target. The host retains the
-exclusive physical handle through completion or cancellation. Ordinary VFSI
-composition remains available and the default image module still has zero
-imports. `KandeloImageFs.createPositioned` and its
-`writePersistentImageTo`/`exportPersistentImageTo` methods expose this writer
-to both Node file and browser OPFS adapters, with separate write/readback
-progress. `createFromPositionedImage` can mount its output with an expected
-identity and bounded Rust caches. The source browser composer and checkpoint
-flow now publish these images through version 6 manifests. Header inspection in the
-Rust module admits a saved base using a bounded ordinary prefix supplied by
-the host, without another OPFS sync handle or a payload scan. The frozen
-WordPress demo has not yet been rebuilt with this integration.
-
-Clean base data/proof pages participate in Rust's shared I/O-pressure and
-export/compaction reclamation. Reclamation retains source/identity and cache
-records while dropping page storage and its admission credits; rereads must
-verify again. Cache growth refusal can reuse an already admitted same-kind
-page. It does not evict accepted dirty journal data or turn an actual
-resource refusal into successful I/O.
-
-Verified base state uses a separate lock from the rootfs namespace. Each
-positioned read holds that owner only through verification and copying, not
-through a filesystem walk or deferred-resource lookup. Rust retains one raw
-reader adapter; the host must keep its physical file handle/provider alive
-until that kernel generation is destroyed. Failed loads and plain-image
-replacement clear both the namespace and verified cache. Journal attachment
-requires the mounted envelope identity before opening journal/index storage.
-The kernel checks the physical envelope length and uses that bound identity
-without hashing the complete payload again. Ordinary VFSI mounting and its
-existing full-digest attachment path remain available.
-
-Node's `rootfsPersistentImageBinding` and browser
-`initFromOpfsImage({ persistentImageBinding })` carry the expected identity
-and explicit read-cache budgets to the shared worker. They are mutually
-exclusive with whole-image host integrity descriptors. In this mode the
-transport does no filesystem caching or hashing: Node reads positioned bytes
-directly and OPFS reuses one 64 KiB bounce buffer because browser storage
-APIs need an ordinary buffer rather than kernel shared memory. Rust checks
-the canonical algorithm, geometry, proofs and contents. Focused Node and
-Chromium/Firefox/WebKit tests cover native streaming creation, stored-byte
-verification, cancellation and real kernel-worker journal restart. Complete
-large-image, pressure and crash acceptance remain separate. The running
-WordPress checkpoint uses the existing publication format and whole-image
-checks.
-
-The source browser computer manifest's version 6 stores the checked-base
-identity, physical and logical lengths, checking policy, journal,
-initialization flag and safe-integer generation. Version 6 is the canonical
-source saved-computer envelope; the frozen checkpoint still uses version 5's
-whole-image digest. The current source rejects
-earlier prototype envelopes and recognized future versions without conversion,
-archive fallback or source-image recomposition; compatibility with those
-prototypes is not a supported contract. Ordinary product VFS image loading
-remains supported and is distinct from saved-computer envelope admission.
-Unsupported versions propagate as format errors rather than entering metadata
-corruption recovery. These are browser publication-envelope changes,
-not changes to KIFS, the Rust journal/index formats or guest syscall layout.
+The image module also has a build that works on files the host opens
+(`KandeloImageFs.createPositioned`), instead of on memory. Its host imports are
+only positioned reads and token-bound target size, read, write, truncate and
+flush operations. It hashes images as the browser stages them. The default
+image module has no imports.
 
 Whole-file host inspection uses a bounded ordinary result buffer rather than
 retaining every read chunk and allocating another whole-file merge. Node and
@@ -4974,45 +4493,9 @@ belong to the caller; the allowance is per operation, not a global budget
 for arbitrary numbers of retained results. Guest POSIX file reads remain
 separate and are not restricted by this host convenience-result allowance.
 
-The archived previous pair is not a recovery replica: it can lack later
-acknowledged writes. The new, still-unreleased coordinator separates that
-archive from an active binding in `<computer>.active.base.json`. Publication
-writes a checksummed prepared record containing the exact source and target
-manifests, commits the target primary, then commits the matching active
-record before returning success. Both controls identify the same latest
-base/journal; neither copies file data. The normal page repairs and activates
-a selected pair after native kernel admission but before starting services.
-Low-level callers must honor that writable-use fence as well.
-
-Rust owns the prepared/active binding transition rules and selection between
-primary, target and source. The browser submits a fixed 64-byte evidence packet
-containing versions, generations, initialization state and observed manifest/
-content equality; it does not decide which image is newest. Selection retains
-no native state and reads no image data. The disposable image-codec worker
-runs this policy through the existing native control export and terminates
-before returning the bounded result. The host still owns JSON serialization,
-manifest hashing, OPFS handles, locks, publication ordering and lifecycle.
-Resource and unsupported-operation errors propagate, rather than becoming
-damaged-control evidence that could authorize fallback.
-
-Automatic compaction and generation replacement retain their storage ownership
-and freshness checks. The browser does not expose a manual checkpoint
-controller. User-managed checkpoint and restore are possible future work;
-normal persistence uses journal flush and recovery.
-
-One damaged or stale control can be repaired using the other valid current
-control. A prepared target has not been exposed for writable use and can
-still have a proven fresh source; an active target cannot fall back to an
-older archive merely because that archive is intact. Missing or damaged
-latest payloads without a fresh copy cause explicit refusal, not reset or
-rollback. Journal-header inspection accepts canonical sealed-generation
-files after compaction retires the legacy journal; native admission still
-decides generation/index validity. Resource and unsupported-format errors
-are not treated as corruption. Two lost controls, or coordinated replay of
-both controls to an older internally consistent pair, cannot be repaired or
-detected solely by these local checksums. This is not a guarantee against
-arbitrary storage rollback, browser eviction or OS power loss. Publication
-fault coverage and release acceptance remain open in the persistence plan.
+Automatic compaction retains its storage ownership and freshness checks. The
+browser does not expose a manual checkpoint controller. User-managed checkpoint
+and restore are possible future work.
 
 Private browser composition bounds patch-text inputs to 1 MiB and transfers
 them through at most 64 KiB of image-module scratch per read. Configured assets
@@ -5023,14 +4506,6 @@ limits. Hash/refusal/cancellation errors discard the private composition before
 publication, even when native staging has already consumed earlier chunks.
 The host owns response intake; Rust remains authoritative for file operations.
 
-Container export has an explicit native cancellation operation. A failed host
-sink releases its admitted plan inside the owning kernel entry; a fatal Wasm
-failure does not attempt reentry. Builder iterator cleanup also cancels, using
-an exact owner so an abandoned older iterator cannot cancel a newer export.
-The additive cancellation export is batched into ABI 55; a host requiring it refuses
-an older kernel's export operation before starting a plan. Component limits and
-plan cleanup are not aggregate process-memory acceptance.
-
 The separate RXPT metadata stream traverses the mounted tree with an iterative
 stack and one reusable path, both admitted against the ordinary I/O allowance.
 It retains only an entry-count/length summary between reads, not an encoded
@@ -5039,20 +4514,9 @@ EOF, reset and cancellation release stream authority. This requires the
 existing quiescent-export gate: the summary is not a concurrent snapshot of
 arbitrary mutations. Lazy-entry enumeration uses the same borrowed traversal
 and writes its existing wire format directly into caller memory after
-preflight, including size probes and short-output checks. Returned journal
+preflight, including size probes and short-output checks. Returned
 metadata and archive payload copies carry I/O admission with their owners.
 These native bounds do not admit the host's decoded JavaScript object cohort.
-
-Resizable journal recovery validates its complete proposed namespace using
-virtual inode indices before planning physical arena slots. Only base inodes
-with no remaining names, open handles or mapping pins can supply reclaimed
-slots. Live base inode indices remain stable. The admitted slot plan reserves
-only genuinely additional capacity and supplies the same mapping to staged
-FIFO records and namespace publication. After every fallible preparation and
-name-credit admission succeeds, publication removes old names before reusing
-their directory-parent slots, installs created inodes, and applies the mapped
-namespace/link counts. A resource refusal before publication leaves the base
-tree intact; it cannot authorize journal fallback or silently reset a computer.
 
 Archive cohort verification borrows the binary payload's descriptor, group
 and member fields. Group/member tables spend the ordinary I/O allowance;
@@ -5065,21 +4529,15 @@ failure or an excuse to ignore a cohort. The wire format, canonical digest
 ordering and distinction between malformed and unauthenticated payloads are
 unchanged.
 
-Manifest reads check the serialized file size before `text()` or `JSON.parse`.
-A shared per-realm 64 MiB conservative metadata ledger admits parse/stringify
-overlap across locked operations, with an 8 MiB per-input serialized bound.
-The modeled charge is twelve times serialized UTF-8 bytes plus owner overhead;
-actual allocator/RSS acceptance remains separate. A manifest can refuse
-with `ENOMEM` below the per-file bound when its retained cohort or concurrent
-overlap cannot fit. This refusal is not corruption and cannot select an older
-generation. JSON serialization estimates escaped output before allocation,
-rejects cycles, deep nesting, accessors and conversion hooks, and retains the
-output's charge until its operation ends. The depth limit is 64. Canonical
-saved-computer manifests reject obsolete per-chunk digest tables rather than
-retaining or converting them. Returned positioned handles expose a
-constant-sized integrity descriptor; bounded composition/URL metadata belongs
-to their caller, not a retained image-sized chunk table. Saved computers use
-positioned loading; the former resident saved-image compatibility API is removed.
+The image module's JavaScript bridge checks the serialized size of image metadata
+before it parses it. A shared per-realm 64 MiB conservative ledger admits
+parse/stringify overlap, with an 8 MiB per-input serialized bound. The modeled
+charge is twelve times serialized UTF-8 bytes plus owner overhead; actual
+allocator/RSS acceptance remains separate. Metadata can be refused with
+`ENOMEM` below the per-input bound when concurrent overlap cannot fit. JSON
+serialization estimates escaped output before allocation, rejects cycles, deep
+nesting, accessors and conversion hooks, and retains the output's charge until
+its operation ends. The depth limit is 64.
 
 Nonpersistent boots retain the in-memory transport path. Caller-owned closed
 assets and custom fetch implementations can still allocate complete bodies;
@@ -5108,7 +4566,7 @@ closed-asset buffers are not covered by that kernel ceiling.
 
 If native length or digest validation rejects a deferred body, the kernel
 does not materialize it. It forgets those bytes and tells the host
-(`host_resolution_rejected`), which changes the download's progress from
+(`host_resolution_failed` with errno 0), which changes the download's progress from
 complete to error and emits a `vfs-integrity` host diagnostic (also visible
 on the console). A rejected body that may have come from a host cache is
 resolved once more with `cache: "reload"`, and the reader waits for that
@@ -5124,8 +4582,7 @@ belongs to Rust's size/digest checks, not the service worker.
 
 Transfer failures preserve their underlying transport cause in the shared
 Node/browser progress event rather than flattening HTTP, native size-bound
-and network failures into missing bytes. Terminal transport slots keep their
-existing bounded EIO policy. The UI retains unresolved errors ahead of active
+and network failures into missing bytes. The UI retains unresolved errors ahead of active
 transfers, including after remount, while successful transfers may fade. A
 dismissal acknowledges one observed event sequence; a later failure must be
 acknowledged again even if its URL and wall-clock timestamp are unchanged.
@@ -5144,8 +4601,8 @@ count and SHA-256 before boot.
 
 The host stages and reads kernel-owned files only through kernel exports
 (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
-`kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
-`kernel_rootfs_mkdir_parents`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
+`kernel_rootfs_prepare_directory`, `kernel_rootfs_stat_mode`,
+`kernel_rootfs_unlink_file`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
 certificate use these methods. Worker inspection uses
 the namespace methods below, including foreign mounts and cross-mount links.
 
@@ -5179,13 +4636,12 @@ exercise these rules but do not establish four-host guest DNS behavior. The
 libc resolver has not yet been changed to consume this file.
 
 For resizable persistent browsers, host-managed TLS provisioning runs after
-journal selection, recovery and any boot-time compaction, but before the worker
-reports readiness. Missing certificate directories and replacement certificate
-bytes therefore use the ordinary Rust journaled namespace and data paths,
-rather than leaving an ephemeral regular inode in a persistent tree. The
-managed certificate name is unlinked before replacement; this also handles
-read-only or digest-bound deferred base certificates without fetching their
-obsolete contents or weakening immutable-source checks. Sibling files remain
+the disk is open, but before the worker reports readiness. Replacement certificate bytes therefore use the ordinary
+filesystem paths of the disk, rather than leaving an ephemeral
+regular inode in a persistent tree. The managed certificate name is unlinked
+before replacement; this also handles read-only or digest-bound deferred base
+certificates without fetching their obsolete contents or weakening
+immutable-source checks. Sibling files remain
 guest-owned and survive certificate rotation.
 
 Optional TLS provisioning must not strand an otherwise usable full filesystem.
@@ -5193,9 +4649,7 @@ Only a native `ENOMEM` or `ENOSPC` followed by a successful persistence sync may
 continue boot with a public host diagnostic that guest HTTPS may fail. A failed
 sync, including a poisoned writer after an OPFS quota/flush failure, rejects
 initialization. An errno alone cannot distinguish those cases. Other errors
-remain fatal. The checked ancestor-creation helper preserves actual errors and
-partial prefixes, allows resizable journals and still rejects fixed-overwrite
-namespace mutation. These changes retain the ABI 55 export signatures.
+remain fatal.
 
 Host directory and lazy-resource inspection copy native snapshots under the
 shared host transport budget. Expected admission `ENOMEM` is captured inside
@@ -5335,17 +4789,13 @@ transfer observation, independent of native materialization.
 
 ### Default mount layout
 
-The canonical layout lives in `host/src/vfs/default-mounts.ts` as
-`DEFAULT_MOUNT_SPEC: MountSpec[]`: `/` is the writable image, and `/tmp`
-and `/run` are scratch mounts. `/var/run` links to `/run`.
-`resolveForBrowser` and `resolveForNode` validate a spec and
-return only the host-backed mounts that remain after the kernel's share is
-removed. The only image mount a spec may name is `/`. The tmpfs's prefixes,
-their root modes and owners (`/tmp` and `/dev/shm` `1777`, `/run` `0755`)
-and their `nosuid`
-come from `SCRATCH_MOUNTS` in `crates/runtime-core/src/tmpfs.rs`, not from the
-spec; the spec keeps them for the host side
-(`KERNEL_TMPFS_OWNED_PREFIXES` identifies the host-visible scratch entries).
+`/` is the writable image. `SCRATCH_MOUNTS` in
+`crates/runtime-core/src/tmpfs.rs` holds the kernel's scratch mounts, their
+modes and owners (`/tmp` and `/dev/shm` `1777`, `/run` `0755`), and all of them
+are `nosuid`. `/var/run` links to `/run`. Both hosts get this layout; the only
+thing a boot chooses about `/` is `rootfsNosuid`, which makes the kernel ignore
+its set-ID bits. Product manifests may name only scratch mounts the kernel has
+(`xtask` refuses another).
 
 Unlike the rest of the root filesystem, `/var/log` is bounded: the rootfs
 refuses a write or growing `ftruncate` that would take the regular files under
@@ -5362,7 +4812,7 @@ at boot, so an image without one has none. See "Filesystem" in
 Homes (`/home/maker` and `/root`), `/srv`, `/var/log` and `/var/tmp` belong to the root filesystem,
 not to scratch mounts. Their initial directories, owners and permissions come
 from the image (`rootfs.kandelo-manifest` for the canonical rootfs). Their contents use the
-same bounded caches and journal as other rootfs files on a resizable persistent
+same disk as other rootfs files on a saved
 computer; a memory-only computer still loses its rootfs changes at shutdown.
 These directories inherit rootfs mount flags, not the scratch mounts' `nosuid`.
 This is default mount policy on both hosts, not a new syscall or storage ABI.
@@ -5374,17 +4824,16 @@ tmpfs, preserving service and user directory permissions without restoring
 files, sockets or symlinks. Nested kernel mounts keep their own layouts.
 See [the filesystem layout](filesystem-layout.md).
 
-Node may also seed a strict descendant of a host-backed scratch mount through
-`NodeKernelHost.sessionSeedTrees`. The worker copies every quiescent source
-tree into opaque staging paths using new regular-file inodes and renames the
-completed trees into the private session before constructing any
-session-owned `HostFileSystem` backend or publishing `ready`. Symlinks,
-special files, overlapping destinations, image destinations, and destinations
-shadowed by another mount are rejected, and guest changes are never written
-back to the source. The kernel learns each host mount's prefix
-(`kernel_rootfs_set_foreign_prefixes`) so the rootfs does not claim it, and a
-directory handle for its root (`kernel_rootfs_set_foreign_mount_roots`) to
-walk from. When a foreign mount supplies a child of a rootfs directory, guest
+On Node, `extraMounts` mounts host directories and
+`NodeKernelHost.sessionSeedTrees` mounts private copies of them. The worker
+copies each tree, which must not change until `init()` resolves, into the
+boot's own session directory and mounts the copy at its destination. A tree
+with a symlink or a special file is refused, and guest changes are never
+written back. Before it loads the image, the host gives the kernel each mount
+point and a handle for its directory (`kernel_rootfs_set_foreign_mount_roots`).
+The kernel refuses a mount point that is not a canonical absolute path, is
+given twice, or that a scratch mount would hide.
+When a foreign mount supplies a child of a rootfs directory, guest
 directory reads and host namespace inspection expose its name even if the
 image has no entry at that mount point.
 
@@ -5508,7 +4957,9 @@ worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
 networking writes its generated per-session MITM root to
 `/etc/ssl/certs/ca-certificates.crt` through the kernel
-(`kernel_rootfs_mkdir_parents` + `kernel_rootfs_write_file`); the image-owned
+(`kernel_rootfs_write_file`). It does so only when the image already has
+`/etc/ssl/certs`, the directory a package with a TLS client installs; an image
+without it gets no certificate and no directory. The image-owned
 OpenSSL configuration and compiled-in `/etc/ssl/cert.pem` trust path remain
 unchanged. POSIX shared memory (`/dev/shm`) is tmpfs, so the browser host
 allocates no shared-memory buffer for it.
@@ -5516,16 +4967,16 @@ allocates no shared-memory buffer for it.
 ### Building images
 
 Images are written by the Rust image writer
-(`crates/runtime-core/src/kandelo_image_write.rs`), the same code that defines
-the format the kernel reads. TypeScript builders reach it through
+(`crates/runtime-core/src/rootfs/kifs_import.rs`), with the same code that
+reads and writes a saved computer's disk. TypeScript builders reach it through
 `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over
 `crates/kandelo-image-module`: a zero-import wasm module (it has no import
 section at all, which its build script verifies) staged as
 `local-binaries/kandelo_image_module32.wasm` by the local build. Node reads it
 from there; the browser fetches it once and installs it with
 `KandeloImageFs.installModuleBytes`. `VfsImageFilesystem`
-(`host/src/vfs/vfs-image-filesystem.ts`) is the interface builders and the
-image helpers in `host/src/vfs/image-helpers.ts` are written against.
+(`images/vfs/lib/vfs-image-filesystem.ts`) is the interface builders and the
+image helpers in `images/vfs/lib/image-helpers.ts` are written against.
 
 The bridge's whole-file `readFile` rejects lengths that do not fit its wasm32
 buffer arguments with `EOVERFLOW`, rather than silently reading a low-word
@@ -5544,21 +4995,23 @@ The nonpersistent copy-on-write backend remains resident: materializing a
 borrowed file must fit the native address space and available heap, or return
 `ENOMEM` before replacing the borrowed inode. Writes at unrepresentable
 resident-buffer offsets return `EFBIG`; reads beyond resident EOF return zero
-instead of wrapping onto the low word. This is distinct from the persistent
-overlay, whose positioned file offsets and logical sizes can exceed runtime
+instead of wrapping onto the low word. This is distinct from a saved
+computer's disk, whose positioned file offsets and logical sizes can exceed runtime
 memory.
 
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
+a KIFS v3 volume the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
 the growth ceiling the profile declares, and every Wasm program it carries
 must declare the kernel ABI. (The fork-artifact contract for fork-instrumented
 programs is still checked by the TypeScript artifact reader in
-`host/src/constants.ts`.)
+`host/src/constants.ts`. Its Rust port, `crates/wasm-artifact/src/fork_contract.rs`,
+is not yet used by the hosts or the image policy;
+`host/test/artifact-policy-parity.test.ts` keeps the two in agreement.)
 
 Image builds are reproducible. Files a builder stages without a time are
 stamped with Kandelo's reference instant, and builds that run software inside
@@ -5569,7 +5022,7 @@ the image boot their kernel with `imageBuildDeterminism`.
 `host/src/generated/abi.ts`): 1772944691, the commit time of the first
 Kandelo commit (`b44d42a0d7ff`, 2026-03-07T23:38:11-05:00). The image writer
 stamps files a builder stages with it unless the caller supplies a time, and
-`mkrootfs build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
+`cargo xtask vfs-image build` uses `SOURCE_DATE_EPOCH` when set and this value otherwise.
 It is not 0 because software reads a timestamp of 0 as "no timestamp": PHP's
 opcache refuses to cache a file whose mtime is 0, which silently emptied the
 build-time opcache warm-up of the PHP images. Images stay byte-deterministic
@@ -5583,9 +5036,13 @@ guest process and worker teardown has completed. The owning worker closes a
 snapshot gate before its first asynchronous wait, drains host-side mutations
 that started earlier, and rejects later spawns, materializing reads, writes,
 unlinks, and concurrent exports until serialization settles. The kernel
-streams the finished image of its live `/` (`kernel_rootfs_export_container_read`):
-the base tree with every guest change reconciled into it, sized to its
-contents with the growth ceiling recorded as a number. Scratch mounts are
+writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
+base tree with every guest change reconciled into it, sized to its contents
+with the growth ceiling recorded as a number. The volume is written at
+positions, so the host gives it a file or, for an unsaved computer, memory.
+Before it reports success, the kernel flushes the volume and reads both
+superblocks back. A tree that was not in a KIFS v3 volume before is also
+compared with the new one. Scratch mounts are
 recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
@@ -5593,32 +5050,18 @@ before destroying the host.
 `NodeKernelHost.exportBootableImage(path)` and
 `BrowserKernel.exportBootableImage(file)` take a live snapshot of the
 published root filesystem. The existing serialized kernel entry keeps guest
-syscalls pending while the exporter writes its plan and file contents to local
-staging storage. Writable shared mappings contribute the changes already
-published to the filesystem. Read-back verification yields to the worker
-event loop after staging so guest syscalls can resume. The same portable writer
-reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+syscalls pending while the kernel writes the volume to local staging storage.
+Writable shared mappings contribute the changes already published to the
+filesystem. Syscalls resume as soon as the file is written: neither the kernel
+nor the host reads it again. A computer saved before KIFS v3
+exports the same format. The writer resolves
 deferred file and archive URLs through the source machine's transport mapping
 without fetching their bodies, and writes those absolute addresses with their
 original integrity metadata. An export fails if a remaining lazy reference
 has no portable HTTP or HTTPS address.
 
-The file-export methods use a separately named synchronous borrowed-chunk
-path on both hosts. One ordinary host destination is allocated after entry
-admission and reused for the stream. Only `kernel-scratch.ts` can create its
-opaque capability; callers cannot adopt a kernel, process or shared backing.
-The lease validates its readable range and destination attachment before a
-direct copy, then expires before the file/hash sink sees the ordinary prefix.
-The sink must return synchronously without a value. Attachment is checked
-again after the sink; detachment or sink failure aborts the export without
-poisoning the kernel or publishing a replacement. Byte counts are captured
-before callbacks, including callbacks that transfer owned chunks. The
-original owned visitor and buffered export keep independent chunk ownership;
-they must not be switched to reused backing. File export bounds payload
-staging, not snapshot-plan or digest-list metadata.
-
 The shared kernel adapter also reuses one cleared 64 KiB transport backing
-across ordinary image, journal, index and compaction reads. Exact views use
+across ordinary image, disk and compaction reads. Exact views use
 captured intrinsic slots rather than caller-controlled species constructors;
 no provider receives live Rust memory. Nested borrowing refuses before
 changing the active window, and detached backing is replaced for retry.
@@ -5640,13 +5083,9 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| Web Stack (nginx, nginx + PHP, nginx + Python, Ruby todo, Redis board) | `web-stack-vfs.kandelo-disk` | `build-image-family.sh web-stack` | `kernel.boot` → `/sbin/kandelo-init <activity>` → dinit → the activity's services |
+| WordPress family (SQLite, MariaDB) | `wordpress-family-vfs.kandelo-disk` | `build-image-family.sh wordpress-family` | `kernel.boot` → `/sbin/kandelo-init <activity>` → dinit → the activity's services |
+| MariaDB | `mariadb-vfs.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
 | WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
 | LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
 | MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
@@ -5660,67 +5099,32 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.kandelo-disk` file carries a VFSI container
-(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
-Readers detect compression from the file header. The decoded layout is:
+**Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
+Readers detect compression from the file header. The decoded image is a KIFS v3
+volume, which starts with `KIFS`. Images from before KIFS v3, most of which
+start with `VFSI`, are refused with `EOPNOTSUPP`: build them again.
 
-```
-Offset   Size   Field
-0        4      Magic: 0x56465349 ("VFSI")
-4        4      Version: 1 or 2
-8        4      Flags: bit 0 = lazy files, bit 1 = lazy archives, bit 2 = metadata,
-                bit 3 = typed lazy archives, bit 4 = retired kernel lazy linkage (KLZY)
-12       4      V1: filesystem body length (N); V2: header size (24)
-16       8      V2 only: 64-bit filesystem body length (N)
-H        N      KIFS filesystem body (superblock magic "KIFS"); deferred-file
-                records live inside it in the SDEF section
-H+N      ...    Optional trailing sections, each a 4-byte length and bytes:
-                lazy-file JSON (bit 0), lazy-archive JSON (bit 1), image-metadata
-                JSON (bit 2), and the retired KLZY section (bit 4, refused at load)
-```
+An image is the volume format a saved computer uses
+(`crates/runtime-core/src/kifs_v3.rs`), with an all-zero identity because no
+computer owns it. Deferred files, archives and image metadata are records in
+the volume's tree. Loading verifies the checksum of every tree page before any
+path is visible. File contents are not read then; a read checks each block's
+checksum. A volume with a computer's identity is refused as an image (`EIO`):
+it is one computer's disk, and its journal may hold newer writes.
+Inode numbers are part of the volume, so an image that a build derives keeps
+the numbers of its base. A tree saved again without changes gives the same
+bytes. See
+[Starting a computer from an image](persistence-durability.md#starting-a-computer-from-an-image).
 
-`H` is 16 for v1 and 24 for v2. The writer preserves v1 for bodies that fit
-its 32-bit length and uses v2 only above that boundary. KIFS has a separate
-superblock version: v1 addresses 10 + 1,024 + 1,024² blocks per file, while
-v2 adds a triple-indirect pointer at inode bytes 124–127 and addresses another
-1,024³ blocks. The writer keeps KIFS v1 unless a file exceeds its limit; a
-VFSI v2 container may contain either KIFS version.
-On dereference, the kernel rejects nonzero data and indirect pointers outside
-the superblock's declared data-block range, so a damaged pointer cannot alias
-filesystem metadata or a trailing section. This is a bounds check, not a
-replacement for the staged image's whole-file integrity verification.
-Malformed directory records and incomplete terminal records now return `EIO`
-instead of silently omitting later names from a listing or lookup.
-Snapshot export leaves unwritten blocks of new journal-backed regular files
-unallocated in KIFS, so their logical size need not determine body size. The
-kernel records sparse block maps for image-backed regular files during boot
-and preserves their holes when exporting, including through journal changes.
-Growing or truncating and re-extending an originally dense image-backed file
-also leaves its new zero range unallocated in a composed snapshot.
-Node can boot a decoded `.vfs` file through `NodeKernelHost.rootfsImageFile`:
-the kernel worker owns a read-only, no-follow file descriptor and a bounded
-64-page positioned-read cache instead of copying the image into an
-`ArrayBuffer`. An optional staged-image integrity descriptor verifies every
-chunk before boot. The byte-array and default compressed-image Node paths
-still materialize their decoded images; external native writers can race a
-file-backed boot unless the caller keeps the source quiescent.
+Node can boot a decoded image file through `NodeKernelHost.rootfsImageFile`:
+the kernel worker owns a read-only, no-follow file descriptor instead of
+copying the image into an `ArrayBuffer`. The kernel caches what it reads
+(`page_cache.rs`). With an integrity descriptor (length and SHA-256 digest), it
+reads the whole image and refuses a damaged one before it loads it. The
+byte-array and default compressed-image Node paths still materialize their
+decoded images; external native writers can race a file-backed boot unless the
+caller keeps the source quiescent.
 
-### The retired kernel lazy-linkage section ("KLZY")
-
-`KLZY` was a binary copy, in the container, of the two facts in the JSON
-sections the kernel needs: a lazy file's real size, and an archive member's
-`(archive_id, source_path, size)`. It was written by the TypeScript image
-writer, which was deleted on 2026-09-17. Image builders now describe deferred
-files with an `SDEF` section in the image body (`crates/runtime-core/src/sdef.rs`),
-which carries the same linkage plus each file's address and digest.
-
-The kernel no longer reads `KLZY`. Its decoder was removed on 2026-10-02, and
-`rootfs::load_image` refuses an image whose container still carries the
-section (header bit 4) with `EINVAL`: such an image can only have been built
-before that change, so it is a stale artifact to
-rebuild rather than a format to keep reading. The bit and the section's
-structural constants (`VFS_IMAGE_KERNEL_LAZY_*` in `crates/program-abi/src/lib.rs`)
-remain defined so the refusal can name what it found.
 
 ## Networking
 
@@ -5833,7 +5237,7 @@ atomically with the returned control data.
 
 Loopback addresses are scoped to one Kandelo machine, but not every socket path is machine-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. IPv4 loopback unicast and IPv4 multicast have machine-wide cross-process delivery paths. IPv6 loopback datagrams and AF_UNIX datagrams remain process-local. Forked sockets retain their kernel-local bind reservations and local lookup targets, but host-backed UDP endpoint registrations are not yet shared or transferred between processes. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
 
-Routed virtual IPv4 addresses are explicit backend addresses. For example, the browser network lab attaches separate machines to addresses such as `10.88.0.2`, `10.88.0.3`, and `10.88.0.4`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
+Routed virtual IPv4 addresses are explicit backend addresses. For example, a browser network session puts its host at `10.89.0.1` and each joining computer at another address in `10.89.0.0/24`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
 
 libc resolves `localhost` inside the guest. It returns IPv4 and IPv6 loopback
 addresses according to the requested address family, even on an offline
@@ -5860,9 +5264,9 @@ bytes and is retired with its network connection.
 
 `LocalVirtualNetwork` (`host/src/networking/virtual-network.ts`) is an in-memory `NetworkIO` backend for multiple Kandelo machines in the same JS session. Each machine receives a `VirtualNetworkBackend` with a stable virtual IPv4 address and optional hostnames. The backend delivers UDP datagrams as bounded message queues and creates paired TCP streams for accepted connections. When a machine detaches, its listeners and endpoints are removed. Direct virtual endpoints observe an explicit connection reset; an accepted pipe-bridged endpoint currently maps that reset to EOF/EPIPE because the pipe ABI has no pending-socket-error channel.
 
-Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. The in-kernel loopback and local virtual transports retain an orphaned receive sink that discards later peer sends until the peer closes its own write half; they do not invent a fixed number of successful writes after FIN. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. Explicit receive shutdown remains a refusal path. Enabled `SO_LINGER` is rejected until reset and timed-close modes can be carried coherently through every transport.
+Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. The local virtual transport between machines instead discards later peer sends until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. Enabled `SO_LINGER` is rejected on host-backed TCP until reset and timed-close modes can be carried coherently through every transport.
 
-This backend is used by `apps/browser-demos/pages/network/`, which boots multiple local machines and verifies UDP datagram delivery with `nc -u`, TCP stream delivery with `nc`, and HTTP over virtual TCP with `curl`.
+Browser network sessions build on this backend: each computer's kernel worker runs a `RemoteVirtualNetwork` (`host/src/networking/remote-segment.ts`), which keeps routing and endpoint state in a `LocalVirtualNetwork` and exchanges traffic with the other computers over WebRTC. Node.js tests (`host/test/virtual-network-e2e.test.ts`) attach several machines to one network and carry packaged Netcat UDP and TCP traffic between them.
 
 ### Node.js
 
@@ -6138,65 +5542,95 @@ documented limitation).
 
 ABI version bumped 5 → 6 to capture the new `repr(C)` structs `FbBitfield`, `FbVarScreenInfo`, `FbFixScreenInfo`. See `crates/shared/src/lib.rs::fbdev` and `abi/snapshot.json`.
 
-## Mouse input (`/dev/input/mice`)
+## Input
 
-The kernel exposes a Linux `mousedev` PS/2 surface so unmodified fbdev software (fbDOOM, etc.) gets mouse input from the browser canvas. Direction is reversed vs. fbdev: events flow **host → kernel → process**.
+A host reports what happened at its keyboard and pointer
+(`shared::host_input_wire`, encoded by `host/src/input/host-input.ts` in the
+page). The kernel decides what it means, so every host shares the rules. A
+report wakes blocked readers once, after all of its records.
 
+### Keyboard
+
+A host reports key events and Rust gives them their meaning, so there is one
+key table for every host:
+
+```text
+ DOM keydown / keyup, or any window system's key event
+        │  position, value, modifier flags (`shared::host_input_wire`)
+        ▼
+ kernel_input_report        runtime_core::input::keyboard
+        │                    key table, held keys, remapped modifiers,
+        │                    keys held back behind a paste
+        ├──────────────────► /dev/input/event0  (input::dispatch)
+        └──────────────────► the terminal in front  (input::console)
+                             in its KDSKBMODE mode, through its line discipline
 ```
-   browser main thread                kernel-worker / kernel              user process
-   ─────────────────────              ──────────────────────             ─────────────────
-   canvas mousemove   ────►  postMessage("mouse_inject")
-                             kernel_inject_mouse_event(dx,dy,btn)
-                                                   ─────►  mouse::inject_event
-                                                           encode 3-byte PS/2 frame
-                                                           push to global VecDeque (4096 cap)
-                                                                                   ◄────  open("/dev/input/mice", O_RDONLY|O_NONBLOCK)
-                                                                                          single-owner via MICE_OWNER (second open from another pid → EBUSY)
-                                                                                   ◄────  read(fd, pkt, 3)
-                                                           drain bytes from queue
-                                                                                   ─────►  decode + apply (e.g. ev_mouse for fbDOOM)
-```
 
-The kernel buffers raw 3-byte packets — there is no userspace queue until the process allocates one and tells us about it, and a kernel-side queue lets `read()` complete synchronously without a host round-trip. The buffer is bounded at 4096 packets with whole-packet drop on overflow (≈10s at 400Hz). `poll()` returns `POLLIN` only when bytes are queued; `O_NONBLOCK` reads return `EAGAIN` when empty.
+The page keeps what a browser wants answered inside the event: whether the
+machine's screen owns it, and whether it may be the browser's own paste or copy
+chord. The terminal in front is that of the program that owns `/dev/fb0`; the
+kernel finds it by that program's session. With no such program no terminal is
+in front, because the page's terminal emulator sends each terminal its own
+characters. `KDSKBMODE` discards input typed in the old mode.
 
-Single-open semantics match real Linux mousedev exclusive-grab. The host inverts browser `deltaY` (browser positive-down → PS/2 positive-up) before injecting, so the kernel queue holds canonical PS/2 sign convention. ABI version bumped 6 → 7 to register the new `kernel_inject_mouse_event(i32, i32, u32) -> ()` export.
-
-Browser input ownership ends on window blur or source shutdown. The evdev
-source tracks delivered presses independently of keys queued behind clipboard
-negotiation, releases actual held keys before their modifiers, and discards
-undelivered queued keys when ownership ends. A keyup for a guest-owned key is
-forwarded using its original keycode even outside the capture gate, without
+Browser input ownership ends on window blur or source shutdown. The kernel then
+releases the keys the guest has seen pressed, ordinary keys before their
+modifiers, and discards keys held back behind a paste. The release of a held key
+is delivered with its original key code even outside the capture gate, without
 preventing browser behavior. Pointer-down modifier flags are reconciled in the
 capture phase before the Modeset pane injects its absolute pointer/button frame.
 The pane owns its own button state and releases both its legacy PS/2 and evdev
 feeds on cancelled gestures, lost capture, blur, or teardown.
 
-Browser pointer adapters reconcile the complete `buttons` snapshot on motion,
-press, release, and KMS re-entry. Overlapping button changes may arrive as
-`pointermove` rather than additional down/up events (see the
-[Pointer Events button rules](https://www.w3.org/TR/pointerevents3/#chorded-button-interactions)).
-A gesture must start on the owned surface before motion can introduce new
-presses; hover entry with a button held does not fabricate a click. A zero
-snapshot repairs missed releases. The Modeset pane tracks the gesture's pointer
-ID so another finger or a hovering mouse cannot clear its button state.
-Full snapshots release old buttons before
-introducing new presses, and both KMS pointer feeds place motion before the
-button edge. Node's translated-event input API and the kernel ABI are unchanged.
-The session KMS pointer adapter sends each complete evdev frame through the
-existing Node/browser batch transport: position records and their `SYN_REPORT`
-first, then changed buttons and their own `SYN_REPORT`. The worker preserves
-record order and schedules blocked-reader wake work after each complete frame.
-The worker and transport retain repeated updates; they neither coalesce motion
-nor drop frames. The kernel's event producer (`push_event`) then applies the
-filter of Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
+### Pointer
+
+```text
+ DOM pointer, mouse and wheel events, or any window system's
+        │  position or motion, size of the screen, button snapshot
+        ▼
+ kernel_input_report        runtime_core::input::pointer
+        ├──────────────────► /dev/input/event1  absolute axes 0..65535,
+        │                                       buttons, wheel detents
+        └──────────────────► /dev/input/mice    PS/2 packets, while open
+```
+
+The page keeps what belongs to the page: which pointer (a finger, a pen, a
+hovering mouse) owns a gesture, the pointer lock, and mapping a point of the
+page to a pixel of the mode. It reports nothing before the first frame, because
+there is no screen to aim at yet.
+
+**Position.** The absolute axes have one fixed range that is not the size of the
+display, as on a graphics tablet, so clients that read it once still work after
+a display change. Rounding up makes a client that divides back with integers
+get the same pixel. Locked motion moves the position too and stops at the edges.
+
+**Buttons.** Each event carries the complete `buttons` snapshot. Overlapping
+buttons may change in a `pointermove` rather than in more down or up events (see
+the [Pointer Events button rules](https://www.w3.org/TR/pointerevents3/#chorded-button-interactions)),
+and a snapshot also repairs a missed release. Only a press on the screen starts
+a gesture: moving onto it with a button held is not a click. Releases go before
+new presses, and motion before both. A cancelled gesture, lost capture, blur or
+teardown releases the buttons that are down.
+
+**PS/2 mouse.** `/dev/input/mice` is made from the same events, as Linux's
+`mousedev` does it. The device only knows motion, so a reader keeps a cursor of
+its own. The kernel assumes it starts in the middle of the screen when the
+device is opened and sends the way from there to the pointer. A way longer than
+a packet's signed byte takes several packets. Locked motion is passed on without
+the edges. Over `/dev/fb0` it is scaled to the framebuffer's pixels, at four
+counts each, which suits Doom's default sensitivity. The queue holds 4096
+packets and drops the oldest. A second process that opens the device gets
+`EBUSY`, unlike with Linux's `mousedev`, and `y` points up.
+
+**Repeats.** The kernel's event producer (`push_event`) applies the filter of
+Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
 current one is ignored (`input_handle_abs_event`), and a `SYN_REPORT` closing a
 frame with no other event is not delivered (`input_event_dispose` flushes only
-when `num_vals >= 2`). A pointer that has not moved therefore reports nothing,
-as on Linux. Firefox fires a `pointermove` at an unchanged position after a
+when `num_vals >= 2`). A pointer that has not moved therefore reports nothing.
+Firefox fires a `pointermove` at an unchanged position after a
 pointer-lock release; before this filter it reached Sway as motion, and in the
 SFWBar spec the next typed text landed in the window under the stationary
 cursor instead of the newly opened one.
-Adapters without the optional batch method send the same records individually.
 
 SDL2's direct evdev backend merges pending keyboard and pointer records by
 kernel timestamp, retaining a 32-record read batch per device. Reading all
@@ -6226,20 +5660,19 @@ device and agent (below).
 
 ```text
  browser `paste` event          BrowserInputSource (clipboard feature)
-        │  text                   holds the chord + later keys
+        │  text                   the kernel holds the chord + later keys
         ▼
  offerClipboardText(text)      BrowserKernel / NodeKernelHost (same API)
         │                       CRLF → LF, ≤ 1 MiB, never truncated
         ▼
  kernel_clipboard_stage ×N     kernel worker: scratch-sized chunks,
- kernel_clipboard_offer()        one kernel entry, then wake parked readers
+ kernel_clipboard_offer()        one kernel entry
         │
         ▼
  /dev/kandelo/clipboard  ──►  kclipd (read one record, block when empty)
         ▲                          │ ext_data_control_v1 set_selection
         │ {seq, status}            ▼
- kernel_clipboard_ack(seq) ◄── write(ack)   wlcompositor selection → foot
-   (host timer, only while pending)
+ device notice (seq, status) ◄── write(ack)   wlcompositor selection → foot
 ```
 
 - **The device** (`crates/runtime-core/src/clipboard.rs`) holds at most one
@@ -6254,11 +5687,12 @@ device and agent (below).
 - **The host API** (`offerClipboardText`, `host/src/clipboard.ts`) is the same
   on Node and in the browser. It resolves once the agent has acknowledged
   the offer, or with the reason it could not: no agent, over the cap, invalid
-  text, the agent's own errno, superseded, or a 2 s timeout. The worker polls
-  `kernel_clipboard_ack` every 16 ms while an offer is pending and not
-  otherwise, which keeps the syscall completion path untouched. Only the
-  paste gesture is browser-only: Node has no DOM `paste` event, the same
-  boundary `NodeInputSource` documents.
+  text, the agent's own errno, superseded, or a 2 s timeout. The kernel
+  decides which and queues one *device notice* (`runtime_core::device_notice`).
+  A notice is announced by a wake record, which the host drains after a system
+  call anyway, so nothing polls and an idle machine pays nothing. The timeout
+  is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
+  gesture is browser-only: Node has no DOM `paste` event.
 - **kclipd** (`programs/kclipd.c`, started by `omarchydesktop`) speaks
   `ext_data_control_v1` rather than reading the device inside the compositor,
   so it keeps working when a real Hyprland replaces `wlcompositor`. It serves
@@ -6292,14 +5726,14 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
         │                         whose text is a pending promise)
         ▼
  waitForGuestClipboardText()    BrowserKernel / NodeKernelHost (same API)
-        │                         sample kernel_clipboard_guest_generation,
-        │                         poll it every 16 ms for up to 2 s
+        │                         kernel_clipboard_await_guest_text,
+        │                         for up to 2 s
         ▼
  foot copies → wlcompositor selection → kclipd (ext_data_control_v1)
         │  reads the offer through a pipe, whole, ≤ 1 MiB
         ▼
  write(KIND_GUEST_TEXT record) ─► /dev/kandelo/clipboard: guest text,
-                                   generation + 1
+                                   device notice (ticket)
         ▼
  kernel_clipboard_guest_read ×N  → UTF-8 text → resolves the promise
 ```
@@ -6312,16 +5746,15 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
   `UTF8_STRING`) and written as one `KIND_GUEST_TEXT` record in one
   `write()`. A selection over 1 MiB, or with no text type, is not reported:
   never a truncated copy.
-- **The device keeps only the latest report** and a generation counter
-  that changes with each one. Neither is readable by the guest; the host
-  reads them through `kernel_clipboard_guest_generation` and
-  `kernel_clipboard_guest_read`, which copies the text out in scratch-sized
-  chunks within one kernel entry. Release drops the text, so a copy
-  gesture that sees the counter move after the agent has exited reports
-  `no-agent` rather than putting an empty string on the host clipboard.
+- **The device keeps only the latest report**, which the guest cannot read
+  back. A report answers every waiting copy gesture with a device notice, and
+  the host then reads the text with `kernel_clipboard_guest_read`, in
+  scratch-sized chunks within one kernel entry. Release drops the text, so a
+  gesture whose agent has exited in the meantime reports `no-agent` rather
+  than putting an empty string on the host clipboard.
 - **The host copies out only after a copy gesture**, never on every
   selection change: a selection made in the desktop is not the user asking
-  for their own clipboard to change. The wait samples the generation before
+  for their own clipboard to change. The wait starts before
   the chord reaches the guest, so the guest's copy cannot land before the
   host starts watching; a chord that copies nothing (`Ctrl+C` in a
   terminal is SIGINT) times out after 2 s, and the host clipboard is left
@@ -6362,11 +5795,15 @@ to do with. It is independent of drag and drop; the design is
 ```
 
 - **The filesystem** is a kernel tmpfs mount at `/run/kandelo/exchange`
-  (`crates/runtime-core/src/exchange/`), present on every machine that boots
-  from a kernel rootfs image: the kernel creates the mount point when it loads
-  the image. `statfs` reports `f_type` `0x4B584348` ("KXCH") and the real
-  quota. The fixed layout is `events` and `work/clone` (character devices,
-  `root:exchange`, 0440), `inbox/` and `outbox/` (0770) and `work/` (0750),
+  (`crates/runtime-core/src/exchange/`), present on a machine whose kernel
+  rootfs image has the agent, `/usr/libexec/kandelo/exchange-agent`: the
+  kernel mounts it and creates the mount point when it loads such an image.
+  An image without the agent takes no files in and publishes none, so it
+  gets no mount, no mount point, `/proc/mounts` does not list it, and an
+  offer to it fails at once. `statfs` reports `f_type` `0x4B584348` ("KXCH")
+  and the real quota. The fixed layout is `events` and `work/clone`
+  (character devices, `root:exchange`, 0440), `inbox/` and `outbox/` (0770)
+  and `work/` (0750),
   with the `exchange` group GID 120. The legacy raw host-root Node mode (no
   rootfs image, the host's `/` as the root) has no exchange mount, so its
   paths fail with `ENOENT`.
@@ -6402,8 +5839,10 @@ to do with. It is independent of drag and drop; the design is
   without a host output listener, `EBUSY` while anything has the file open or
   mapped, `EEXIST` for a name already in `outbox/`, `ENOSPC` beyond 64
   outputs (or beyond 8 unfinished streams), and `EPERM` for directories and
-  symlinks. A published output is frozen (`EPERM` on any change) and gets its
-  own `user.kandelo.id`; its `user.kandelo.derived_from` lists the input IDs
+  symlinks. A published output is frozen (`EPERM` on any change). Its
+  `user.kandelo.id` can be read from the staged file already, and a publisher
+  that wants it reads it there: once published, the host may take and remove
+  the output at any time. Its `user.kandelo.derived_from` lists the input IDs
   it came from. Unlinking it withdraws it.
 - **Streamed outputs.** A FIFO published from a session is read by the host
   once, as it is written. Its writer opens it only after publishing; the
@@ -6535,8 +5974,8 @@ The mix commits eagerly up to the shortest horizon among running voices, so
 every committed frame holds real data from every running voice and a lone
 voice keeps the latency and stall tolerance it had with an exclusive device.
 The audio clock also advances the mix: each reconcile keeps at least 256
-frames (5.33 ms) mixed ahead, and a clock that takes more (Node's paced sink,
-the legacy pull) first mixes what it takes. A running voice with nothing
+frames (5.33 ms) mixed ahead, and a clock that takes more (the kernel's own,
+where the host plays nothing) first mixes what it takes. A running voice with nothing
 queued when the floor reaches it plays silence for its gap and records one
 underrun episode; the others keep playing, and while it underruns it no
 longer bounds the eager mix. Nothing is mixed past the last frame any voice
@@ -6550,8 +5989,7 @@ queue is latency-sized: four 1024-byte fragments (4096 bytes) by default, and
 `SETFRAGMENT` may select another geometry up to 64 KiB. At the default 48 kHz,
 stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. A
 voice's delay and free space count its mixed-but-unplayed frames, so mixing
-ahead never deepens a program's buffer. Node's sink receives a descriptor for
-this same memory. Browser presentation
+ahead never deepens a program's buffer. Browser presentation
 uses an independent bounded mirror with the same absolute cursors and queue
 capacity, as described below. Browser-engine Float32 render buffers are
 transient.
@@ -6588,7 +6026,8 @@ explicit final close through the ordinary `EINTR` path. `SA_RESTART` restarts
 write and `SYNC`; an interrupted close leaves the descriptor valid for an
 explicit caller retry.
 
-In browsers an `AudioWorkletProcessor` consumes and converts PCM in render
+In browsers an `AudioWorkletProcessor` consumes the device stream, resamples it
+to the page's audio rate, and turns it into Float32 in render
 quanta (normally 128 output frames), advances the shared consumer cursor, and
 emits silence on underrun. The main thread creates/resumes the `AudioContext` and forwards a
 MessagePort to its node. The kernel worker sends an independent 65,664-byte
@@ -6604,8 +6043,13 @@ publication overlaps rendering, the worklet can consume PCM up to its last
 confirmed producer position within the current generation. Discard reads and
 configuration/generation fences remain mandatory; reset invalidates that cached
 bound. The relay never
-advances playback; the worklet remains its clock. Audio demand reaches the UI
-as a plain notification sampled in the kernel worker. Main is not the audio
+advances playback; the worklet remains its clock. It copies on a 2 ms timer
+only while the device is running or draining, so an idle machine goes quiet.
+The kernel reports each change of the device's state as a device notice
+(`KIND_AUDIO_STATE`), and the host then relays at once. A program that keeps the
+device running without writing, or a sound queued on a page whose audio never started,
+keeps the timer going. Audio demand reaches the UI as a plain notification from
+the kernel worker, on the first of those notices. Main is not the audio
 clock and does not drain through a timer. At 48 kHz one render quantum is about 2.7 ms; browser
 device `baseLatency`/`outputLatency` is additional and platform-dependent.
 The browser host's demand-driven preparation leaves the worklet
@@ -6614,7 +6058,7 @@ activity. A user gesture can prime and resume the shared context first, with
 no kernel backing passed to a processor; later demand binds the normal sink
 to that same context. Explicit preparation remains immediate. This preserves
 browser activation separately from transport ownership and does not change
-Node's clocked sink or native PCM semantics. Unused primed contexts can shut
+native PCM semantics. Unused primed contexts can shut
 down without a nonexistent processor acknowledgement; attached processors
 still require exact detach. Module preparation has a bounded close wait,
 terminal late continuations and context quarantine. Neither the module-load
@@ -6658,13 +6102,14 @@ forever and prevent terminal detach messages from being serviced. Settled
 cursors permit playback on the next quantum. This prevents an independently
 reproducible worklet hang class, not proof of the cause of an application
 checkpoint's missing acknowledgement.
-Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
-for headless execution, so callbacks cannot run at CPU speed. Its running tick
-follows the device stream's 256-frame period, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle. Each clock update first lets the
-mixer supply the frames it is about to take, then consumes; it does not mix
-again until the next update, so the sink reads exactly the consumed bytes for
-its optional observer after the update returns.
+A host says who plays the sound when it claims the transport. A browser plays it
+(`PCM_TRANSPORT_SHARED_CLOCK`). Node and Wasmtime claim the silent mode
+(`PCM_TRANSPORT_SILENT`): the kernel plays the stream to nowhere in real time, so
+callbacks cannot run at CPU speed. While the device runs or drains, it has a deadline every
+256 frames (`runtime_core::device_deadline`) that joins process timers in
+`kernel_wait_next_timeout_ns`, and it consumes the frames that the time since the
+start has played. A late timer therefore does not change the speed. A device that is
+closed or stopped has no deadline.
 
 `SYNC` and explicit close complete only when the voice's converter has emitted
 every frame it took (with a non-48 kHz stream it holds one input frame for
@@ -6689,6 +6134,13 @@ implicit close has orphaned a tail, reconciliation discards that unplayable
 tail and releases the voice; no descriptor remains to receive `EIO`. A
 suspended or interrupted `AudioContext` does not set that flag; it stops the
 consumer clock and applies normal queue backpressure until resume.
+
+Muting is not suspension. `KernelHost.setAudioMuted` sets the gain of a
+`GainNode` between the worklet and the destination to 0 or 1. The worklet
+keeps consuming at the device rate, so a guest that writes to `/dev/dsp` keeps
+running while muted, but stops at a full queue while the context is suspended.
+The mute belongs to the host, survives a kernel replacement, and does nothing
+on Node, whose sink is never audible.
 
 The AudioWorklet/shared-ring transport builds on the exploration in PR #698,
 while deliberately omitting that experiment's ALSA state machine and
@@ -6790,7 +6242,7 @@ Split metadata and additional references are acquired before destructive
 cleanup, so reference overflow leaves the mappings unchanged. All guest
 mappings stay inside disposable workers.
 Fixed anonymous, private-file and new device mappings retire the affected
-device interval before the host populates replacement bytes. DRI admission
+device interval before the replacement gets its bytes. DRI admission
 stages new metadata, then commits clipped views with their canonical
 offsets. Allocation rejection returns temporary references and restores the old allocator and device
 bindings; accepted retirement cannot revoke the newly installed view.
@@ -6892,14 +6344,11 @@ plane of the format (one object or several), checks each plane against
 its own object's size, and `GBM_BO_IMPORT_FD` names one plane, so it
 takes packed YUYV/UYVY but not a planar format.
 
-The absolute pointer defaults to a fixed 0–65535 device range on both hosts.
-Display pixels are converted to these device units by the KMS session
-bridge, and SDL/libinput map them into the selected output. Mode changes
-and pane resizing never alter the device range cached by those clients.
-The low-level `setInputCanvasDims` API remains available for embedders
-that explicitly configure a different input producer's coordinate range.
-Display setup, pane resizing, and guest modesets preserve that range too;
-`setInputCanvasDims` is not a scanout-size notification.
+The absolute pointer has a fixed 0–65535 device range on every host. The
+kernel converts display pixels to these units, and SDL/libinput map them into
+the selected output. Mode changes and pane resizing never alter the range
+those clients cached. An embedder that feeds evdev events of its own can set
+another range (`evdevRangeRecord`), which says nothing about the display.
 
 The cursor plane accepts Linux's 28-byte `drm_mode_cursor` and 36-byte
 `drm_mode_cursor2` layouts. Requests require DRM master and CRTC 1;
@@ -6991,9 +6440,9 @@ stats buffer layout, and ABI 50 are unchanged.
 
 `MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display machine a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
 
-The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a coalesced flag that the host takes with `kernel_kms_take_vblank_wake` and wakes its parked retries at that vblank (Node and browser run the same pump). The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
+The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a wake record on which the host retries its parked callers. The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
 
-**When a vblank happens** (`host/src/dri/vblank-clock.ts`). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel worker's down-mode clock while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and the host calls `kernel_vblank_elapsed` with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
+**When a vblank happens** (`crates/gpu-executor/src/clock.rs`; `host/src/dri/vblank-frames.ts` finds the frames). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel keeps the rate itself while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and reaches the kernel with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
 
 ### Explicit synchronization (fences, `sync_file` and DRM sync objects)
 
@@ -7289,7 +6738,7 @@ The compositor owns fd mapping, buffer offsets and texture upload; clients
 need no renderer-specific pool allocator. Node exercises the same pool
 protocol through CPU compositing, while browser specs exercise GPU drawing.
 
-On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Clients connect over a Unix socket at `/tmp/wayland-0` (`/` is a read-only rootfs and `/var/run` is `EACCES` for non-root, so the well-known runtime dir is `/tmp`). A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
+On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
 
 Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libwpkdraw` (`examples/libs/wpkdraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
 
@@ -7298,8 +6747,9 @@ Libkwl uses libwayland's connection selection whenever `WAYLAND_DISPLAY`,
 select a relative or absolute socket name or pass an inherited descriptor.
 An explicit endpoint failure is returned to the caller; it does not connect
 to another compositor. With all three variables absent, the original
-in-tree desktop connection at `/tmp/wayland-0` retains its startup retry.
-
+standalone connection at `/tmp/wayland-0` retains its startup retry. The
+desktop launchers use a private `XDG_RUNTIME_DIR`, provided at
+`/run/user/1000` for maker.
 
 The terminal core honors VT100 scrolling margins (`CSI top;bottom r`),
 including line feeds, delayed wraps, index, next line, and reverse index.
@@ -7317,15 +6767,15 @@ The same `wlcompositor` binary is also a Hyprland-class tiling WM (PR14); the fl
 
 - **Layout engine.** `compute_tiling(area, n)` is a pure function: it partitions the output among `n` windows by recursively splitting the remaining region along its longer side (Hyprland's dwindle default — near half to window *i*, remainder carried forward), insetting an outer gap from the screen edge and an inner gap between windows. `retile()` runs it over the mapped windows on the active workspace (in map order = z-order) and pushes each dictated size through the `xdg_toplevel.configure` path; `FLOATING` mode keeps the app_id placement rules and makes `retile()` a no-op. Because the tiler is pure, the Node gate predicts the exact partition and compares it against the emitted `TILE` markers. A surface enters that list only once it carries the `xdg_toplevel` role: a client's cursor surface (`wl_pointer.set_cursor` is accepted and ignored, since the host pointer already draws the sprite) commits a buffer under no role, and would otherwise map, take the keyboard, and claim a tile of its own. Waybar's cursor theme is the case that reaches it.
 - **Workspaces.** Nine 1-based workspaces on the single output. Each surface carries a workspace id (assigned at first map); `surface_visible()` (mapped AND on the active workspace) gates compositing, input hit-testing, and tiling. `switch_workspace()` restores focus to the target's top window (z-order doubles as per-workspace focus memory); `move_focus_to_workspace()` sends the focused window away and re-tiles the remainder.
-- **`kwlctl` IPC.** A control + event socket at `/tmp/kwlctl-0` (the hyprctl analog), polled in the compositor's `wl_event_loop` alongside the wayland + libinput fds. Verbs: `clients` / `workspaces` / `activeworkspace` / `activewindow` / `monitors` / `workspacerules` / `theme` (JSON queries, each also accepted behind hyprctl's `j/` prefix), `dispatch <workspace N|focusworkspaceoncurrentmonitor N|movetoworkspace N|close|exec <path…>|theme <name|next|prev>|sendshortcut MODS, KEY|kandelo:sendshortcutiftag TAG, MODS, KEY, MODS, KEY>`, and `--listen` (a newline-delimited `event>>data` stream in Hyprland's socket2 format). `dispatch exec` uses the non-forking `posix_spawnp` (`SYS_SPAWN`) — a `fork()` from inside an event-loop callback would wedge the server — and accepted control fds are `CLOEXEC` so they don't leak into spawned children. The CLI client is `programs/wlcompositor/kwlctl.c` (`KWLCTL_SOCKET` overrides the path).
-- **Hyprland IPC compatibility.** The same command table and event bus are also served on Hyprland's own socket pair, where an unmodified Waybar looks for them: `/tmp/hypr/wlcompositor/.socket.sock` (request/reply) and `.socket2.sock` (the event stream, which needs no handshake — a client that connects is a listener). `main()` exports `HYPRLAND_INSTANCE_SIGNATURE=wlcompositor` and defaults `XDG_RUNTIME_DIR=/tmp`, so anything the compositor execs finds the directory. The query replies carry the `hyprctl -j` field set Waybar's `hyprland/*` modules read — window `class`/`title`/`workspace`/`floating`/`mapped`, workspace `id`/`name`/`monitor`/`windows`, and a single `virtual-0` monitor — and the events it subscribes to: `workspace`/`workspacev2`, `createworkspace`/`destroyworkspace` (+`v2`), `focusedmon`(`v2`), `activewindow`/`activewindowv2`, `openwindow`/`closewindow`, `movewindow`(`v2`), `windowtitle`(`v2`), in Hyprland's order: a new window's workspace is created, the window opens, then it takes focus. Window titles exist only for this: `xdg_toplevel.set_title` is stored on the surface and relayed, never drawn (clients keep their own CSD titlebars).
+- **`kwlctl` IPC.** A control + event socket at `$XDG_RUNTIME_DIR/kwlctl-0` (the hyprctl analog), polled in the compositor's `wl_event_loop` alongside the wayland + libinput fds. Verbs: `clients` / `workspaces` / `activeworkspace` / `activewindow` / `monitors` / `workspacerules` / `theme` (JSON queries, each also accepted behind hyprctl's `j/` prefix), `dispatch <workspace N|focusworkspaceoncurrentmonitor N|movetoworkspace N|close|exec <path…>|theme <name|next|prev>|sendshortcut MODS, KEY|kandelo:sendshortcutiftag TAG, MODS, KEY, MODS, KEY>`, and `--listen` (a newline-delimited `event>>data` stream in Hyprland's socket2 format). `dispatch exec` uses the non-forking `posix_spawnp` (`SYS_SPAWN`) — a `fork()` from inside an event-loop callback would wedge the server — and accepted control fds are `CLOEXEC` so they don't leak into spawned children. The CLI client is `programs/wlcompositor/kwlctl.c` (`KWLCTL_SOCKET` overrides the path).
+- **Hyprland IPC compatibility.** The same command table and event bus are also served on Hyprland's own socket pair, where an unmodified Waybar looks for them: `$XDG_RUNTIME_DIR/hypr/wlcompositor/.socket.sock` (request/reply) and `.socket2.sock` (the event stream, which needs no handshake — a client that connects is a listener). `main()` exports `HYPRLAND_INSTANCE_SIGNATURE=wlcompositor` and passes the session's runtime directory to clients it starts. The query replies carry the `hyprctl -j` field set Waybar's `hyprland/*` modules read — window `class`/`title`/`workspace`/`floating`/`mapped`, workspace `id`/`name`/`monitor`/`windows`, and a single `virtual-0` monitor — and the events it subscribes to: `workspace`/`workspacev2`, `createworkspace`/`destroyworkspace` (+`v2`), `focusedmon`(`v2`), `activewindow`/`activewindowv2`, `openwindow`/`closewindow`, `movewindow`(`v2`), `windowtitle`(`v2`), in Hyprland's order: a new window's workspace is created, the window opens, then it takes focus. Window titles exist only for this: `xdg_toplevel.set_title` is stored on the surface and relayed, never drawn (clients keep their own CSD titlebars).
 - **Keybinds.** A config-driven bind table parsed from `WLC_CONFIG` / `/etc/kandelo/wlcompositor.conf` (a hyprland.conf-shaped subset: `bind = MODS, KEY, DISPATCHER[, ARGS]`); absent config installs generic SUPER-based defaults, not demo-specific ones. Keys are intercepted in the compositor's keyboard path before the focused client: a bind matches on the pressed key's shift-independent base keysym plus an exact modifier mask. Modifiers: `SUPER` (Mod4), `SHIFT`, `CTRL`, `ALT` (Mod1) — the self-contained xkb keymap carries `Super_L`, both Shifts, `Control_L`, `Alt_L`, the four arrow keys, `F1`–`F12`, and the nav cluster (Home/End/PgUp/PgDn/Insert/Delete). `CTRL` exists because a browser reserves the Cmd/Win (`SUPER`) key, so the in-browser demo mirrors every `SUPER` bind onto `CTRL`. Dispatchers: `exec`, `workspace`, `movetoworkspace`, `killactive`, `cyclenext`/`cycleprev` (focus cycling without z-order reordering, so a tiled layout keeps its geometry). The `exec` dispatcher is how new panes are opened Hyprland-style — a per-app launch bind rather than a launcher UI: the `/?demo=hyprland` config binds `Return`→`wlterm`, `K`→`wlclock`, `P`→`wlpaint` (each on both `SUPER` and `CTRL`), and on the keypress the compositor runs `kwlctl_exec` → `posix_spawnp` of the `/usr/local/bin` binary, which connects as a new tiled client. Because bound combos are grabbed before the focused client, a `CTRL`-letter launch bind shadows the terminal's like-named control key in-browser; the clock is deliberately on `K` (not `C`) so `Ctrl+C` SIGINT still reaches `wlterm`. A real Hyprland session drives these on `SUPER` and avoids the clash entirely. `killactive` sends `xdg_toplevel.close` to the focused window; the client is responsible for tearing its surface down (the compositor retiles once the surface is destroyed). `wlterm` closes its window immediately and sends `SIGHUP` to hang its shell up. The platform also wakes blocked PTY reads and readiness waits when the final endpoint closes, so peer hangup is observable without waiting for a retry timer. The `ARGS` field is the rest of the line, commas included, as in Hyprland.
 - **`sendshortcut` and window tags.** `sendshortcut, MODS, KEY` (Hyprland's dispatcher) delivers a chord to the focused surface as `wl_keyboard` events: a `modifiers` event carrying exactly the chord's modifiers, the key's press and release, then a `modifiers` event restoring the real state. The chord's modifiers replace the held ones rather than merging with them, so `SUPER+V` bound to `sendshortcut, CTRL SHIFT, V` reaches the client as Ctrl+Shift+V while SUPER is still physically down (the problem Omarchy's `clipboard.lua` works around). Hyprland's optional third argument, a target window, is not supported and must be empty. `windowrule = tag +NAME, class:REGEX` tags every window whose `app_id` the POSIX extended regex matches in full; `kwlctl clients`/`activewindow` report the tags. `kandelo:sendshortcutiftag, TAG, MODS, KEY, MODS, KEY` sends the first chord when the focused window carries `TAG` and the second otherwise. It has no Hyprland equivalent: Omarchy chooses the chord in a Lua function (`universal_clipboard_shortcut`), and `wlcompositor` has no Lua, so this dispatcher is a Kandelo stand-in for that one function, and its `kandelo:` prefix (the namespace style of Hyprland plugin dispatchers) says so in the config. Rules support only `tag +NAME` and only the `class:` matcher; anything else is refused with a message on stderr.
 - **Clipboard (the selection).** `wl_data_device_manager` v3 and `zwlr_data_control_manager_v1` v2 share one selection per seat. A client sets it with `wl_data_device.set_selection` (a serial older than the current selection's is dropped, as wlroots does) or, with no window and no serial, through data-control (a clipboard tool or agent). Setting it sends `cancelled` to the source it replaces. The compositor offers the selection — a fresh `wl_data_offer`, one `offer` event per MIME type, then `selection` — to a client just before that client receives keyboard focus, again when the selection changes while it is focused, and when it creates its data device while focused; data-control devices receive every change regardless of focus. A paste is `wl_data_offer.receive(mime, fd)`: the compositor forwards the fd to the source client as `send(mime, fd)` and closes its own copy, so the two clients exchange the bytes over the pipe directly (the pipe's write end crosses the Wayland socket twice by `SCM_RIGHTS`) and the compositor never reads them. An offer whose source is no longer the selection gets its fd closed at once, so the reader sees EOF. Drag-and-drop (`start_drag` is a no-op; an offer's `accept`/`finish`/`set_actions` are accepted for v3 clients) and the primary selection (neither `zwp_primary_selection` nor data-control's `set_primary_selection`) are not implemented. Gated by `host/test/wlcompositor-clipboard-smoke.test.ts` with the `programs/wlcompositor/wlclip-test.c` client.
 - **Server-side decoration.** The compositor advertises `zxdg_decoration_manager_v1` and negotiates the mode by layout: `dwindle` → `SERVER_SIDE` (a tiled window has no titlebar), `floating` → `CLIENT_SIDE` (the client keeps its CSD titlebar). A libkwl client honors the negotiated mode (`decoration_configure`): under SSD it sets its titlebar height to 0 and treats all pointer events as content, so the tiled desktop looks like Hyprland.
 - **Client-side resize.** The compositor composites each surface at its **native** buffer size (`blit_surface` does not scale to the tile; the one exception is an explicit `wp_viewport` destination, which scales that surface's committed source rect), so tiling requires the *client* to resize into the size the compositor dictates. `retile()` sends `xdg_toplevel.configure(w,h)`; libkwl records it and, on the `xdg_surface.configure` ack barrier, rebuilds both `wl_shm` buffers at the new size and pushes a `KWL_RESIZE` event (new content w/h). Clients react: `wlclock` recomputes its dial geometry, `wlterm` reflows its VT100 grid (`vt100_resize` + `TIOCSWINSZ` + `SIGWINCH`), `wlpaint` reallocates its canvas (preserving the painting) so the toolbar + drawing area fill the whole tile rather than a fixed 640×420 corner. The initial `get_toplevel` `configure(0,0)` ("you decide") is ignored, so a floating client (`/?demo=wayland`) never resizes and is byte-identical to before.
 
-These are entirely in-kernel (client↔compositor over the wayland + `/tmp/kwlctl-0` sockets) — no host-runtime change — and gated by `host/test/wlcompositor-{tiling,resize,kwlctl,keybind,decoration,clipboard}-smoke.test.ts`. The browser's Hyprland machine (the shell image's `hyprland` profile, whose `/usr/bin/hyprdesktop` launcher sets `WLC_LAYOUT=dwindle` and `WLC_CONFIG=/usr/share/kandelo/hyprland/wlcompositor.conf`; gated by `apps/browser-demos/test/kandelo-hyprland.spec.ts`) boots the same compositor plus a `wlclock` and two `wlterm` terminals, which tile into gapped borderless frames and resize into their tiles — the first end-to-end Hyprland-class desktop. `wlpaint` is in the image but not started, so the `Ctrl+P` launch bind summons it on demand. See [browser-support.md](browser-support.md#hyprland-tiling-demo).
+These are entirely in-kernel (client↔compositor over the Wayland and `kwlctl-0` sockets) — no host-runtime change — and gated by `host/test/wlcompositor-{tiling,resize,kwlctl,keybind,decoration,clipboard}-smoke.test.ts`. The browser's Hyprland machine (the shell image's `hyprland` profile, whose `/usr/bin/hyprdesktop` launcher sets `WLC_LAYOUT=dwindle` and `WLC_CONFIG=/usr/share/kandelo/hyprland/wlcompositor.conf`; gated by `apps/browser-demos/test/kandelo-hyprland.spec.ts`) boots the same compositor plus a `wlclock` and two `wlterm` terminals, which tile into gapped borderless frames and resize into their tiles — the first end-to-end Hyprland-class desktop. `wlpaint` is in the image but not started, so the `Ctrl+P` launch bind summons it on demand. See [browser-support.md](browser-support.md#hyprland-tiling-demo).
 
 ### Desktop shell (`zwlr_layer_shell_v1`, `kbar`, `klauncher`, themes)
 
@@ -7588,8 +7038,8 @@ Inside Kandelo, its boundaries are:
   completely before it runs any command.
   The decoder is Rust: `kgpu-stream` has no `unsafe` code. The executor
   runs in its own Wasm instance with a 16 MiB private memory and never
-  writes guest memory: `KgpuHost` writes each readback at the extents of
-  the record it forwarded. The shell checks the extents the executor
+  writes guest memory: `KgpuHost` writes each readback where the kernel
+  says. The shell checks the extents the executor
   names only against the group's backing, so a defect in the executor
   could read any group member's memory (which members can already do)
   but not the kernel's or another machine's. Pinned frames are not
@@ -7611,9 +7061,10 @@ Inside Kandelo, its boundaries are:
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
 | Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
+| WebGL 2 backend (`crates/gpu-executor/src/webgl`, in the executor) | GL objects for each surface and texture, each context's bound surface, viewport, clear values, scissor, write masks and dither, what the GL context holds, and the presenter's drawing; it decides nothing a guest can observe |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
-| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
-| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
+| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | Starting and stopping the GPU worker as the kernel orders, moving records between the kernel and the rings, and writing each readback where the kernel says |
+| WebGL 2 calls (`host/src/kgpu/gl-imports.ts`) | The executor's `gl` imports: one WebGL 2 call each, the table from the executor's object numbers to WebGL objects, and the bytes each call moves |
 | Userspace driver (`crates/kandelo-gl`, the sysroot's `libEGL.a`/`libGLESv2.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
 The host moves records; Rust decides what they mean. The kernel validates a
@@ -7673,12 +7124,22 @@ destroyed at the device's next kernel entry.
 ### Rings and doorbells
 
 The kernel queues encoded records in a 256 KiB outbox. When the outbox goes
-from empty to non-empty, the kernel calls `host_kgpu_kick`. `KgpuHost`
+from empty to non-empty, the kernel calls `host_kgpu_kick`, as it does when it
+has an order for the host. `KgpuHost`
 answers from a later kernel entry: it calls `kernel_kgpu_drain` and forwards
 the bytes through a 64 KiB shared byte ring
 (`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
 through a second ring to `kernel_kgpu_complete`. Payload-free
 `MessagePort` messages are the doorbells in both directions.
+
+A side rings only when the other must act: a record waits for a consumer
+that has gone idle, or room was freed for a producer that found the ring
+full. So with nothing to draw, both workers sleep. Each wake-up therefore
+has one owner, and nothing may count on a later doorbell to deliver it.
+In particular, the kernel kicks also for the state it queues when a
+replacement executor is ready, and `KgpuHost` looks for queued records
+whenever it starts a worker, because a kick that comes while no worker runs
+is not repeated.
 
 Neither worker blocks on the other, and the GPU worker never calls
 `Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit
@@ -7690,9 +7151,9 @@ calling guest thread waits.
 
 `KgpuHost` starts one disposable GPU worker per machine, on the first kick.
 It gives the worker the group's shared backing, the two rings, a doorbell
-port and the executor module. The worker reassembles whole records and
-copies each submit's stream bytes from the backing into executor memory,
-once, before the executor reads them. It then calls `ge_handle`. A control
+port and the executor module. The executor finds whole records in the forwarded
+bytes, and the worker copies each submit's stream bytes from the backing into
+executor memory, once, before the executor reads them. It then calls `ge_handle`. A control
 record, or a submit that faults, is answered at once. A submit that ran
 is answered later, when the GPU has completed it (see
 [retirement](#retirement-on-gpu-completion)). The executor's memory is
@@ -7703,11 +7164,12 @@ private, with a
 The executor checks every record and stream completely before running any
 command. A violation faults only the submitting context: it answers
 `ContextLost`, and no other context's state is consulted or changed. The
-executor drives a `Backend`. It uses the WebGL 2 backend through
-`kgpu_backend` imports, one import per backend call (batching them
-measured no faster on any engine). Native
-`cargo test` uses a recording backend, and a host without a renderer uses
-a null backend, which refuses context creation with `-19` (`ENODEV`).
+executor drives a `Backend`. In the module that is the WebGL 2 backend,
+whose `gl` imports are WebGL 2's own calls, one import per call, with
+objects named by number. Native `cargo test` uses a recording backend.
+On a host without a renderer the shell does not call `ge_open`, and the
+backend is a null backend: it makes no GL call and refuses context
+creation with `-19` (`ENODEV`).
 
 **Regression replays (test-only, Rust GPU slice 7 J8).** A spec can have
 the first GPU worker capture everything its executor consumes, from the
@@ -7715,15 +7177,15 @@ worker's start: each record with its stream and the completions it
 answered at once, each flush, poll and vblank, and the guest bytes each one
 read (`GpuWorkerInit.capture`, set only through a development build's spec
 hook). The executor decides every captured byte and the shell only copies
-them (`ge_capture`, the `capture_write` and `capture_copy` imports;
+them (`ge_capture`, the `captureWrite` and `captureCopy` imports;
 `host/src/kgpu/replay-capture.ts`). A packed replay
 (`tests/graphics/replays/`, format in `crates/gpu-executor/src/replay.rs`)
 runs through a fresh executor in a GPU worker with no kernel
 (`GPU_REPLAY_INIT`, `ge_replay_feed`): every record must answer as it did
 when recorded and every recorded frame must be drawn, and the presenter's
 last frame is compared with an image reviewed for that engine. A replay
-recorded at another stream, protocol or shell interface version is refused
-before it runs. The shell interface is 14 from this change.
+recorded at another protocol, at a stream version the executor does not decode, or
+before `REPLAY_MIN_INTERFACE` of the shell interface is refused before it runs.
 
 ### Retirement on GPU completion
 
@@ -7739,9 +7201,10 @@ large enough that Chromium 153 lost its WebGL context.
 - **Polling.** `ge_poll` answers one `Retired` per context per signaled
   batch, with the batch's highest seqno for that context, oldest batch
   first. WebGL updates a sync's status only between tasks (WebGL 2.0
-  §5.15), so the worker polls after each pump and then on a
-  `setTimeout(…, 1)` chain while `ge_pending` is nonzero. Every poll runs
-  inside the same guard as a pump, so a renderer loss raised inside a fence
+  §5.15), so the worker polls after each pump and then about every
+  millisecond while `ge_pending` is nonzero. Each 1 ms timer posts a message
+  that polls, because browsers stretch a timer set from a chain of timers to
+  4 ms. Every poll runs inside the same guard as a pump, so a renderer loss raised inside a fence
   query is reported only once the executor has returned.
 - **Readbacks retire at once.** A batch whose last command was a
   synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no
@@ -8294,12 +7757,14 @@ the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
 it on the session port as `{type: "readback", context, seqno, buffer,
 offset, bytes, ordinal}`, with the buffer transferred; `ordinal` is how
 many readbacks it posted before this one. Each completion the shell
-pushes carries in `aux` the same count (mod 2^32). `KgpuHost` parses the
-WRITE extents of every submit it forwards, writes each readback across
-them (refusing, as a protocol fault of the session, one whose ordinal is
-not the next it expects, which catches duplicates, drops and reorders, or
-one that names no forwarded submit or entry, or reaches past its entry),
-and hands the kernel a completion only once it has written the readbacks
+pushes carries in `aux` the same count (mod 2^32). The kernel
+(`crates/runtime-core/src/dri/kgpu/readback.rs`) knows the
+WRITE extents of every submission in the worker's hands. `KgpuHost` asks it
+where each readback goes (`kernel_kgpu_readback`) and writes the bytes before its
+next call. The kernel stops a worker that sends one whose ordinal is
+not the next, which catches duplicates, drops and reorders, or
+one that names no such submission or entry, or reaches past its entry.
+It holds each completion back until as many readbacks have come in as
 its `aux` counts. So a wait never returns before its bytes have landed,
 and the pins that keep those frames are released only after. The shell
 stages a context run's readbacks and posts them only once the run's
@@ -8309,17 +7774,18 @@ Node uses the same transport.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
 host closes its session port and then terminates it. This includes the
-loss of its WebGL context. It then calls `kernel_kgpu_reset`: on Node after
+loss of its WebGL context. It then tells the kernel that the worker is gone
+(`kernel_kgpu_worker_event`): on Node after
 the worker's exit is observed, in browsers as soon as `Worker.terminate()`
 returns. A browser worker can outlive `terminate()`, but it can no longer
 reach guest memory or the kernel: it only reads the group backing, its
 readbacks reach a closed port, and its completion ring is no longer read.
 That closes what was the "Termination in browsers" known gap (rulings
-R21/R22). The reset loses every context and unpins all in-flight work, so
+R21/R22). The kernel resets the device: it loses every context and unpins all in-flight work, so
 those waits answer `-5` (`EIO`). It also discards the outbox and clears the
-renderer. The same reset happens when the group backing the worker was
-given is replaced. The kernel then decides whether and when the device
-restarts ([Loss, status and restart](#loss-status-and-restart)).
+renderer. A worker also ends with the group backing it was given: the kernel
+stops it, and starts one on the next backing. The kernel decides whether and
+when the device restarts ([Loss, status and restart](#loss-status-and-restart)).
 
 In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
 and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
@@ -8342,15 +7808,21 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   `KGPU_RESET_INNOCENT` is never produced: isolation means one context's
   fault changes no other. `kandelo.kgpu.v2`'s `KGPU2_OP_CONTEXT_STATUS`
   answers this from kernel state, with no GPU work.
-- **Restart, decided in the kernel.** `kernel_kgpu_reset` answers the
-  restart delay: 100 ms while this is at most the third reset in the
-  trailing 60 s of host monotonic time, else -1. The policy is native Rust
-  with an injected clock (`restart_policy_backs_off_after_three_resets`);
-  `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
-  once that is ready, sets the renderer; the kernel then queues
+- **The worker's life, decided in the kernel**
+  (`crates/runtime-core/src/dri/kgpu/lifecycle.rs`). The kernel starts and stops
+  the GPU worker with a device notice (`KIND_GPU_WORKER`), which names the
+  worker's generation, and the host answers when that worker serves and when it
+  is proven gone. `kernel_kgpu_drain` and `kernel_kgpu_complete` name the
+  generation too, so nothing of a stopped worker counts. The first record
+  starts the first worker. After a fault the next one starts 100 ms later, if
+  this is at most the third reset in the trailing 60 s of host monotonic time;
+  else the device stays down. Once a restarted worker serves, the kernel queues
   `restart_replay()` before any new work: contexts need nothing, since every
   context of the dead executor is lost and detached, and every live kgpu BO
-  gets a `BoCreate` (re-created zeroed); Task 8a adds the display state.
+  gets a `BoCreate` (re-created zeroed), then the current display state. The delay,
+  the restart's bound, the hang watchdog and the vblanks of a device that is
+  down are all deadlines of the kernel, which join process timers in
+  `kernel_wait_next_timeout_ns`.
   While a restart is scheduled, a context create waits for it (`EAGAIN`,
   which the host retries; a signal ends it with `EINTR`), as context
   creation waits out a recoverable Linux GPU reset; once the new executor
@@ -8362,14 +7834,11 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   back (slice 7 Task 3,
   `create_during_a_restart_waits_for_the_new_executor`). The wait is bounded
   and interruptible (slice 7 ruling T1). From the reset until the restart
-  serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then watches the
-  restart: it answers the ms until the restart must have served, and once
-  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound) has passed
-  since the reset with no replacement executor ready it declares the device
-  down, writes one kernel log line, wakes the waiting creates, which answer
-  `ENODEV`, and answers -2 (`RESTART_TIMED_OUT`, once). The host stops the
-  worker it was starting and reports `down` with `restartTimedOut`. As for a
-  hang, a call more than 2 s past the time the kernel asked for is a host
+  serves, the kernel gives it
+  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound). Then
+  it declares the device down, writes one kernel log line, wakes the waiting
+  creates, which answer `ENODEV`, and stops the worker that was starting. As for a
+  hang, a look at the clock more than 2 s late is a host
   stall (a frozen or throttled tab starts no worker either) and starts the
   bound again. WHY: a restart the host never completes (a GPU worker whose
   init never finishes) would otherwise park every creator forever. A caught
@@ -8380,14 +7849,12 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   tests: `restart_that_never_serves_takes_the_device_down` and
   `signal_ends_a_create_waiting_for_a_restart_with_eintr`
   (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
-  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
-  `setRenderer` the kernel's entry gate retries is made only while the
-  worker it was for is still the live one, so a worker that fails first
-  never leaves the flag claiming it. `getGpuStatus()` on both embedders
-  reports the GPU host's state, workers started and resets, for inspection.
-- **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
-  relays each decision to the embedder as a `GpuDeviceState`: `restarting`
-  with the delay `kernel_kgpu_reset()` answered, `down` when it answered -1
+  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. `getGpuStatus()` on both embedders
+  reports the device's state, workers started and resets, for inspection.
+- **The device's state reaches the user (slice 6 ruling H9).** The kernel
+  tells each change in a device notice (`KIND_GPU_STATE`), which `KgpuHost`
+  relays to the embedder as a `GpuDeviceState`: `restarting`
+  with the delay, `down` at the restart limit
   or when the restart did not serve within the kernel's bound
   (`restartTimedOut`), and `up` once a restarted worker serves, each with
   the resets so far. The kernel worker posts it (`gpu_device_state`) to
@@ -8398,11 +7865,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   shows "GPU stopped after repeated resets" with a Restart control that
   calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
   by the pane's `GpuDeviceToast`; a failed restart's error is cleared by the
-  next state). If the kernel's reset entry throws instead of answering, the
-  kernel decided nothing: the device is `down` with `resetFailed` (the
-  error), the reset is not counted, and the pane says the reset failed
-  rather than naming the restart limit. The policy stays in Rust; TypeScript
-  reports it.
+  next state).
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
   failing would otherwise hold every waiter on its submissions forever.
   (A submission parked on another source's fence is not its waiter: that
@@ -8413,16 +7876,15 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   a slow but progressing device never trips it. That is the Linux DRM
   scheduler's rule: a job that does not complete within its timeout
   resets the GPU (amdgpu's `lockup_timeout` is 10 s for graphics rings),
-  and each completion restarts the timer. `KgpuHost` asks
-  `kernel_kgpu_watchdog` once forwarded work is pending and again when
-  the kernel says (it answers -1 idle, 0 hung, or the ms until it would
-  be), first pumping the completion ring so the kernel holds every
-  retirement the worker wrote; a call more than 2 s past the time the
-  kernel asked for is a host stall and restarts the timeout (Known
+  and each completion restarts the timer. When the time is up, the kernel
+  kicks the host and waits one more second (`GPU_HANG_GRACE_NS`), so that a
+  retirement the worker has already written to the completion ring gets in
+  first. A look at the clock more than 2 s late is a host stall and restarts
+  the timeout (Known
   gaps). A drain without a clock reading stamps forwarding with the last
   time read, never 0. A hang is written to the kernel log once, naming the context and
-  seqno, and the host resets the device through the ordinary path: it
-  fails the worker, then calls `kernel_kgpu_reset`, so contexts are
+  seqno, and the kernel stops the worker and resets the device as after any
+  fault, so contexts are
   UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
   longest dEQP-GLES2 performance case measured after the F15 throttle
   took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
@@ -8447,7 +7909,8 @@ A GPU buffer is device storage the executor holds, not a texture of the
 kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-machine
 choice; since the Rust GPU switch every machine is a display machine.
 
-- **The display.** The kernel worker calls `kernel_kgpu_set_display(1)`
+- **The display.** The kernel worker calls `kernel_kgpu_attach` with what it
+  can run (an executor, a renderer)
   at init, before any process runs, on Node and in the browser. The
   embedder's only display option is the sink's port,
   `BrowserKernelOptions.displayPort` or `NodeKernelHostOptions.displayPort`,
@@ -8532,9 +7995,8 @@ choice; since the Rust GPU switch every machine is a display machine.
   worker's JavaScript, not by libc's trampoline, so its requests carry
   `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` and no handler is ever dequeued
   for them (defect D1, found by `kgpu-park-signal`). The signal stays
-  pending, and the driver delivers it through libc's
-  `__wasm_posix_signal_checkpoint` before it looks at the answer
-  (`kgpu::raw`), so the handler runs before the call returns, as on
+  pending, and the driver delivers it with an ordinary system call
+  (`getpid`) before it looks at the answer (`kgpu::raw`), so the handler runs before the call returns, as on
   Linux; otherwise a re-issued call would meet the same signal and
   answer `EINTR` again. Since nothing committed, the driver then
   re-issues the request as libdrm's `drmIoctl` does
@@ -8921,10 +8383,9 @@ presenter ever sees a kgpu BO.
   (`Executor::display`) and answers one `Vblank` completion with the
   highest display sequence applied. Its `time_us` is on the kernel
   worker's `performance.now()` timeline (`kernelTimeOrigin`), and
-  `KgpuHost` replaces it with the vblank's age when it delivers it, as
-  the kernel worker's down-mode clock passes `kernel_vblank_elapsed` an age.
+  `KgpuHost` replaces it with the vblank's age when it delivers it.
   `dri::retire_kgpu_vblank` ticks the counter and retires flips, events
-  and `WAIT_VBLANK` as `retire_vblank` does, but completes the pending
+  and `WAIT_VBLANK`, but completes the pending
   commit only once its last record has been applied: a commit behind
   the GPU worker's backlog stays pending. A vblank for another CRTC, or
   claiming a record never queued or not yet drained, is malformed.
@@ -8944,31 +8405,26 @@ presenter ever sees a kgpu BO.
   until a later record of its plane has been applied. RMFB, `GEM_CLOSE`
   and exit therefore never end a BO the display may still show, and its
   `BoDestroy` follows the replacing record in the ring.
-- **Down mode (G6).** While a display machine's kgpu device is down or
-  resetting, `KgpuHost`'s `onDown` starts the kernel worker's own timer
-  `VblankClock`, which calls `kernel_vblank_elapsed` and presents
-  nothing; it completes every pending commit, since no executor exists
+- **Down mode (G6).** While no worker serves a device that is down, or whose
+  host has no executor (Wasmtime), the kernel gives the display its
+  vblanks at the mode's rate (`KgpuDevice::vblank_is_due`), with nothing
+  shown. Each completes the pending commit, since no executor exists
   to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
-  completing. `onUp` stops it once a worker serves again. The kernel,
-  not the host's timer, decides whether such a tick counts: on a display
-  machine `retire_vblank` ignores a host vblank unless the device is down
-  (`kgpu::device_down`), so a tick that races the restart (after the
-  replay is queued, before `onUp`) can neither complete a flip whose
-  record the executor has not applied nor count a vblank twice. The device
+  completing. They run only while the CRTC is lit or a commit is pending, as
+  the worker's do, and end when a worker serves again. The device
   queues no display record while down, and the restart replay sends the
   live BOs and then the current scanout (or dark), color stage and
   cursor before any new work.
 - **No renderer (G13).** A display machine on a host with no WebGL 2
   still runs a GPU worker, over the null backend, for its records and
-  vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
-  of setting the renderer, so context creation still answers `ENODEV`.
+  vblanks. The host attached without a renderer, so context creation still
+  answers `ENODEV`.
   The worker starts at the first kick (the first record), once the
   memory group it addresses exists, or, after an earlier GPU group ended,
   when the next one gets its backing.
 - **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
   count, last frame interval, master pid, scanning:
-  `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
-  retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
+  `kernel_kms_crtc_scanning`) after each vblank of the GPU worker.
   Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
 - **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
   `display_machine_queues_scanout_not_host_import`,
@@ -8999,7 +8455,7 @@ presenter ever sees a kgpu BO.
   diagnostic is said, or if the GPU host reset or kept down a worker it
   started. The `dri-kms-*` and other `dri-*` suites that make dumb
   buffers run that way. An ordinary run has no memory group, so the
-  device stays down, the kernel worker's down-mode timer completes flips,
+  device stays down, the kernel's own vblanks complete flips,
   and the program can make no dumb buffer. A wasm64 program always runs
   ordinary (memory groups and kgpu are memory32 only).
   `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
@@ -9053,7 +8509,7 @@ and `ImageBitmap` effects only.
   `transferToImageBitmap()` in the same call.
 - **Nothing else touches the default framebuffer.** Between runs GL holds
   an incomplete sentinel framebuffer object, never the default one
-  (`webgl2-backend.ts`). A guest framebuffer bind WebGL refuses binds
+  (`webgl/held.rs`). A guest framebuffer bind WebGL refuses binds
   the sentinel, and the binding cache records it, so the run's later
   clears, draws, reads and copies fail with
   `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
@@ -9228,19 +8684,17 @@ the presenter in later tasks).
   renderer that still answers errors after the 16 flags one check drains
   is broken: the 17th faults the device, not the run's context, and
   `checkEachCall` drains the same way. A run's readbacks are staged in the shell and
-  posted only when the executor reports its check passed (`run_checked`);
+  posted only when the executor reports its check passed (`runChecked`);
   a failed run's are dropped, and `aux` counts only posted readbacks. The
   check before a write into a BO a submission lists arrives with BOs
   (slice 5 Tasks 6 and 7), and with it the zeroing of every BO a faulted
   run wrote (`Executor::fault_run` is the hook).
-- **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
-  `getError` after every call and keep each flag for the executor's next
-  drain, at most once, as GL itself holds a flag (so many refusals of one
-  run still fault its context, not the device); a call that left one
-  answers `-EPROTO`, so the executor checks
-  there and the diagnostic's command range ends at that call. It changes
-  only how precisely a refusal is located, never which context faults or
-  its errno.
+- **Debugging.** `GpuWorkerInit.checkEachCall` makes the `gl` imports read
+  `getError` after every WebGL call, name a refused call and its arguments
+  on the console, and keep each flag for the executor's next drain, at most
+  once, as GL itself holds a flag (so many refusals of one run still fault
+  its context, not the device). It changes only how precisely a refusal is
+  located, never which context faults or its errno.
 
 The cost: a uniform upload and a draw went from 12 to 65 µs a pair to
 0.6 to 1.4 µs, within spread of no checks at all, and the null-bind costs
@@ -9272,7 +8726,17 @@ and `libGLESv2.a` whenever `scripts/build-musl.sh` provisions a sysroot,
 so `-lEGL`, `-lGLESv2`, `egl.pc` and `glesv2.pc` name it. The driver is a
 separately stamped sysroot layer: a driver edit rebuilds that layer, not
 libc, and re-keys only the packages that declare the driver's inputs
-(see the SDK guide, "Sysroot platform libraries"). The Khronos headers it implements (`GLES2/`, `GLES3/`,
+(see the SDK guide, "Sysroot platform libraries").
+
+The `kandelo-gl` package builds the crate a second time, as
+position-independent code (`build-archive.sh --pic`), and links it as one
+shared library, `libkandelo-gl.so.1`. It is one library and not one each for
+EGL and GLES because both are one driver with one state. Programs that link
+the driver statically do not pay for position-independent code, and only
+packages that use the shared library build it. The SDK guide says
+[when to use it](sdk-guide.md#the-gl-driver-as-a-shared-library).
+
+The Khronos headers it implements (`GLES2/`, `GLES3/`,
 `EGL/` and `KHR/` under `libc/musl-overlay/include`) are derived from pinned
 Khronos registry revisions recorded, with each file's hash and licence, in
 `khronos-sources.json` there: copied, generated from `egl.xml` by the
@@ -10301,7 +9765,7 @@ executor name, from three READ entries: the GLSL ES 3.00 sources
 emitted vertex input, (location, name offset, GL type) triples for each
 driver uniform location (stream version 13), then the NUL-terminated
 names). The executor copies the table into its own memory
-(`read_guest`) and checks it before the stream runs: locations in
+(`readGuest`) and checks it before the stream runs: locations in
 increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
 identifier and path characters, at most 1 MiB in all. A stream's tables
 together are at most 1 MiB too (`prog::MAX_STREAM_INTERFACE_BYTES`), since
@@ -10364,15 +9828,14 @@ does not use are zero, and the values are inline exactly when they fit;
 it reads staged values once into its memory, straight into the words.
 Each live program's locations are kept as a fixed 512-byte bitset with a
 type byte per named location. The WebGL 2 backend sets the uniform with
-the call of its type, installing the program for the call and then what
-GL held before; an upload WebGL refuses is reported (`status()`), so the
+the call of its type, installing the program for the call; an upload WebGL refuses is reported (`status()`), so the
 context faults with `EPROTO` rather than leaving an error pending in the
 GL context that every kgpu context shares. An upload to a location WebGL
-found inactive (unreached from `main`, resolved to null) does nothing,
+found inactive (unreached from `main`, resolved to nothing) does nothing,
 while the driver keeps modeling its value.
 
 All kgpu contexts share one WebGL 2 context, so the backend keeps one
-record of what that context holds (`held` in `webgl2-backend.ts`): the
+record of what that context holds (`Held` in `webgl/held.rs`): the
 program installed, the vertex array object, the draw and read framebuffer
 and renderbuffer bindings, the array, copy-read and copy-write buffer
 bindings, each vertex array object's element buffer, the active texture
@@ -10755,8 +10218,8 @@ The results per family and engine, and what each crash is, are in
   error flags once per context run
   ([Error checks once per context run](#error-checks-once-per-context-run)),
   so a refusal's diagnostic names the run's seqno and command range, not
-  the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
-  old cost of one synchronous `getError` per call. (A refused framebuffer
+  the call. `GpuWorkerInit.checkEachCall` names the call on the console, at
+  the old cost of one synchronous `getError` per call. (A refused framebuffer
   bind no longer falls back to the default framebuffer: see the sentinel
   in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
 - **The submission throttle's cost is unmeasured.** A flush that finds
@@ -10985,7 +10448,14 @@ The results per family and engine, and what each crash is, are in
   Chromium and Firefox list the nested GPU worker going away; WebKit
   lists no nested workers, so there the worker's end, and on every
   engine its WebGL context's release, is inferred from the host's
-  `terminate()` and the parent realm's end. In the browser, pins are
+  `terminate()` and the parent realm's end. Since the move to Playwright
+  1.66 the probe does not instrument kernel realms on Firefox, whose
+  Playwright build crashes when it evaluates in a Worker that has not
+  yet yielded (`gpu-worker-probe.ts`). There the evidence is the listed
+  GPU worker going away and its realm ending, without the `terminate()`
+  count. `playwright-worker-evaluate.spec.ts`, in the browser-memory
+  gate and the cross-browser smoke specs, fails once a Playwright
+  release's Firefox answers, so the count can return. In the browser, pins are
   checked only after each exit, not while work is held; Node covers the
   held case. Native Safari and iOS are unverified.
 - **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
@@ -11203,14 +10673,16 @@ PTY input follows the same completion path as other signal ingress on both
 Node and browser hosts. After the line discipline queues an ISIG signal to
 the foreground process group, the host drains kernel wakeup events and
 retires signal-killed workers before notifying terminal observers. This also
-collects interrupted kernel-owned sleeps immediately; a nanosleep has no
-host retry callback that keyboard input could otherwise wake.
+collects interrupted kernel-owned sleeps immediately; a nanosleep parked on
+the channel has no host retry callback that keyboard input could otherwise
+wake. A thread asleep in a direct `nanosleep` is woken when the signal is
+generated ([in-thread kernel](in-thread-kernel.md#sleeping-and-wakeups)).
 
 The host distinguishes the kernel's internal `EAGAIN` retry sentinel from a
 completed nonblocking `EAGAIN`. When a caught signal is prepared while an
 internal retry is still blocked, the host publishes `EINTR` without discarding
-the prepared `CH_SIG` record. Libc runs the handler before deciding whether
-`SA_RESTART` permits resubmitting that syscall.
+the prepared `CH_SIG` record. Libc runs the handler, and its `rt_sigreturn`
+asks the kernel whether `SA_RESTART` resubmits that syscall.
 
 Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm` via host timers.
 
@@ -11261,18 +10733,57 @@ Normal exit status and signal termination are stored separately. `_exit()` and
 high normal exit code was a signal, while host lifecycle callbacks may still
 present the conventional shell-style `128 + signal` value.
 
-Child status is a Rust-owned, per-process record covering stop, continue, and
+Some processes end without the kernel seeing them exit: the engine refuses to
+construct or start their Worker (a throwing constructor, or Chromium's
+`DataCloneError: ... out of memory` from the start message), the engine traps,
+the Worker vanishes, or the host has to end the process. The host reports what
+it observed to `kernel_mark_process_failed` as a `HostProcessFailure` cause
+(`crates/shared`), and `runtime_core::host_process_failure` decides the signal
+the process dies of, so both hosts give a parent the same `waitpid` status for
+the same observation. A refused Worker start and machine teardown are
+`SIGKILL`: declining resources to a process is what the out-of-memory killers
+of Linux, macOS and the BSDs report, and no guest instruction of that image
+ran. Engine traps take the fault a native program would take (`SIGSEGV` for
+memory, table and stack faults, `SIGFPE` for integer division, `SIGILL` for
+`unreachable` and failed indirect calls). A Worker failure the host cannot
+attribute to a trap, vfork address-space containment, a post-commit exec
+failure and a host/kernel protocol failure keep `SIGSEGV`. The host recognizes
+engine trap text, because only the engine sees it, and reads the signals only
+from bindings generated from the Rust mapping (`HOST_PROCESS_FAILURES`) to
+report the status the kernel records.
+
+Only that process ends. The kernel records its signal death, sends `SIGCHLD`
+to its parent and wakes parked waits; the kernel log records why the host
+ended it (`process N killed by signal 9 (SIGKILL): the host could not start
+its Worker`), and the host reports the engine's error as a `host_diagnostic`
+naming the pid. Where a refused start leaves the parent depends on the launch:
+`posix_spawn()` has already returned the child's pid, so the child dies and the
+parent reaps it; after `exec` commits, the old image is gone, so the process
+dies rather than resume it; `fork()` has not returned, so it fails with
+`EAGAIN` and no child appears (`runtime_core::fork::launch_errno`); a thread
+start fails its `clone` with `ENOMEM`. A launch without its own handler for a
+refused start gets the same `SIGKILL` death instead of failing the kernel.
+
+The kernel sends the parent SIGCHLD for an exit, a stop and a continue. Child
+status is a Rust-owned, per-process record covering stop, continue, and
 termination. POSIX replacement semantics apply: a new transition replaces
 older unconsumed status, ordinary waits consume it, and `waitid(WNOWAIT)` only
 peeks. Stopped and continued reports never reap; consuming termination status
 does. The host validates every guest output range before asking the kernel to
 consume a record, so an `EFAULT` cannot lose child status or reap a zombie.
 
-Default stop actions park execution cooperatively at the syscall boundary. The
-kernel emits a process-transition event. The shared Node/browser host holds
-ordinary completions by exact channel identity; grouped completions and their
-all-thread resume signal barrier remain in `ProcessTable` until SIGCONT.
-SIGCONT changes state immediately even when blocked,
+Default stop actions park execution cooperatively at the syscall boundary. While
+`kernel_settle_wakeup_events` reports a stopped process, the host asks
+`kernel_hold_if_stopped` when a thread's request comes in and when an answer is
+ready for it. If the process is stopped, the kernel keeps the thread
+waiting and the host keeps the request or the answer. What the thread was
+blocked in can end meanwhile; the kernel keeps that result too. Once the process
+goes on, the kernel first applies the signals that came meanwhile to all of its
+held threads, as one of them can end the process or stop it again. Then it ends
+their waits with `FLAG_CONTINUED`, and the host serves the request or gives the
+answer. A Worker that starts for a stopped process waits at its first system
+call. Members of memory groups are held by the completion protocol of
+`ProcessTable` instead. SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
 never reaches a syscall cannot be suspended immediately; that boundary is
@@ -11429,7 +10940,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which writes the package fragment with `xtask vfs-image prepare-rootfs` and assembles the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree with `xtask vfs-image build`, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -11443,10 +10954,10 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `cargo xtask vfs-image` builds the image; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
-paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical
+paths. ZIP archives ingested by the image builder require byte-exact UTF-8 canonical
 relative member paths; unsafe aliases or type-conflicting path graphs fail
 before VFS mutation. Unix ZIP symlinks retain their validated target payload
 and archive-declared ownership, including relative targets with parent
@@ -11465,10 +10976,8 @@ The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 For programs that use `fork()` or fork-like helpers, the in-tree
 `wasm-fork-instrument` tool (see
 [fork-instrumentation.md](fork-instrumentation.md)) runs after linking and
-after any `wasm-opt` pass, and then runs `wasm-opt -Os` over its own output,
-skipping Binaryen's `constraint-analysis` pass (see
-[Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)).
-Build scripts call
+after any `wasm-opt` pass. Its output records exact code offsets for resuming
+a fork, so nothing rewrites it afterwards. Build scripts call
 `scripts/run-wasm-fork-instrument.sh`, which builds the tool on demand if the
 prebuilt `tools/bin/wasm-fork-instrument` is absent. The tool auto-discovers
 fork-path functions via call-graph analysis from the `kernel.kernel_fork`
@@ -11647,8 +11156,9 @@ process's resources through ordinary complete file-description cleanup.
 Storage inheritance does not grant execution in the parent's GL renderer.
 
 Owned mappings use a staged constructor. The kernel reserves a mapping
-plan without retiring a fixed-address predecessor. While holding the same
-serialized kernel entry, the host grows memory, asks the optional
+plan, for which it grows the memory, without retiring a fixed-address
+predecessor. While holding the same serialized kernel entry, the host
+publishes what a fixed mapping replaces, asks the optional
 `kernel_owned_mapping_finish` export to commit or roll back, and constructs
 new host mapping state before publishing success. Re-reading a completed
 receipt cannot zero or re-prime a mapping that guest code has since used.

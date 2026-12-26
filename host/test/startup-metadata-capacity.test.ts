@@ -367,9 +367,10 @@ describe("process fork-mode import contract", () => {
   });
 
   it("routes ordinary fork and vfork to distinct syscalls", () => {
+    // A whole channel (CH_TOTAL_SIZE) spans more than one Wasm page.
     const memory = new WebAssembly.Memory({
-      initial: 1,
-      maximum: 1,
+      initial: 2,
+      maximum: 2,
       shared: true,
     });
     const imports = buildKernelImportsForTest(memory, 0, 4);

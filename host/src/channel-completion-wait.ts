@@ -31,8 +31,8 @@ export function waitForGroupedChannelCompletion(
   wait32: (address: number, expected: number, timeout: bigint) => number,
   statusAddress: number,
 ): void {
-  // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Match the libc
-  // channel's heap policy for this private IPC wait. This is not a guest
+  // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Match the syscall
+  // submit module's heap policy for this private IPC wait. This is not a guest
   // atomic-wait operation: its request remains pending across safepoints;
   // translated source waits keep their original native timeout and FIFO.
   let bound = HEAP_SAFEPOINT_INTERVAL_NS;

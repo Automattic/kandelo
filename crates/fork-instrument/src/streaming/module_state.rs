@@ -8,9 +8,9 @@ use wasm_posix_program_abi::abi;
 
 pub struct NativeModuleState {
     declarations: FrozenDeclarations,
-    save: [u32; 2],
+    save: Vec<u32>,
     restore: u32,
-    finish: [u32; 2],
+    finish: Vec<u32>,
     bootstrap_done: u32,
 }
 impl NativeModuleState {
@@ -58,9 +58,16 @@ impl NativeModuleState {
                 vec![first_type; 3],
                 1024,
             )?,
-            save: [roots.save, tables.save],
+            save: [roots.save, tables.save]
+                .into_iter()
+                .chain(tables.private.map(|[save, _]| save))
+                .collect(),
             restore: roots.restore,
-            finish: [tables.restore, roots.finish_segments],
+            finish: [tables.restore]
+                .into_iter()
+                .chain(tables.private.map(|[_, restore]| restore))
+                .chain([roots.finish_segments])
+                .collect(),
             bootstrap_done: bootstrap.done_global,
         })
     }

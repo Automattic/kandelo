@@ -14,7 +14,7 @@ import {
   DEMO_SUDOERS_PATH,
   hasConfiguredDemoLogin,
 } from "../../images/vfs/lib/demo-login";
-import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");

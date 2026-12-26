@@ -27,7 +27,7 @@ use wasmparser::{Parser, Payload};
 
 fn instrument_wat(wat_src: &str) -> Vec<u8> {
     let bytes = wat::parse_str(wat_src).expect("wat parse");
-    instrument(&bytes, &Options::default()).expect("instrument")
+    instrument(&bytes, &Options::replay()).expect("instrument")
 }
 
 fn validate(bytes: &[u8]) {
@@ -114,7 +114,7 @@ fn instrumented_module_validates() {
 #[test]
 fn preinstrumented_artifact_cannot_be_restamped_as_activation_safe() {
     let once = instrument_wat(EMPTY_MODULE_WITH_FORK);
-    let error = instrument(&once, &Options::default())
+    let error = instrument(&once, &Options::replay())
         .expect_err("an existing fork transform must not be restamped");
     let message = error.to_string();
     assert!(
@@ -135,7 +135,7 @@ fn source_module_cannot_spoof_private_global_catalog_exports() {
         "#,
     )
     .expect("wat parse");
-    let error = instrument(&bytes, &Options::default())
+    let error = instrument(&bytes, &Options::replay())
         .expect_err("a source export must not collide with the private global catalog");
     let message = error.to_string();
     assert!(
@@ -156,7 +156,7 @@ fn source_module_cannot_spoof_private_table_catalog_exports() {
         "#,
     )
     .expect("wat parse");
-    let error = instrument(&bytes, &Options::default())
+    let error = instrument(&bytes, &Options::replay())
         .expect_err("a source export must not collide with the private table catalog");
     assert!(
         error
@@ -274,7 +274,7 @@ fn raw_module_cannot_preclaim_reserved_unwind_transport() {
         "#,
     )
     .expect("wat parse");
-    let message = instrument(&bytes, &Options::default())
+    let message = instrument(&bytes, &Options::replay())
         .expect_err("reserved private tag collision must fail before rewrite")
         .to_string();
     assert!(
@@ -496,7 +496,7 @@ fn marks_env_fork_side_entry_separately() {
         &input,
         &Options {
             entry_import: "env.fork".into(),
-            ..Options::default()
+            ..Options::replay()
         },
     )
     .expect("instrument side");
@@ -521,7 +521,7 @@ fn dylink_module_without_env_fork_claims_complete_side_boundaries() {
         "#,
     )
     .expect("wat parse");
-    let output = instrument(&input, &Options::default()).expect("instrument side boundaries");
+    let output = instrument(&input, &Options::replay()).expect("instrument side boundaries");
     validate(&output);
     assert_eq!(
         fork_capabilities(&output),

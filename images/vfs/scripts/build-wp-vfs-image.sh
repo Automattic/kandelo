@@ -42,7 +42,7 @@ plan=(
   --artifact "wordpress-source=$(cat "$stage/wordpress-source-path")"
   --artifact "sqlite-source=$(cat "$stage/sqlite-source-path")"
 )
-for name in wp-template wp-init wp-config smtp-plugin admin-email-plugin admin-rehash secrets-script secrets-placeholder; do
+for name in wp-config url-plugin smtp-plugin admin-email-plugin admin-rehash secrets-script secrets-placeholder; do
   plan+=(--artifact "$name=$stage/$name")
 done
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "sqlite-data=$stage/empty" \

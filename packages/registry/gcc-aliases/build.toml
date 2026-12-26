@@ -1,0 +1,10 @@
+script_path = "packages/registry/gcc-aliases/build-gcc-aliases.sh"
+inputs = [
+  "packages/registry/gcc-aliases/build-gcc-aliases.sh",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-local-binary.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+publication_state = "pending"

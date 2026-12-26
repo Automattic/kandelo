@@ -1,0 +1,1 @@
+**A program at its thread limit can start a thread right after joining one.** `pthread_create` could fail with `EAGAIN` just after `pthread_join`, because a joined thread counted until the system had put it away. Only live threads count now.

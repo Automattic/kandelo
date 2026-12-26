@@ -119,7 +119,7 @@ conformance_preflight() {
 }
 
 conformance_check_browser_artifacts() {
-    # Resolve the tools as a batch, sharing one program index freshness check.
+    # Resolve the tools as one batch.
     local rootfs artifacts
     rootfs=$("$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs) ||
         { conformance_setup_error 'unavailable rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }

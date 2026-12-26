@@ -51,14 +51,14 @@ cmp "$work/expected-original" "$work/output/originals/app.wasm"
 [ ! -x "$work/output/originals/app.wasm" ] || fail "raw companion is executable"
 
 export WASM_POSIX_INSTALL_OUTPUT_METADATA='[
-  {"source_artifact":"profiled.wasm","mirror_path":"profiled.wasm","fork_instrumentation":"auto","fork_pre_optimize":"Oz","fork_post_optimize":"O2","original_wasm":"originals/profiled.wasm"},
+  {"source_artifact":"profiled.wasm","mirror_path":"profiled.wasm","fork_instrumentation":"auto","fork_pre_optimize":"Oz","fork_post_optimize":"O2","fork_resume":"replay","original_wasm":"originals/profiled.wasm"},
   {"source_artifact":"strict.wasm","mirror_path":"strict.wasm","fork_instrumentation":"auto","fork_require_facts":true}
 ]'
 cp "$work/expected-original" "$work/sources/profiled"
 install_local_binary fixture "$work/sources/profiled" profiled.wasm
 cmp "$work/expected-original" "$work/output/originals/profiled.wasm"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/expected-original" \
-    -o "$work/expected-profiled" --pre-optimize Oz --post-optimize O2
+    -o "$work/expected-profiled" --resume replay --pre-optimize Oz --post-optimize O2
 cmp "$work/expected-profiled" "$work/output/profiled.wasm"
 if install_local_binary fixture "$work/expected-original" strict.wasm; then
     fail "accepted an executable with missing required facts"
@@ -76,6 +76,43 @@ install_local_binary fixture "$work/sources/plain" plain.wasm
 cmp "$work/expected-plain" "$work/output/originals/plain.wasm"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/output/plain.wasm" \
     --verify-original "$work/output/originals/plain.wasm"
+
+# A program that cannot fork is still instrumented when it carries guest-local
+# continuations: their link symbols trap until the instrumenter replaces them.
+# (Its fixture uses GC types, which wat2wasm cannot parse.)
+wasm-as -g --all-features --disable-compact-imports \
+    "$REPO_ROOT/crates/fork-instrument/tests/fixtures/sdk_continuation.wat" \
+    -o "$work/sources/continuations"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/sources/continuations" \
+    -o "$work/expected-continuations"
+declare_output continuations
+install_local_binary fixture "$work/sources/continuations" continuations.wasm
+cmp "$work/expected-continuations" "$work/output/continuations.wasm"
+if wasm_links_local_continuations "$work/output/continuations.wasm"; then
+    fail "installed a program with unreplaced continuation link symbols"
+fi
+
+# Compiler facts and debug information are build inputs. The installed program
+# drops them; the original, the exact link, keeps them.
+cat >"$work/debug.wat" <<'WAT'
+(module
+  (func (export "_start"))
+  (@custom ".debug_line" "lines")
+  (@custom "kandelo.calltypes" "facts")
+  (@custom "kandelo.calltypes.code-sha256" "hash")
+  (@custom "kandelo.kept" "read by the host"))
+WAT
+wat2wasm --enable-annotations "$work/debug.wat" -o "$work/sources/debug"
+cp "$work/sources/debug" "$work/expected-debug"
+declare_output debug
+install_local_binary fixture "$work/sources/debug" debug.wasm
+cmp "$work/expected-debug" "$work/output/originals/debug.wasm"
+if grep -a -q -e '\.debug_' -e 'kandelo\.calltypes' "$work/output/debug.wasm"; then
+    fail "installed compiler facts or debug information"
+fi
+grep -a -q 'kandelo\.kept' "$work/output/debug.wasm" || fail "dropped a section the host reads"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/output/debug.wasm" \
+    --verify-original "$work/output/originals/debug.wasm"
 
 declare_output missing
 mkdir "$work/empty-store"

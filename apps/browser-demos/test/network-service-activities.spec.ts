@@ -47,7 +47,7 @@ for (const [profile, pkg, title, marker, joinTitle = "website"] of [
   ["nginx-python", "web-stack-vfs", "nginx and Python website", "Python"],
   ["wordpress-sqlite", "wordpress-family-vfs", "WordPress website", "Hello world!"],
   ["wordpress-mariadb", "wordpress-family-vfs", "WordPress with MariaDB", "Hello world!"],
-  ["ruby-todo", "ruby-todo-vfs", "Ruby todo app", "todo", "Ruby todo app"],
+  ["ruby-todo", "web-stack-vfs", "Ruby todo app", "todo"],
 ]) {
   test(`${title} invites a separate client without starting another service`, async ({ page, browser }) => {
     test.setTimeout(480_000);
@@ -71,7 +71,7 @@ for (const [profile, pkg, title, marker, joinTitle = "website"] of [
         await frame.locator("#wp-submit").click();
         await expect(frame.locator("#wpadminbar, #adminmenu, body.wp-admin").first()).toBeVisible({ timeout: 120_000 });
       }
-      if (pkg === "ruby-todo-vfs") {
+      if (profile === "ruby-todo") {
         await frame.getByPlaceholder("What needs doing?").fill("Added through a Kandelo invitation");
         await frame.getByRole("button", { name: "Add", exact: true }).click();
         await expect(frame.locator("body")).toContainText("Added through a Kandelo invitation");

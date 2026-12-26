@@ -42,7 +42,7 @@
 #include <wpkdraw/wpkdraw.h>
 #include <wpkdraw/wpkfont.h>
 
-#define KWLCTL_SOCKET_PATH "/tmp/kwlctl-0"
+#include "wlcompositor/runtime-path.h"
 /* Theme root; KANDELO_THEME_DIR overrides it for tests. */
 #define THEME_DIR          "/usr/share/kandelo/themes"
 #define BAR_H              30
@@ -122,7 +122,10 @@ static int kwlctl_connect(void) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, KWLCTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    if (kwlctl_socket_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
+        close(fd);
+        return -1;
+    }
     /* The compositor may still be binding its control socket. */
     for (int i = 0; i < 200; i++) {
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) return fd;

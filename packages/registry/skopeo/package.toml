@@ -1,0 +1,32 @@
+kind = "program"
+name = "skopeo"
+version = "1.25.2"
+kernel_abi = 56
+arches = ["wasm32"]
+# The kernel runs golang.org/x/sys's mkerrors helper while the recipe
+# generates the SDK's x/sys port (scripts/kandelo-go-package.sh).
+depends_on = ["kernel@0.1.0"]
+
+[source]
+url = "https://github.com/containers/skopeo/archive/refs/tags/v1.25.2.tar.gz"
+sha256 = "d2ebe154195934908e2dd8d992bfda5dc554e1f5d8586c49b6a931fd69563d24"
+provider = "archive"
+
+[license]
+spdx = "Apache-2.0"
+url = "https://github.com/containers/skopeo/blob/v1.25.2/LICENSE"
+
+[build]
+script_path = "packages/registry/skopeo/build-skopeo.sh"
+
+[[outputs]]
+name = "skopeo"
+wasm = "skopeo.wasm"
+
+[[runtime_files]]
+artifact = "containers/policy.json"
+guest_path = "/etc/containers/policy.json"
+
+[[runtime_files]]
+artifact = "containers/registries.d/default.yaml"
+guest_path = "/etc/containers/registries.d/default.yaml"

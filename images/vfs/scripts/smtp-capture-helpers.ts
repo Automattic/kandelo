@@ -1,23 +1,5 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { installProductManifest } from "./product-manifest";
-import type { DinitService } from "./dinit-image-helpers";
-
-export const SMTP_CAPTURE_DIR = "/var/mail/smtp-capture";
+/** Must match --port in images/vfs/manifests/products/smtp-capture/files/usr/bin/start-msmtpd. */
 export const SMTP_CAPTURE_PORT = 1025;
-
-export function populateSmtpCaptureConfig(fs: VfsImageFilesystem): void {
-  installProductManifest(fs, "smtp-capture");
-}
-
-export function smtpCaptureService(): DinitService {
-  return {
-    name: "smtp-capture",
-    type: "process",
-    command: "/bin/sh /usr/bin/start-msmtpd",
-    logfile: "/var/log/smtp-capture.log",
-    restart: false,
-  };
-}
 
 export function wordpressSmtpCaptureMuPlugin(): string {
   return `<?php

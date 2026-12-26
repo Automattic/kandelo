@@ -35,7 +35,6 @@ disabled_software_vitest_excludes=(
     "--exclude=../packages/registry/erlang/test/**"
     "--exclude=test/abi-staging-mini-vfs.test.ts"
     "--exclude=test/abi-staging-product-builders.test.ts"
-    "--exclude=test/shell-vfs-build.test.ts"
 )
 
 vitest_evidence_classes_registry="scripts/ci-vitest-evidence-classes.tsv"

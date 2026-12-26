@@ -1,0 +1,39 @@
+crypto/x509: Read Kandelo's system certificate files
+
+diff --git a/src/crypto/x509/root_kandelo.go b/src/crypto/x509/root_kandelo.go
+new file mode 100644
+index 00000000..4445553a
+--- /dev/null
++++ b/src/crypto/x509/root_kandelo.go
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package x509
++
++// Possible certificate files; stop after finding one. Kandelo's
++// ca-certificates package installs both; a browser host replaces
++// ca-certificates.crt with the session's trust store.
++var certFiles = []string{
++	"/etc/ssl/certs/ca-certificates.crt", // Debian/Ubuntu/Gentoo etc.
++	"/etc/ssl/cert.pem",                  // Alpine Linux
++}
++
++// Possible directories with certificate files; all will be read.
++var certDirectories = []string{
++	"/etc/ssl/certs",
++}
+diff --git a/src/crypto/x509/root_wasmx.go b/src/crypto/x509/root_wasmx.go
+index eb609762..300c59d5 100644
+--- a/src/crypto/x509/root_wasmx.go
++++ b/src/crypto/x509/root_wasmx.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm || wasm32
++//go:build (wasm || wasm32) && !kandelo
+ 
+ package x509
+ 

@@ -100,6 +100,34 @@ fn reset_in_fork_child(lock: &DriverLock<Driver>) {
     driver.reset_after_fork();
 }
 
+/// Keeps the shared driver loaded for the rest of the process, by a
+/// reference to itself that nothing drops. The C library cannot remove a
+/// `pthread_atfork` handler, so a fork after the last `dlclose` would call
+/// into unloaded code. GPU contexts that are still open would also lose
+/// their owner. Mesa links its libraries `-z nodelete` for such reasons.
+///
+/// WHY only in the `shared` build: a driver inside a program never unloads,
+/// and `dlopen` would add the loader to every such program.
+#[cfg(all(target_arch = "wasm32", feature = "shared"))]
+fn stay_loaded() {
+    use core::ffi::c_int;
+    const RTLD_NOW: c_int = 2;
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+    // The soname. The loader knows an open library by its file, so this
+    // finds the running copy wherever the search finds the same file.
+    if unsafe { dlopen(c"libkandelo-gl.so.1".as_ptr(), RTLD_NOW) }.is_null() {
+        let reason = unsafe { dlerror() };
+        let reason = if reason.is_null() { c"" } else { unsafe { CStr::from_ptr(reason) } };
+        crate::diag(format_args!(
+            "eglInitialize: the driver cannot keep itself loaded, so a fork after dlclose will fail: {}",
+            reason.to_str().unwrap_or("")
+        ));
+    }
+}
+
 /// Registers `fork_child` once, at the first `eglInitialize`: before it no
 /// state exists to reset. A failed registration leaves it unregistered, so
 /// the next `eglInitialize` tries again.
@@ -114,6 +142,8 @@ fn register_fork_handler() {
     if STATE.compare_exchange(UNREGISTERED, REGISTERING, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
+    #[cfg(all(target_arch = "wasm32", feature = "shared"))]
+    stay_loaded();
     #[cfg(not(test))]
     let registered = {
         type Handler = Option<extern "C" fn()>;

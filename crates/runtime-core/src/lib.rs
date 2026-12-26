@@ -6,12 +6,20 @@
 //! will depend on it directly.
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
-#![feature(allocator_api, optimize_attribute)]
+#![feature(allocator_ext)]
+#![cfg_attr(
+    all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"),
+    feature(stdarch_wasm_atomic_wait)
+)]
 
 extern crate alloc;
 extern crate wasm_posix_shared;
+// Test support files are shared with the tests outside this crate.
+#[cfg(test)]
+extern crate self as runtime_core;
 
 pub mod audio;
+pub mod block_source;
 pub mod blocked_retry;
 pub mod channel_record_decode;
 pub mod channel_result;
@@ -26,43 +34,49 @@ pub mod exchange;
 pub mod devfs;
 mod directory_entries;
 mod metadata_budget;
+mod inline_list;
 mod io_buffer;
+pub mod page_cache;
+pub use inline_list::InlineList;
 pub use io_buffer::{IoBuffer, IoDeque};
 mod io_owner;
 pub use io_owner::IoBox;
 mod prepared_map;
 pub use prepared_map::PreparedMap;
-mod retained_dirents;
 pub mod dri;
 pub mod epoll;
 pub mod entropy_read;
+pub mod exec_request;
 pub mod exec_target;
 pub mod exec_control;
 mod group_layout;
 pub mod root_control;
 pub mod retirement_control;
+pub mod program_control;
+pub mod thread_create;
+pub mod thread_slots;
 pub mod executable_backing;
 pub mod fd;
 pub mod fifo;
 mod filesystem_tree;
 pub mod fork;
+pub mod fork_start;
 pub mod framebuffer;
 pub mod file_metadata;
 pub mod fs_changes;
 mod vfs_events;
 pub mod guest_ptr;
 pub mod guest_recvmsg;
+pub mod host_process_failure;
 pub mod hostdir;
 pub mod image_build_determinism;
 pub mod image_policy;
-mod image_binding;
+pub mod image_reader;
 pub mod input;
 pub mod ipc;
 pub mod ipc_wire;
-pub mod kandelo_image_fs;
 pub mod kernel_file_mapping;
 pub mod private_mapping;
-pub mod kandelo_image_write;
 pub mod kifs_v3;
 pub mod klogctl;
 pub mod kmsg;
@@ -83,24 +97,21 @@ pub mod netlink;
 pub mod ofd;
 pub mod owned_resource;
 pub mod overlay_activation;
-mod overlay_seal;
-mod overlay_recovery;
-mod overlay_generation_policy;
-mod storage_digest;
-pub mod persistent_overlay;
-pub mod persistent_image;
+pub mod storage_digest;
 pub mod positioned_storage;
-pub mod persistent_overlay_index;
 pub mod path;
 pub mod complete_copy;
 pub mod pipe;
 pub mod process;
 pub mod process_snapshot_wire;
+pub mod process_layout;
 pub mod process_table;
 pub mod group_operation;
 pub mod group_completion;
 pub mod process_wire;
+pub mod device_deadline;
 pub mod device_id;
+pub mod device_notice;
 pub mod program_preparation;
 pub mod procfs;
 pub mod pshared;
@@ -108,7 +119,7 @@ pub mod psync;
 pub mod pty;
 pub mod resolved;
 pub mod rootfs;
-mod rootfs_image;
+pub mod saved_computer;
 mod verified_read_cache;
 pub mod scratch_alloc;
 pub mod sdef;
@@ -124,15 +135,22 @@ pub mod tmpfs;
 pub(crate) mod test_fixtures;
 pub mod transfer;
 pub mod unix_socket;
-pub mod vfsi_container;
 pub mod wait_child;
 pub mod wait_epoll;
 pub mod wait_park;
 pub mod wait_queue;
 pub mod wait_retry;
 pub mod wait_signal;
+pub mod syscall_restart;
+pub mod syscall_trace;
 pub mod wait_shadow;
 pub mod wakeup;
+#[cfg(feature = "direct-entry")]
+pub mod kernel_sync;
+#[cfg(feature = "direct-entry")]
+pub mod sleepq;
+#[cfg(feature = "direct-entry")]
+pub mod direct_sleep;
 pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;

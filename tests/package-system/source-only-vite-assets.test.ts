@@ -10,6 +10,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { build as viteBuild } from "vite";
@@ -18,6 +20,7 @@ import {
   createSourceOnlyViteAssets,
   rewriteBinaryMirrorUrlGlobs,
   SOURCE_ONLY_VITE_RETAINED_MAX_BYTES,
+  sourceOnlyByteRange,
 } from "../../apps/browser-demos/source-only-vite-assets";
 import type {
   SourceOnlyBinarySnapshot,
@@ -95,6 +98,61 @@ function emittedBytes(plugin: Plugin, id: string): Buffer {
   if (source === undefined) throw new Error("test asset was not emitted");
   return Buffer.from(source);
 }
+
+describe("SourceOnly byte ranges", () => {
+  it("reads one closed, open or suffix range, clamped to the asset", () => {
+    expect(sourceOnlyByteRange("bytes=2-5", 10)).toEqual({ start: 2, end: 5 });
+    expect(sourceOnlyByteRange("bytes=2-", 10)).toEqual({ start: 2, end: 9 });
+    expect(sourceOnlyByteRange("bytes=-4", 10)).toEqual({ start: 6, end: 9 });
+    expect(sourceOnlyByteRange("bytes=-40", 10)).toEqual({ start: 0, end: 9 });
+    expect(sourceOnlyByteRange("bytes=8-40", 10)).toEqual({ start: 8, end: 9 });
+  });
+
+  it("sends the whole asset for no header, several ranges or a malformed one", () => {
+    expect(sourceOnlyByteRange(undefined, 10)).toBeNull();
+    expect(sourceOnlyByteRange("bytes=0-1,4-5", 10)).toBeNull();
+    expect(sourceOnlyByteRange("bytes=5-2", 10)).toBeNull();
+    expect(sourceOnlyByteRange("bytes=-", 10)).toBeNull();
+    expect(sourceOnlyByteRange("items=0-1", 10)).toBeNull();
+  });
+
+  it("refuses a range past the end, an empty suffix and any range of an empty asset", () => {
+    expect(sourceOnlyByteRange("bytes=10-", 10)).toBe("unsatisfiable");
+    expect(sourceOnlyByteRange("bytes=-0", 10)).toBe("unsatisfiable");
+    expect(sourceOnlyByteRange("bytes=0-0", 0)).toBe("unsatisfiable");
+  });
+
+  it("answers a range with 206, a range past the end with 416 and a stale If-Range with the whole asset", async () => {
+    const relPath = "programs/wasm32/foo.wasm";
+    const foo = snapshot(relPath, "0123456789");
+    const assets = createSourceOnlyViteAssets({ snapshots: (paths) => paths.map(() => foo) }, [relPath]);
+    assets.resolve(relPath);
+    const published = assets.serveLazyAsset(relPath, "/");
+    if (published?.kind !== "path") throw new Error("missing published path");
+    let handle: (...args: [...Parameters<RequestListener>, () => void]) => void = () => {};
+    (assets.plugin().configureServer as (server: unknown) => void)({
+      middlewares: { use(middleware: typeof handle) { handle = middleware; } },
+    });
+    const server = createServer((request, response) => handle(request, response, () => response.end()));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${published.path}`;
+    const answer = async (headers: Record<string, string>, method = "GET") => {
+      const response = await fetch(url, { headers, method });
+      return [response.status, response.headers.get("content-range"), response.headers.get("content-length"), await response.text()];
+    };
+    try {
+      expect(await answer({})).toEqual([200, null, "10", "0123456789"]);
+      expect(await answer({ Range: "bytes=2-5" })).toEqual([206, "bytes 2-5/10", "4", "2345"]);
+      expect(await answer({ Range: "bytes=2-5" }, "HEAD")).toEqual([206, "bytes 2-5/10", "4", ""]);
+      expect(await answer({ Range: "bytes=10-" })).toEqual([416, "bytes */10", "0", ""]);
+      expect(await answer({ Range: "bytes=2-5", "If-Range": `"${foo.sha256}"` })).toEqual([206, "bytes 2-5/10", "4", "2345"]);
+      expect(await answer({ Range: "bytes=2-5", "If-Range": '"bar"' })).toEqual([200, null, "10", "0123456789"]);
+    } finally {
+      server.close();
+      assets.dispose();
+    }
+  });
+});
 
 describe("SourceOnly Vite asset snapshots", () => {
   it("captures the authored batch from one pinned session and stores immutable files", () => {

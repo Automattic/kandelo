@@ -119,14 +119,12 @@ const SOURCE_ONLY_RECIPE_AMBIENT_ENVIRONMENT: &[&str] = &[
     "RUSTFLAGS",
     // Resolver policy is reapplied from ResolveOpts below.
     "WASM_POSIX_BINARY_CACHE_ROOT",
-    "WASM_POSIX_BINARY_INDEX_URL",
     "WASM_POSIX_BINARY_RESOLVER_REPO_ROOT",
     "WASM_POSIX_BUILD_ORIGINAL_STORE",
     "WASM_POSIX_DEFAULT_ARCH",
     "WASM_POSIX_DEPS_REGISTRY",
     "WASM_POSIX_INSTALL_OUTPUT_METADATA",
     "WASM_POSIX_SOURCE_ONLY_CACHE_ROOT",
-    "WASM_POSIX_USE_PR_STAGING",
     SOURCE_ONLY_POLICY_ENV,
 ];
 
@@ -182,7 +180,8 @@ pub(crate) fn ambient_resolution_policy() -> Result<ResolvePolicy, String> {
 }
 
 /// Root directory of the package cache. `WASM_POSIX_BINARY_CACHE_ROOT` is the
-/// explicit cross-language override shared with the TypeScript resolver.
+/// explicit override, which `binaryProgramCacheRoot` in
+/// `host/src/binary-resolver.ts` honors the same way.
 /// Otherwise honors `XDG_CACHE_HOME`, then `$HOME/.cache`.
 pub fn default_cache_root() -> PathBuf {
     if let Some(explicit) = std::env::var_os("WASM_POSIX_BINARY_CACHE_ROOT") {
@@ -2133,8 +2132,7 @@ impl Registry {
                     continue;
                 }
                 // Match `Registry::load`: build.toml owns the package revision
-                // used by cache-key computation, and a package.pr.toml may
-                // replace only binary fetch metadata. Using the base manifest
+                // used by cache-key computation. Using the base manifest
                 // parser here would silently project revision 1 identities
                 // for packages whose published revision is newer.
                 let m = load_registry_manifest(&path)
@@ -2164,55 +2162,15 @@ impl Registry {
     }
 }
 
-const PROGRAM_PACKAGE_INDEX_FORMAT: &str = "kandelo-program-packages-v2";
 const PROGRAM_PACKAGE_CONTEXT_ARCHES: [TargetArch; 2] = [TargetArch::Wasm32, TargetArch::Wasm64];
 
-/// Runtime-facing projection of the program-package contract.
-///
-/// `package.toml` remains the only authored source. Rust's complete manifest
-/// parser emits this deliberately small, versioned index so Node, browser
-/// tooling, shell scripts, external registry roots, and the standalone host
-/// package all consume exactly the same closure and artifact policy without
-/// growing independent TOML parsers.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageIndex {
-    pub(crate) format: &'static str,
-    pub(crate) identities: BTreeMap<String, ProgramPackageIdentity>,
-    pub(crate) packages: BTreeMap<String, ProgramPackageProjection>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageIdentity {
-    pub(crate) manifest_sha256: String,
-    pub(crate) cache_keys: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageProjection {
-    pub(crate) manifest_sha256: String,
-    pub(crate) arches: Vec<String>,
-    pub(crate) cache_keys: BTreeMap<String, String>,
-    pub(crate) dependency_closures: BTreeMap<String, Vec<ProgramDependencyIdentity>>,
-    pub(crate) members: Vec<ProgramPackageProjectionMember>,
-    /// The package's declared fictions, absent when it declares none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) fictions: Vec<ProgramFictionDeclaration>,
-}
-
-/// A declared fiction as the program package index reports it: provenance
-/// for whoever installs the package, next to the stamp each linked program
-/// carries (`kandelo.fictions`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramFictionDeclaration {
-    pub(crate) name: String,
-    pub(crate) reason: String,
-    /// `name:key=value,...` as declared, keys sorted.
-    pub(crate) selection: String,
-}
+use artifact_resolver::{DeclaredPackage, ProgramRegistry, RegistryRoot};
+pub(crate) use artifact_resolver::index::{
+    ForkInstrumentation, MemberKind, PROGRAM_PACKAGE_INDEX_FORMAT, ProgramDependencyIdentity,
+    ProgramFictionDeclaration, ProgramPackageIdentity, ProgramPackageIndex,
+    ProgramPackageProjection, ProgramPackageProjectionMember,
+};
+pub(crate) use artifact_resolver::receipt::ReceiptMember as MaterializedProgramMemberV1;
 
 fn program_fiction_declarations(manifest: &DepsManifest) -> Vec<ProgramFictionDeclaration> {
     manifest
@@ -2224,49 +2182,6 @@ fn program_fiction_declarations(manifest: &DepsManifest) -> Vec<ProgramFictionDe
             selection: fiction_selection_text(fiction),
         })
         .collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramDependencyIdentity {
-    pub(crate) package_name: String,
-    pub(crate) manifest_sha256: String,
-    pub(crate) cache_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageProjectionMember {
-    pub(crate) kind: &'static str,
-    pub(crate) source_artifact: String,
-    pub(crate) mirror_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) output_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) fork_instrumentation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) original_wasm: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) guest_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) mode: Option<u32>,
-    /// `Some(true)` on a run-time file that is a library's declared side
-    /// module or its grouped variant (`[[side_modules]]`). The resolver
-    /// exempts only these from the executable-program policy: the loader
-    /// judges a side module at `dlopen`. A program's `[[runtime_files]]`
-    /// named `.wasm` stays judged as an executable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) side_module: Option<bool>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MaterializedProgramMemberV1 {
-    pub(crate) source_artifact: String,
-    pub(crate) mirror_path: String,
-    pub(crate) mode: u32,
-    pub(crate) size: u64,
-    pub(crate) sha256: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -5878,72 +5793,7 @@ fn program_package_index_for_root_once(
             continue;
         }
 
-        let mut members = Vec::new();
-        let mut source_artifacts = BTreeSet::new();
-        let mut mirror_paths = BTreeSet::new();
-        for output in &manifest.program_outputs {
-            let mirror_path = portable_projection_path(
-                &manifest,
-                &manifest.output_dest_rel_for(output),
-                "output mirror path",
-            )?;
-            insert_projection_identity(
-                &manifest,
-                &output.wasm,
-                &mirror_path,
-                &mut source_artifacts,
-                &mut mirror_paths,
-            )?;
-            members.push(ProgramPackageProjectionMember {
-                kind: "output",
-                source_artifact: output.wasm.clone(),
-                mirror_path,
-                output_name: Some(output.name.clone()),
-                fork_instrumentation: Some(output.fork_instrumentation.as_str().to_string()),
-                original_wasm: output.original_wasm.clone(),
-                guest_path: None,
-                mode: None,
-                side_module: None,
-            });
-        }
-        for runtime_file in manifest.mirror_runtime_files().iter() {
-            let mirror_path = portable_projection_path(
-                &manifest,
-                &manifest.runtime_file_dest_rel_for(runtime_file),
-                "runtime-file mirror path",
-            )?;
-            insert_projection_identity(
-                &manifest,
-                &runtime_file.artifact,
-                &mirror_path,
-                &mut source_artifacts,
-                &mut mirror_paths,
-            )?;
-            members.push(ProgramPackageProjectionMember {
-                kind: "runtime-file",
-                source_artifact: runtime_file.artifact.clone(),
-                mirror_path,
-                output_name: None,
-                fork_instrumentation: None,
-                original_wasm: None,
-                guest_path: Some(runtime_file.guest_path.clone()),
-                mode: Some(runtime_file.mode),
-                side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
-            });
-        }
-        if members.is_empty() {
-            return Err(format!(
-                "{}: program package has no projected members",
-                manifest.spec()
-            ));
-        }
-        if members.len() != manifest.program_closure_member_count() {
-            return Err(format!(
-                "{}: projected member count does not match the manifest closure",
-                manifest.spec()
-            ));
-        }
-
+        let members = program_projection_members(manifest)?;
         let mut cache_keys = BTreeMap::new();
         let mut dependency_closures = BTreeMap::new();
         for arch in &manifest.target_arches {
@@ -5968,31 +5818,7 @@ fn program_package_index_for_root_once(
             members,
             fictions: program_fiction_declarations(manifest),
         };
-        for arch in &projection.arches {
-            for member in &projection.members {
-                for (previous_arch, previous_path, previous_package) in &resolver_paths {
-                    if previous_arch == arch
-                        && file_paths_conflict(previous_path, &member.mirror_path)
-                    {
-                        return Err(format!(
-                            "{}: resolver paths programs/{}/{} and programs/{}/{} conflict between packages {:?} and {:?}",
-                            root.display(),
-                            previous_arch,
-                            previous_path,
-                            arch,
-                            member.mirror_path,
-                            previous_package,
-                            manifest.name
-                        ));
-                    }
-                }
-                resolver_paths.push((
-                    arch.clone(),
-                    member.mirror_path.clone(),
-                    manifest.name.clone(),
-                ));
-            }
-        }
+        claim_resolver_paths(&mut resolver_paths, root, &manifest.name, &projection.arches, &projection.members)?;
         if packages.insert(manifest.name.clone(), projection).is_some() {
             return Err(format!(
                 "{}: duplicate program package name {:?}",
@@ -6003,7 +5829,7 @@ fn program_package_index_for_root_once(
     }
 
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -6175,7 +6001,7 @@ pub(crate) fn source_only_program_package_index_for_nodes(
         );
     }
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -6201,11 +6027,14 @@ fn program_projection_members(
             &mut mirror_paths,
         )?;
         members.push(ProgramPackageProjectionMember {
-            kind: "output",
+            kind: MemberKind::Output,
             source_artifact: output.wasm.clone(),
             mirror_path,
             output_name: Some(output.name.clone()),
-            fork_instrumentation: Some(output.fork_instrumentation.as_str().to_string()),
+            fork_instrumentation: Some(match output.fork_instrumentation {
+                    ForkInstrumentationPolicy::Auto => ForkInstrumentation::Auto,
+                    ForkInstrumentationPolicy::Disabled => ForkInstrumentation::Disabled,
+                }),
             original_wasm: output.original_wasm.clone(),
             guest_path: None,
             mode: None,
@@ -6226,7 +6055,7 @@ fn program_projection_members(
             &mut mirror_paths,
         )?;
         members.push(ProgramPackageProjectionMember {
-            kind: "runtime-file",
+            kind: MemberKind::RuntimeFile,
             source_artifact: runtime_file.artifact.clone(),
             mirror_path,
             output_name: None,
@@ -6237,13 +6066,87 @@ fn program_projection_members(
             side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
         });
     }
-    if members.is_empty() {
+    if members.is_empty() || members.len() != manifest.program_closure_member_count() {
         return Err(format!(
-            "{}: program package has no projected members",
+            "{}: projected members do not match the manifest closure",
             manifest.spec()
         ));
     }
     Ok(members)
+}
+
+/// Record a package's resolver paths, refusing one that another package has.
+fn claim_resolver_paths(
+    claimed: &mut Vec<(String, String, String)>,
+    root: &Path,
+    package: &str,
+    arches: &[String],
+    members: &[ProgramPackageProjectionMember],
+) -> Result<(), String> {
+    for arch in arches {
+        for member in members {
+            let conflict = claimed.iter().find(|(previous_arch, previous_path, _)| {
+                previous_arch == arch && file_paths_conflict(previous_path, &member.mirror_path)
+            });
+            if let Some((_, path, owner)) = conflict {
+                return Err(format!(
+                    "{}: resolver paths programs/{arch}/{path} and programs/{arch}/{} conflict between packages {owner:?} and {package:?}",
+                    root.display(),
+                    member.mirror_path,
+                ));
+            }
+            claimed.push((arch.clone(), member.mirror_path.clone(), package.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// What the resolver asks of the package registries. It reads every manifest,
+/// but hashes the build inputs of a package only when a lookup needs that
+/// package's cache key: hashing all of them takes about a second.
+///
+/// A registry's entry covers the registries after it too, as its index does.
+pub(crate) fn program_registry(registry: Registry) -> Result<ProgramRegistry<'static>, String> {
+    let inputs = BuildInputHashPass::enter();
+    let mut roots = Vec::new();
+    for (position, root) in registry.roots.iter().enumerate() {
+        if !path_entry_exists(root)? {
+            continue;
+        }
+        let context = Registry { roots: registry.roots[position..].to_vec() };
+        let mut claimed = Vec::new();
+        let mut packages = BTreeMap::new();
+        for (name, manifest) in context.walk_all()? {
+            if !manifest.projects_to_program_mirror() || manifest.uses_root_binary_mirror() {
+                continue;
+            }
+            let arches: Vec<_> =
+                manifest.target_arches.iter().map(|arch| arch.as_str().to_string()).collect();
+            let members = program_projection_members(&manifest)?;
+            claim_resolver_paths(&mut claimed, root, &name, &arches, &members)?;
+            packages.insert(name, DeclaredPackage { arches, members });
+        }
+        roots.push(RegistryRoot { path: root.clone(), packages });
+    }
+    let memo = std::cell::RefCell::new(BTreeMap::new());
+    let cache_key = move |name: &str, arch: &str| {
+        // One view: an input is read once for all lookups.
+        let _inputs = &inputs;
+        let manifest = registry.load(name)?;
+        let arch = manifest
+            .target_arches
+            .iter()
+            .copied()
+            .find(|own| own.as_str() == arch)
+            .ok_or_else(|| format!("{name} is not built for {arch}"))?;
+        let policy = ResolvePolicy::Default;
+        let abi = current_abi_version();
+        compute_sha_for_policy(
+            &manifest, &registry, arch, abi, policy, &mut memo.borrow_mut(), &mut Vec::new(),
+        )
+        .map(|key| hex(&key))
+    };
+    Ok(ProgramRegistry { roots, cache_key: Box::new(cache_key) })
 }
 
 fn require_no_local_original_companions(manifest: &DepsManifest) -> Result<(), String> {
@@ -6437,8 +6340,7 @@ where
     let output = parent.join(file_name);
     before_lock();
 
-    // All xtask index publishers (vitest global setup, every vitest worker's
-    // context ensure, build-programs.sh, prepare-host-package.sh, and
+    // All xtask index publishers (vitest global setup, build-programs.sh and
     // local-build/bootstrap) coordinate through one durable lock inode. Take
     // it BEFORE snapshotting the target: the snapshot is the compare half of
     // a compare-and-swap, so a snapshot taken outside the lock goes stale the
@@ -7003,7 +6905,7 @@ fn selected_program_package_index_for_root(
         identities.insert(package_name, identity.clone());
     }
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -7572,6 +7474,10 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b",");
                     h.update(optimization.post().as_str().as_bytes());
                     h.update([b',', u8::from(optimization.requires_facts())]);
+                    if optimization.resume() != crate::pkg_manifest::ForkResume::default() {
+                        h.update(b",resume=");
+                        h.update(optimization.resume().as_str().as_bytes());
+                    }
                 }
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
@@ -7693,10 +7599,6 @@ pub(crate) const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "tools/xtask/src/package_imports.rs",
     "tools/xtask/src/program_env_imports.rs",
     "scripts/install-overlay-headers.sh",
-    ".github/actions/package-archive-build",
-    ".github/actions/package-toolchain",
-    ".github/actions/fetch-submodules",
-    ".github/actions/download-run-artifacts",
     "libc/glue",
     "libc/musl-overlay",
     "libc/musl",
@@ -7754,10 +7656,6 @@ const PACKAGE_PACKAGING_INPUTS: &[&str] = &[
     "scripts/check-package-imports.sh",
     "tools/xtask/src/package_imports.rs",
     "tools/xtask/src/program_env_imports.rs",
-    ".github/actions/package-archive-build",
-    ".github/actions/package-toolchain",
-    ".github/actions/fetch-submodules",
-    ".github/actions/download-run-artifacts",
 ];
 
 fn package_global_build_input_paths(target: &DepsManifest) -> &'static [&'static str] {
@@ -9452,8 +9350,7 @@ fn load_registry_manifest(dir: &Path) -> Result<DepsManifest, String> {
 /// WHY: one program-package projection pass recomputes every package's cache
 /// key, and each key recursively recomputes its dependencies' keys. On the
 /// full registry that was 14,844 hashes of 284 distinct inputs — 612 MB read
-/// for 17 MB of distinct content — and the host resolver runs that pass on
-/// every `resolveBinary` of a program. Nothing is built or written inside a
+/// for 17 MB of distinct content. Nothing is built or written inside a
 /// pass, so an input cannot change between two reads within it.
 ///
 /// The scope is deliberately one pass, not the whole projection:
@@ -9631,10 +9528,9 @@ pub struct ResolveOpts<'a> {
     /// and the build script is not run.
     pub local_libs: Option<&'a Path>,
     /// Manifest names that must be source-built unconditionally, even
-    /// on a cache hit. Used by the manual `force-rebuild` workflow to
-    /// refresh a cache entry whose cache key is suspected stale.
-    /// `None` means "no force rebuild" (the default for every consumer
-    /// other than the manual workflow). `local_libs` still wins over
+    /// on a cache hit (`--force-source-build`), to refresh a cache entry
+    /// whose cache key is suspected stale. `None`, the default, means
+    /// "no force rebuild". `local_libs` still wins over
     /// force_source_build (a hand-patched override is always honored).
     /// A force rebuild assumes no concurrent resolver invocation for
     /// the same package -- see `build_into_cache`'s atomic-install comment.
@@ -9655,7 +9551,7 @@ pub struct ResolveOpts<'a> {
     /// Hermetic SourceOnlyV1 output tree (the local-build engine's
     /// `--output-root`). When `Some`, source-build children receive it as
     /// `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT`, so a recipe that boots the
-    /// kernel host (`host/src/binary-resolver.ts` demands that variable
+    /// kernel host (artifact lookup demands that variable
     /// whenever the policy env is set) works under the env-scrubbed
     /// `dev-shell.sh` entry. `None` leaves the child's ambient value
     /// untouched (standalone `build-deps resolve` callers export it
@@ -11342,70 +11238,96 @@ fn ensure_built_uncached(
         .map(|s| s.contains(&target.name))
         .unwrap_or(false);
 
-    // Cache hit: validate before using it. The cache key includes the
-    // numeric kernel ABI, but fork-continuation mechanism changes have
-    // previously produced stale artifacts with a matching ABI number
-    // (legacy Asyncify exports instead of wpk_fork_*). Reject those so
-    // the resolver can fetch a current remote artifact or source-build.
-    let canonical_is_cache_hit = match opts.policy {
-        // Preserve the exact public Default predicate. `Path::is_dir` follows
-        // symlinks and treats regular/dangling entries as misses; changing it
-        // would alter long-standing repair/error behavior outside SourceOnly.
-        ResolvePolicy::Default => canonical.is_dir(),
-        ResolvePolicy::SourceOnlyV1 => path_entry_exists(&canonical)?,
-    };
-    if !force_rebuild && canonical_is_cache_hit {
-        if let Some(parent) = &source_only_cache_parent {
-            if verify_cache {
-                capture_source_only_cache_entry_snapshot(
+    // Two builds of one key never compile at once, in this process or any
+    // other checkout sharing the cache. A miss takes the key's build lock
+    // and looks again, so a build that waited reuses what the holder
+    // published. The lock is held through publication and released when
+    // this function returns. Resolver entry points take the cache's shared
+    // GC lock before any key lock; see `cache_key_lock`.
+    #[cfg(unix)]
+    let mut key_lock: Option<crate::cache_key_lock::KeyBuildLock> = None;
+    loop {
+        // Cache hit: validate before using it. The cache key includes the
+        // numeric kernel ABI, but fork-continuation mechanism changes have
+        // previously produced stale artifacts with a matching ABI number
+        // (legacy Asyncify exports instead of wpk_fork_*). Reject those so
+        // the resolver can fetch a current remote artifact or source-build.
+        let canonical_is_cache_hit = match opts.policy {
+            // Preserve the exact public Default predicate. `Path::is_dir` follows
+            // symlinks and treats regular/dangling entries as misses; changing it
+            // would alter long-standing repair/error behavior outside SourceOnly.
+            ResolvePolicy::Default => canonical.is_dir(),
+            ResolvePolicy::SourceOnlyV1 => path_entry_exists(&canonical)?,
+        };
+        if !force_rebuild && canonical_is_cache_hit {
+            if let Some(parent) = &source_only_cache_parent {
+                if verify_cache {
+                    capture_source_only_cache_entry_snapshot(
+                        target,
+                        parent,
+                        &canonical,
+                        arch,
+                        abi_version,
+                        &cache_key_sha_hex,
+                    )
+                    .map_err(|error| {
+                        format!(
+                            "{}: invalid source-only canonical cache entry was preserved at {}: {error}",
+                            target.spec(),
+                            canonical.display()
+                        )
+                    })?;
+                } else if !source_only_cache_entry_is_trusted(
                     target,
-                    parent,
                     &canonical,
                     arch,
                     abi_version,
                     &cache_key_sha_hex,
-                )
-                .map_err(|error| {
-                    format!(
-                        "{}: invalid source-only canonical cache entry was preserved at {}: {error}",
+                )? {
+                    return Err(format!(
+                        "{}: source-only cache entry at {} vanished after admission",
                         target.spec(),
                         canonical.display()
-                    )
-                })?;
-            } else if !source_only_cache_entry_is_trusted(
-                target,
-                &canonical,
-                arch,
-                abi_version,
-                &cache_key_sha_hex,
-            )? {
-                return Err(format!(
-                    "{}: source-only cache entry at {} vanished after admission",
-                    target.spec(),
-                    canonical.display()
-                ));
-            }
-            return Ok(ResolvedNode::compiled(canonical, transitive));
-        }
-        match validate_cache_entry(target, &canonical, arch, abi_version, &cache_key_sha_hex) {
-            Ok(()) => {
+                    ));
+                }
                 return Ok(ResolvedNode::compiled(canonical, transitive));
             }
-            Err(e) => {
-                eprintln!(
-                    "warning: ignoring stale cached artifact for {} at {} ({})",
-                    target.spec(),
-                    canonical.display(),
-                    e,
-                );
-                remove_cache_entry(&canonical, &cache_key_sha_hex).map_err(|remove_err| {
-                    format!(
-                        "clear stale cache entry {} after validation failure: {remove_err}",
-                        canonical.display()
-                    )
-                })?;
+            match validate_cache_entry(target, &canonical, arch, abi_version, &cache_key_sha_hex) {
+                Ok(()) => {
+                    return Ok(ResolvedNode::compiled(canonical, transitive));
+                }
+                Err(e) => {
+                    eprintln!(
+                        "warning: ignoring stale cached artifact for {} at {} ({})",
+                        target.spec(),
+                        canonical.display(),
+                        e,
+                    );
+                    remove_cache_entry(&canonical, &cache_key_sha_hex).map_err(|remove_err| {
+                        format!(
+                            "clear stale cache entry {} after validation failure: {remove_err}",
+                            canonical.display()
+                        )
+                    })?;
+                }
             }
         }
+        if opts.policy == ResolvePolicy::SourceOnlyV1
+            && !build_permission.permits_compiled_recipe(target, arch)
+        {
+            return Err(format!(
+                "local-build scheduler invariant: prerequisite {} ({}) is not a completed source-only cache hit at {}",
+                target.name,
+                arch.as_str(),
+                canonical.display()
+            ));
+        }
+        #[cfg(unix)]
+        if key_lock.is_none() {
+            key_lock = Some(acquire_cache_key_lock(target, &canonical)?);
+            continue;
+        }
+        break;
     }
     if force_rebuild
         && opts.policy == ResolvePolicy::Default
@@ -11413,16 +11335,6 @@ fn ensure_built_uncached(
     {
         remove_cache_entry(&canonical, &cache_key_sha_hex)
             .map_err(|e| format!("force-rebuild: clear {}: {e}", canonical.display()))?;
-    }
-    if opts.policy == ResolvePolicy::SourceOnlyV1
-        && !build_permission.permits_compiled_recipe(target, arch)
-    {
-        return Err(format!(
-            "local-build scheduler invariant: prerequisite {} ({}) is not a completed source-only cache hit at {}",
-            target.name,
-            arch.as_str(),
-            canonical.display()
-        ));
     }
 
     // Run host-tool probes before any work that might invoke a build
@@ -11585,6 +11497,33 @@ fn ensure_built_uncached(
             ))
         }
     }
+}
+
+/// Hold the build lock of the cache key at `canonical`, waiting (with one
+/// line of notice) while another build of the same key runs.
+#[cfg(unix)]
+fn acquire_cache_key_lock(
+    target: &DepsManifest,
+    canonical: &Path,
+) -> Result<crate::cache_key_lock::KeyBuildLock, String> {
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| format!("canonical path has no parent: {}", canonical.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("create cache parent {}: {e}", parent.display()))?;
+    let key = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (lock, _waited) = crate::cache_key_lock::KeyBuildLock::acquire(canonical, |lock| {
+        eprintln!(
+            "{}: waiting for another build of cache key {key} to finish (lock {})",
+            target.spec(),
+            lock.display()
+        );
+    })
+    .map_err(|error| format!("{}: {error}", target.spec()))?;
+    Ok(lock)
 }
 
 /// Build the `WASM_POSIX_DEP_PKG_CONFIG_PATH` value for a build script.
@@ -15381,6 +15320,7 @@ fn build_into_cache(
     if let Err(e) = validate_result {
         return Err(e);
     }
+    runtime_side_modules::check_linked_libraries(target, registry, arch, &tmp)?;
 
     // autoconf / libtool bake `--prefix` (= $WASM_POSIX_DEP_OUT_DIR,
     // i.e. the temp dir) into generated `.pc` and `.la` files at
@@ -16127,6 +16067,7 @@ fn validate_linked_frame_descriptor(
 fn validate_fork_capabilities(
     sections: &[Vec<u8>],
     required_flags: u8,
+    declares_fork_resume: bool,
 ) -> Result<(), String> {
     use wasm_posix_shared::abi;
 
@@ -16157,7 +16098,16 @@ fn validate_fork_capabilities(
         ));
     }
     let flags = capability[1];
-    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
+    // WHY: on-demand resume is outside the known mask, which is part of the
+    // program digest. A program may claim it only beside its
+    // `kandelo.fork-resume.v1` declaration; the shared extension policy
+    // checks the two agree and the rest of that contract.
+    let known = if declares_fork_resume {
+        abi::WPK_FORK_CAP_KNOWN_MASK | abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+    } else {
+        abi::WPK_FORK_CAP_KNOWN_MASK
+    };
+    if flags & !known != 0 {
         return Err(format!(
             "{} has unknown flags 0x{flags:02x}",
             abi::WPK_FORK_CAPABILITIES_SECTION
@@ -16491,6 +16441,9 @@ fn wasm_artifact_policy_failures_with_extensions(
     if let Err(error) = validate_fork_capabilities(
         &facts.fork_capabilities,
         required_capabilities,
+        facts.function_imports.keys().any(|(module, _)| {
+            module == wasm_posix_shared::program_extensions::fork_resume_v1::MODULE
+        }),
     ) {
         failures.push(error);
     }
@@ -16525,7 +16478,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     // imports kernel.kernel_fork or any linked-frame hook, however, the three
     // core hooks are one transactional ABI and publication must reject partial
     // instrumentation before an archive can enter a resolver index. The other
-    // fork-runtime imports serve optional state: wasm-opt runs after
+    // fork-runtime imports serve optional state: wasm-opt runs after replay
     // instrumentation and removes them when nothing calls them, and Wasm code
     // cannot call an import it does not declare. Present ones are still
     // checked for duplicates and signatures below.
@@ -18303,7 +18256,7 @@ const KANDELO_CHECKOUT_MARKERS: &[&str] = &[
     "scripts/dev-shell.sh",
 ];
 
-fn validate_source_repo_root(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn validate_source_repo_root(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!(
             "--source-repo-root must be an absolute path: {}",
@@ -18678,8 +18631,8 @@ fn load_target(target: &str, registry: &Registry) -> Result<DepsManifest, String
         target.ends_with(".toml") || target.contains('/') || target.starts_with('.');
     if looks_like_path {
         // Path form: derive the package dir from the .toml path so the
-        // overlay (sibling `package.pr.toml`) gets honored just like
-        // for registry-name lookups. Falls through to the plain `load`
+        // sibling `build.toml` gets honored just like for
+        // registry-name lookups. Falls through to the plain `load`
         // when the path doesn't sit inside a parent dir (rare; a
         // top-level filename has no parent). Matches `Registry::load`.
         let path = Path::new(target);
@@ -18839,6 +18792,7 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "fork_pre_optimize": output.fork_optimization.pre().as_str(),
         "fork_post_optimize": output.fork_optimization.post().as_str(),
         "fork_require_facts": output.fork_optimization.requires_facts(),
+        "fork_resume": output.fork_optimization.resume().as_str(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -19370,11 +19324,9 @@ fn cmd_install_local_artifact(
 }
 
 /// The higher-priority resolver tier that lives inside a `--binaries-dir`
-/// root. `host/src/binary-resolver.ts`'s `binaryCandidateTiers` orders
-/// `local-binaries/source-only-v1` **before** ambient `local-binaries`, so a
-/// file staged here shadows the same relative path installed by
-/// `install-local-artifact`.
-const SOURCE_ONLY_TIER_DIR: &str = "source-only-v1";
+/// root. The resolver tries it before the rest of `local-binaries`, so a file
+/// staged here shadows the same path installed by `install-local-artifact`.
+use artifact_resolver::SOURCE_ONLY_TREE as SOURCE_ONLY_TIER_DIR;
 
 /// Where `install-local-artifact` publishes `declared`, relative to the
 /// `--binaries-dir` root. Pure, so the tier-shadow check and the publisher
@@ -19396,7 +19348,7 @@ fn local_artifact_mirror_rel(
 /// tier holding different bytes for the same path.
 ///
 /// WHY: the resolver tries `local-binaries/source-only-v1/` before ambient
-/// `local-binaries/` (`binaryCandidateTiers` in `host/src/binary-resolver.ts`).
+/// `local-binaries/` (`crates/artifact-resolver`).
 /// `./run.sh rebuild kernel` refreshes the first; this command refreshes the
 /// second. Running only this one therefore refreshes the copy the guest tests
 /// do NOT read, and they keep executing the previous kernel while the command
@@ -19465,7 +19417,7 @@ fn report_higher_priority_tier_shadow(
          installed (lower priority):  {}\n  \
          still shadows it (higher):   {}\n\
          The resolver tries `{}` before ambient `local-binaries` \
-         (`binaryCandidateTiers` in host/src/binary-resolver.ts), so every consumer \
+         (crates/artifact-resolver), so every consumer \
          keeps resolving the older artifact.\n\
          Refresh the higher tier through the build engine that owns it -- \
          `./run.sh rebuild {}` (or `cargo xtask bootstrap {}`) -- then run \
@@ -21901,7 +21853,7 @@ fn cleanup_reserved_local_stage(
 ///
 /// This is the single source of truth for the symlink layout. Browser
 /// demos hardcode these paths (see `apps/browser-demos/vite.config.ts`
-/// and `host/src/binary-resolver.ts`), so the layout MUST NOT change
+/// and `crates/artifact-resolver`), so the layout MUST NOT change
 /// here without coordinating with the consumer-side import paths.
 ///
 /// Targets are absolute paths into the resolver cache. Any package with more
@@ -23031,71 +22983,12 @@ fn package_mirror_link_ancestor_directories(
     directories
 }
 
-/// Parse the argument vector for `xtask compute-cache-key-sha`.
-///
-/// Required flags (order-independent, both `--flag value` and
-/// `--flag=value` forms accepted):
-///   --package <dir>           Path to the package directory (containing
-///                             `package.toml`).
-///   --arch    <wasm32|wasm64> Target architecture for the cache key.
-///
-/// Hand-rolled because the CLI surface is small and the existing
-/// `extract_arch_flag` helper is shared with `build-deps`, where
-/// `--arch` is optional and the positional arguments differ. Keeping
-/// this parser focused makes the contract for the pre-flight workflow
-/// (Phase B-1, Task 2) easy to read at the call site.
-fn parse_compute_cache_key_sha_args(args: Vec<String>) -> Result<(PathBuf, TargetArch), String> {
-    let mut package: Option<PathBuf> = None;
-    let mut arch: Option<TargetArch> = None;
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        if let Some(value) = a.strip_prefix("--package=") {
-            if package.is_some() {
-                return Err("--package given more than once".into());
-            }
-            package = Some(PathBuf::from(value));
-        } else if a == "--package" {
-            if package.is_some() {
-                return Err("--package given more than once".into());
-            }
-            let value = it
-                .next()
-                .ok_or_else(|| "--package requires a directory path".to_string())?;
-            package = Some(PathBuf::from(value));
-        } else if let Some(value) = a.strip_prefix("--arch=") {
-            if arch.is_some() {
-                return Err("--arch given more than once".into());
-            }
-            arch = Some(parse_target_arch(value)?);
-        } else if a == "--arch" {
-            if arch.is_some() {
-                return Err("--arch given more than once".into());
-            }
-            let value = it
-                .next()
-                .ok_or_else(|| "--arch requires a value (wasm32 or wasm64)".to_string())?;
-            arch = Some(parse_target_arch(&value)?);
-        } else {
-            return Err(format!("unexpected argument {a:?}"));
-        }
-    }
-    let package =
-        package.ok_or_else(|| "compute-cache-key-sha: --package <dir> is required".to_string())?;
-    let arch = arch
-        .ok_or_else(|| "compute-cache-key-sha: --arch <wasm32|wasm64> is required".to_string())?;
-    Ok((package, arch))
-}
-
 /// Compute the cache-key sha for the manifest at
 /// `<package_dir>/package.toml`, resolving deps against `registry`.
 /// Returns the lowercase 64-char hex string (no trailing newline) so
-/// callers can either print it directly or use it programmatically.
-///
-/// This is a thin wrapper around [`compute_sha`] that loads the
-/// manifest, threads through the canonical `memo` / `chain` state, and
-/// hex-encodes the digest. Factored out from [`run_compute_cache_key_sha`]
-/// so unit tests can exercise the logic without capturing stdout.
-pub(crate) fn compute_cache_key_sha_for_package(
+/// tests can compare keys.
+#[cfg(test)]
+fn compute_cache_key_sha_for_package(
     package_dir: &Path,
     registry: &Registry,
     arch: TargetArch,
@@ -23103,30 +22996,6 @@ pub(crate) fn compute_cache_key_sha_for_package(
 ) -> Result<String, String> {
     let manifest = DepsManifest::load_with_overlay(package_dir)?;
     manifest_cache_key_sha(&manifest, registry, arch, abi_version)
-}
-
-/// CLI entry point for `xtask compute-cache-key-sha`.
-///
-/// Wraps the existing internal [`compute_sha`] function as a stable
-/// CLI surface for Phase B-1's pre-flight workflow, which calls this
-/// for every (package, arch) pair to decide which matrix entries are
-/// already published and can be skipped.
-///
-/// Args:
-///   --package <path-to-package-dir>  Directory containing `package.toml`.
-///   --arch    <wasm32|wasm64>        Target architecture.
-///
-/// On success: prints exactly 64 lowercase hex chars + newline to
-/// stdout. On error: returns an `Err`; the top-level `xtask` dispatch
-/// in `main.rs` writes it to stderr and exits non-zero.
-pub fn run_compute_cache_key_sha(args: Vec<String>) -> Result<(), String> {
-    let (package_dir, arch) = parse_compute_cache_key_sha_args(args)?;
-    let repo = repo_root();
-    let registry = Registry::from_env(&repo);
-    let sha =
-        compute_cache_key_sha_for_package(&package_dir, &registry, arch, current_abi_version())?;
-    println!("{sha}");
-    Ok(())
 }
 
 /// Cross-consumer host-tool consistency lint. Walks the registry,
@@ -25328,19 +25197,10 @@ wasm = "second.wasm"
         assert_eq!(current_abi_version(), wasm_posix_shared::ABI_VERSION);
     }
 
-    // --- compute-cache-key-sha CLI subcommand tests ---
-    //
-    // The subcommand is a thin shell over `compute_sha`: parse
-    // `--package <dir> --arch <wasm32|wasm64>`, load the manifest from
-    // `<dir>/package.toml` plus sibling project metadata, hash it
-    // against the supplied registry and current ABI version, print
-    // 64 hex chars to stdout. These tests pin the helper layer
-    // (`compute_cache_key_sha_for_package`) so the CI pre-flight
-    // workflow's contract is locked down even though the CLI binary
-    // itself is exercised by the end-to-end smoke step.
+    // --- package cache-key tests ---
 
     #[test]
-    fn compute_cache_key_sha_subcommand_prints_64_hex_for_real_package() {
+    fn compute_cache_key_sha_is_64_hex_for_a_real_package() {
         // Smoke against a real first-party package — `bash` has a
         // non-trivial dep graph (depends on ncurses), exercising
         // transitive cache-key resolution end-to-end.
@@ -25966,18 +25826,7 @@ allow_uninitialized_gitlinks = true
     }
 
     #[test]
-    fn global_package_toolchain_inputs_include_package_build_actions() {
-        for input in [
-            ".github/actions/package-archive-build",
-            ".github/actions/package-toolchain",
-            ".github/actions/fetch-submodules",
-            ".github/actions/download-run-artifacts",
-        ] {
-            assert!(
-                GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.contains(&input),
-                "{input} must stay in package cache-key inputs"
-            );
-        }
+    fn global_package_toolchain_inputs_include_the_publication_boundary() {
         for input in [
             "scripts/setup.sh",
             "scripts/install-local-binary.sh",
@@ -26670,60 +26519,6 @@ revision = 1
         assert_eq!(sha1.len(), 64);
     }
 
-    #[test]
-    fn compute_cache_key_sha_args_parse_long_form() {
-        let (pkg, arch) = parse_compute_cache_key_sha_args(vec![
-            "--package".into(),
-            "packages/registry/bash".into(),
-            "--arch".into(),
-            "wasm32".into(),
-        ])
-        .unwrap();
-        assert_eq!(pkg, PathBuf::from("packages/registry/bash"));
-        assert!(matches!(arch, TargetArch::Wasm32));
-    }
-
-    #[test]
-    fn compute_cache_key_sha_args_parse_equals_form() {
-        let (pkg, arch) = parse_compute_cache_key_sha_args(vec![
-            "--package=some/dir".into(),
-            "--arch=wasm64".into(),
-        ])
-        .unwrap();
-        assert_eq!(pkg, PathBuf::from("some/dir"));
-        assert!(matches!(arch, TargetArch::Wasm64));
-    }
-
-    #[test]
-    fn compute_cache_key_sha_args_reject_missing_package() {
-        let err =
-            parse_compute_cache_key_sha_args(vec!["--arch".into(), "wasm32".into()]).unwrap_err();
-        assert!(err.contains("--package"), "got: {err}");
-    }
-
-    #[test]
-    fn compute_cache_key_sha_args_reject_missing_arch() {
-        let err = parse_compute_cache_key_sha_args(vec!["--package".into(), "some/dir".into()])
-            .unwrap_err();
-        assert!(err.contains("--arch"), "got: {err}");
-    }
-
-    #[test]
-    fn compute_cache_key_sha_args_reject_unknown_flag() {
-        let err = parse_compute_cache_key_sha_args(vec![
-            "--package".into(),
-            "x".into(),
-            "--arch".into(),
-            "wasm32".into(),
-            "--bogus".into(),
-        ])
-        .unwrap_err();
-        assert!(
-            err.contains("--bogus") || err.contains("unexpected"),
-            "got: {err}"
-        );
-    }
-
     // --- outputs-folding cache-key tests ---
     //
     // These pin the cache_key_sha contract that changing any declared
@@ -27022,12 +26817,12 @@ wasm = "two.wasm"
         let original = std::fs::read_to_string(&path).unwrap();
         let reference = sha_of(&registry, "probe");
         let explicit_defaults = format!(
-            "fork_optimization = {{ pre = \"none\", post = \"Os\", require_facts = false }}\n{original}"
+            "fork_optimization = {{ pre = \"none\", resume = \"on-demand\", require_facts = false }}\n{original}"
         );
         std::fs::write(&path, explicit_defaults).unwrap();
         assert_eq!(sha_of(&registry, "probe"), reference);
 
-        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\" }";
+        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\", resume = \"replay\" }";
         let package_default = format!("{policy}\n{original}");
         std::fs::write(&path, &package_default).unwrap();
         let on_both = sha_of(&registry, "probe");
@@ -27050,6 +26845,17 @@ wasm = "two.wasm"
 
         std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
         assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
+
+        // Replay is keyed and reaches the installer; on-demand resume, the
+        // default, refuses a post-optimizer.
+        let replay = original.replace(second, &format!("{second}\nfork_optimization = {{ resume = \"replay\" }}"));
+        std::fs::write(&path, &replay).unwrap();
+        assert_ne!(sha_of(&registry, "probe"), reference);
+        let manifest = registry.load("probe").unwrap();
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[0])["fork_resume"], "on-demand");
+        assert_eq!(output_metadata_value(&manifest, &manifest.program_outputs[1])["fork_resume"], "replay");
+        std::fs::write(&path, original.replace(second, &format!("{second}\nfork_optimization = {{ post = \"O2\" }}"))).unwrap();
+        assert!(registry.load("probe").unwrap_err().contains("runs no post-optimizer"));
     }
 
     #[test]
@@ -28038,10 +27844,6 @@ spdx = "TestLicense"
 
     fn write_global_toolchain_fixture(root: &Path) {
         let directory_inputs = [
-            ".github/actions/package-archive-build",
-            ".github/actions/package-toolchain",
-            ".github/actions/fetch-submodules",
-            ".github/actions/download-run-artifacts",
             "libc/glue",
             "libc/musl-overlay",
             "sdk/bin",
@@ -28354,6 +28156,115 @@ libs = ["lib/libInTree.a"]
         .unwrap_err();
         assert!(error.contains("libInTree-build"), "got: {error}");
         assert_eq!(published(), Vec::<std::ffi::OsString>::new(), "in-tree build published");
+    }
+
+    /// Two concurrent resolves of one cache key: whichever takes the key's
+    /// build lock first runs the script, which blocks until the other is
+    /// known to be waiting on the lock. The waiter then reuses the published
+    /// entry instead of compiling it again.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_key_compile_once() {
+        enum Event {
+            Waiting,
+            Finished(Result<PathBuf, String>),
+        }
+        let root = tempdir("built-key-lock-reg");
+        let cache = tempdir("built-key-lock-cache");
+        let sync = tempdir("built-key-lock-sync");
+        let go = sync.join("go");
+        // rustix offers no mkfifo on Apple platforms.
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .unwrap()
+            .success());
+        write_lib(
+            &root,
+            "libKeyLock",
+            "1.0.0",
+            &[],
+            // A second concurrent run fails at once on the marker rather
+            // than blocking on the FIFO, so a broken lock fails the test.
+            &format!(
+                r#"
+mkdir "{sync}/running" || {{ echo "two builds of one key ran at once" >&2; exit 1; }}
+echo ran >> "{sync}/counter"
+read -r _ < "{go}"
+mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
+touch "$WASM_POSIX_DEP_OUT_DIR/lib/libKeyLock.a"
+"#,
+                sync = sync.display(),
+                go = go.display(),
+            ),
+            r#"[outputs]
+libs = ["lib/libKeyLock.a"]
+"#,
+        );
+        let registry = Registry {
+            roots: vec![root.clone()],
+        };
+        let manifest = registry.load("libKeyLock").unwrap();
+        let sha = compute_sha(
+            &manifest,
+            &registry,
+            TEST_ARCH,
+            TEST_ABI,
+            &mut BTreeMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let canonical = canonical_path(&cache, &manifest, TEST_ARCH, TEST_ABI, &sha);
+        let lock = crate::cache_key_lock::build_lock_path(&canonical).unwrap();
+        let (events, received) = std::sync::mpsc::channel();
+        crate::cache_key_lock::test_hooks::on_wait(&lock, {
+            let events = events.clone();
+            move || {
+                let _ = events.send(Event::Waiting);
+            }
+        });
+
+        let builds: Vec<_> = (0..2)
+            .map(|_| {
+                let events = events.clone();
+                let registry = Registry {
+                    roots: vec![root.clone()],
+                };
+                let manifest = manifest.clone();
+                let cache = cache.clone();
+                std::thread::spawn(move || {
+                    let result = ensure_built(
+                        &manifest,
+                        &registry,
+                        TEST_ARCH,
+                        TEST_ABI,
+                        &resolve_opts(&cache, None),
+                    );
+                    let _ = events.send(Event::Finished(result.clone()));
+                    result
+                })
+            })
+            .collect();
+
+        match received.recv().unwrap() {
+            Event::Waiting => {}
+            Event::Finished(result) => {
+                panic!("a build finished before either waited on the key: {result:?}")
+            }
+        }
+        // Release the holder's script; the waiter wakes after it publishes.
+        std::fs::write(&go, b"go\n").unwrap();
+        let paths: Vec<PathBuf> = builds
+            .into_iter()
+            .map(|build| build.join().unwrap().unwrap())
+            .collect();
+
+        assert_eq!(paths[0], canonical);
+        assert_eq!(paths[1], canonical);
+        assert!(canonical.join("lib/libKeyLock.a").is_file());
+        let runs = std::fs::read_to_string(sync.join("counter")).unwrap();
+        assert_eq!(runs.lines().count(), 1, "the waiting build must reuse the entry");
+        assert!(lock.is_file(), "the lock file stays beside the entry");
     }
 
     #[test]
@@ -36878,8 +36789,8 @@ for variable in \
   CARGO_REGISTRY_TOKEN CARGO_HTTP_PROXY \
   HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy \
   BASH_ENV ENV RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS \
-  CARGO_ENCODED_RUSTFLAGS WASM_POSIX_BINARY_INDEX_URL \
-  WASM_POSIX_USE_PR_STAGING WASM_POSIX_DEP_HOSTILE_DIR \
+  CARGO_ENCODED_RUSTFLAGS \
+  WASM_POSIX_DEP_HOSTILE_DIR \
   WASM_POSIX_DEFAULT_ARCH WASM_POSIX_BUILD_GIT_UNDECLARED_DIR \
   WASM_POSIX_BUILD_GIT_UNDECLARED_COMMIT; do
   if env | grep -q "^${{variable}}="; then
@@ -36941,8 +36852,6 @@ printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             .env("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}hostile_ambient")
             .env("BASH_ENV", &bash_env)
             .env("ENV", "/hostile/shell-env")
-            .env("WASM_POSIX_BINARY_INDEX_URL", "https://hostile.invalid/index.toml")
-            .env("WASM_POSIX_USE_PR_STAGING", "1")
             .env("WASM_POSIX_DEP_HOSTILE_DIR", "/hostile/dependency")
             .env("WASM_POSIX_DEFAULT_ARCH", "wasm64")
             .env(
@@ -38439,7 +38348,10 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 .into_iter()
                 .flatten()
                 .flatten()
-                .any(|entry| entry.file_name().to_string_lossy().contains("reverifyConsumerTwo")),
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                // The key's empty build lock stays; it is not a publication.
+                .filter(|name| !name.ends_with(crate::cache_key_lock::BUILD_LOCK_SUFFIX))
+                .any(|name| name.contains("reverifyConsumerTwo")),
             "digest rejection published the second consumer",
         );
     }
@@ -39439,7 +39351,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             canonical_program_members(&manifest, &canonical, TEST_ARCH, &"0".repeat(64)).unwrap()
         );
         let index_members = program_projection_members(&manifest).unwrap();
-        assert!(index_members.iter().all(|member| member.kind == "runtime-file"
+        assert!(index_members.iter().all(|member| member.kind == MemberKind::RuntimeFile
             && member.guest_path.as_deref() == Some("/usr/lib/libudev.so.1")));
         // A receipt written before libraries projected their side modules
         // lists none: a cached node with it is not clean, so it runs and

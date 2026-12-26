@@ -40,5 +40,3 @@ export interface LazyDownloadEvent {
   error?: string;
   t: number;
 }
-
-export type LazyDownloadListener = (event: LazyDownloadEvent) => void;

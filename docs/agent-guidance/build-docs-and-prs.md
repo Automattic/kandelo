@@ -50,11 +50,8 @@ the failure it is. Set `WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP=1` only when you
 genuinely intend to bootstrap on a system `cache.nixos.org` does not serve.
 
 CI installs Nix through `.github/actions/setup-nix`, the single place where
-substituter settings live. The three `reusable-*.yml` workflows are
-`workflow_call`-only and check this repo out into a subpath, so they cannot
-reference a relative action and duplicate those settings inline; keep the two
-in sync. Every `staging-build.yml` job also carries `timeout-minutes`, so a
-degraded substituter fails fast rather than burning a six-hour runner.
+substituter settings live. Give every job `timeout-minutes`, so a degraded
+substituter fails fast rather than burning a six-hour runner.
 
 ## CI Action Pinning
 
@@ -96,9 +93,8 @@ fork-PR checkout under `pull_request_target` and `workflow_run`; that was safe t
 adopt only because no workflow in this repo uses either trigger.
 
 Same-repo references are the one exception. `uses: ./.github/actions/setup-nix`
-and `uses: ./.github/workflows/reusable-*.yml` cannot carry `@sha` — GitHub
-resolves them at the commit the workflow is already running, so they are pinned
-by construction.
+cannot carry `@sha` — GitHub resolves it at the commit the workflow is already
+running, so it is pinned by construction.
 
 Pins are kept current by `.github/dependabot.yml`, which watches the
 `github-actions` ecosystem at the repo root and under `/.github/actions/**` (the
@@ -133,7 +129,10 @@ missing installed core outputs. Package build entry points check core
 freshness before computing cache identities. After editing libc, run `setup --all`
 before Vitest or conformance tests to refresh package programs, then run
 `scripts/build-programs.sh` for example/test fixtures; a fresh libc alone
-does not make previously linked programs current.
+does not make previously linked programs current. `build-programs.sh` stamps
+the digest of its inputs (sources, fixtures, the SDK and both sysroots'
+stamps; `scripts/program-build-inputs.sh`), and the `./run.sh test` suites
+that need the programs rebuild them when the stamp no longer matches.
 (`bash build.sh` still works as a deprecated delegator to
 `./run.sh setup`.)
 
@@ -244,7 +243,11 @@ commits as well.
 
 A PR description explains what is changing in Kandelo and why the change
 matters to users or maintainers. Write for a developer who has not followed
-the work. Keep the title and description short, plain, and specific.
+the work. Keep the title and description short, plain, and specific: a
+reviewer should understand the change in under a minute. A long description
+is not more rigorous; it is harder to review. Short is not vague, though.
+Keep every fact a reviewer needs to judge the change, and leave out the
+rest.
 
 Before drafting, describe the change from the user's perspective or in
 terms of the purpose Kandelo serves as a platform. Start with what people
@@ -265,32 +268,38 @@ delivers.
 
 **Description.** Use these headings in order.
 
-- `## Purpose`. Name the system capability, guarantee, or goal the change
-  serves. Explain what users or maintainers need to do or rely on, and
-  describe where current behavior falls short or what new need has arisen.
-  Close with the specific outcome this PR will deliver. If it advances a
-  larger goal, name the part it achieves.
-- `## Approach`. Explain what the patch does and how it delivers the
-  intended outcome. Include the decisions, tradeoffs, or compatibility
-  limits that explain why the change takes this form. Name files when they
-  help the reader find the relevant code.
-- `## Validation`. State which checks ran, what they showed, and which
-  relevant checks did not run.
+- `## Purpose`. Two to four sentences. Name the system capability,
+  guarantee, or goal the change serves. Explain what users or maintainers
+  need to do or rely on, and describe where current behavior falls short
+  or what new need has arisen. Close with the specific outcome this PR
+  will deliver. If it advances a larger goal, name the part it achieves.
+- `## Approach`. A short paragraph or a few bullets. Explain what the
+  patch does and how it delivers the intended outcome. Include the
+  decisions, tradeoffs, or compatibility limits that explain why the
+  change takes this form. Name files when they help the reader find the
+  relevant code.
+- `## Validation`. One line per check: what ran, what it showed, and
+  which relevant checks did not run. For a measurement, give the
+  headline result and put full tables and logs in a PR comment linked
+  from here.
 
 When omitting a changelog fragment, put the note at the end of the PR
 description. Use the format in the changelog workflow. Add a
 `## Changelog` heading if the note needs a section of its own.
 
-A sentence or two per section can be enough. Add headings for details that
-readers need to find quickly. Before posting, read the description on its
-own and check that it explains what the change means for the people affected.
+Most PRs need 10 to 25 lines, and a sentence or two per section can be
+enough. Add another section only when a reviewer cannot judge the change
+without it, such as an ABI bump, a known gap, or a before/after table for a
+performance claim. Before posting, read the description on its own and
+check that it explains what the change means for the people affected.
 
-Put the facts readers need directly in the PR description. Include measured
-values, summarize the relevant findings, and give file paths as plain text
-for material introduced or generated by the PR. Use links for independent
-references that stay available when the PR is updated or merged. For a
-repository file, use an absolute GitHub URL pinned to a commit already in
-`develop` or `main`, and verify that the file and any section anchor exist.
+Put the facts readers need to judge the change directly in the PR
+description: the key measured values and findings, not every run. Give file
+paths as plain text for material introduced or generated by the PR. Use
+links for independent references that stay available when the PR is updated
+or merged. For a repository file, use an absolute GitHub URL pinned to a
+commit already in `develop` or `main`, and verify that the file and any
+section anchor exist.
 
 For example, a PR that declares missing image build inputs could read as
 follows.
@@ -308,6 +317,12 @@ follows.
 > ## Validation
 >
 > `build-input-import-closure.test.ts` passed for all 21 packages after the rebase. It failed for 15 on the base branch. The full local build passed before the rebase.
+
+**Updating a description.** When the branch changes, rewrite the
+description to describe the current head against its base. Replace results
+instead of appending new ones under "after rebasing", remove stacking notes
+once the base PR merges, and move superseded evidence that is still worth
+keeping to a PR comment.
 
 When a PR adds a checked-in copy of derived data, show the concrete requirement
 that makes committing the copy necessary and why deriving it at use time or
@@ -332,6 +347,44 @@ in a linked doc or PR comment, and durable lessons in the relevant agent guide
 and architecture reflections; keep dated investigation reports as evidence.
 Historical results must not be presented as current readiness. See
 [architecture reflections](../architecture-reflections.md).
+
+### Issues
+
+An issue explains a problem in Kandelo to someone who has not followed the
+work, so they can judge it and pick it up. Bring the same purpose-first
+clarity as a PR description; it does not need the same headings. Write it
+in whatever shape reads best, in plain prose.
+
+**Title.** Use `Area: Problem`, with the area prefixes above. Name what is
+wrong or missing in terms of what it breaks, for example
+`WebKit: A killed compute-bound process keeps its Worker running`, not a
+task such as "Investigate Worker teardown".
+
+Make sure the body covers:
+
+- **The problem.** What happens, under which conditions, and for whom: the
+  host, engine or browser version, the program or workload, and how often.
+- **What it compromises.** The capability, guarantee, or user outcome it
+  breaks or puts at risk: a crash, a hang, a wrong result, lost data, a
+  resource leak, a performance or POSIX gap. Say which platform contract it
+  touches.
+- **How it is known.** The evidence: what was observed or measured, and
+  what is established versus suspected or inferred. A reproducible test
+  case is the most useful thing an issue can carry: a failing test, a
+  command, or a standalone page or script, with its expected and actual
+  result. Say when no reproduction exists yet.
+- **Ideas for an approach**, optionally. Name directions and their
+  tradeoffs, and say that none is implemented when that is so.
+
+The plain-language rules above apply. As in PR descriptions, do not
+hard-wrap prose, never credit AI tools, and write role names and code such
+as `@types/node` in backticks so they do not notify anyone. Link the
+evidence: registry entries, docs, and related PRs or issues. Put file paths
+in plain text, or as GitHub URLs pinned to a commit in `develop` or `main`.
+For a runtime defect outside Kandelo, the
+[runtime workaround registry](../../tests/runtime-workarounds/README.md)
+decides who may report it upstream; a Kandelo issue may describe the
+defect and link the registry entry.
 
 ### Commit Messages
 
@@ -390,11 +443,13 @@ rewriting another contributor's branch, inspect the original commits with
 For nontrivial runtime, ABI-adjacent, generated-code, package-artifact, or
 measurement-sensitive work, the commit body (or a maintainer comment) should
 briefly cover the problem, implementation, measured or observed effect,
-validation, skipped suites, and remaining risk, in a line or two each.
-When reporting before/after numeric results, use a compact table and include
-the run context needed to compare the numbers honestly (for example host,
-engine version, benchmark source, and whether rows came from the same run
-or from historical bead notes).
+validation, skipped suites, and remaining risk, in a line or two each. A
+squash merge builds the commit from the PR body, so the PR description
+covers these inside its three short sections, and longer evidence goes in a
+PR comment. When reporting before/after numeric results, use a compact table
+and include the run context needed to compare the numbers honestly (for
+example host, engine version, benchmark source, and whether rows came from
+the same run or from historical bead notes).
 
 Documentation is part of the platform contract. If a change adds, removes,
 completes, limits, or changes user-visible behavior, API behavior, platform
@@ -435,7 +490,9 @@ Do not duplicate long policy text across many files. Keep one authoritative
 reference and point agent guidance to it.
 
 Agent final reports should make the contract scope and evidence explicit. A
-PR description answers the questions that apply:
+PR description answers only the questions that apply, briefly, inside its
+three sections. A question whose answer is "no" needs no sentence unless a
+reviewer would expect otherwise:
 
 - What platform contract changed?
 - What claim is being made?

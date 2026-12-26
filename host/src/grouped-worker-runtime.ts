@@ -1,18 +1,20 @@
-import { prepareMemoryGroupQueueUnlock, prepareMemoryGroupForkReplay } from './memory-group-notification';
+import { memoryGroupAccess, prepareMemoryGroupQueueUnlock, prepareMemoryGroupForkReplay } from './memory-group-notification';
 import * as G from './generated/program-extensions';
 import { MemoryGroupImportGuard } from './memory-group-import-guard';
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 import { decodeProcessMemoryDescriptor, type GroupReplicaMemoryExpectation, type GroupReplicaMemoryDescriptor } from './process-memory-descriptor';
 import { GroupProcessAddressSpace } from './process-address-space';
+import type { DirectGroupMemory } from './direct/direct-kernel-instance';
 import type { ProcessImportFailures } from './process-import-failure';
 import { trapProcessWorker } from './fork-worker-import-exceptions';
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from './worker-channel-ipc';
+import type { ProgramBytes } from './program-bytes';
 import { wasmModuleImports } from './wasm-module-reflection';
 
 function fail(message: string): never { throw new MemoryGroupProtocolFault(message); }
 
 /** Refuse implicit guest execution before thread patching can remove evidence. */
-export function assertDeferredGroupedStart(programBytes: ArrayBuffer): void {
+export function assertDeferredGroupedStart(programBytes: ProgramBytes): void {
     // Engines do not reflect the start section. Walk validated section lengths
     // so forged/stale metadata cannot run a start before replica binding.
     const bytes = new Uint8Array(programBytes);
@@ -38,12 +40,13 @@ export class GroupedWorkerRuntime {
   readonly descriptor: GroupReplicaMemoryDescriptor;
   private backing: WebAssembly.Memory | undefined;
   private readonly guard = new MemoryGroupImportGuard();
+  private readonly checkpointSlots: WebAssembly.Table[] = [];
   private wait: GroupedWorkerWait32 | undefined;
   private bound = false;
   private validatedModule: WebAssembly.Module | undefined;
 
   constructor(envelope: unknown, expected: GroupReplicaMemoryExpectation,
-    private preparedProgram?: { bytes: ArrayBuffer; module: WebAssembly.Module }) {
+    private preparedProgram?: { bytes: ProgramBytes; module: WebAssembly.Module }) {
     // Refresh the received memory32 backing before the decoder creates views.
     const memoryField = envelope && typeof envelope === 'object'
       ? Object.getOwnPropertyDescriptor(envelope, 'memory') : undefined;
@@ -77,7 +80,7 @@ export class GroupedWorkerRuntime {
   }
   /** Consume the parent transport's compiled program or thread variant only
    * with its paired original bytes. */
-  takePreparedProgram(bytes: ArrayBuffer): WebAssembly.Module | undefined {
+  takePreparedProgram(bytes: ProgramBytes): WebAssembly.Module | undefined {
     const program = this.preparedProgram;
     this.preparedProgram = undefined;
     return program?.bytes === bytes ? program.module : undefined;
@@ -86,6 +89,22 @@ export class GroupedWorkerRuntime {
     if (!this.backing) return fail('Grouped Worker storage is retired');
     return this.backing;
   }
+  /** What this Worker's in-thread kernel copies through: the same page table,
+   * image identity and access checks as `source`, reached without JavaScript. */
+  get directMemory(): DirectGroupMemory {
+    const { receipt, root, replica, maximumVirtualPages: maximumPages } = this.descriptor, memory = this.memory;
+    return { memory, root, replica, maximumPages, serial: receipt.serial, generation: receipt.generation,
+      access: memoryGroupAccess(memory) };
+  }
+  /** Keep slot 0 of `table` this replica's native checkpoint while it is
+   * bound: a Wasm import that polls it itself needs no JavaScript guard. The
+   * slot is empty, and calling it traps, before `bind` and after `detach`. */
+  readonly bindCheckpointSlot = (table: WebAssembly.Table): void => {
+    if (this.bound || !this.backing) return fail('Grouped checkpoint slot requires an unbound live replica');
+    this.checkpointSlots.push(table);
+  };
+  readonly guardHostFunctions = (functions: Record<string, Function>): WebAssembly.ModuleImports =>
+    this.guard.wrap({ host: functions as WebAssembly.ModuleImports }).host!;
   readonly wait32: GroupedWorkerWait32 = (address, expected, timeout) => {
     if (!this.backing) return trapProcessWorker();
     if (!this.wait) return fail('Grouped Worker wait used before replica binding');
@@ -96,7 +115,7 @@ export class GroupedWorkerRuntime {
     return Atomics.load(new Int32Array(this.backing.buffer,
       this.descriptor.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0) === 0;
   }
-  validate(module: WebAssembly.Module, programBytes: ArrayBuffer, pid: number, tid: number): void {
+  validate(module: WebAssembly.Module, programBytes: ProgramBytes, pid: number, tid: number): void {
     if (this.bound || this.validatedModule || !this.backing) return fail('Grouped Worker module cannot be rebound');
     const d = this.descriptor;
     if (d.receipt.pid !== pid || d.receipt.tid !== tid) return fail('Grouped Worker task identity disagrees with its receipt');
@@ -158,6 +177,7 @@ export class GroupedWorkerRuntime {
     }
     const checkpoint = e.__vm_checkpoint as (root: number, replica: number) => void;
     const wait = e.__vm_worker_wait32 as (address: number, expected: number, timeout: bigint, root: number, replica: number) => number;
+    for (const table of this.checkpointSlots) table.set(0, e.__vm_checkpoint);
     this.guard.bindCheckpoint(() => checkpoint(d.root, d.replica));
     this.wait = (address, expected, timeout) => wait(address, expected, timeout, d.root, d.replica);
     // [RUNTIME-WORKAROUND: JSC-GROUP-MUTEX-STORE-STALL] Suspected release
@@ -172,6 +192,8 @@ export class GroupedWorkerRuntime {
   }
   detach(): void {
     this.preparedProgram = undefined;
+    for (const table of this.checkpointSlots) table.set(0, null);
+    this.checkpointSlots.length = 0;
     this.guard.detach(); this.wait = undefined; this.validatedModule = undefined;
     this.source.detachHostAccess(); this.backing = undefined;
   }

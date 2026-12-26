@@ -74,6 +74,14 @@ const BLOCKED_RETRY_SOURCE = readFileSync(
   new URL("../../crates/runtime-core/src/blocked_retry.rs", import.meta.url),
   "utf8",
 );
+const SYSCALL_RESTART_SOURCE = readFileSync(
+  new URL("../../crates/runtime-core/src/syscall_restart.rs", import.meta.url),
+  "utf8",
+);
+const SYSCALL_SUBMIT_SOURCE = readFileSync(
+  new URL("../../crates/syscall-submit/src/main.rs", import.meta.url),
+  "utf8",
+);
 const CHANNEL_SYSCALL_SOURCE = readFileSync(
   new URL("../../libc/glue/channel_syscall.c", import.meta.url),
   "utf8",
@@ -224,7 +232,10 @@ function createRetryHarness(
     kernel_rootfs_take_compaction_request: () => 0,
     kernel_is_fd_nonblock: () => 0,
     kernel_pick_signal_target_tid: vi.fn(() => pid),
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
+    kernel_signal_suppress_restart: vi.fn(() => 0),
+    kernel_trace_syscall: () => undefined,
     kernel_thread_has_deliverable: vi.fn(() => 1),
     // Kernel-owned waits (wait_park): no park decides anything unless a test
     // says so.
@@ -542,17 +553,22 @@ function expectHostOnlyRetryLifecycle(
 
 describe("blocking retry snapshot contract", () => {
   it("publishes call-site cancellation identity before PENDING and consumes it once", () => {
+    // libc writes the request header, then hands the channel to the syscall
+    // submit module, whose PENDING store publishes it (crates/syscall-submit).
     const requestPublish = CHANNEL_SYSCALL_SOURCE.match(
-      /restart_wait_syscall:[\s\S]*?__c11_atomic_store\([\s\S]*?CH_PENDING,[\s\S]*?\);/,
+      /restart_wait_syscall:[\s\S]*?__kandelo_syscall_submit_v2\(/,
     )?.[0];
     expect(requestPublish, "libc request publication").toBeDefined();
+    expect(SYSCALL_SUBMIT_SOURCE).toContain(
+      "word.store(PENDING, Ordering::SeqCst);",
+    );
     const flagWrite = requestPublish!.indexOf(
       "*(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags",
     );
     const wakeAuthority = requestPublish!.indexOf(
       "__syscall_cp_cancel_wake_allowed()",
     );
-    const pendingWrite = requestPublish!.indexOf("CH_PENDING");
+    const pendingWrite = requestPublish!.indexOf("__kandelo_syscall_submit_v2(");
     expect(wakeAuthority).toBeGreaterThanOrEqual(0);
     expect(flagWrite).toBeGreaterThanOrEqual(0);
     expect(flagWrite).toBeGreaterThan(wakeAuthority);
@@ -757,22 +773,24 @@ describe("blocking retry snapshot contract", () => {
   });
 
   it("keeps caught-handler restart policy on the reviewed syscall allowlist", () => {
-    const classifier = CHANNEL_SYSCALL_SOURCE.match(
-      /static int kandelo_should_restart_after_handler\([\s\S]*?\n\}\n\n\/\* The kernel ABI/,
+    // The kernel decides SA_RESTART for every program; libc carries no
+    // restart table of its own. psync's semaphore waits restart too, by
+    // extension request rather than syscall number.
+    const kernelTable = SYSCALL_RESTART_SOURCE.match(
+      /pub fn restartable_after_handler\([\s\S]*?\n\}\n/,
     )?.[0];
-    expect(
-      classifier,
-      "kandelo_should_restart_after_handler classifier",
-    ).toBeDefined();
+    expect(kernelTable, "restartable_after_handler table").toBeDefined();
+    expect(CHANNEL_SYSCALL_SOURCE).not.toContain(
+      "kandelo_should_restart_after_handler",
+    );
 
-    const restartCases = Array.from(
-      classifier!.matchAll(/case __NR_([a-z0-9_]+):/g),
-      (match) => match[1],
+    const kernelCases = Array.from(
+      kernelTable!.matchAll(/\b(?:Syscall::([A-Z][A-Za-z0-9]*)|ext::SYS_([A-Z0-9_]+))\b/g),
+      (match) => (match[1] ?? match[2]!).toLowerCase(),
     ).sort();
-    expect(restartCases).toEqual([
+    expect(kernelCases).toEqual([
       "accept",
       "accept4",
-      "connect",
       "fcntl",
       "flock",
       "futex",
@@ -801,12 +819,17 @@ describe("blocking retry snapshot contract", () => {
       "write",
       "writev",
     ]);
+    expect(kernelTable).toContain("extension_requests::PSYNC_V1");
 
     // WHY: these operations expose EINTR after a caught handler even when the
     // action has SA_RESTART. An accidental broad case would reset a deadline,
-    // hide an interrupted readiness wait, or repeat an operation whose partial
-    // progress cannot be reconstructed by the host.
+    // hide an interrupted readiness wait, hide the EINTR POSIX requires from a
+    // connect whose handshake continues, or repeat an operation whose partial
+    // progress cannot be reconstructed by the host. The argument-dependent
+    // cases (fcntl, flock, futex, ioctl, psync) are checked by the unit tests
+    // beside the table.
     for (const syscall of [
+      "connect",
       "poll",
       "select",
       "pselect6",
@@ -824,28 +847,8 @@ describe("blocking retry snapshot contract", () => {
       "copy_file_range",
       "splice",
     ]) {
-      expect(classifier).not.toContain(`case __NR_${syscall}:`);
+      expect(kernelCases).not.toContain(syscall);
     }
-
-    expect(classifier).toContain("a2 == F_SETLKW");
-    expect(classifier).toContain("a2 == F_OFD_SETLKW");
-    expect(classifier).toContain("(a2 & LOCK_NB) == 0");
-    expect(classifier).toContain("a4 == 0");
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_WAIT 0",
-    );
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_WAIT_BITSET 9",
-    );
-    expect(CHANNEL_SYSCALL_SOURCE).toContain(
-      "#define KANDELO_FUTEX_CMD_MASK 0x7f",
-    );
-    expect(classifier).toContain(
-      "command == KANDELO_FUTEX_WAIT",
-    );
-    expect(classifier).toContain(
-      "command == KANDELO_FUTEX_WAIT_BITSET",
-    );
   });
 });
 
@@ -3888,6 +3891,10 @@ describe("remaining pointer-bearing blocking retry snapshots", () => {
       );
       expect(channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(SIGUSR1);
       expect(channelView.getUint32(CH_SIG_FLAGS, true)).toBe(0);
+      // The kernel's handler frame refuses the restart too, for programs
+      // whose rt_sigreturn asks the kernel (kandelo.syscall-submit.v2).
+      expect(harness.kernelExports.kernel_signal_suppress_restart)
+        .toHaveBeenCalledExactlyOnceWith(harness.channel.pid, harness.channel.pid);
       expectExactRetryBindingLifecycle(
         harness,
         ABI_SYSCALLS.Read,
@@ -4945,18 +4952,17 @@ describe("owned graphics retry custody", () => {
 
 
 describe("owned mapping construction", () => {
-  for (const exact of [false, true]) for (const kind of ["command", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
+  for (const exact of [false, true]) for (const kind of ["command", "backing-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
     if (!exact && kind.startsWith("identity-")) continue;
     it.each(WIDTHS)(`%s finishes ${exact ? "exact " : ""}${kind} once before publishing its receipt`, async (_name, width) => {
       const h = createRetryHarness(width);
-      const capacityFailure=kind.includes("capacity-failure");
       const identityFailure=kind.startsWith("identity-");
       const action=exact ? 13 : 4;
-      const pointer=0x1000, address=kind === "fixed-capacity-failure" ? 0x70000 : capacityFailure ? 0x90000 : 0x30000;
-      const length=kind === "fixed-capacity-failure" ? 0x20000 : 0x10000;
+      const pointer=0x1000, address=0x30000;
+      const length=0x10000;
       const originalBytes=h.processMemory.buffer.byteLength;
-      const oldProbe=address<originalBytes?address:0x30000;
-      h.processBytes.fill(0x5a,oldProbe,Math.min(oldProbe+length,originalBytes));
+      const oldProbe=address;
+      h.processBytes.fill(0x5a,oldProbe,oldProbe+length);
       const input=new DataView(h.processMemory.buffer,pointer,320);
       input.setUint32(0,1,true);input.setUint32(4,action,true);
       input.setBigUint64(8,1n,true);input.setUint32(24,7,true);
@@ -4968,7 +4974,7 @@ describe("owned mapping construction", () => {
       h.kernelExports.kernel_owned_mapping_finish=vi.fn((_pid:number,_tid:number,token:number,tx:bigint,errno:number)=>{
         expect(token).toBe(7);expect(tx).toBe(1n);
         expect(h.processBytes[oldProbe]).toBe(0x5a);
-        expect(errno).toBe(capacityFailure ? 12 : 0);
+        expect(errno).toBe(0);
         finishes++;
         const packet=new DataView(receipt!.buffer);
         packet.setUint32(52,1,true);
@@ -5017,8 +5023,8 @@ describe("owned mapping construction", () => {
         expect(h.processBytes[oldProbe]).toBe(0x5a);
         expect(h.processMemory.buffer.byteLength).toBe(originalBytes);
       } else {
-        expect(h.processBytes[address]).toBe(0);
-        expect(h.processBytes[address+16]).toBe(0);
+        // The kernel clears the mapping when it commits it.
+        expect(h.processBytes[address]).toBe(0x5a);
         // A recovered sealed receipt cannot initialize the address again,
         // including after the caller has modified this mapping's contents.
         h.processBytes[address]=0xa2;

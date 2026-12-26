@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { parseZipCentralDirectory } from "../src/vfs/zip";
+import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
 // End-to-end proof that a binary living ONLY inside a lazy VFS archive can be
 // `exec`'d through the in-kernel rootfs (the sole `/` authority). Reads of a
@@ -23,11 +23,9 @@ import { parseZipCentralDirectory } from "../src/vfs/zip";
 // kernel's deferred provider), so the first exec-target read really finds the
 // bytes absent and exercises the EAGAIN path.
 //
-// The image is built by `KandeloImageFs`, which writes the `SDEF` section, and
-// the format is load-bearing here rather than incidental: the kernel fetches a
-// deferred resource by the address its own image recorded, and `SDEF` has a
-// typed field for that address. An archive described without one carries no
-// address at all, so the kernel refuses the read with EIO.
+// The image is built by `KandeloImageFs`, which records the archive's address:
+// the kernel fetches a deferred resource by the address its own image recorded.
+// It refuses the read of an archive without one with EIO.
 //
 // Stale-kernel guard: a `local-binaries/kernel.wasm` built before the Rust
 // `KIND_LAZY_FILE`/materialization support landed can silently no-op the
@@ -35,7 +33,7 @@ import { parseZipCentralDirectory } from "../src/vfs/zip";
 // either fails outright or "succeeds" without ever touching the lazy
 // archive). To make that failure mode loud rather than a false green, the
 // archive is served from a real local HTTP server and the test counts
-// requests to it. The overlay's archive provider (`rootfs-lazy-archives.ts`)
+// requests to it. The overlay's archive provider (`deferred-fetch.ts`)
 // is the ONLY code path that ever fetches this URL — a live kernel worker
 // runs in a separate `node:worker_threads` isolate, so there is no shared
 // JS reference to spy on directly; counting genuine inbound HTTP requests
@@ -78,7 +76,7 @@ describe.skipIf(!available)(
         const execBytes = new Uint8Array(readFileSync(environmentProgramPath));
         // fflate's zipSync does not stamp a Unix creator OS, so
         // `parseZipCentralDirectory` falls back to its `bin/`-prefix
-        // heuristic (host/src/vfs/zip.ts) and assigns mode 0o755 — exactly
+        // heuristic (images/vfs/lib/zip.ts) and assigns mode 0o755 — exactly
         // the executable bit this exec needs, with no manual chmod bookkeeping.
         const dataArchive = zipSync({
           "bin/environment-lifecycle": execBytes,
@@ -149,11 +147,11 @@ describe.skipIf(!available)(
           // The stale-kernel guard: the archive's one real HTTP transport
           // must have been hit at least once. If a kernel silently no-ops the
           // overlay for this path, the deferred provider
-          // (rootfs-lazy-archives.ts) is never invoked, no fetch runs, and this
+          // (deferred-fetch.ts) is never invoked, no fetch runs, and this
           // stays at 0 — this assertion is what turns that into a truthful
           // failure instead of a false green. It also now proves the ADDRESS
           // survived the round trip through the image: the kernel could only
-          // have named this URL by reading it back out of the `SDEF` record.
+          // have named this URL by reading it back out of the image.
           expect(requestCount).toBeGreaterThan(0);
         } finally {
           await host.destroy().catch(() => {});

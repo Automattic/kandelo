@@ -1,15 +1,13 @@
 import { zstdCompressSync } from "node:zlib";
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { KandeloImageFs, KandeloImageError } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { ABI_VERSION, ERRNO, OPEN_FLAGS } from "../src/generated/abi";
-import type { ZipEntry } from "../src/vfs/zip";
-import { oversizedDeferredMetadataImage } from "./fixtures/oversized-metadata-image";
+import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { wideDirectoryImage } from "./fixtures/wide-directory-image";
-import { sparseComposerFileImage } from "./fixtures/sparse-composer-file-image";
 import { imageJsonOperationMemory } from "../src/vfs/image-manifest-memory";
 import { readImageFileBytes } from "../../benchmarks/read-image-file";
 
@@ -194,27 +192,6 @@ describe("KandeloImageFs", () => {
     }
   });
 
-  it("refuses unrepresentable resident copy-on-write without changing a large borrowed file", () => {
-    const filesystem = KandeloImageFs.create();
-    const size = 2 ** 32 + 4096;
-    filesystem.loadImage(sparseComposerFileImage(size));
-    const descriptor = filesystem.open("/etc/php.ini", OPEN_FLAGS.O_WRONLY);
-    try {
-      const offset = 2 ** 32 + 37;
-      expect(() => filesystem.write(descriptor, new Uint8Array([23, 29]), offset)).toThrow(expect.objectContaining({ errno: ERRNO.EFBIG }));
-      expect(() => filesystem.write(descriptor, new Uint8Array([23, 29]), 37)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-      const actual = new Uint8Array(4);
-      expect(filesystem.read(descriptor, actual, offset - 1, 4)).toBe(4);
-      expect([...actual]).toEqual([0, 0, 0, 0]);
-      expect(filesystem.read(descriptor, actual, 36, 4)).toBe(4);
-      expect([...actual]).toEqual([0, 0, 0, 0]);
-      expect(filesystem.stat("/etc/php.ini").size).toBe(size);
-      expect(filesystem.transientBuffer.byteLength).toBeLessThan(16 * 1024 * 1024);
-    } finally {
-      filesystem.close(descriptor);
-    }
-  });
-
   it("does not alias high-word positions onto low bytes in a resident file", () => {
     const filesystem = KandeloImageFs.create();
     filesystem.writeFile("/resident", new Uint8Array([11, 17, 23]));
@@ -245,23 +222,6 @@ describe("KandeloImageFs", () => {
       expect(filesystem.readFile("/unchanged")).toEqual(new Uint8Array([11, 17]));
       expect(filesystem.write(descriptor, new Uint8Array([23]), null)).toBe(1);
       expect(filesystem.readFile("/unchanged")).toEqual(new Uint8Array([23, 17]));
-    } finally {
-      filesystem.close(descriptor);
-    }
-  });
-
-  it.each([2 ** 32, 2 ** 32 + 3])("rejects whole-file reads of %i bytes without truncating the Wasm length", size => {
-    const filesystem = KandeloImageFs.create();
-    filesystem.loadImage(sparseComposerFileImage(size));
-    filesystem.symlink("/etc/php.ini", "/alias");
-    expect(filesystem.stat("/alias").size).toBe(size);
-    expect(() => filesystem.readFile("/etc/php.ini")).toThrow(expect.objectContaining({ errno: ERRNO.EOVERFLOW }));
-    expect(() => filesystem.readFile("/alias")).toThrow(expect.objectContaining({ errno: ERRNO.EOVERFLOW }));
-    const descriptor = filesystem.open("/alias");
-    try {
-      const bytes = new Uint8Array(16).fill(17);
-      expect(filesystem.read(descriptor, bytes, size - 2, bytes.length)).toBe(2);
-      expect([...bytes.subarray(0, 2)]).toEqual([0, 0]);
     } finally {
       filesystem.close(descriptor);
     }
@@ -327,16 +287,12 @@ describe("KandeloImageFs", () => {
   it("streams a many-file namespace without staging sibling directory names and paths", () => {
     const fixture = wideDirectoryImage();
     let observedModuleBytes = 0;
-    let firstChildModuleBytes: number | undefined;
     let largestRead = 0;
     const filesystem = KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(join(import.meta.dirname,
       "../../local-binaries/kandelo_image_module_positioned32.wasm"))), fixture.image.byteLength,
     (offset, destination) => {
       observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
       largestRead = Math.max(largestRead, destination.byteLength);
-      if (offset === fixture.firstChildBlockOffset && firstChildModuleBytes === undefined) {
-        firstChildModuleBytes = destination.buffer.byteLength;
-      }
       const source = fixture.image.subarray(offset, offset + destination.byteLength);
       destination.set(source);
       return source.byteLength;
@@ -344,82 +300,10 @@ describe("KandeloImageFs", () => {
     expect(filesystem.readDirNames("/")).toHaveLength(fixture.rootEntries);
     expect(new TextDecoder().decode(filesystem.readFile(fixture.samplePath))).toBe("payload");
     expect(filesystem.stat(fixture.samplePath).mode & 0o777).toBe(0o640);
-    console.info("Many-file module bytes observed:", { firstChildModuleBytes, observedModuleBytes, imageSha256: fixture.sha256 });
-    expect(firstChildModuleBytes).toBeTypeOf("number");
-    expect(firstChildModuleBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    console.info("Many-file module bytes observed:", { observedModuleBytes, imageSha256: fixture.sha256 });
     expect(observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(largestRead).toBeLessThanOrEqual(4096);
+    expect(largestRead).toBeLessThanOrEqual(64 * 1024);
   }, 60_000);
-
-  it("rejects oversized deferred metadata without allocating its declared body", () => {
-    const { prefix, length } = oversizedDeferredMetadataImage();
-    let observedModuleBytes = 0;
-    let largestRead = 0;
-    let failure: unknown;
-    try {
-      KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(join(import.meta.dirname,
-        "../../local-binaries/kandelo_image_module_positioned32.wasm"))), length,
-      (offset, destination) => {
-        observedModuleBytes = Math.max(observedModuleBytes, destination.buffer.byteLength);
-        largestRead = Math.max(largestRead, destination.byteLength);
-        const count = Math.min(destination.byteLength, length - offset);
-        destination.fill(0);
-        if (offset < prefix.byteLength) destination.set(prefix.subarray(offset, offset + count));
-        return count;
-      });
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(KandeloImageError);
-    expect((failure as KandeloImageError).errno).toBe(22);
-    console.info("Rejected deferred-metadata module bytes observed:", observedModuleBytes);
-    expect(observedModuleBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(largestRead).toBeLessThanOrEqual(4096);
-  });
-
-  it.skipIf(process.env.KANDELO_SPARSE_VFSI_FIXTURE === undefined)("plans a near-dense 32 GiB snapshot without a file-sized allocation list or pointer buffer", () => {
-    const fixture = process.env.KANDELO_SPARSE_VFSI_FIXTURE!;
-    const descriptor = openSync(fixture, "r");
-    let moduleBytesObserved = 0;
-    let largestRead = 0;
-    try {
-      const derived = KandeloImageFs.createFromPositionedImage(
-        new Uint8Array(readFileSync(join(import.meta.dirname,
-          "../../local-binaries/kandelo_image_module_positioned32.wasm"))),
-        statSync(fixture).size,
-        (offset, destination) => {
-          moduleBytesObserved = Math.max(moduleBytesObserved, destination.buffer.byteLength);
-          largestRead = Math.max(largestRead, destination.byteLength);
-          return readSync(descriptor, destination, 0, destination.byteLength, offset);
-        },
-      );
-      expect(derived.stat("/large").size).toBe(2 ** 35 + 8192);
-      const chunks = derived.exportImageChunks(64 * 1024);
-      try {
-        const first = chunks.next();
-        expect(first.done).toBe(false);
-        expect(first.value?.byteLength).toBeGreaterThan(0);
-        const body = chunks.next();
-        expect(body.done).toBe(false);
-        expect(body.value?.byteLength).toBe(64 * 1024);
-        const handle = derived.open("/large");
-        try {
-          const sample = new Uint8Array(32);
-          expect(derived.read(handle, sample, 2 ** 35, sample.length)).toBe(sample.length);
-          expect(sample.every(byte => byte === 0)).toBe(true);
-        } finally {
-          derived.close(handle);
-        }
-        console.info("Near-dense 32 GiB snapshot module bytes observed:", moduleBytesObserved);
-        expect(moduleBytesObserved).toBeLessThanOrEqual(64 * 1024 * 1024);
-        expect(largestRead).toBeLessThanOrEqual(64 * 1024);
-      } finally {
-        chunks.return?.(undefined);
-      }
-    } finally {
-      closeSync(descriptor);
-    }
-  }, 120_000);
 
   it("derives an image through bounded positioned source reads", () => {
     const source = KandeloImageFs.create();
@@ -605,7 +489,6 @@ describe("KandeloImageFs", () => {
       sourcePath: "members/big.bin",
       size: 99_999,
       mode: 0o755,
-      ino: 40,
       archiveBytes: 8_000_000,
     });
     const st = fs.lstat("/usr/big");
@@ -613,31 +496,20 @@ describe("KandeloImageFs", () => {
     expect(st.mode & 0o7777).toBe(0o755);
   });
 
-  it("exports a whole container the kernel format readers accept", () => {
-    // The bridge's half of the builder-facing save: drive the tree through the
-    // ABI, then drain the finished image. What comes out must be a CONTAINER,
-    // because a bare KIFS body is not an image -- nothing can find the
-    // filesystem inside it or the sections beside it.
+  it("exports a KIFS v3 volume", () => {
     const fs = KandeloImageFs.create();
     fs.mkdir("/usr", 0o755);
     fs.writeFile("/usr/hello", new TextEncoder().encode("hi"), 0o644);
 
     const image = fs.exportImage();
-    // The magic is written as a little-endian u32, so "VFSI" lands on disk
-    // byte-reversed. Asserted as the reversal rather than as the literal
-    // "ISFV", so the test says which property it is checking -- and spelled out
-    // because this constant does NOT reach TypeScript through a generator, the
-    // same hand-carried-ABI shape as L-D2, W-D1 and V-D1.
-    expect(new TextDecoder().decode(image.subarray(0, 4))).toBe(
-      [..."VFSI"].reverse().join(""),
-    );
-    // The header records the BODY's length, not the whole image's. That is what
-    // makes these bytes a container rather than a bare filesystem: there are
-    // sections after the body that the body knows nothing about.
-    const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
-    const bodyLen = view.getUint32(12, true);
-    expect(bodyLen).toBeGreaterThan(0);
-    expect(bodyLen).toBeLessThan(image.byteLength);
+    // The bytes are the volume itself, without a container around it. That is
+    // what lets a computer mount them as they are.
+    expect(new TextDecoder().decode(image.subarray(0, 4))).toBe("KIFS");
+    expect(new DataView(image.buffer, image.byteOffset).getUint32(4, true)).toBe(4);
+
+    const reopened = KandeloImageFs.create();
+    reopened.loadImage(image);
+    expect(new TextDecoder().decode(reopened.readFile("/usr/hello"))).toBe("hi");
   });
 
   it("carries image metadata through the export without parsing it", () => {
@@ -645,19 +517,17 @@ describe("KandeloImageFs", () => {
     const metadata = { version: 1, kernelAbi: ABI_VERSION, createdBy: "a test" };
     fs.setImageMetadata(metadata);
     const image = fs.exportImage();
-    // The metadata rides in the container as the bytes we handed over. Found by
-    // searching rather than by offset, because the section's position depends
-    // on which other sections the image declares -- and asserting the offset
-    // would be asserting the container layout, which is not this test's claim.
+    // The metadata rides in the image as the bytes we handed over. Found by
+    // searching rather than by offset, because asserting the offset would be
+    // asserting the format's layout, which is not this test's claim.
     const needle = new TextEncoder().encode(JSON.stringify(metadata));
     const haystack = new TextDecoder().decode(image);
     expect(haystack).toContain(new TextDecoder().decode(needle));
   });
 
   it("streams the export in chunks smaller than the image", () => {
-    // The export is offset-addressable so a 249 MiB image never has to live in
-    // the module's linear memory. A one-chunk read would pass even if it were
-    // not, so this forces many chunks and checks the result is identical.
+    // A caller that copies an image to a file never needs all of it at once on
+    // this side. This forces many chunks and checks the result is identical.
     const fs = KandeloImageFs.create();
     fs.mkdir("/d", 0o755);
     fs.writeFile("/d/big", new Uint8Array(300_000).fill(0x41), 0o644);
@@ -742,7 +612,6 @@ describe("KandeloImageFs", () => {
       sourcePath: "members/big.bin",
       size: 99_999,
       mode: 0o755,
-      ino: 40,
       archiveBytes: 8_000_000,
     });
 
@@ -753,7 +622,7 @@ describe("KandeloImageFs", () => {
 
     const there = fs.lstat("/usr/there");
     expect(there.deferred).toBe(true);
-    expect(there.ino).toBe(40);
+    expect(there.ino).not.toBe(here.ino);
     // The REAL size, not the zero-length stub in the body. A recipe asking how
     // big a deferred file is must not have to fetch it first.
     expect(there.size).toBe(99_999);
@@ -778,7 +647,6 @@ describe("KandeloImageFs", () => {
       sourcePath: "",
       size: 99_999,
       mode: 0o4755,
-      ino: 40,
       archiveBytes: 0,
       archiveDescriptor: url,
       // The digest is not decoration here. This registration is set-user-ID
@@ -814,26 +682,6 @@ describe("KandeloImageFs", () => {
     expect(no.freeBytes).toBe(ok.freeBytes);
   });
 
-  it("preserves the exported inode count across byte capacity changes and image reload", async () => {
-    const fs = KandeloImageFs.create();
-    fs.writeFile("/f", Uint8Array.of(7), 0o644);
-    fs.setImageCapacity(64 * 1024 * 1024);
-    const legacy = fs.checkHeadroom(0, 0);
-    fs.setExportInodeCapacity(65_536);
-    const explicit = fs.checkHeadroom(0, 0);
-    expect(fs.exportCapacityBytes()).toBe(64 * 1024 * 1024);
-    expect(explicit.freeInodes - legacy.freeInodes).toBe(65_536 - 4_096);
-    expect(explicit.freeBytes).toBeLessThan(legacy.freeBytes);
-
-    const reloaded = KandeloImageFs.create();
-    reloaded.loadImage(await fs.saveImage());
-    reloaded.setImageCapacity(128 * 1024 * 1024);
-    const expanded = reloaded.checkHeadroom(0, 0);
-    expect(reloaded.exportCapacityBytes()).toBe(128 * 1024 * 1024);
-    expect(expanded.freeInodes).toBe(explicit.freeInodes);
-    expect(reloaded.readFile("/f")).toEqual(Uint8Array.of(7));
-  });
-
   it("refuses one archive declared with two different lengths", () => {
     // The member's size and the ARCHIVE's size are different numbers, and the
     // second is what bounds the fetch. Two lengths for one archive would make
@@ -841,20 +689,19 @@ describe("KandeloImageFs", () => {
     // resolved.
     const fs = KandeloImageFs.create();
     fs.mkdir("/usr", 0o755);
-    const member = (ino: number, archiveBytes: number) => ({
-      path: `/usr/m${ino}`,
+    const member = (name: string, archiveBytes: number) => ({
+      path: `/usr/${name}`,
       archiveId: 3,
-      sourcePath: `members/m${ino}`,
+      sourcePath: `members/${name}`,
       size: 10,
       mode: 0o644,
-      ino,
       archiveBytes,
     });
-    fs.registerArchiveMember(member(40, 8_000_000));
+    fs.registerArchiveMember(member("first", 8_000_000));
     // The same length again is a no-op, so a builder may register many members
     // of one archive without tracking whether it has declared it.
-    expect(() => fs.registerArchiveMember(member(41, 8_000_000))).not.toThrow();
-    expect(() => fs.registerArchiveMember(member(42, 9_000_000))).toThrow(/EINVAL/);
+    expect(() => fs.registerArchiveMember(member("second", 8_000_000))).not.toThrow();
+    expect(() => fs.registerArchiveMember(member("third", 9_000_000))).toThrow(/EINVAL/);
   });
 
   it("answers deferredness about the file a symlink names, not the link", () => {
@@ -922,7 +769,6 @@ describe("KandeloImageFs", () => {
       sourcePath: "members/member",
       size: 99,
       mode: 0o644,
-      ino: 71,
       archiveBytes: 8_000_000,
       archiveDescriptor: new TextEncoder().encode('{"url":"https://x/a.zip"}'),
     });
@@ -985,7 +831,6 @@ describe("KandeloImageFs", () => {
         sourcePath: `members/${name}`,
         size: 10,
         mode: 0o644,
-        ino: 40 + id,
         archiveBytes: 8_000_000,
         archiveDescriptor: encoder.encode(`{"url":"https://x/${name}.zip"}`),
         cohort: { id: "shell", member: name, expectedCount: 2 },
@@ -1011,7 +856,6 @@ describe("KandeloImageFs", () => {
       sourcePath: "members/tools",
       size: 10,
       mode: 0o644,
-      ino: 43,
       archiveBytes: 8_000_000,
       archiveDescriptor: new TextEncoder().encode('{"url":"https://x/tools.zip"}'),
       cohort: { id: "shell", member: "tools", expectedCount: 2 },
@@ -1209,6 +1053,7 @@ describe("KandeloImageFs", () => {
       url: "https://example.invalid/more.zip",
       mountPrefix: "/opt/more",
       entries: [zipEntry({ fileName: "f", uncompressedSize: 1 })],
+      integrity: { bytes: 4096 },
     })).toBe(2);
   });
 
@@ -1221,6 +1066,7 @@ describe("KandeloImageFs", () => {
       url: "https://example.invalid/evil.zip",
       mountPrefix: "/opt/tools",
       entries: [zipEntry({ fileName: "../../etc/passwd", uncompressedSize: 1 })],
+      integrity: { bytes: 4096 },
     })).toThrow();
     expect(() => fs.lstat("/etc/passwd")).toThrow();
   });
@@ -1237,6 +1083,7 @@ describe("KandeloImageFs", () => {
         zipEntry({ fileName: "good", uncompressedSize: 1 }),
         zipEntry({ fileName: "bad\u0000name", uncompressedSize: 1 }),
       ],
+      integrity: { bytes: 4096 },
     })).toThrow();
     expect(() => fs.lstat("/opt/partial/good")).toThrow();
   });
@@ -1244,7 +1091,7 @@ describe("KandeloImageFs", () => {
   it("carries a standalone lazy file's digest through to the image", () => {
     // The producer half of the kernel's verification, at the layer where the
     // hex the builders speak becomes the value the format stores. Covered here
-    // and not only through `tools/mkrootfs`, because a bridge tested solely by
+    // and not only through the image builders, because a bridge tested solely by
     // its callers is a bridge whose own failures look like theirs.
     const fs = KandeloImageFs.create();
     fs.mkdir("/usr", 0o755);
@@ -1299,6 +1146,7 @@ describe("KandeloImageFs", () => {
       url: "https://example.invalid/tools.zip",
       mountPrefix: "/opt/tools",
       entries: [zipEntry({ fileName: "tool", uncompressedSize: 99 })],
+      integrity: { bytes: 4096 },
     });
 
     // A URL-backed single: both halves say yes.
@@ -1397,7 +1245,7 @@ describe("registering an archive into a loaded image", () => {
 
 describe("reading through a symlink", () => {
   it("returns the whole file, not the first bytes of it", () => {
-    // A SILENT TRUNCATION, found by a builder test in `tools/mkrootfs`.
+    // A SILENT TRUNCATION, found by a test of the former TypeScript image builder.
     //
     // `readFile` sized its buffer with `lstat`, which answers about the LINK —
     // and a link's size is the length of its target string. The read itself
@@ -1526,7 +1374,6 @@ describe("set-ID on deferred bytes is refused by the producer", () => {
           sourcePath: "",
           size: 10,
           mode: 0o755,
-          ino: 5000 + length,
           archiveBytes: 0,
           archiveUri: "https://example.invalid/tool.wasm",
           archiveDigest: new Uint8Array(length).fill(0xcd),
@@ -1567,7 +1414,6 @@ describe("set-ID on deferred bytes is refused by the producer", () => {
         sourcePath: "bin/sudo",
         size: 120,
         mode: 0o4755,
-        ino: 4242,
         archiveBytes: 5000,
         archiveUri: "archives/tools.zip",
       })

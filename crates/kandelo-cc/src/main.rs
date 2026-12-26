@@ -2,9 +2,9 @@
 //!
 //! `wasm32posix-<tool>` and `wasm64posix-<tool>`, for the tools `cc`, `c++`,
 //! `ar`, `ranlib`, `nm`, `strip`, `configure` and `pkg-config`; inside
-//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang` and `clang++`. The SDK's
-//! wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`; otherwise the
-//! program's own name decides. Run as `kandelo-cc`, it offers:
+//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang`, `clang++`, `gcc` and
+//! `g++`. The SDK's wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`;
+//! otherwise the program's own name decides. Run as `kandelo-cc`, it offers:
 //!
 //!   kandelo-cc calltypes-plugin <clang>   print the compiler plugin for <clang>,
 //!                                         building it if needed (used by
@@ -30,8 +30,8 @@ fn tool_name(name: &str) -> &str {
         return tool;
     }
     match name {
-        "c89" | "c99" | "clang" => "cc",
-        "clang++" => "c++",
+        "c89" | "c99" | "clang" | "gcc" => "cc",
+        "clang++" | "g++" => "c++",
         other => other,
     }
 }
@@ -54,7 +54,7 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
 /// `kandelo-cc --help`. The page `man kandelo-cc` shows is laid out from it.
 const HELP: &str = "\
 Usage: kandelo-cc calltypes-plugin CLANG
-  or:  cc|c89|c99|c++|clang|clang++ [CLANG-OPTION]... FILE...
+  or:  cc|c89|c99|c++|clang|clang++|gcc|g++ [CLANG-OPTION]... FILE...
   or:  wasm32posix-TOOL [ARG]...
 
 Compile and build programs for Kandelo: the Kandelo SDK driver.
@@ -64,11 +64,13 @@ The SDK's wrapper scripts name it in WASM_POSIX_INVOKED_AS, which overrides
 the program's own name. Each wasm32posix-TOOL also exists as
 wasm64posix-TOOL, which targets wasm64.
 
-  cc, c89, c99, clang, wasm32posix-cc
+  cc, c89, c99, clang, gcc, wasm32posix-cc
          compile and link C with clang for Kandelo: the Kandelo sysroot,
          its libc and link flags, and the post-link steps a Kandelo
          program needs. Options are clang's; `cc --help` lists them.
-  c++, clang++, wasm32posix-c++
+         The gcc-aliases package links gcc and g++ to clang and
+         clang++, as on macOS, for builds that run GCC by name.
+  c++, clang++, g++, wasm32posix-c++
          the same for C++.
   wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.
@@ -76,7 +78,7 @@ wasm64posix-TOOL, which targets wasm64.
          do nothing and exit 0: for Wasm, the linker and wasm-opt decide
          what a module keeps.
   wasm32posix-configure
-         run ./configure with --host=wasm32-unknown-kandelo
+         run ./configure with --host=wasm32-unknown-kandelo-musl
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
          cache (unless already set). --print-host prints the GNU host
@@ -137,23 +139,16 @@ fn main() -> ExitCode {
 
     if name == "kandelo-cc" {
         match args.first().map(String::as_str) {
-            // The build machine's half of SDK tool delegation, started by
-            // the Node host's delegation service (see delegate::supervisor).
+            // The build machine's half of SDK tool delegation: the machine's
+            // service, which the Node host starts, and the supervisor it
+            // starts for each guest connection.
             #[cfg(not(target_os = "kandelo"))]
             Some("delegate") if args.len() == 1 => {
                 return exit(kandelo_cc::delegate::supervisor::supervisor_main());
             }
-            // The host service checks its operator's program list here, so
-            // which programs may be delegated is decided in one place.
             #[cfg(not(target_os = "kandelo"))]
-            Some("delegate") if args.get(1).map(String::as_str) == Some("--check-programs") => {
-                return match kandelo_cc::delegate::supervisor::check_programs(&args[2..]) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(message) => {
-                        eprintln!("{message}");
-                        ExitCode::FAILURE
-                    }
-                };
+            Some("delegate") if args[1..] == ["--service"] => {
+                return exit(kandelo_cc::delegate::service::service_main());
             }
             Some("--help") => {
                 print!("{HELP}");

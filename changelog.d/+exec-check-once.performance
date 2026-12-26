@@ -1,0 +1,1 @@
+**Starting a program again is faster.** Kandelo checked a program's file twice on every launch, even if the same file had just run. It now checks each version of a file once, and again whenever the file changes. On Node a small command starts about 0.8 ms sooner, and `bash` about 1.7 ms.

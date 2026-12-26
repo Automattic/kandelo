@@ -13,10 +13,18 @@
 #include "kandelo-loader-wire.h"
 #include "loader-internal.h"
 
-__attribute__((import_module("kandelo.loader.v1"), import_name("__kandelo_map_module_v1")))
-extern int __kandelo_map_module_v1(uintptr_t *, uint32_t, int);
+/* Loader v3 (docs/program-extensions.md): the host binds an import another
+ * module provides through the row's table slot, Inspect rows name their
+ * import module, and a library the host already compiled is mapped by its
+ * file version instead of its bytes. */
+__attribute__((import_module("kandelo.loader.v3"), import_name("__kandelo_map_module_v3")))
+extern int __kandelo_map_module_v3(uintptr_t *, uint32_t, int);
 extern void __wasm_posix_signal_checkpoint(void);
 extern void __cxa_finalize(void *);
+
+/* Kandelo's fcntl command (crates/shared, fcntl_cmd). Private to libc: the
+ * answer only has a meaning to the loader interface. */
+#define F_KANDELO_FILE_VERSION 0x4b01
 
 enum module_state { LOADING, ACTIVE, FINALIZING };
 
@@ -38,6 +46,8 @@ struct guest_module {
     uint32_t generation;
     uint32_t path_length;
     char *path;
+    /* Inspect's answer. The symbol index is its last index_size bytes. */
+    unsigned char *metadata;
     const unsigned char *index;
     size_t index_size;
     uintptr_t table_base;
@@ -49,6 +59,10 @@ struct guest_module {
     enum module_state state;
     void *handle;
     unsigned references;
+    /* The library's constructors, when they are libc's to run. */
+    void (*constructors)(void);
+    /* Set once they and those of the libraries it needs started to run. */
+    int constructed;
     struct guest_module *next;
 };
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
@@ -99,6 +113,10 @@ static void reset_after_fork(void)
 __attribute__((constructor(101)))
 static void register_loader_atfork(void)
 {
+    static int registered;
+    /* Libraries the program was linked against load before this runs. */
+    if (registered) return;
+    registered = 1;
     if (pthread_atfork(lock_before_fork, unlock_modules, reset_after_fork)) abort();
 }
 
@@ -121,7 +139,7 @@ static void append_module(struct guest_module *module)
 
 static void destroy_module_record(struct guest_module *module)
 {
-    free((void *)module->index);
+    free(module->metadata);
     free(module->bindings);
     free(module->dependencies);
     free(module->path);
@@ -160,7 +178,7 @@ static int collect_modules(void)
         dead->state = FINALIZING;
         if (dead->memory_base) __cxa_finalize((void *)(uintptr_t)dead->memory_base);
         uintptr_t packet[] = {(uintptr_t)dead, 0, 0, 0};
-        if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
+        if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
             __kandelo_loader_set_error("cannot retire side module: ", dead->path);
             return -1;
         }
@@ -169,10 +187,18 @@ static int collect_modules(void)
     }
 }
 
-static int find_module_symbol(const struct guest_module *module, const char *name,
-                              uintptr_t *address, uint32_t *kind,
+/* `import_module` is null for an `env` or GOT row. A row from any other
+ * import module resolves only in a library whose index declares that
+ * module (KDS2, --kandelo-provide-import-module). */
+static int find_module_symbol(const struct guest_module *module, const char *import_module,
+                              const char *name, uintptr_t *address, uint32_t *kind,
                               const char **definition)
 {
+    if (import_module) {
+        int provides = __kandelo_loader_index_provides(module->index, module->index_size,
+                                                       import_module);
+        if (provides != 1) return provides;
+    }
     int found = __kandelo_loader_find_symbol(module->index, module->index_size, name,
                             address, kind, definition);
     /* A thread-local symbol's offset stays relative to the thread's block;
@@ -188,6 +214,7 @@ static int find_module_symbol(const struct guest_module *module, const char *nam
 /* POSIX handle lookup walks the named object and its dependency closure in
  * breadth-first order. Deduplicate a dependency reached by several routes. */
 static int find_in_scope(struct guest_module *const *roots, size_t root_count,
+                         const char *import_module,
                          const char *name, uintptr_t *address, uint32_t *kind,
                          const char **definition,
                          struct guest_module **provider)
@@ -206,7 +233,7 @@ static int find_in_scope(struct guest_module *const *roots, size_t root_count,
         }
         if (read_index == end) break;
         struct guest_module *module = queue[read_index++];
-        found = find_module_symbol(module, name, address, kind, definition);
+        found = find_module_symbol(module, import_module, name, address, kind, definition);
         if (found) {
             *provider = module;
             break;
@@ -218,14 +245,15 @@ static int find_in_scope(struct guest_module *const *roots, size_t root_count,
     return found;
 }
 
-static int find_side_global_symbol(const char *name, uintptr_t *address, uint32_t *kind,
+static int find_side_global_symbol(const char *import_module, const char *name,
+                              uintptr_t *address, uint32_t *kind,
                               const char **definition,
                               struct guest_module **provider)
 {
     int found;
     for (struct guest_module *module = modules; module; module = module->next) {
         if (module->state == ACTIVE && module->global) {
-            found = find_module_symbol(module, name, address, kind, definition);
+            found = find_module_symbol(module, import_module, name, address, kind, definition);
             if (found) {
                 *provider = module;
                 return found;
@@ -248,29 +276,25 @@ static char *join_path(const char *prefix, size_t prefix_length, const char *nam
 
 static struct guest_module *load_side(const char *path);
 
+static struct guest_module *load_searched(const char *name);
+
+/* A library's own dependency: first the directory the library lies in, then
+ * the search dlopen makes for a name. */
 static struct guest_module *load_needed(const char *parent, const char *name)
 {
     if (name[0] == '/') return load_side(name);
     const char *slash = strrchr(parent, '/');
-    const char *prefixes[] = {parent, "/lib/", "/usr/lib/", "/usr/local/lib/"};
-    size_t lengths[] = {slash ? (size_t)(slash - parent) + 1 : 0, 5, 9, 15};
-    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
-        char *path = join_path(prefixes[i], lengths[i], name);
-        if (!path) {
-            __kandelo_loader_set_error("cannot allocate dependency path: ", name);
-            return 0;
-        }
-        /* Search only for a present entry. A present but invalid candidate
-         * reports its actual error instead of falling through to another file. */
-        if (access(path, F_OK) == 0) {
-            struct guest_module *loaded = load_side(path);
-            free(path);
-            return loaded;
-        }
-        free(path);
+    char *path = join_path(parent, slash ? (size_t)(slash - parent) + 1 : 0, name);
+    if (!path) {
+        __kandelo_loader_set_error("cannot allocate dependency path: ", name);
+        return 0;
     }
-    __kandelo_loader_set_error("side module dependency not found: ", name);
-    return 0;
+    /* A present but invalid candidate reports its actual error instead of
+     * falling through to another file. */
+    int beside = access(path, F_OK) == 0;
+    struct guest_module *loaded = beside ? load_side(path) : load_searched(name);
+    free(path);
+    return loaded;
 }
 
 static int read_word(const unsigned char *data, size_t end, size_t *offset,
@@ -293,6 +317,29 @@ static const char *read_name(const unsigned char *data, size_t end, size_t *offs
     return name;
 }
 
+/* "unresolved side module binding: [<module>.]<name>: <path>". A row
+ * from a provided import module is qualified, so dlerror says which module
+ * had no provider, and every message ends with the library that needed the
+ * binding, as dlerror does for any other load failure (set_refusal). */
+static void set_unresolved(const char *path, const char *import_module, const char *name)
+{
+    char qualified[sizeof(__kandelo_loader_error.text)];
+    size_t length = 0;
+    const char *parts[] = {import_module, import_module ? "." : 0, name, path ? ": " : 0, path};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+        if (!parts[i]) continue;
+        size_t count = strnlen(parts[i], sizeof(qualified) - 1 - length);
+        memcpy(qualified + length, parts[i], count);
+        length += count;
+    }
+    qualified[length] = 0;
+    __kandelo_loader_set_error("unresolved side module binding: ", qualified);
+}
+
+/* Each Inspect row is the binding kind, the import module and the name.
+ * `env` and GOT rows search the executable, then RTLD_GLOBAL modules, then
+ * the module's own scope. A row from another module searches the same
+ * order among libraries whose index declares that module. */
 static int bind_imports(struct guest_module *module, const unsigned char *metadata,
                         size_t end, size_t imports)
 {
@@ -304,27 +351,35 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
         if (!read_word(metadata, end, &imports, &binding_kind)) return 0;
         int weak = binding_kind & KANDELO_LOADER_BIND_WEAK;
         binding_kind &= ~KANDELO_LOADER_BIND_WEAK;
-        const char *name = read_name(metadata, end, &imports);
+        const char *import_module = read_name(metadata, end, &imports);
+        const char *name = import_module ? read_name(metadata, end, &imports) : 0;
         if (!name || binding_kind < KANDELO_LOADER_BIND_DIRECT ||
             binding_kind > KANDELO_LOADER_BIND_DATA) return 0;
-        int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
+        if (!strcmp(import_module, "env") || !strncmp(import_module, "GOT.", 4)) {
+            import_module = 0;
+        } else if (binding_kind != KANDELO_LOADER_BIND_DIRECT) {
+            return 0;
+        }
+        int found = import_module ? __kandelo_loader_executable_provides(import_module) : 1;
+        if (found == 1)
+            found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
         if (found == 0)
-            found = find_side_global_symbol(name, &address, &kind, &definition, &provider);
+            found = find_side_global_symbol(import_module, name, &address, &kind, &definition,
+                                            &provider);
         /* The local scope starts at the side module itself. wasm-ld can
          * emit an import alongside a definition of an interposable symbol.
          * Direct and GOT bindings must choose the same provider. */
         if (found == 0) {
-            found = __kandelo_loader_find_symbol(module->index, module->index_size,
-                                                name, &address, &kind, &definition);
+            found = find_module_symbol(module, import_module, name, &address, &kind, &definition);
             if (found == 1) provider = module;
         }
         if (found == 0)
-            found = find_in_scope(module->dependencies, module->dependency_count,
+            found = find_in_scope(module->dependencies, module->dependency_count, import_module,
                                   name, &address, &kind, &definition, &provider);
         if (found == 0 && weak) continue;
         if (found != 1 || kind != (binding_kind == KANDELO_LOADER_BIND_DATA ? 2u : 1u) ||
             (kind == 1 && !address && provider != module)) {
-            __kandelo_loader_set_error("unresolved side module binding: ", name);
+            set_unresolved(module->path, import_module, name);
             return 0;
         }
         module->bindings[i] = (struct guest_binding){address, definition, provider};
@@ -332,9 +387,27 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
     return imports == end;
 }
 
+/* Set while the libraries the program was linked against are mapped. Their
+ * constructors run afterwards, so no program code runs meanwhile. */
+static int starting;
+
+/* Run the constructors of the libraries a module needs, then its own. At start
+ * a library's constructor can dlopen one whose turn has not come. */
+static void construct(struct guest_module *module)
+{
+    if (module->constructed) return;
+    module->constructed = 1;
+    for (uint32_t i = 0; i < module->dependency_count; ++i)
+        construct(module->dependencies[i]);
+    if (module->constructors) module->constructors();
+}
+
 static struct guest_module *existing_module(struct guest_module *module, const char *path)
 {
-    if (module->state == ACTIVE) return module;
+    if (module->state == ACTIVE) {
+        if (!starting) construct(module);
+        return module;
+    }
     __kandelo_loader_set_error("cyclic or reentrant side module dependency: ", path);
     return 0;
 }
@@ -349,7 +422,7 @@ static void set_refusal(const char *generic, const char *path)
 {
     char reason[sizeof(__kandelo_loader_error.text)];
     uintptr_t packet[] = {(uintptr_t)reason, sizeof(reason), 0, 0};
-    int length = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_REASON);
+    int length = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_REASON);
     if (length > 0 && (size_t)length < sizeof(reason)) {
         reason[length] = 0;
         if (strstr(reason, path)) {
@@ -364,6 +437,120 @@ static void set_refusal(const char *generic, const char *path)
     }
 }
 
+/* One library file while it loads. */
+struct library_file {
+    const char *path;
+    int fd;
+    uint32_t size;
+    /* The kernel's name for the file's content, or 0 when it has none. */
+    int version;
+    /* Null when the host maps `version` from the module it holds. */
+    unsigned char *bytes;
+    unsigned char *metadata;
+};
+
+static int file_version(int fd)
+{
+    int version = fcntl(fd, F_KANDELO_FILE_VERSION);
+    return version > 0 ? version : 0;
+}
+
+static void close_library(struct library_file *file)
+{
+    if (file->fd >= 0) close(file->fd);
+    free(file->bytes);
+    free(file->metadata);
+    *file = (struct library_file){.fd = -1};
+}
+
+/* Metadata of a module the host holds for this version. Returns its size, or
+ * zero when the file must be read. */
+static int inspect_held(struct library_file *file)
+{
+    if (!file->version) return 0;
+    uintptr_t packet[] = {file->version, 0, 0, 0};
+    int size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT_VERSION);
+    if (size <= 0 || !(file->metadata = malloc(size))) return 0;
+    packet[1] = (uintptr_t)file->metadata;
+    packet[2] = size;
+    if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT_VERSION) == size)
+        return size;
+    free(file->metadata);
+    file->metadata = 0;
+    return 0;
+}
+
+static int read_library(struct library_file *file)
+{
+    uint32_t offset = 0;
+    while (offset < file->size) {
+        ssize_t count = read(file->fd, file->bytes + offset, file->size - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return 0;
+        /* A file whose content arrives on first use has a version only
+         * then. Start over, so that the version covers every byte. */
+        if (!offset && !file->version && (file->version = file_version(file->fd))) {
+            if (lseek(file->fd, 0, SEEK_SET)) return 0;
+            continue;
+        }
+        offset += count;
+    }
+    return 1;
+}
+
+/* Fill in the metadata and, unless the host holds the module, the bytes.
+ * Returns the metadata size, or -1 with the loader error set. */
+static int inspect_library(struct library_file *file)
+{
+    const char *path = file->path;
+    file->version = file_version(file->fd);
+    int size = inspect_held(file);
+    if (size) return size;
+
+    const uint32_t metadata_limit = 1024 * 1024;
+    file->bytes = malloc(file->size);
+    file->metadata = malloc(metadata_limit);
+    if (!file->bytes || !file->metadata) {
+        __kandelo_loader_set_error("cannot allocate side module metadata: ", path);
+        return -1;
+    }
+    if (!read_library(file)) {
+        __kandelo_loader_set_error("cannot read side module: ", path);
+        return -1;
+    }
+    uintptr_t packet[] = {(uintptr_t)file->bytes, file->size, (uintptr_t)file->metadata, metadata_limit};
+    size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
+    if (size == -ENOEXEC) {
+        __kandelo_loader_set_error(sizeof(uintptr_t) == 8
+            ? "rebuild as a wasm64 Kandelo side module: "
+            : "rebuild as a wasm32 Kandelo side module: ", path);
+        return -1;
+    }
+    if (size == -EOPNOTSUPP) {
+        // Each pthread Worker has its own function table; only the
+        // instrumenter's table barriers keep them in step with mappings.
+        __kandelo_loader_set_error("threaded program needs wasm-fork-instrument table barriers to load ", path);
+        return -1;
+    }
+    if (size < 12 || (uint32_t)size > metadata_limit) {
+        __kandelo_loader_set_error("side module inspection failed: ", path);
+        return -1;
+    }
+    /* Offer the module to other programs, unless the file changed during the
+     * read. The host looks the file up again, so it needs a full path. */
+    if (path[0] == '/' && file->version && file_version(file->fd) == file->version) {
+        packet[0] = file->version;
+        packet[1] = (uintptr_t)path;
+        packet[2] = strlen(path);
+        packet[3] = 0;
+        __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_NAME_VERSION);
+    }
+    file->version = 0;
+    unsigned char *metadata = realloc(file->metadata, size);
+    if (metadata) file->metadata = metadata;
+    return size;
+}
+
 static struct guest_module *load_side(const char *path)
 {
     if (path[0] == '/') {
@@ -372,18 +559,17 @@ static struct guest_module *load_side(const char *path)
     }
 
     struct guest_module *module = 0;
-    unsigned char *bytes = 0, *metadata = 0;
-    int fd = open(path, O_RDONLY);
+    struct library_file file = {.path = path, .fd = open(path, O_RDONLY)};
     int linked = 0;
-    struct stat file;
-    if (fd < 0 || fstat(fd, &file) < 0 || file.st_size <= 0 ||
-        file.st_size > 64 * 1024 * 1024) {
+    struct stat status;
+    if (file.fd < 0 || fstat(file.fd, &status) < 0 || status.st_size <= 0 ||
+        status.st_size > 64 * 1024 * 1024) {
         __kandelo_loader_set_error("cannot open side module: ", path);
         goto fail;
     }
     for (struct guest_module *candidate = modules; candidate; candidate = candidate->next) {
-        if (candidate->device == file.st_dev && candidate->inode == file.st_ino) {
-            close(fd);
+        if (candidate->device == status.st_dev && candidate->inode == status.st_ino) {
+            close_library(&file);
             return existing_module(candidate, path);
         }
     }
@@ -392,55 +578,22 @@ static struct guest_module *load_side(const char *path)
         __kandelo_loader_set_error("cannot allocate side module: ", path);
         goto fail;
     }
-    module->device = file.st_dev;
-    module->inode = file.st_ino;
+    module->device = status.st_dev;
+    module->inode = status.st_ino;
     module->path_length = strlen(module->path);
     append_module(module);
     linked = 1;
 
-    uint32_t byte_count = file.st_size;
-    const uint32_t metadata_limit = 1024 * 1024;
-    bytes = malloc(byte_count);
-    metadata = malloc(metadata_limit);
-    if (!bytes || !metadata) {
-        __kandelo_loader_set_error("cannot allocate side module metadata: ", path);
-        goto fail;
-    }
-
-    size_t offset = 0;
-    while (offset < byte_count) {
-        ssize_t count = read(fd, bytes + offset, byte_count - offset);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) {
-            __kandelo_loader_set_error("cannot read side module: ", path);
-            goto fail;
-        }
-        offset += count;
-    }
-    close(fd);
-    fd = -1;
-
-    uintptr_t packet[] = {(uintptr_t)bytes, byte_count, (uintptr_t)metadata, metadata_limit};
-    int size = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
-    if (size == -ENOEXEC) {
-        __kandelo_loader_set_error(sizeof(uintptr_t) == 8
-            ? "rebuild as a wasm64 Kandelo loader v1 side module: "
-            : "rebuild as a wasm32 Kandelo loader v1 side module: ", path);
-        goto fail;
-    }
-    if (size == -EOPNOTSUPP) {
-        // Each pthread Worker has its own function table; only the
-        // instrumenter's table barriers keep them in step with mappings.
-        __kandelo_loader_set_error("threaded program needs wasm-fork-instrument table barriers to load ", path);
-        goto fail;
-    }
-    if (size < 12 || (uint32_t)size > metadata_limit) {
-        __kandelo_loader_set_error("side module inspection failed: ", path);
-        goto fail;
-    }
+    file.size = status.st_size;
+    int size = inspect_library(&file);
+    if (size < 0) goto fail;
+    close(file.fd);
+    file.fd = -1;
+    const unsigned char *metadata = module->metadata = file.metadata;
+    file.metadata = 0;
 
     uint32_t index_size;
-    offset = 0;
+    size_t offset = 0;
     if (!read_word(metadata, size, &offset, &module->binding_count) ||
         !read_word(metadata, size, &offset, &index_size) ||
         !read_word(metadata, size, &offset, &module->dependency_count) ||
@@ -461,11 +614,12 @@ static struct guest_module *load_side(const char *path)
         module->dependencies[i] = load_needed(path, name);
         if (!module->dependencies[i]) goto fail;
     }
-    unsigned char *index = malloc(index_size);
-    if (!index) goto allocation_failure;
-    memcpy(index, metadata + end, index_size);
-    module->index = index;
+    module->index = metadata + end;
     module->index_size = index_size;
+    uintptr_t constructors = 0;
+    uint32_t constructors_kind;
+    int defer = __kandelo_loader_find_symbol(module->index, index_size, "__wasm_call_ctors",
+                                             &constructors, &constructors_kind, 0) == 1;
     if (module->binding_count) {
         module->bindings = calloc(module->binding_count, sizeof(*module->bindings));
         if (!module->bindings) goto allocation_failure;
@@ -475,26 +629,27 @@ static struct guest_module *load_side(const char *path)
         goto fail;
     }
 
-
     if (generation == UINT32_MAX) {
         __kandelo_loader_set_error("side module generation exhausted", 0);
         goto fail;
     }
     module->generation = ++generation;
-    packet[2] = (uintptr_t)module;
-    packet[3] = table_high_water;
-    int transaction = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_MAP);
+    uintptr_t packet[] = {
+        file.bytes ? (uintptr_t)file.bytes : (uintptr_t)file.version,
+        file.bytes ? file.size : 0, (uintptr_t)module, table_high_water};
+    int transaction = __kandelo_map_module_v3(packet, sizeof(packet),
+        file.bytes ? KANDELO_LOADER_MAP : KANDELO_LOADER_MAP_VERSION);
     if (transaction <= 0) {
         set_refusal("side module mapping failed: ", path);
         goto fail;
     }
-    free(bytes);
-    bytes = 0;
-    free(metadata);
-    metadata = 0;
-    packet[0] = transaction;
+    close_library(&file);
     for (;;) {
-        int entry = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
+        packet[0] = transaction;
+        /* Constructors that libc runs are ordinary code: the host has
+         * finished with the module, so they may start threads and fork. */
+        packet[1] = defer ? KANDELO_LOADER_DEFER_CONSTRUCTORS : 0;
+        int entry = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_ADVANCE);
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
         if (entry < 0) {
@@ -506,7 +661,16 @@ static struct guest_module *load_side(const char *path)
     }
     module->table_base = packet[1];
     module->memory_base = packet[2];
+    if (defer) {
+        module->constructors = (void (*)(void))(constructors + module->table_base);
+    }
+    /* Start-up libraries run theirs after all of them are bound. */
+    if (!starting) construct(module);
     module->state = ACTIVE;
+    /* All start-up libraries share one scope. In it already, this library's
+     * definition also serves a later library that has its own copy of the
+     * same C++ type information or inline variable. */
+    if (starting) module->global = 1;
     unlink_module(module);
     append_module(module);
     return module;
@@ -517,9 +681,7 @@ invalid:
 allocation_failure:
     __kandelo_loader_set_error("cannot allocate side module bindings: ", path);
 fail:
-    if (fd >= 0) close(fd);
-    free(bytes);
-    free(metadata);
+    close_library(&file);
     if (module) {
         if (linked) unlink_module(module);
         destroy_module_record(module);
@@ -535,25 +697,56 @@ static void promote_global(struct guest_module *module)
         promote_global(module->dependencies[i]);
 }
 
+/* The libraries the program was linked against, its references to them and
+ * its run path. wasm-ld writes this segment (sdk/lld) only for such a
+ * program. */
+extern __attribute__((weak)) unsigned char __start_kandelo_dynlink[];
+extern __attribute__((weak)) void __kandelo_set_got(void);
+extern __attribute__((weak)) void __wasm_apply_data_relocs(void);
+
+struct dynlink_header {
+    uint32_t magic, size, library_count, symbol_count, run_path, reserved;
+    uint32_t libraries[];
+};
+
+/* The program's code and data read `address`, its slot for the symbol. */
+struct dynlink_symbol {
+    uint32_t name, kind;
+    uint64_t address;
+};
+
+static const char *dynlink_text(uint32_t offset)
+{
+    return (const char *)__start_kandelo_dynlink + offset;
+}
+
+static const char *program_run_path(void)
+{
+    if (!__start_kandelo_dynlink) return 0;
+    uint32_t offset = ((struct dynlink_header *)__start_kandelo_dynlink)->run_path;
+    return offset ? dynlink_text(offset) : 0;
+}
+
 /*
  * Load the library a dlopen name without a slash names. POSIX leaves the
  * search to the implementation; this is musl's (ldso/dynlink.c,
  * load_library and path_open): LD_LIBRARY_PATH unless the process is
- * set-user-ID or set-group-ID, then /lib:/usr/local/lib:/usr/lib. A
+ * set-user-ID or set-group-ID, then the program's run path
+ * (-Wl,-rpath), then /lib:/usr/local/lib:/usr/lib. A
  * directory where the file is missing, not a directory, not searchable
  * or whose name is too long is skipped; any other open failure ends the
  * search, as in musl. Not read:
  * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
  * it does not know where the system put it: SDL opens libudev.so.1 this
- * way. A side module's own dependencies keep load_needed's search, which
- * starts in the directory of the module that needs them.
+ * way. A library's own dependencies are first looked for beside it
+ * (load_needed).
  */
 static struct guest_module *load_searched(const char *name)
 {
     size_t name_length = strlen(name);
     if (name_length <= NAME_MAX) {
         const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
-        const char *paths[] = { env_path, "/lib:/usr/local/lib:/usr/lib" };
+        const char *paths[] = { env_path, program_run_path(), KANDELO_LOADER_LIBRARY_PATH };
         for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
             const char *s = paths[i];
             if (!s) continue;
@@ -632,7 +825,7 @@ static void *thread_local_address(struct guest_module *module, uintptr_t offset,
                                   const char *name)
 {
     uintptr_t packet[] = {(uintptr_t)module, 0, 0, 0};
-    if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
+    if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
         !packet[1] || offset > UINTPTR_MAX - packet[1]) {
         __kandelo_loader_set_error("no thread-local block for symbol: ", name);
         return 0;
@@ -654,7 +847,7 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
     struct guest_module *provider = 0;
     int found;
     if (global_scope) {
-        found = find_side_global_symbol(name, &address, &kind, 0, &provider);
+        found = find_side_global_symbol(0, name, &address, &kind, 0, &provider);
     } else {
         struct guest_module *module = resolve_handle(handle);
         if (!module) {
@@ -662,10 +855,10 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
             __kandelo_loader_set_error("invalid dynamic loader handle", 0);
             return 0;
         }
-        found = find_module_symbol(module, name, &address, &kind, 0);
+        found = find_module_symbol(module, 0, name, &address, &kind, 0);
         if (found) provider = module;
         if (found == 0)
-            found = find_in_scope(module->dependencies, module->dependency_count,
+            found = find_in_scope(module->dependencies, module->dependency_count, 0,
                                   name, &address, &kind, 0, &provider);
     }
     void *result = 0;
@@ -705,4 +898,78 @@ LOADER_PUBLIC void *dlopen(const char *path, int flags)
     static const struct loader_scope scope = { lookup_side, close_side };
     __kandelo_loader_set_scope(&scope);
     return open_side(path, flags);
+}
+
+static struct dynlink_symbol *program_symbols(uint32_t *count)
+{
+    struct dynlink_header *header = (void *)__start_kandelo_dynlink;
+    *count = header->symbol_count;
+    return (void *)(__start_kandelo_dynlink +
+                    ((sizeof(*header) + 4 * header->library_count + 7) & ~7ul));
+}
+
+static _Noreturn void start_failure(void)
+{
+    const char *parts[] = {program_invocation_name,
+        ": error while loading shared libraries: ", dlerror(), "\n"};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i)
+        if (parts[i]) write(2, parts[i], strlen(parts[i]));
+    _exit(127);
+}
+
+/* wasm-ld calls this in __wasm_call_ctors: after the C++ library's own
+ * initializers, which are in the program and which library constructors may
+ * need, and before every constructor of the program. */
+LOADER_INTERNAL void __kandelo_start_libraries(void)
+{
+    const struct dynlink_header *header = (void *)__start_kandelo_dynlink;
+    static const struct loader_scope scope = { lookup_side, close_side };
+    register_loader_atfork();
+    __kandelo_loader_set_scope(&scope);
+    struct guest_module **roots = calloc(header->library_count, sizeof(*roots));
+    if (!roots || !lock_modules()) {
+        __kandelo_loader_set_error("cannot allocate the library list", 0);
+        start_failure();
+    }
+    starting = 1;
+    for (uint32_t i = 0; i < header->library_count; ++i) {
+        const char *name = dynlink_text(header->libraries[i]);
+        roots[i] = strchr(name, '/') ? load_side(name) : load_searched(name);
+        if (!roots[i]) start_failure();
+        /* A reference no dlclose can drop. */
+        if (!roots[i]->references++) roots[i]->handle = (void *)next_handle++;
+        promote_global(roots[i]);
+    }
+    starting = 0;
+
+    /* The final binding follows the search order: the libraries in link
+     * order, breadth first. */
+    uint32_t count;
+    struct dynlink_symbol *symbols = program_symbols(&count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = dynlink_text(symbols[i].name);
+        uintptr_t address;
+        uint32_t kind;
+        struct guest_module *provider;
+        int found = find_in_scope(roots, header->library_count, 0, name, &address, &kind, 0, &provider);
+        if (found != 1 || kind != symbols[i].kind) {
+            __kandelo_loader_set_error(found == 1 ? "symbol has the wrong kind: " :
+                                       "symbol not found: ", name);
+            start_failure();
+        }
+        symbols[i].address = address;
+    }
+    __kandelo_set_got();
+    /* Not guarded by its address: wasm-ld defines it only after resolving
+     * weak references, so the address of this weak symbol would be null. */
+    __wasm_apply_data_relocs();
+    free(roots);
+    /* The list has the order in which mapping finished: dependencies first.
+     * A constructor may dlopen, which changes the list. */
+    for (struct guest_module *module = modules; module;) {
+        int ran = !module->constructed;
+        construct(module);
+        module = ran ? modules : module->next;
+    }
+    unlock_modules();
 }

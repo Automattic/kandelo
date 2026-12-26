@@ -194,6 +194,25 @@ describe("NodeWorkerAdapter stack policy", () => {
     expect(port.listenerCount("message")).toBe(0);
   });
 
+  it("prepares from a direct-kernel preparation that comes before the init", async () => {
+    const port = new EventEmitter();
+    const prepare = { type: "direct_prepare", preparation: { kernelId: 3 } };
+    const init = { type: "centralized_init", pid: 102 };
+    const prepared: unknown[] = [];
+    const received = receiveNodeWorkerInit(
+      port,
+      NODE_WORKER_INIT_BY_MESSAGE,
+      (message) => prepared.push(message),
+    );
+
+    port.emit("message", prepare);
+    expect(prepared).toEqual([prepare]);
+    expect(port.listenerCount("message"), "still waiting for the init").toBe(1);
+    port.emit("message", init);
+    await expect(received).resolves.toBe(init);
+    expect(port.listenerCount("message")).toBe(0);
+  });
+
   it("rejects missing initialization instead of waiting forever", async () => {
     const port = new EventEmitter();
 

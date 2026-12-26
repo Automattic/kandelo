@@ -24,7 +24,7 @@
 #include <wpkdraw/wpkdraw.h>
 #include <wpkdraw/wpkfont.h>
 
-#define KWLCTL_SOCKET_PATH "/tmp/kwlctl-0"
+#include "wlcompositor/runtime-path.h"
 /* Theme root; KANDELO_THEME_DIR overrides it for tests. */
 #define THEME_DIR          "/usr/share/kandelo/themes"
 #define TOAST_W            300
@@ -87,7 +87,10 @@ static void sync_theme(void) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, KWLCTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    if (kwlctl_socket_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
+        close(fd);
+        return;
+    }
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return;

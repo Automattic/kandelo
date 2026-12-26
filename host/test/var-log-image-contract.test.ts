@@ -52,18 +52,10 @@ describe("/var/log is provided by the image", () => {
     .filter((name) => name.endsWith(".ts"))
     .filter((name) => readFileSync(join(scripts, name), "utf8").includes("/var/log"));
 
-  it("installs /var/log through the Nginx PHP image's dinit layer", () => {
-    expect(readFileSync(join(root, "images/vfs/manifests/products/nginx-php.kandelo-manifest"), "utf8"))
+  it("installs /var/log through the Web Stack image's dinit layer", () => {
+    expect(readFileSync(join(root, "images/vfs/manifests/products/web-stack.kandelo-manifest"), "utf8"))
       .toContain("# @include dinit.kandelo-manifest#runtime");
     expect(readProductManifest("dinit#runtime")).toContainEqual(
-      expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
-    );
-  });
-
-  it("installs /var/log through the Ruby Todo image's base section", () => {
-    expect(readFileSync(join(scripts, "build-ruby-todo-vfs-image.sh"), "utf8"))
-      .toContain("images/vfs/manifests/products/ruby-todo.kandelo-manifest#*");
-    expect(readProductManifest("ruby-todo#base")).toContainEqual(
       expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
     );
   });

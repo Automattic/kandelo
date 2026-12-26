@@ -1,0 +1,21 @@
+# Purpose: vendor/github.com/sirupsen/logrus (v1.10.2),
+#   terminal_check_unix.go: build the TCGETS terminal check for
+#   GOOS=kandelo.
+# Reason: logrus defines isTerminal per OS. Without a kandelo file the
+#   package fails to build: "undefined: isTerminal"
+#   (terminal_check_notappengine.go).
+# Justification: the check reads termios with an OS-specific ioctl
+#   request, so the OS must be named. Kandelo's request is TCGETS (the
+#   golang.org/x/sys constant generated from the sysroot headers), which
+#   this file uses; the BSD file uses TIOCGETA, which Kandelo lacks.
+# Exit: drop when logrus builds its terminal check for kandelo.
+diff --git a/vendor/github.com/sirupsen/logrus/terminal_check_unix.go b/vendor/github.com/sirupsen/logrus/terminal_check_unix.go
+index b161506..0ffed66 100644
+--- a/vendor/github.com/sirupsen/logrus/terminal_check_unix.go
++++ b/vendor/github.com/sirupsen/logrus/terminal_check_unix.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || aix || zos) && !tinygo
++//go:build (linux || aix || zos || kandelo) && !tinygo
+ 
+ package logrus
+ 

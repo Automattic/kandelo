@@ -216,10 +216,12 @@ chmod +x "$SDL_SHIM_PREFIX/bin/sdl2-config"
 #   carries the static SDL/Wayland/GL and libc++ archives this program
 #   needs; linked into a plugin they duplicate state the program already
 #   owns. A plugin resolves every such symbol against the program instead.
-# - The program links with --export-all. wasm-ld's -export-dynamic exports
-#   only symbols the program itself defines and keeps; plugins also import
-#   libc/libc++ members the program never pulled in. Those are found after
-#   the first link and forced in with -u (see "Exporting plugin imports").
+# - The program links with --export-all, which makes every symbol it keeps
+#   available to plugins (as dynamic symbol index rows, not Wasm exports;
+#   docs/sdk-guide.md). wasm-ld's -export-dynamic selects only symbols the
+#   program itself defines and keeps; plugins also import libc/libc++
+#   members the program never pulled in. Those are found after the first
+#   link and forced in with -u (see "Providing plugin imports").
 SCUMMVM_ENGINES=scumm,scumm-7-8,sky,drascula,dreamweb,queen,got,griffon,lure,adl,parallaction,cge,cge2,sludge,wage
 
 PLUGIN_OPTIONS=(--enable-plugins --default-dynamic)
@@ -287,34 +289,32 @@ echo "==> Compiling ScummVM..."
 EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
 scummvm_make
 
-# Exporting plugin imports.
+# Providing plugin imports.
 #
-# Every function a plugin imports from `env` must be an export of the
-# program; the loader has nowhere else to resolve it. A libc member only a
-# plugin calls (strncat, for one) is not in the program at all, so
-# --export-all cannot export it. Force each such member in with -u and
-# relink once, then require an exact match: a remaining gap would surface
-# only at dlopen time, on the one game that needs it.
-export LC_ALL=C  # sort and comm must agree on one collation
-plugin_env_imports() {
-    for so in "$SRC_DIR"/plugins/*.so; do
-        wasm-objdump -x -j Import "$so" | sed -n 's/.*<- env\.\([^ ]*\)$/\1/p'
-    done | grep -v -x -e memory -e __indirect_function_table \
-        -e __stack_pointer -e __memory_base -e __table_base | sort -u
+# Every symbol a plugin binds from the program (its `env` functions and
+# `GOT.*` entries) must be provided by the program, as an export or a
+# dynamic symbol index row; the loader has nowhere else to resolve it. A
+# libc member only a plugin calls (strncat, for one) is not in the program
+# at all, so --export-all cannot provide it. Force each such member in with
+# -u and relink once, then require an exact match: a remaining gap would
+# surface only at dlopen time, on the one game that needs it. The loader's
+# own binding rule decides what counts (xtask side-module-imports
+# --missing); comparing Wasm exports would miss every index row. Run the
+# resolver's xtask: building one here would compile its host C
+# dependencies with this recipe's Wasm compiler settings.
+missing_plugin_imports() {
+    "${WASM_POSIX_XTASK_BIN:?the resolver did not provide its xtask}" \
+        side-module-imports --missing "$SRC_DIR/scummvm" "$SRC_DIR"/plugins/*.so
 }
-program_exports() {
-    wasm-objdump -x -j Export "$SRC_DIR/scummvm" \
-        | sed -n 's/.*-> "\([^"]*\)"$/\1/p' | sort -u
-}
-MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
+MISSING="$(missing_plugin_imports)"
 if [ -n "$MISSING" ]; then
-    echo "==> Exporting plugin imports the program does not define: $(echo $MISSING)"
+    echo "==> Linking in plugin imports the program does not define: $(echo $MISSING)"
     EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS$(printf -- '-Wl,-u,%s ' $MISSING)"
     rm -f "$SRC_DIR/scummvm"
     scummvm_make scummvm
-    STILL_MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
+    STILL_MISSING="$(missing_plugin_imports)"
     if [ -n "$STILL_MISSING" ]; then
-        echo "ERROR: plugins import symbols the program cannot export: $(echo $STILL_MISSING)" >&2
+        echo "ERROR: plugins import symbols the program cannot provide: $(echo $STILL_MISSING)" >&2
         exit 1
     fi
 fi
@@ -363,9 +363,9 @@ test -f "$INSTALL_DIR/share/$DATA_DIRECTORY/scummclassic.zip"
 # The engine reaches the GPU only through the Rust driver: one
 # kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
 # registered program extensions (ruling H1). A refusal fails the build, so
-# the resolver discards the staged output. Plugins import their GL calls,
-# like every other symbol, from this program's exports (the exact export
-# check above), so the program is the one module to check.
+# the resolver discards the staged output. Plugins bind their GL calls,
+# like every other symbol, to this program (the exact check above), so the
+# program is the one module to check.
 python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$INSTALL_DIR/$PROGRAM_OUTPUT"
 for engine in scumm sky drascula dreamweb queen got griffon lure adl \
     parallaction cge cge2 sludge wage; do

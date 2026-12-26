@@ -31,8 +31,9 @@
 #
 # Inputs are the modules wasm-opt sees in a real build: raw wasm-ld links
 # (link with `wasm32posix-cc ... --no-wasm-opt`), instrumenter output before
-# its own pass (`wasm-fork-instrument --post-optimize none`), and installed
-# binaries under local-binaries/ or a package's output directory.
+# its own pass (`wasm-fork-instrument --resume replay --post-optimize none`;
+# on-demand output must not pass through wasm-opt), and installed binaries
+# under local-binaries/ or a package's output directory.
 #
 # Output: runs.tsv (input, cfg, run, real_s, cpu_s, bytes, exit) and a
 # summary table on stdout. Exit status 1 if any run failed, 2 on bad usage.

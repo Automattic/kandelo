@@ -26,16 +26,6 @@ pub struct DirStream {
     pub synth_dot_state: u8,
 }
 
-/// Result of one backing-owned append operation.
-///
-/// `end` is captured while the backing still owns the EOF serialization
-/// boundary. Callers must not reconstruct it from a separate stat.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HostAppendOutcome {
-    pub written: usize,
-    pub end: u64,
-}
-
 /// How far [`HostIO::host_lstat_components`] got.
 ///
 /// `count` names were looked up, their metadata written in order. The walk
@@ -80,14 +70,10 @@ pub trait HostIO {
     fn host_close(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_read(&mut self, handle: i64, buf: &mut [u8]) -> Result<usize, Errno>;
     fn host_write(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno>;
-    fn host_append(
-        &mut self,
-        _handle: i64,
-        _buf: &[u8],
-        _limit: Option<u64>,
-    ) -> Result<HostAppendOutcome, Errno> {
-        // Append must remain one host operation. Emulating it with seek/write
-        // would lose atomicity at the backing-filesystem boundary.
+    /// Write at the end of a regular file as the host's own `O_APPEND` does:
+    /// the host finds the end and writes in one step, so other programs that
+    /// append to the file lose nothing.
+    fn host_append(&mut self, _handle: i64, _buf: &[u8]) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
     fn host_pread(&mut self, _handle: i64, _buf: &mut [u8], _offset: i64) -> Result<usize, Errno> {
@@ -196,7 +182,6 @@ pub trait HostIO {
         // See host_pread: unsupported is truthful; cursor emulation is not.
         Err(Errno::ENOSYS)
     }
-    fn host_seek(&mut self, handle: i64, offset: i64, whence: u32) -> Result<i64, Errno>;
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno>;
     /// Metadata for `name` — one path component — relative to a directory
     /// handle. `flags` carries `AT_SYMLINK_NOFOLLOW` to describe a symlink
@@ -288,28 +273,19 @@ pub trait HostIO {
     ) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
-    /// Change the mode of an entry named by one component of a directory
-    /// handle.
+    /// Record that a guest gave an entry, named by one component of a
+    /// directory handle, the mode `mode`.
+    ///
+    /// The host's own file keeps its mode unless the mount asks for guest
+    /// modes on it. Either way the file's change time should become the
+    /// present, taken from the clock that stamps the file's other times.
+    /// Returns whether it did; the kernel stamps the change itself otherwise.
     ///
     /// This is not reducible to `host_openat` followed by `host_fchmod`:
     /// opening a file to change its mode fails with `EACCES` on a file the
     /// caller owns but cannot read — which `chmod(2)` must still permit — and
     /// blocks indefinitely on a FIFO with no writer.
-    fn host_fchmodat(&mut self, _dir: i64, _name: &[u8], _mode: u32) -> Result<(), Errno> {
-        Err(Errno::ENOSYS)
-    }
-    /// Change ownership of an entry named by one component of a directory
-    /// handle. `AT_SYMLINK_NOFOLLOW` in `flags` gives `lchown(2)`, which is
-    /// why `host_fchown` on an opened handle does not cover the family: a
-    /// symlink cannot be opened without following it.
-    fn host_fchownat(
-        &mut self,
-        _dir: i64,
-        _name: &[u8],
-        _uid: u32,
-        _gid: u32,
-        _flags: u32,
-    ) -> Result<(), Errno> {
+    fn host_fchmodat(&mut self, _dir: i64, _name: &[u8], _mode: u32) -> Result<bool, Errno> {
         Err(Errno::ENOSYS)
     }
     /// Read and consume the next directory entry.
@@ -334,8 +310,8 @@ pub trait HostIO {
     }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
-    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno>;
-    fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno>;
+    /// [`host_fchmodat`](Self::host_fchmodat) for an open handle.
+    fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno>;
     fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno>;
     /// Arm/disarm a POSIX timer on the host.
     /// `timer_id` is the per-process timer slot index.
@@ -352,10 +328,7 @@ pub trait HostIO {
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno>;
     /// Set timestamps on an entry named by one component of a directory handle.
     /// `AT_SYMLINK_NOFOLLOW` in `flags` stamps a symlink itself rather than its
-    /// target.
-    /// Set timestamps on an entry named by one component of a directory handle.
-    /// `AT_SYMLINK_NOFOLLOW` in `flags` stamps a symlink itself rather than its
-    /// target.
+    /// target. Both times are given; the host stores them as exactly as it can.
     #[allow(clippy::too_many_arguments)]
     fn host_utimensat(
         &mut self,
@@ -503,6 +476,12 @@ pub trait HostIO {
     /// copy into. Geometry/format come from a prior `bind_framebuffer`
     /// call with `addr=0, len=0` (the sentinel "write-based binding").
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]);
+    /// Begin an open that needs the host: of a device it provides (a display,
+    /// sound, input, the clipboard or the console), or of a file it holds
+    /// open. Only the kernel Worker talks to the host about these. A kernel
+    /// instance in a program's Worker answers with an error, before the open
+    /// has changed anything, and hands the call over.
+    fn begin_host_open(&mut self) -> Result<(), Errno> { Ok(()) }
     #[allow(unused_variables)]
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
 
@@ -582,6 +561,26 @@ pub trait HostIO {
     #[allow(unused_variables)]
     fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
         -(Errno::ENOSYS as i32)
+    }
+
+    /// Make sure that the memory of the process that the kernel serves now
+    /// reaches `end`, and say how large it was: pages from there on are new,
+    /// so they are zero.
+    #[allow(unused_variables)]
+    fn proc_grow_memory(&mut self, pid: i32, end: u64) -> Result<u64, Errno> {
+        Ok(u64::MAX)
+    }
+
+    /// Write zeroes over `len` bytes of that process's memory, which has them.
+    #[allow(unused_variables)]
+    fn proc_clear_memory(&mut self, pid: i32, addr: u64, len: u64) -> i32 {
+        0
+    }
+
+    /// Copy `len` bytes within that process's memory, which has both ranges.
+    #[allow(unused_variables)]
+    fn proc_copy_memory(&mut self, pid: i32, from: u64, to: u64, len: u64) -> i32 {
+        0
     }
 
     /// The kgpu outbox went from empty to non-empty (`crate::dri::kgpu`).
@@ -744,6 +743,18 @@ pub struct ThreadState {
     pub stack_ptr: usize,
     pub tls_ptr: usize,
     pub tidptr: usize, // set_tid_address pointer
+    /// The slot the thread runs in (`thread_slots`). A grouped thread has none.
+    pub slot: Option<u32>,
+    /// The start routine, as an index into the program's function table, and
+    /// what it was called with. `fork` needs them (`fork_start`).
+    pub entry: Option<(u32, u32)>,
+    /// The caller's word that got the thread's id, or 0 (`thread_create`).
+    pub parent_tid_ptr: usize,
+    /// This task's name (`PR_SET_NAME`/`PR_GET_NAME`), NUL-padded to Linux's
+    /// `TASK_COMM_LEN`. A new thread starts with its creator's name, as
+    /// Linux's clone copies the task's comm. The leader's name is
+    /// [`Process::thread_name`].
+    pub name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// Per-thread signal state: directed-pending set + blocked mask + RT queue.
     /// Handlers remain process-wide and live on [`Process::signals`].
     pub signals: PerThreadSignalState,
@@ -785,6 +796,10 @@ impl ThreadInfo {
                     stack_ptr,
                     tls_ptr,
                     tidptr: 0,
+                    slot: None,
+                    parent_tid_ptr: 0,
+                    entry: None,
+                    name: [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
                     signals: PerThreadSignalState::new(),
                 },
             },
@@ -860,6 +875,10 @@ pub struct EpollInterest {
     pub sources: Vec<crate::epoll::Source>,
     pub network_generations: [Option<u64>; 2],
     pub device_generation: Option<(u64, u32)>,
+    /// The description is a kernel pipe, an eventfd or a Unix stream socket,
+    /// whose readiness never needs the host. It holds for the description's
+    /// life, so it is decided at registration.
+    pub kernel_owned: bool,
 }
 
 /// An epoll instance: a set of monitored open file descriptions.
@@ -880,6 +899,8 @@ pub struct EpollInstance {
     pub notification_epoch: u64,
     pub sampled: Vec<usize>,
     pub waiters: u32,
+    /// Interests that are not `kernel_owned`.
+    pub host_interests: usize,
 }
 
 impl EpollInstance {
@@ -893,6 +914,7 @@ impl EpollInstance {
             notification_epoch: 0,
             sampled: Vec::new(),
             waiters: 0,
+            host_interests: 0,
         }
     }
 }
@@ -1078,6 +1100,13 @@ pub struct Process {
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
+    /// The memory this image sets aside for its threads.
+    pub thread_slots: crate::thread_slots::ThreadSlots,
+    /// Where the main thread's stack begins, if a thread that was not the main
+    /// one made this process by `fork`.
+    pub thread_root: Option<crate::fork_start::ThreadRoot>,
+    /// What this process's threads asked to exec, while it is carried out.
+    pub exec_requests: crate::exec_request::ExecRequests,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
     pub prepared_exec_targets: PreparedExecLedger,
     /// The open file description of the executable this image is running,
@@ -1160,6 +1189,10 @@ pub struct Process {
     pub rlimits: [[u64; 2]; 16], // [soft, hard] pairs for each resource
     pub alarm_deadline_ns: u64,
     pub alarm_interval_ns: u64,
+    /// The leader task's name, which `/proc/<pid>/comm` and
+    /// `/proc/<pid>/stat` report: what the leader set with `PR_SET_NAME`, or
+    /// the exec'd file's basename. Every other thread's name is its own
+    /// ([`ThreadState::name`]); see [`Process::task_name`].
     pub thread_name: [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
     /// True if this process is a fork child that should exec on startup.
     pub fork_child: bool,
@@ -1559,6 +1592,9 @@ impl Process {
             psync_main_head: None,
             grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
+            thread_slots: crate::thread_slots::ThreadSlots::default(),
+            thread_root: None,
+            exec_requests: crate::exec_request::ExecRequests::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
             exe: None,
             spawn_publication_pending: false,
@@ -1777,6 +1813,11 @@ impl Process {
             self.pid,
             wasm_posix_shared::wait::WAKE_PROCESS_STOPPED,
         );
+        crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
+            pid: self.pid,
+            code: wasm_posix_shared::wait::CLD_STOPPED,
+            status: signum as i32,
+        });
         true
     }
 
@@ -1787,6 +1828,11 @@ impl Process {
             return false;
         }
         self.state = ProcessState::Running;
+        // A thread asleep in a direct sleep waits out the stop on its wake
+        // word. SIGCONT's own generation does not wake it when the process
+        // ignores SIGCONT, since the signal is then discarded.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_process(self.pid);
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_CONTINUED,
             0xffff,
@@ -1797,6 +1843,11 @@ impl Process {
             self.pid,
             wasm_posix_shared::wait::WAKE_PROCESS_CONTINUED,
         );
+        crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
+            pid: self.pid,
+            code: wasm_posix_shared::wait::CLD_CONTINUED,
+            status: wasm_posix_shared::signal::SIGCONT as i32,
+        });
         true
     }
 
@@ -1819,7 +1870,7 @@ impl Process {
             status,
         );
         crate::process_table::queue_process_exit(self.pid);
-        crate::wait_park::note_child_exited(self.pid);
+        crate::wait_park::note_process_ended(self.pid, self.ppid, status);
         true
     }
 
@@ -1841,7 +1892,7 @@ impl Process {
             signum as i32,
         );
         crate::process_table::queue_process_exit(self.pid);
-        crate::wait_park::note_child_exited(self.pid);
+        crate::wait_park::note_process_ended(self.pid, self.ppid, 128 + signum as i32);
         true
     }
 
@@ -1972,7 +2023,7 @@ impl Process {
             // process-directed signal, which now falls to another, possibly
             // parked, thread: treat the removal as a generation.
             if self.signals.pending != 0 {
-                crate::wait_park::note_signal_generated();
+                crate::wait_park::note_signal_retargeted(self.pid);
             }
             Some(self.identity.threads.swap_remove(idx).into_state())
         } else {
@@ -1983,10 +2034,10 @@ impl Process {
     /// Byte address of task `tid`'s syscall channel, if the kernel knows it:
     /// the main thread's registered channel (`kernel_set_main_channel_addr`).
     ///
-    /// A pthread's channel is placed by the host, which does not tell the
-    /// kernel where, so this is `None` for any other task and a caller that
-    /// needs the channel (a parked transfer) leaves that task on the host's
-    /// path.
+    /// `None` for any other task: a caller that needs the channel (a parked
+    /// transfer) leaves it on the host's path. A pthread's channel is in the
+    /// slot the kernel gave it (`ThreadState::slot`), which this does not use
+    /// yet.
     pub fn task_channel_addr(&self, tid: u32) -> Option<u64> {
         (tid == self.pid && self.main_channel_addr != 0).then_some(self.main_channel_addr)
     }
@@ -2214,7 +2265,7 @@ impl Process {
         // without generating anything, so it counts as a generation for
         // kernel-owned parks. Blocking a directed signal changes no target.
         if (old_blocked ^ new_blocked) & self.signals.pending != 0 {
-            crate::wait_park::note_signal_generated();
+            crate::wait_park::note_signal_retargeted(self.pid);
         }
         true
     }
@@ -2639,6 +2690,30 @@ impl Process {
         }
     }
 
+    /// Task `tid`'s name: the leader's is [`Process::thread_name`], each
+    /// other thread's its own, as Linux keeps a comm per task.
+    pub fn task_name(
+        &self,
+        tid: u32,
+    ) -> Option<&[u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+        if self.is_main_thread(tid) {
+            Some(&self.thread_name)
+        } else {
+            self.get_thread(tid).map(|thread| &thread.name)
+        }
+    }
+
+    pub fn task_name_mut(
+        &mut self,
+        tid: u32,
+    ) -> Option<&mut [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize]> {
+        if self.is_main_thread(tid) {
+            Some(&mut self.thread_name)
+        } else {
+            self.get_thread_mut(tid).map(|thread| &mut thread.name)
+        }
+    }
+
     pub fn thread_signals(&self, tid: u32) -> Option<&PerThreadSignalState> {
         if self.is_main_thread(tid) {
             Some(&self.main_thread_signals)
@@ -2760,20 +2835,113 @@ impl Process {
         } else { false }
     }
 
-    /// Record one normal or nonlocal rt_sigreturn boundary.
-    pub fn return_from_caught_handler_for(&mut self, tid: u32) -> bool {
+    /// Record the frame of a caught handler being entered at `frame.depth`.
+    pub(crate) fn push_handler_frame_for(&mut self, tid: u32, frame: crate::signal::HandlerFrame) {
+        if let Some(state) = self.thread_signals_mut(tid) {
+            // A frame at this depth or deeper is stale: its handler left
+            // without a rt_sigreturn the kernel saw.
+            while state.handler_frames.last().is_some_and(|top| top.depth >= frame.depth) {
+                state.handler_frames.pop();
+            }
+            state.handler_frames.push(frame);
+        }
+    }
+
+    /// The interrupted operation suppresses SA_RESTART for the signal just
+    /// delivered to `tid` (a timed wait, or a socket with a receive or send
+    /// timeout). Returns whether a frame was changed.
+    pub fn suppress_restart_for(&mut self, tid: u32) -> bool {
+        let depth = self.caught_handler_depth_for(tid);
+        self.thread_signals_mut(tid)
+            .and_then(|state| state.handler_frames.last_mut())
+            .filter(|frame| frame.depth == depth && frame.restart)
+            .map(|frame| frame.restart = false)
+            .is_some()
+    }
+
+    /// Leave the innermost caught-handler frame: its alternate stack and
+    /// depth. Returns the depth left and the frame recorded at delivery.
+    fn leave_caught_handler_for(
+        &mut self,
+        tid: u32,
+    ) -> Option<(u32, Option<crate::signal::HandlerFrame>)> {
         let depth = self.caught_handler_depth_for(tid);
         if depth == 0 {
-            return false;
+            return None;
         }
-        if let Some(state) = self.thread_signals_mut(tid) {
+        let frame = self.thread_signals_mut(tid).and_then(|state| {
             state.alt_stack.leave_handler(depth);
-        }
+            while state.handler_frames.last().is_some_and(|top| top.depth > depth) {
+                state.handler_frames.pop();
+            }
+            state
+                .handler_frames
+                .last()
+                .is_some_and(|top| top.depth == depth)
+                .then(|| state.handler_frames.pop())
+                .flatten()
+        });
         self.set_caught_handler_depth_for(tid, depth - 1);
+        Some((depth, frame))
+    }
+
+    /// Record one normal or nonlocal rt_sigreturn boundary from an image
+    /// whose libc restores the mask itself (`kandelo.syscall-submit.v1`).
+    pub fn return_from_caught_handler_for(&mut self, tid: u32) -> bool {
+        let Some((depth, _)) = self.leave_caught_handler_for(tid) else {
+            return false;
+        };
         if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
             returned.push(depth);
         }
         true
+    }
+
+    /// End the innermost caught handler of an image that imports
+    /// `kandelo.syscall-submit.v2`. Returns whether the client should submit
+    /// the interrupted call again.
+    ///
+    /// A normal return restores the mask recorded at delivery. If the
+    /// handler interrupted a mask-swapping wait (ppoll, pselect, sigsuspend,
+    /// pause) and that wait is not restarting, the wait is over and its
+    /// pre-wait mask returns, as when the wait completes. An abandoned frame
+    /// keeps the handler's mask, as on systems where longjmp skips
+    /// sigreturn; siglongjmp then installs the mask its jump buffer saved.
+    /// The abandoned frame's interrupted wait is discarded without exposing
+    /// its pre-wait mask.
+    pub fn end_caught_handler_for(
+        &mut self,
+        tid: u32,
+        ending: crate::signal::HandlerEnding,
+    ) -> bool {
+        use crate::signal::{HandlerEnding, SignalMaskWaitState};
+
+        let Some((depth, frame)) = self.leave_caught_handler_for(tid) else {
+            return false;
+        };
+        let interrupted_wait = self
+            .mask_waits_for(tid)
+            .and_then(|waits| waits.last())
+            .is_some_and(|wait| {
+                wait.state == SignalMaskWaitState::Interrupted { handler_depth: depth }
+            });
+        let restart = match ending {
+            HandlerEnding::Abandoned => false,
+            HandlerEnding::Returned(call) => {
+                if let Some(frame) = frame {
+                    self.set_blocked_for(tid, frame.restore_mask);
+                }
+                frame.is_some_and(|frame| frame.restart)
+                    && call.is_some_and(crate::syscall_restart::restartable_after_handler)
+            }
+        };
+        if interrupted_wait && !restart {
+            let wait = self.mask_waits_for_mut(tid).and_then(|waits| waits.pop());
+            if let (Some(wait), HandlerEnding::Returned(_)) = (wait, ending) {
+                self.set_blocked_for(tid, wait.saved_mask);
+            }
+        }
+        restart
     }
 
     /// A following sigprocmask is libc's normal-return restoration, not a
@@ -3007,9 +3175,6 @@ pub mod test_host {
         fn host_write(&mut self, _h: i64, b: &[u8]) -> Result<usize, Errno> {
             Ok(b.len())
         }
-        fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-            Ok(0)
-        }
         fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
             Err(Errno::ENOSYS)
         }
@@ -3029,11 +3194,8 @@ pub mod test_host {
         fn host_fsync(&mut self, _h: i64) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
-            Ok(())
+        fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
+            Ok(true)
         }
         fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
             Ok(())
@@ -3127,6 +3289,10 @@ pub mod test_host {
     /// non-zero base is deliberate: it keeps a test from passing merely because
     /// an offset happened to equal an address.
     pub struct GuestMemoryHost {
+        /// How far the memory can grow.
+        pub grow_limit: Option<u64>,
+        /// The ranges that were cleared: start and length.
+        pub cleared: Vec<(u64, u64)>,
         pub base: u64,
         pub memory: alloc::vec::Vec<u8>,
         pub write_denied: bool,
@@ -3143,6 +3309,8 @@ pub mod test_host {
             Self {
                 base,
                 memory: alloc::vec![0u8; len],
+                grow_limit: None,
+                cleared: Vec::new(),
                 write_denied: false,
                 write_fault: None,
                 entropy_calls: 0,
@@ -3177,6 +3345,25 @@ pub mod test_host {
     }
 
     impl HostIO for GuestMemoryHost {
+        fn proc_grow_memory(&mut self, _pid: i32, end: u64) -> Result<u64, Errno> {
+            let before = self.base + self.memory.len() as u64;
+            if self.grow_limit.is_some_and(|limit| end > limit) { return Err(Errno::ENOMEM); }
+            if end > before { self.memory.resize((end - self.base) as usize, 0); }
+            Ok(before)
+        }
+        fn proc_clear_memory(&mut self, _pid: i32, addr: u64, len: u64) -> i32 {
+            let Some(range) = self.range(addr, len as usize) else { return -(Errno::EFAULT as i32) };
+            self.cleared.push((addr, len));
+            self.memory[range].fill(0);
+            0
+        }
+        fn proc_copy_memory(&mut self, _pid: i32, from: u64, to: u64, len: u64) -> i32 {
+            let (Some(from), Some(to)) = (self.range(from, len as usize), self.range(to, len as usize)) else {
+                return -(Errno::EFAULT as i32);
+            };
+            self.memory.copy_within(from, to.start);
+            0
+        }
         fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
             if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
         }
@@ -3210,9 +3397,6 @@ pub mod test_host {
         fn host_write(&mut self, h: i64, b: &[u8]) -> Result<usize, Errno> {
             NoopHost.host_write(h, b)
         }
-        fn host_seek(&mut self, h: i64, o: i64, w: u32) -> Result<i64, Errno> {
-            NoopHost.host_seek(h, o, w)
-        }
         fn host_fstat(&mut self, h: i64) -> Result<WasmStat, Errno> {
             NoopHost.host_fstat(h)
         }
@@ -3228,11 +3412,8 @@ pub mod test_host {
         fn host_fsync(&mut self, h: i64) -> Result<(), Errno> {
             NoopHost.host_fsync(h)
         }
-        fn host_fchmod(&mut self, h: i64, m: u32) -> Result<(), Errno> {
+        fn host_fchmod(&mut self, h: i64, m: u32) -> Result<bool, Errno> {
             NoopHost.host_fchmod(h, m)
-        }
-        fn host_fchown(&mut self, h: i64, u: u32, g: u32) -> Result<(), Errno> {
-            NoopHost.host_fchown(h, u, g)
         }
         fn host_set_alarm(&mut self, s: u32) -> Result<(), Errno> {
             NoopHost.host_set_alarm(s)

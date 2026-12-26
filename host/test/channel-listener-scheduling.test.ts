@@ -203,9 +203,6 @@ function createScheduler(status = CHANNEL_STATUS_IDLE): {
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map([[pid, { pid, memory, source: memory, channels: [channel] }]]),
     activeChannels: [channel],
-    stoppedPids: new Set(),
-    parkedChannelCompletions: new Map(),
-    deferredStoppedChannels: new Map(),
     usePolling: false,
     relistenBatchSize: 1,
     relistenCount: 0,

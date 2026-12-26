@@ -57,7 +57,6 @@ test("offers files and streams to the agent and receives outputs in the browser"
     const { BrowserKernel } = await import(moduleUrl);
     let stderr = "";
     const kernel = new BrowserKernel({
-      kernelOwnedFs: true,
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null);

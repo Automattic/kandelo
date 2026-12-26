@@ -2,10 +2,11 @@
  * Tests for WebAssembly dynamic linking support (dylink.0 parsing + loading).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
+  dylinkActivationOwnerRole,
   dylinkRefusesMapping,
   parseDylinkSection,
   loadSharedLibrary,
@@ -32,7 +33,15 @@ import { fileURLToPath } from "node:url";
 import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
+import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
+import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
+import { continuationLibraryImports } from "../src/continuation-library";
 import {
+  CONTINUATION_LIBRARY_MODULE,
+  FORK_RESUME_FRAME_COMMIT,
+  FORK_RESUME_FRAME_RESERVE,
+  FORK_RESUME_IN_PLACE,
+  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
 } from "../src/generated/program-extensions";
@@ -241,7 +250,9 @@ interface TestForkActivationOwner {
  * execute a continuation, so inert functions are sufficient; tables and the
  * private exception tag still use their exact WebAssembly types. The owner
  * serves both fork-table forms: ABI-56 `env` tables and the
- * `kandelo.fork-tables.v1` namespace that current instrumentation imports.
+ * `kandelo.fork-tables.v1` namespace that current instrumentation imports,
+ * and the frame storage each on-demand activation imports from
+ * `kandelo.fork-resume.v1`.
  */
 function createTestForkActivationOwner(
   firstActivationId = 1,
@@ -258,6 +269,9 @@ function createTestForkActivationOwner(
   const resumeTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
   const unwindTag = createForkUnwindTag();
   const forkImport = () => -12;
+  const emptyProgram = new WebAssembly.Instance(
+    new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)),
+  );
   let nextActivationId = firstActivationId;
 
   const owner: DylinkForkActivationOwner = {
@@ -269,7 +283,9 @@ function createTestForkActivationOwner(
         },
         ...gcTransit.accessors,
       },
+      ...RESUME_MAP_IMPORTS,
     },
+    activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const activationId = request.replayActivationId ?? nextActivationId++;
       prepares.push(request);
@@ -319,6 +335,17 @@ function createTestForkActivationOwner(
       return {
         activationId,
         env,
+        extensionImports: {
+          [FORK_RESUME_MODULE]: {
+            [FORK_RESUME_FRAME_RESERVE]: () => 0,
+            [FORK_RESUME_FRAME_COMMIT]: () => {},
+            [FORK_RESUME_IN_PLACE]: () => {
+              throw new Error("test fork owner never resumes a frame");
+            },
+          },
+          // As for a program without continuations.
+          ...continuationLibraryImports(emptyProgram, activationId),
+        },
         savedMutableGlobalImport: () => undefined,
         wrapImports(imports) {
           wrappedImports.push(imports);
@@ -531,6 +558,19 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
     const metadata = parseDylinkSection(wasmBytes);
     expect(metadata).not.toBeNull();
     expect(metadata!.memorySize).toBeGreaterThan(0); // Has static data
+  });
+
+  it("tells a weak import from a required one", () => {
+    // The loader leaves a weak import unbound when nothing defines it.
+    const wasmBytes = buildSharedLib(
+      `
+      __attribute__((weak)) int optional(void);
+      int required(void);
+      int call(void) { return optional ? optional() : required(); }
+      `,
+      "weak-import",
+    );
+    expect(parseDylinkSection(wasmBytes)!.weakImports).toEqual(new Set(["optional"]));
   });
 
   it("returns null for non-shared-library Wasm", () => {
@@ -1660,6 +1700,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1727,6 +1768,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1779,6 +1821,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1815,6 +1858,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1859,6 +1903,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return { ...testOwner.owner.prepare(request), replayImportState: "resolved" };
       },
@@ -1891,6 +1936,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1941,6 +1987,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1980,6 +2027,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -2112,6 +2160,7 @@ describe("side-module fork contract", () => {
     options.forkActivationOwner = {
       processForks: true,
       programExtensionImports: testOwner.owner.programExtensionImports,
+      activationExtensions: testOwner.owner.activationExtensions,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         const { fork: _fork, ...envWithoutFork } = prepared.env;
@@ -3565,17 +3614,19 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
 
 describe("dylinkRefusesMapping", () => {
   // A module whose only content is one function import of type () -> ().
-  const importing = (module: string, name: string): WebAssembly.Module => {
+  const importingBytes = (module: string, name: string): Uint8Array => {
     const encoder = new TextEncoder();
     const moduleName = encoder.encode(module);
     const fieldName = encoder.encode(name);
     const body = [1, moduleName.length, ...moduleName, fieldName.length, ...fieldName, 0, 0];
-    return new WebAssembly.Module(new Uint8Array([
+    return new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
       0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
       0x02, body.length, ...body,
-    ]));
+    ]);
   };
+  const importing = (module: string, name: string): WebAssembly.Module =>
+    new WebAssembly.Module(importingBytes(module, name));
 
   it("refuses mappings in an uninstrumented program that can start threads", () => {
     expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), false)).toBe(true);
@@ -3584,5 +3635,150 @@ describe("dylinkRefusesMapping", () => {
   it("allows mappings with table barriers or a single table", () => {
     expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), true)).toBe(false);
     expect(dylinkRefusesMapping(importing("kernel", "kernel_exit"), false)).toBe(false);
+  });
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Affected Safari
+  // builds throw from WebAssembly.Module.imports() on every fork artifact.
+  // A process worker registers its program's bytes first, so neither check
+  // may ask the engine.
+  it("answers from registered reflection when the engine cannot reflect", () => {
+    const registered = (name: string): WebAssembly.Module => {
+      const bytes = importingBytes("kernel", name);
+      const module = new WebAssembly.Module(bytes);
+      registerWasmModuleReflection(module, bytes);
+      return module;
+    };
+    const forking = registered("kernel_fork");
+    const cloning = registered("kernel_clone");
+    const plain = registered("kernel_exit");
+    const noDylinkMain = { present: true, flags: 0 };
+    const reflect = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(() => {
+      throw new TypeError("WebAssembly.Module.imports unable to produce import descriptors for the given module");
+    });
+    try {
+      expect(dylinkActivationOwnerRole(forking, noDylinkMain, true)).toBeUndefined();
+      expect(dylinkActivationOwnerRole(plain, noDylinkMain, true)).toBe("non-forking");
+      expect(dylinkRefusesMapping(cloning, false)).toBe(true);
+      expect(dylinkRefusesMapping(plain, false)).toBe(false);
+      expect(reflect).not.toHaveBeenCalled();
+    } finally {
+      reflect.mockRestore();
+    }
+  });
+});
+
+// [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE] The loader
+// creates an instance again when another thread grew the process's memory
+// meanwhile. Resolving the import `tick` is part of creating the instance, so
+// a grow there stands for the other thread's grow on any engine.
+describe("side modules loaded while another thread grows the memory", () => {
+  const PAGES = 4;
+  async function load(wasmBytes: Uint8Array, overlaps: number, extra: Partial<LoadSharedLibraryOptions> = {}) {
+    vi.stubGlobal("navigator", { userAgent: "AppleWebKit/605.1.15 Version/27.3 Safari/605.1.15" });
+    vi.resetModules();
+    try {
+      const loader = await import("../src/dylink.ts");
+      const options = createSideForkLoadOptions();
+      options.memory = new WebAssembly.Memory({ initial: 1, maximum: PAGES, shared: true });
+      Object.assign(options, extra);
+      const memory = options.memory;
+      let resolved = 0;
+      const symbols = new Map<string, WebAssembly.ExportValue>([["tick", () => 5]]);
+      const get = symbols.get.bind(symbols);
+      symbols.get = (name) => {
+        if (name === "tick" && resolved++ < overlaps) memory.grow(1);
+        return get(name);
+      };
+      options.globalSymbols = symbols as LoadSharedLibraryOptions["globalSymbols"];
+      const library = loader.loadSharedLibrarySync("libraced.so", wasmBytes, options);
+      return { library, options, resolved, pages: memory.buffer.byteLength / 65536 };
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  }
+
+  // The start adds to memory and to a global no export shows, so a second
+  // run, or a run in an instance that is not the kept one, would be seen.
+  const startModule = (name: string, start: string, more = "") => buildDylinkWat(`
+    (module
+      (import "env" "memory" (memory 1 100 shared))
+      (import "env" "tick" (func $tick (result i32)))
+      (import "env" "__memory_base" (global $base i32))
+      (import "env" "__indirect_function_table" (table 1 funcref))
+      (import "env" "__table_base" (global $table i32))
+      (global $private (mut i32) (i32.const 0))
+      (func ${start}
+        global.get $base global.get $base i32.load i32.const 1 i32.add i32.store
+        global.get $private i32.const 1 i32.add global.set $private)
+      (start $start)
+      (func $private_value ${more} (result i32) global.get $private)
+      (elem (global.get $table) $private_value))
+  `, name, undefined, 1, 4);
+
+  for (const [name, start] of [
+    ["wasm-ld's exported start", `$start (export "__wasm_init_memory")`],
+    ["a start that is not exported", "$start"],
+  ] as const) {
+    for (const overlaps of [0, 1, PAGES - 1]) {
+      it(`runs ${name} once, in the kept instance, after ${overlaps} overlapping grows`, async () => {
+        const bytes = startModule(`raced-${start.length}-${overlaps}`, start, `(export "private_value")`);
+        const { library, options, resolved, pages } = await load(bytes, overlaps);
+        expect(resolved).toBeGreaterThan(overlaps);
+        expect(pages).toBe(1 + overlaps);
+        expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
+        expect((library.exports.private_value as () => number)()).toBe(1);
+        expect(options.table.get(library.tableBase)).toBe(library.exports.private_value);
+        expect(Object.keys(library.exports).sort()).toEqual(
+          name.startsWith("wasm-ld") ? ["__wasm_init_memory", "private_value"] : ["private_value"],
+        );
+      });
+    }
+  }
+
+  it("defers the start of a module that exports nothing", async () => {
+    const { library, options } = await load(startModule("raced-no-exports", "$start"), 1);
+    expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
+    expect(Object.keys(library.exports)).toEqual([]);
+  });
+
+  it("still fails when the start function traps", async () => {
+    const bytes = buildDylinkWat(`
+      (module (import "env" "memory" (memory 1 100 shared))
+        (import "env" "tick" (func (result i32)))
+        (func $start unreachable) (start $start))
+    `, "raced-trapping-start");
+    await expect(load(bytes, 1)).rejects.toThrow(WebAssembly.RuntimeError);
+  });
+
+  it.skipIf(!hasCompiler())("initializes a compiled library's data and thread-local storage once", async () => {
+    const bytes = buildSharedLib(`
+      extern int tick(void);
+      static int counter = 41;
+      __thread int per_thread = 7;
+      int next(void) { return ++counter + tick(); }
+      int thread_value(void) { return ++per_thread; }
+    `, "raced-compiled-side");
+    const { library, resolved, pages } = await load(bytes, PAGES - 1);
+    expect(resolved).toBeGreaterThan(PAGES - 1);
+    expect(pages).toBe(PAGES);
+    expect((library.exports.next as () => number)()).toBe(47);
+    expect((library.exports.thread_value as () => number)()).toBe(8);
+  });
+
+  it("wraps a fork-instrumented module's imports again for each instance", async () => {
+    const bytes = buildInstrumentedDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (import "env" "tick" (func $tick (result i32)))
+        (import "env" "fork" (func $fork (result i32)))
+        (func (export "ticked") (result i32) call $tick)
+        (func (export "side_fork") (result i32) call $fork))
+    `, "raced-instrumented-side");
+    const testOwner = createTestForkActivationOwner(41);
+    const { library, pages } = await load(bytes, 2, { forkActivationOwner: testOwner.owner });
+    expect(pages).toBe(3);
+    expect(testOwner.wrappedImports).toHaveLength(3);
+    expect(testOwner.registered.map(({ instance }) => instance)).toEqual([library.instance]);
+    expect((library.exports.ticked as () => number)()).toBe(5);
   });
 });

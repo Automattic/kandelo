@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // Meson and Ninja inside Kandelo: meson setup runs the guest Python, detects
 // the guest compiler and probes it natively (header, function and sizeof
@@ -42,12 +43,12 @@ describe.skipIf(!available)("Meson and Ninja inside Kandelo (Node host, build im
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "-c", script],
         sourceDateEpoch: 1704067200,
         timeoutMs: 1_500_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     const read = (name: string) => {

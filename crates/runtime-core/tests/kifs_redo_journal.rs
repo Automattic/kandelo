@@ -13,6 +13,12 @@ use wasm_posix_shared::{
 };
 
 const BASE: [u8; 32] = [57; 32];
+/// An exported disk is an image, which has no identity of its own.
+const IMAGE: [u8; 32] = [0; 32];
+
+fn export_image(target: Storage) -> Result<(), Errno> {
+    rootfs::export_volume(target, None, |_, _| Err(Errno::EIO)).map(drop)
+}
 const TARGET: [u8; 32] = [58; 32];
 const LOG: [u8; 32] = [83; 32];
 const TIME: Timestamp = Timestamp {
@@ -131,44 +137,9 @@ impl PositionedStorage for Storage {
     }
 }
 
-#[derive(Clone, Default)]
-struct Slot(Arc<Mutex<Option<Storage>>>);
-
-impl Slot {
-    fn point_at(&self, storage: Option<Storage>) {
-        *self.0.lock().unwrap() = storage;
-    }
-
-    fn storage(&self) -> Result<Storage, Errno> {
-        self.0.lock().unwrap().clone().ok_or(Errno::EBADF)
-    }
-}
-
-impl PositionedStorage for Slot {
-    fn len(&mut self) -> Result<u64, Errno> {
-        self.storage()?.len()
-    }
-
-    fn read_exact_at(&mut self, offset: u64, output: &mut [u8]) -> Result<(), Errno> {
-        self.storage()?.read_exact_at(offset, output)
-    }
-
-    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        self.storage()?.write_all_at(offset, bytes)
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        self.storage()?.flush()
-    }
-
-    fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-        self.storage()?.truncate(len)
-    }
-}
-
 #[derive(Clone)]
 struct QuotaStorage {
-    target: Slot,
+    target: Storage,
     competing_file: Storage,
     capacity: u64,
 }
@@ -1034,7 +1005,7 @@ fn disjoint_buffered_edits_preserve_base_bytes_through_recovery_and_rotation() {
     base.take_reads();
     assert_eq!(write(first_fd, 16, 202), Ok(1));
     expected[0][16] = 202;
-    assert!(!base.take_reads().iter().any(|&(at, _)| at == first_block));
+    assert!(!base.take_reads().iter().any(|&(at, length)| (at..at + length as u64).contains(&first_block)));
     let mut before_sync = [0; BLOCK_BYTES];
     assert_eq!(rootfs::read(first_fd, 0, &mut before_sync, |_, _| Err(Errno::EIO)), Ok(BLOCK_BYTES));
     assert_eq!(before_sync, expected[0]);
@@ -1254,8 +1225,8 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(journal.operations(), initial_io);
 
     let pending_export = Storage::default();
-    rootfs::compact_kifs_v3(pending_export.clone()).unwrap();
-    let mut copied = KifsNamespace::open(KifsVolume::open(pending_export, BASE).unwrap()).unwrap();
+    export_image(pending_export.clone()).unwrap();
+    let mut copied = KifsNamespace::open(KifsVolume::open(pending_export, IMAGE).unwrap()).unwrap();
     let (alias, record) = copied.lookup(ROOT_INODE, b"alias").unwrap().unwrap();
     assert_eq!((alias, record.links), (original, 3));
     assert_eq!(copied.read_file(alias, 0, &mut buffer), Ok(7));
@@ -1272,7 +1243,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     let failed_checkpoint = Storage::default();
     failed_checkpoint.fail(0, Errno::ENOSPC);
     assert_eq!(
-        rootfs::compact_kifs_v3(failed_checkpoint),
+        export_image(failed_checkpoint),
         Err(Errno::ENOSPC)
     );
     assert_eq!(base.operations(), base_io);
@@ -1303,9 +1274,9 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(read(b"/watched/sym", &mut buffer), Ok(7));
     assert_eq!(&buffer[..7], b"bEDITed");
     let checkpoint = Storage::default();
-    rootfs::compact_kifs_v3(checkpoint.clone()).unwrap();
+    export_image(checkpoint.clone()).unwrap();
     let mut exported = KifsNamespace::open(
-        KifsVolume::open(Storage::from_image(checkpoint.image()), BASE).unwrap(),
+        KifsVolume::open(Storage::from_image(checkpoint.image()), IMAGE).unwrap(),
     )
     .unwrap();
     let (directory, _) = exported.lookup(ROOT_INODE, b"watched").unwrap().unwrap();
@@ -1323,12 +1294,9 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
 fn checkpoint_resumes_after_another_backing_file_releases_space() {
     let (mut checkpoint, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let mut log = Storage::default();
-    let [active, spare, active_log] = [Slot::default(), Slot::default(), Slot::default()];
-    active.point_at(Some(checkpoint.clone()));
-    active_log.point_at(Some(log.clone()));
     rootfs::mount_kifs_v3_journaled(
-        Box::new(active.clone()),
-        Box::new(active_log.clone()),
+        Box::new(checkpoint.clone()),
+        Box::new(log.clone()),
         BASE,
         true,
     )
@@ -1380,26 +1348,20 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
     filler.truncate(capacity - available).unwrap();
     filler.flush().unwrap();
     let mut target = Storage::default();
-    spare.point_at(Some(target.clone()));
     let constrained = QuotaStorage {
-        target: spare.clone(),
+        target: target.clone(),
         competing_file: filler.clone(),
         capacity,
     };
     let mut authority = Storage::from_image(BASE.to_vec());
-    // 2026-12-02: The mounted adapters use the spare handle for the
-    // checkpoint first and the log second. Keep it constrained across
-    // restart and free host space before reusing it.
     for attempt in 0..2 {
         if attempt == 1 {
             rootfs::reset();
             checkpoint = Storage::from_image(checkpoint.image());
             log = Storage::from_image(log.image());
-            active.point_at(Some(checkpoint.clone()));
-            active_log.point_at(Some(log.clone()));
             rootfs::mount_kifs_v3_journaled(
-                Box::new(active.clone()),
-                Box::new(active_log.clone()),
+                Box::new(checkpoint.clone()),
+                Box::new(log.clone()),
                 authority.image().try_into().unwrap(),
                 false,
             )
@@ -1410,16 +1372,13 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
         target.truncate(0).unwrap();
         target.flush().unwrap();
         assert_eq!(
-            rootfs::prepare_kifs_journal_checkpoint(
+            rootfs::rotate_kifs_v3_journal(
                 Box::new(constrained.clone()),
+                Box::new(Storage::default()),
                 TARGET,
-                Box::new(active.clone()),
+                |_| panic!("cannot publish an incomplete checkpoint"),
             ),
             Err(Errno::ENOSPC)
-        );
-        assert_eq!(
-            rootfs::finish_kifs_journal_handoff(Ok(())),
-            Err(Errno::EINVAL)
         );
         assert!((1..=available).contains(&target.len().unwrap()));
         verify(&contents);
@@ -1431,31 +1390,22 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
     filler.flush().unwrap();
     target.truncate(0).unwrap();
     target.flush().unwrap();
-    rootfs::prepare_kifs_journal_checkpoint(
-        Box::new(constrained),
-        TARGET,
-        Box::new(active.clone()),
-    )
-    .unwrap();
     let new_log = Storage::default();
-    spare.point_at(Some(new_log.clone()));
-    rootfs::prepare_kifs_journal_log(Box::new(spare.clone()), Box::new(active_log.clone()))
-        .unwrap();
-    assert_eq!((checkpoint.image(), log.image()), predecessor);
-    assert_eq!(authority.image(), BASE);
-    let mut successor = KifsVolume::open(Storage::from_image(target.image()), TARGET).unwrap();
-    successor.verify().unwrap();
-    RedoJournal::open(
-        Storage::from_image(new_log.image()),
-        checkpoint_identity(&successor),
+    rootfs::rotate_kifs_v3_journal(
+        Box::new(constrained),
+        Box::new(new_log.clone()),
+        TARGET,
+        |_| {
+            assert_eq!((checkpoint.image(), log.image()), predecessor);
+            assert_eq!(authority.image(), BASE);
+            let mut successor = KifsVolume::open(Storage::from_image(target.image()), TARGET)?;
+            successor.verify()?;
+            RedoJournal::open(Storage::from_image(new_log.image()), checkpoint_identity(&successor))?;
+            authority.write_all_at(0, &TARGET)?;
+            authority.flush()
+        },
     )
     .unwrap();
-    authority.write_all_at(0, &TARGET).unwrap();
-    authority.flush().unwrap();
-    spare.point_at(None);
-    active.point_at(Some(target.clone()));
-    active_log.point_at(Some(new_log.clone()));
-    rootfs::finish_kifs_journal_handoff(Ok(())).unwrap();
     verify(&contents);
     assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
     let amendment = b"next";
@@ -1617,7 +1567,7 @@ fn ambiguous_journal_activation_fences_writes_and_recovers_either_pair() {
         assert_eq!(write(b"/first", b"unsafe"), Err(Errno::EIO));
         assert_eq!(rootfs::sync_persistence(), Err(Errno::EIO));
         let export = Storage::default();
-        assert_eq!(rootfs::compact_kifs_v3(export.clone()), Err(Errno::EIO));
+        assert_eq!(export_image(export.clone()), Err(Errno::EIO));
         assert!(export.image().is_empty());
         rootfs::reset();
         let use_successor = authority.image() != previous_binding;
@@ -1652,15 +1602,12 @@ fn ambiguous_journal_activation_fences_writes_and_recovers_either_pair() {
 }
 
 #[test]
-fn three_positioned_slots_sustain_repeated_journal_handoffs() {
+fn repeated_rotations_keep_the_space_and_refuse_an_incomplete_log() {
     let (mut checkpoint, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let mut log = Storage::default();
-    let slots = [Slot::default(), Slot::default(), Slot::default()];
-    slots[0].point_at(Some(checkpoint.clone()));
-    slots[2].point_at(Some(log.clone()));
     rootfs::mount_kifs_v3_journaled(
-        Box::new(slots[0].clone()),
-        Box::new(slots[2].clone()),
+        Box::new(checkpoint.clone()),
+        Box::new(log.clone()),
         BASE,
         true,
     )
@@ -1683,37 +1630,18 @@ fn three_positioned_slots_sustain_repeated_journal_handoffs() {
         let identity = [generation; 32];
         let previous = (checkpoint.image(), log.image(), authority.image());
 
-        let unused = Storage::default();
-        slots[1].point_at(Some(unused));
-        rootfs::prepare_kifs_journal_checkpoint(
-            Box::new(slots[1].clone()),
-            identity,
-            Box::new(slots[0].clone()),
-        )
-        .unwrap();
-        assert_eq!(
-            rootfs::finish_kifs_journal_handoff(Ok(())),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(write(b"refused"), Err(Errno::EBUSY));
-        rootfs::cancel_kifs_journal_handoff().unwrap();
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
-
-        // 2026-12-02: The checkpoint is already durable when the owner
-        // rebinds the spare slot for the log. Fail each descriptor write
-        // and its flush across successive handoffs before any publication.
-        slots[1].point_at(Some(Storage::default()));
-        rootfs::prepare_kifs_journal_checkpoint(
-            Box::new(slots[1].clone()),
-            identity,
-            Box::new(slots[0].clone()),
-        )
-        .unwrap();
+        // 2026-12-02: The checkpoint is already durable when the log is
+        // made. Fail each descriptor write and its flush across successive
+        // rotations before any publication.
         let rejected_log = Storage::default();
         rejected_log.fail(usize::from(generation - 1), Errno::ENOSPC);
-        slots[1].point_at(Some(rejected_log.clone()));
         assert_eq!(
-            rootfs::prepare_kifs_journal_log(Box::new(slots[1].clone()), Box::new(slots[2].clone())),
+            rootfs::rotate_kifs_v3_journal(
+                Box::new(Storage::default()),
+                Box::new(rejected_log.clone()),
+                identity,
+                |_| panic!("cannot publish without a log"),
+            ),
             Err(Errno::ENOSPC)
         );
         let log_creation = [Edge::Write(0), Edge::Write(BLOCK_BYTES as u64), Edge::Flush];
@@ -1721,39 +1649,27 @@ fn three_positioned_slots_sustain_repeated_journal_handoffs() {
             rejected_log.operations(),
             log_creation[..usize::from(generation)]
         );
-        assert_eq!(
-            rootfs::finish_kifs_journal_handoff(Ok(())),
-            Err(Errno::EINVAL)
-        );
         assert_eq!((checkpoint.image(), log.image(), authority.image()), previous);
         assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
 
         let next = Storage::default();
         let next_log = Storage::default();
-        slots[1].point_at(Some(next.clone()));
-        rootfs::prepare_kifs_journal_checkpoint(
-            Box::new(slots[1].clone()),
+        rootfs::rotate_kifs_v3_journal(
+            Box::new(next.clone()),
+            Box::new(next_log.clone()),
             identity,
-            Box::new(slots[0].clone()),
+            |_| {
+                authority.write_all_at(0, &identity)?;
+                authority.flush()
+            },
         )
         .unwrap();
-        slots[1].point_at(Some(next_log.clone()));
-        rootfs::prepare_kifs_journal_log(Box::new(slots[1].clone()), Box::new(slots[2].clone()))
-            .unwrap();
         let mut visible = [0; 1];
         assert_eq!(
             rootfs::read(handle, 0, &mut visible, |_, _| Err(Errno::EIO)),
             Ok(1)
         );
         assert_eq!(visible, [generation]);
-
-        // Record durable selection before reassigning the active handles.
-        slots[1].point_at(None);
-        authority.write_all_at(0, &identity).unwrap();
-        authority.flush().unwrap();
-        slots[0].point_at(Some(next.clone()));
-        slots[2].point_at(Some(next_log.clone()));
-        rootfs::finish_kifs_journal_handoff(Ok(())).unwrap();
         checkpoint.truncate(0).unwrap();
         checkpoint.flush().unwrap();
         log.truncate(0).unwrap();
@@ -1848,13 +1764,14 @@ fn full_journal_reclaims_closed_orphan_during_rotation() {
     assert_eq!(rootfs::sync_persistence(), Err(Errno::EAGAIN));
 
     let probe = Storage::default();
-    rootfs::prepare_kifs_journal_checkpoint(
-        Box::new(probe.clone()), TARGET, Box::new(Storage::default()),
-    ).unwrap();
-    let export = Storage::default();
-    assert_eq!(rootfs::compact_kifs_v3(export.clone()), Err(Errno::EBUSY));
-    assert!(export.image().is_empty());
-    rootfs::cancel_kifs_journal_handoff().unwrap();
+    let refused_log = Storage::default();
+    refused_log.fail(0, Errno::ENOSPC);
+    assert_eq!(
+        rootfs::rotate_kifs_v3_journal(Box::new(probe.clone()), Box::new(refused_log), TARGET, |_| {
+            panic!("a missing log must never publish authority");
+        }),
+        Err(Errno::ENOSPC)
+    );
     let reclaim_flush = probe.operations().iter().rposition(|edge| *edge == Edge::Flush).unwrap();
     let refused_reclaim = Storage::default();
     refused_reclaim.fail(reclaim_flush, Errno::ENOSPC);
@@ -1969,7 +1886,8 @@ fn mounted_journal_uses_one_checkpoint_root_selection() {
         let replicas: Vec<_> = checkpoint.take_reads().into_iter()
             .filter_map(|(offset, _)| (offset < 2 * BLOCK_BYTES as u64).then_some(offset))
             .collect();
-        assert_eq!(replicas, [0, BLOCK_BYTES as u64]);
+        // One page-cache read covers both replicas.
+        assert_eq!(replicas, [0]);
         assert_eq!(rootfs::lstat(b"/first").err(), Some(Errno::ENOENT));
         for path in [b"/moved".as_slice(), b"/alias"] {
             let stat = rootfs::lstat(path).unwrap();
@@ -2115,10 +2033,11 @@ fn acknowledged_ordered_mutations_survive_failed_checkpoint_and_retry() {
     let premature_target = Storage::default();
     storage.fail(2, Errno::ENOSPC);
     assert_eq!(
-        rootfs::prepare_kifs_journal_checkpoint(
+        rootfs::rotate_kifs_v3_journal(
             Box::new(premature_target.clone()),
+            Box::new(Storage::default()),
             TARGET,
-            Box::new(backing.clone()),
+            |_| panic!("cannot publish before the journal is saved"),
         ),
         Err(Errno::ENOSPC)
     );
@@ -2182,14 +2101,16 @@ fn acknowledged_ordered_mutations_survive_failed_checkpoint_and_retry() {
         let target = Storage::default();
         target.fail(at, Errno::ENOSPC);
         assert_eq!(
-            rootfs::prepare_kifs_journal_checkpoint(
-                Box::new(target.clone()), TARGET, Box::new(base.clone()),
+            rootfs::rotate_kifs_v3_journal(
+                Box::new(target.clone()),
+                Box::new(Storage::default()),
+                TARGET,
+                |_| panic!("cannot publish an incomplete checkpoint"),
             ),
             Err(Errno::ENOSPC),
             "checkpoint fault at {at}, {edge:?}"
         );
         assert_eq!(target.operations(), trace[..=at]);
-        assert_eq!(rootfs::finish_kifs_journal_handoff(Ok(())), Err(Errno::EINVAL));
         assert_eq!((base.image(), log.image()), (base_image.clone(), journal_image.clone()));
         verify();
 
@@ -2277,8 +2198,8 @@ fn live_namespace_reads_accepted_bytes_through_links_and_retries_sync() {
     verify();
 
     let target = Storage::default();
-    rootfs::compact_kifs_v3(target.clone()).unwrap();
-    let usage = KifsVolume::open(target, BASE).unwrap().usage();
+    export_image(target.clone()).unwrap();
+    let usage = KifsVolume::open(target, IMAGE).unwrap().usage();
     let free = usage.capacity_blocks - usage.allocated_blocks();
     assert_eq!(
         (usage.capacity_blocks, free, free),
@@ -2568,9 +2489,9 @@ fn mounted_journal_can_checkpoint_under_live_tail_pressure() {
     let free = rootfs::statfs(b"/").unwrap().f_bfree;
     let predecessor = (base.image(), log.image());
     let export = Storage::default();
-    rootfs::compact_kifs_v3(export.clone()).unwrap();
+    export_image(export.clone()).unwrap();
     assert_eq!((base.image(), log.image()), predecessor);
-    let volume = KifsVolume::open(export, BASE).unwrap();
+    let volume = KifsVolume::open(export, IMAGE).unwrap();
     let usage = volume.usage();
     assert_eq!(usage.capacity_blocks - usage.allocated_blocks(), free as u64);
     let mut exported = KifsNamespace::open(volume).unwrap();

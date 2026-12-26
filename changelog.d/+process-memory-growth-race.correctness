@@ -1,0 +1,1 @@
+**A threaded program close to its memory limit no longer fails to get memory that is still available.** If one thread grew the program's memory itself while Kandelo was growing it for another thread, for example for `mmap`, Kandelo could ask for more than the limit allows and give up. It now checks the size again and asks only for what is missing.

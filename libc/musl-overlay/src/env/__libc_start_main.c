@@ -65,6 +65,24 @@ static size_t kandelo_auxv[] = {
 	AT_NULL, 0,
 };
 
+/* musl's static startup makes the stack size a program's link requested,
+ * which `-z stack-size=` records in its PT_GNU_STACK header, the default for
+ * new threads, up to DEFAULT_STACK_MAX (src/env/__init_tls.c). Kandelo
+ * programs have no program headers. The SDK links the member defining
+ * __kandelo_stack_size_requested only when the link requested a size, which
+ * then is the main thread's stack. The SDK's own default main-thread stack is
+ * not a request, so it leaves threads at musl's default, as on Linux. */
+extern weak const char __kandelo_stack_size_requested;
+extern unsigned char __stack_low[], __stack_high[];
+
+static void init_default_thread_stack(void)
+{
+	size_t size = __stack_high - __stack_low;
+	if (!&__kandelo_stack_size_requested) return;
+	if (size > __default_stacksize)
+		__default_stacksize = size < DEFAULT_STACK_MAX ? size : DEFAULT_STACK_MAX;
+}
+
 void __init_libc(char **envp, char *pn)
 {
 	size_t i;
@@ -74,6 +92,7 @@ void __init_libc(char **envp, char *pn)
 
 	libc.auxv = kandelo_auxv;
 	libc.page_size = kandelo_auxv[1];
+	init_default_thread_stack();
 
 	/* Set minimal TLS metrics so pthread_create's __copy_tls can
 	 * correctly lay out struct pthread for new threads. LLVM Wasm TLS

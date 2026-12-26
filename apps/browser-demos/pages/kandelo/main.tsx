@@ -7,6 +7,8 @@ import { initializeTheme } from "./app/theme";
 import { SessionInvitationPreview } from "./app/SessionInvitationPreview";
 import { App } from "./app/App";
 import { SetupStatus } from "./app/SetupStatus";
+import { StorageTroubleshooter } from "./app/StorageTroubleshooter";
+import { runStoragePreflight } from "./app/storage-preflight";
 import { PERSISTENCE_RELEASE_WARNING } from "./app/PersistenceReleaseWarning";
 import { KernelHostProvider } from "./kernel-host/react";
 import type { KernelHost } from "./kernel-host";
@@ -50,7 +52,8 @@ const mount = (host: KernelHost, invitation: ReturnType<typeof sessionInvitation
 void (async () => {
   let invitation: ReturnType<typeof sessionInvitation> = null;
   let setupError: string | undefined;
-  const renderStatus = () => root.render(<SetupStatus error={setupError} />);
+  let setupFailure: unknown;
+  const renderStatus = () => root.render(<SetupStatus error={setupError} failure={setupFailure} />);
   renderStatus();
   const closePreview = () => { invitationOpen = false; renderStatus(); };
   const dismissPreview = () => { invitationDismissed = true; closePreview(); };
@@ -64,22 +67,28 @@ void (async () => {
       // than silently create a computer with different checking.
       throw new Error("experimentalPersistenceIntegrity=sha256 is no longer supported; persistent images always use CRC32C checks");
     }
-    if (requestedPersistenceMode !== null &&
-      requestedPersistenceMode !== "fixed" && requestedPersistenceMode !== "resizable") {
-      throw new Error("experimental persistence mode must be fixed or resizable");
+    if (requestedPersistenceMode !== null && requestedPersistenceMode !== "resizable") {
+      throw new Error("experimentalPersistenceMode is no longer supported; every saved computer can grow");
     }
-    if (requestedPersistenceMode !== null && experimentalPersistenceName === null) {
-      throw new Error("experimental persistence mode requires a computer name");
-    }
-    const experimentalPersistenceMode = requestedPersistenceMode === "resizable" ? "resizable" : "fixed";
     if (qs.has(COMPUTER_QUERY_PARAM) && (experimentalPersistenceName !== null || bootQuery.vfsImageUrl !== null || location.hash)) {
       throw new Error("A saved computer URL cannot also select another image, experimental computer, or boot link");
     }
+    // Warn before boot when this site's storage refuses writes or is nearly
+    // full: Firefox then cannot install the service worker, and no browser
+    // can save computers. The visitor decides whether to start anyway.
+    const storageWarning = await runStoragePreflight().catch(() => null);
+    if (storageWarning !== null) {
+      await new Promise<void>(resolve => {
+        const render = (facts = storageWarning.facts) => root.render(<div className="kstorage-page">
+          <StorageTroubleshooter problem={storageWarning.warning} facts={facts} onContinue={resolve}
+            onFactsChanged={next => render(next)} />
+        </div>);
+        render();
+      });
+      renderStatus();
+    }
     if (experimentalPersistenceName !== null && !window.confirm(
       `Experimental persistence for computer "${experimentalPersistenceName}"?\n\n` +
-      (experimentalPersistenceMode === "resizable"
-        ? "File creation, appends, and metadata changes use an experimental journal. "
-        : "Only overwrites within existing files persist. Creating files, appending, truncating, and renaming will fail. ") +
       "Data stays in this browser profile " +
       "and can be lost if site storage is cleared. Do not use valuable data.\n\n" + PERSISTENCE_RELEASE_WARNING,
     )) {
@@ -138,7 +147,6 @@ void (async () => {
         parameters: linkDescriptor?.boot.parameters ?? null,
         legacyScriptIgnored,
         experimentalPersistenceName,
-        experimentalPersistenceMode,
         deferActivityLaunch: activityInvitation !== undefined,
       }));
     mount(host, invitation);
@@ -147,6 +155,7 @@ void (async () => {
     // doesn't have to open devtools to find out why nothing rendered.
     const detail = err instanceof Error ? err.message : String(err);
     setupError = detail;
+    setupFailure = err;
     if (invitation && invitationOpen) {
       root.render(<SessionInvitationPreview invitation={invitation} close={closePreview} dismiss={dismissPreview} error={detail} />);
     } else renderStatus();

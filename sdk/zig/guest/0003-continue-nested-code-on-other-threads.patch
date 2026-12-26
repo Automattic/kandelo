@@ -1,0 +1,247 @@
+# Zig 0.17.1 inside Kandelo: continue deeply nested code on other threads.
+#
+# Purpose: after a set number of nested bodies, the recursive compiler passes
+# continue on a helper thread and wait for it (src/nested_stack.zig, called
+# from src/Sema.zig, src/Air/Legalize.zig, src/Air/Liveness.zig and
+# src/codegen/llvm/FuncGen.zig).
+#
+# Reason: a guest's calls use the engine's Worker stack, whose size no program
+# or page can set. In WebKit it is about 0.5 MB. Zig's build runner reads its
+# options with a 75-branch `else if` chain, which nests about 150 bodies in
+# every pass. Sema overflowed at 121 bodies, with 2.8 KB frames in WebKit's
+# baseline tier, so `zig build` died with SIGSEGV. A smaller Sema frame only
+# moved the overflow to Legalize, at 81 bodies of about 6 KB each in the
+# optimizing tier. Frame size depends on the tier, so shrinking frames leaves
+# no margin to rely on.
+#
+# Justification: every Kandelo thread is a Worker with its own stack, so
+# memory limits the depth of these passes. Clang (runWithSufficientStackSpace)
+# and rustc (the stacker crate) handle deep nesting the same way. The passes
+# keep no thread-local state they depend on, and the waiting thread does
+# nothing else meanwhile. Helpers are kept for the next call, so there are
+# only as many as the deepest nesting needs. Zig's parser and AstGen still
+# recurse on one stack: in WebKit a 150-branch chain compiled and a 300-branch
+# chain overflowed in AstGen.
+# apps/browser-demos/test/zig-partial-image.spec.ts runs `zig build`.
+#
+# Exit: drop this when Kandelo can move old activations off the engine stack
+# (docs/fork-instrumentation.md, "Possible future work"), or when upstream Zig
+# bounds the recursion of these passes.
+diff --git a/src/Air/Legalize.zig b/src/Air/Legalize.zig
+--- a/src/Air/Legalize.zig
++++ b/src/Air/Legalize.zig
+@@ -360,6 +360,9 @@ fn extraData(l: *const Legalize, comptime T: type, index: usize) @TypeOf(Air.ext
+ }
+ 
+ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
++    if (!nested_stack.enter(.air)) return nested_stack.onAnotherThread(legalizeBody, .{ l, body_start, body_len });
++    defer nested_stack.leave();
++
+     // In zig1, this function needs a lot of eval branch quota, because all of the inlined feature
+     // checks are comptime-evaluated (to ensure unused features are not included in the binary).
+     @setEvalBranchQuota(4000);
+@@ -4014,6 +4017,7 @@ inline fn wantSoftFloatScalar(l: *const Legalize, ty: Type) bool {
+ const Air = @import("../Air.zig");
+ const assert = std.debug.assert;
+ const dev = @import("../dev.zig");
++const nested_stack = @import("../nested_stack.zig");
+ const InternPool = @import("../InternPool.zig");
+ const Legalize = @This();
+ const std = @import("std");
+diff --git a/src/Air/Liveness.zig b/src/Air/Liveness.zig
+--- a/src/Air/Liveness.zig
++++ b/src/Air/Liveness.zig
+@@ -18,6 +18,7 @@ const Air = @import("../Air.zig");
+ const InternPool = @import("../InternPool.zig");
+ const Zcu = @import("../Zcu.zig");
+ const Type = @import("../Type.zig");
++const nested_stack = @import("../nested_stack.zig");
+ 
+ pub const Verify = @import("Liveness/Verify.zig");
+ 
+@@ -375,6 +376,9 @@ fn analyzeBody(
+     data: *LivenessPassData(pass),
+     body: []const Air.Inst.Index,
+ ) Allocator.Error!void {
++    if (!nested_stack.enter(.air)) return nested_stack.onAnotherThread(analyzeBody, .{ a, pass, data, body });
++    defer nested_stack.leave();
++
+     var i: usize = body.len;
+     while (i != 0) {
+         i -= 1;
+diff --git a/src/Sema.zig b/src/Sema.zig
+--- a/src/Sema.zig
++++ b/src/Sema.zig
+@@ -26,6 +26,7 @@ const LazySrcLoc = Zcu.LazySrcLoc;
+ const RangeSet = @import("RangeSet.zig");
+ const target_util = @import("target.zig");
+ const crash_report = @import("crash_report.zig");
++const nested_stack = @import("nested_stack.zig");
+ const build_options = @import("build_options");
+ const Compilation = @import("Compilation.zig");
+ const InternPool = @import("InternPool.zig");
+@@ -1111,6 +1112,9 @@ fn analyzeBodyInner(
+     block: *Block,
+     body: []const Zir.Inst.Index,
+ ) CompileError!void {
++    if (!nested_stack.enter(.sema)) return nested_stack.onAnotherThread(analyzeBodyInner, .{ sema, block, body });
++    defer nested_stack.leave();
++
+     const pt = sema.pt;
+     const zcu = pt.zcu;
+     const comp = zcu.comp;
+diff --git a/src/codegen/llvm/FuncGen.zig b/src/codegen/llvm/FuncGen.zig
+--- a/src/codegen/llvm/FuncGen.zig
++++ b/src/codegen/llvm/FuncGen.zig
+@@ -318,6 +318,9 @@ pub fn genMainBody(fg: *FuncGen) TodoError!void {
+ }
+ 
+ fn genBody(self: *FuncGen, body: []const Air.Inst.Index, coverage_point: Air.CoveragePoint) TodoError!void {
++    if (!nested_stack.enter(.air)) return nested_stack.onAnotherThread(genBody, .{ self, body, coverage_point });
++    defer nested_stack.leave();
++
+     const o = self.object;
+     const zcu = self.object.zcu;
+     const ip = &zcu.intern_pool;
+@@ -8475,6 +8478,7 @@ const InternPool = @import("../../InternPool.zig");
+ const Value = @import("../../Value.zig");
+ const Type = @import("../../Type.zig");
+ const codegen = @import("../../codegen.zig");
++const nested_stack = @import("../../nested_stack.zig");
+ 
+ const target_util = @import("../../target.zig");
+ const libcFloatPrefix = target_util.libcFloatPrefix;
+diff --git a/src/nested_stack.zig b/src/nested_stack.zig
+new file mode 100644
+--- /dev/null
++++ b/src/nested_stack.zig
+@@ -0,0 +1,129 @@
++//! Lets the compiler's recursive passes nest deeper than one engine stack.
++//!
++//! A Kandelo program's calls use the stack of the JavaScript engine's Worker,
++//! which the program can neither measure nor enlarge. Every `else if` nests
++//! two more bodies in each pass, and in WebKit about 80 to 120 bodies fill
++//! that stack. Each thread is another Worker with a stack of its own, so
++//! after a set number of nested bodies a pass continues on a helper thread
++//! and waits for it. A pass and its helpers never run at the same time.
++const std = @import("std");
++const builtin = @import("builtin");
++const c = std.c;
++
++const enabled = builtin.os.tag == .kandelo and !builtin.single_threaded;
++
++/// How many nested bodies one thread takes before the next one continues.
++pub const Limit = enum(u32) {
++    /// Declarations analyze each other through nested bodies too, commonly
++    /// more than 32 deep. A lower limit changes threads often in any build.
++    sema = 48,
++    /// Passes over one function's AIR nest only as deep as its source, but
++    /// WebKit's optimizing compiler gives them frames of about 6 KB.
++    air = 24,
++};
++
++/// Linear-memory stack for the bodies one helper takes.
++const stack_size = 8 << 20;
++
++threadlocal var bodies: u32 = 0;
++
++/// Call at the start of a function that recurses into nested bodies. If this
++/// returns `false`, return `onAnotherThread` of the same call instead of doing
++/// it here. Otherwise call `leave` when done.
++pub inline fn enter(limit: Limit) bool {
++    if (!enabled) return true;
++    if (bodies >= @backingInt(limit)) return false;
++    bodies += 1;
++    return true;
++}
++
++pub inline fn leave() void {
++    if (enabled) bodies -= 1;
++}
++
++/// Calls `function` on another thread and returns its result.
++pub noinline fn onAnotherThread(
++    comptime function: anytype,
++    args: anytype,
++) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
++    const Result = @typeInfo(@TypeOf(function)).@"fn".return_type.?;
++    const Call = struct {
++        args: *const @TypeOf(args),
++        result: Result,
++
++        fn run(context: *anyopaque) void {
++            const call: *@This() = @ptrCast(@alignCast(context));
++            call.result = @call(.auto, function, call.args.*);
++        }
++    };
++    const helper = Helper.acquire() orelse {
++        // There is no room for another thread. This stack may still suffice.
++        const outer = bodies;
++        bodies = 0;
++        defer bodies = outer;
++        return @call(.auto, function, args);
++    };
++    var call: Call = .{ .args = &args, .result = undefined };
++    helper.runAndRelease(.{ .run = Call.run, .context = &call });
++    return call.result;
++}
++
++/// A thread that takes one call after another and lives as long as the
++/// compiler. In WebKit, `zig build` took about 8% longer with a new thread for
++/// every call.
++const Helper = struct {
++    const Job = struct { run: *const fn (*anyopaque) void, context: *anyopaque };
++
++    /// Signaled when `job` changes. Only the helper or its caller waits.
++    changed: c.pthread_cond_t = .{},
++    job: ?Job = null,
++    next_idle: ?*Helper = null,
++
++    /// Guards `idle` and every helper's fields.
++    var mutex: c.pthread_mutex_t = .{};
++    var idle: ?*Helper = null;
++
++    fn acquire() ?*Helper {
++        {
++            _ = c.pthread_mutex_lock(&mutex);
++            defer _ = c.pthread_mutex_unlock(&mutex);
++            if (idle) |helper| {
++                idle = helper.next_idle;
++                return helper;
++            }
++        }
++        const helper = std.heap.c_allocator.create(Helper) catch return null;
++        helper.* = .{};
++        const thread = std.Thread.spawn(.{ .stack_size = stack_size }, serve, .{helper}) catch {
++            std.heap.c_allocator.destroy(helper);
++            return null;
++        };
++        thread.detach();
++        return helper;
++    }
++
++    fn runAndRelease(helper: *Helper, job: Job) void {
++        _ = c.pthread_mutex_lock(&mutex);
++        defer _ = c.pthread_mutex_unlock(&mutex);
++        helper.job = job;
++        _ = c.pthread_cond_signal(&helper.changed);
++        while (helper.job != null) _ = c.pthread_cond_wait(&helper.changed, &mutex);
++        helper.next_idle = idle;
++        idle = helper;
++    }
++
++    fn serve(helper: *Helper) void {
++        _ = c.pthread_mutex_lock(&mutex);
++        while (true) {
++            const job = helper.job orelse {
++                _ = c.pthread_cond_wait(&helper.changed, &mutex);
++                continue;
++            };
++            _ = c.pthread_mutex_unlock(&mutex);
++            job.run(job.context);
++            _ = c.pthread_mutex_lock(&mutex);
++            helper.job = null;
++            _ = c.pthread_cond_signal(&helper.changed);
++        }
++    }
++};

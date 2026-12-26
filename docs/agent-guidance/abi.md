@@ -97,18 +97,9 @@ git diff abi/snapshot.json
 bash scripts/check-abi-version.sh
 ```
 
-After a version bump, a change to the program extension registry, or a change
-to artifact admission policy, also run `bash scripts/build-resolve-binary-bundle.sh`
-and `bash scripts/test-resolve-binary-bundle.sh`. The committed standalone
-resolver embeds the generated ABI constants and admission policy. A stale
-bundle can leave shell build and conformance entry points rejecting artifacts
-that the TypeScript resolver accepts. The targeted host check verifies the
-committed bundle against a fresh build.
-
-If `ABI_VERSION` changes, expect package-release consequences: existing package
-archives for the prior ABI do not satisfy the new ABI, package indexes resolve
-through `binaries-abi-v{abi}`, and ABI-bound VFS images/packages need
-rebuilding or republishing through the normal package flow.
+If `ABI_VERSION` changes, every package cache key changes with it: packages and
+VFS images built for the prior ABI do not satisfy the new one and are rebuilt
+from source through the normal package flow.
 
 Do not add compatibility shims for stale ABI artifacts unless the compatibility
 boundary is explicit, documented, and intentionally supported. Legacy Asyncify

@@ -24,7 +24,9 @@ pub mod module_exception_codec;
 pub mod module_gc_codec;
 pub mod native;
 pub mod original_artifact;
+pub mod pipeline;
 mod progress;
+pub mod resume_map;
 pub mod runtime;
 pub mod sink;
 pub mod static_reference_catalog;
@@ -67,6 +69,34 @@ pub struct Options {
     /// For a program that can dlopen (with facts): which side-module entries
     /// the instrumented main program is prepared for. See [`SideModules`].
     pub side_modules: SideModules,
+    /// How saved frames are resumed. See [`ResumeMode`].
+    pub resume: ResumeMode,
+}
+
+/// `--resume`: how a fork-capable program's saved frames are resumed.
+///
+/// WHY two modes: replay code slows every function a fork can reach, fork or
+/// no fork, so programs resume on demand by default
+/// (`docs/fork-instrumentation.md`, "On-demand resume"). `Replay` remains for
+/// a program that must fork without the host generating code, or whose stack
+/// crosses side modules built with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ResumeMode {
+    /// Every activation carries replay code that re-enters it from a frame.
+    Replay,
+    /// Activations carry capture code only, plus a resume map. The output
+    /// must not be optimized afterwards, so that the map stays exact.
+    #[default]
+    OnDemand,
+}
+
+impl ResumeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::OnDemand => "on-demand",
+        }
+    }
 }
 
 /// `--side-modules`: what the instrumented main program assumes about the
@@ -105,6 +135,17 @@ impl Default for Options {
             facts: true,
             effective_types: true,
             side_modules: SideModules::default(),
+            resume: ResumeMode::default(),
+        }
+    }
+}
+
+impl Options {
+    /// The default options with [`ResumeMode::Replay`].
+    pub fn replay() -> Self {
+        Self {
+            resume: ResumeMode::Replay,
+            ..Self::default()
         }
     }
 }
@@ -169,11 +210,19 @@ pub fn analyze(input: &[u8], opts: &Options) -> Result<Analysis> {
 /// can remain live beside a fork-capable activation, so their mutable globals,
 /// tables, and segment lifetimes remain part of the child process image.
 ///
-/// Uses the native backend. This convenience API copies the final artifact
-/// into a Vec; use `native::instrument` or the CLI for file-backed output.
+/// Uses the native backend. This convenience API copies the final artifact,
+/// with its resume map and names, into a Vec; use `pipeline::run` or the CLI
+/// for file-backed output.
 pub fn instrument(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
-    let artifact = native::instrument(input, opts, Default::default())?;
-    Ok(artifact.bytes.bytes().to_vec())
+    let limits = native::Limits::default();
+    let artifact = native::instrument(input, opts, limits)?;
+    let Some(map) = &artifact.resume_map else {
+        return Ok(artifact.bytes.bytes().to_vec());
+    };
+    let storage = &artifact_io::TemporarySpoolStorage;
+    let (complete, _) =
+        resume_map::attach(&artifact.bytes, map, true, limits.output_bytes, storage)?;
+    Ok(complete.bytes().to_vec())
 }
 
 /// What [`instrument`] would instrument, without rewriting the module.

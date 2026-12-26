@@ -4,14 +4,13 @@
 //!
 //! ```text
 //! wasm-fork-instrument <input.wasm> -o <output.wasm> [--entry kernel.kernel_fork]
-//!                      [--post-optimize Os|O1|O2|O3|Oz|none] [--keep-names]
+//!                      [--resume on-demand|replay] [--keep-names]
+//!                      [--post-optimize Os|O1|O2|O3|Oz|none]
 //! ```
 //!
-//! After instrumenting, the CLI runs Binaryen's `wasm-opt` over the result
-//! (`$WASM_OPT`, else `wasm-opt` on PATH). Inputs are expected to be
-//! optimized already, so the full pipeline is wasm-opt -> instrument ->
-//! wasm-opt: the first pass shrinks the call graph the instrumenter has to
-//! cover, and this second pass cleans up the code the instrumenter adds.
+//! Inputs are expected to be optimized already. With `--resume replay`, the
+//! CLI also runs Binaryen's `wasm-opt` (`$WASM_OPT`, else `wasm-opt` on PATH)
+//! over the result, to clean up the code the instrumenter adds.
 //!
 //! Exits non-zero with a human-readable error on any failure (parse,
 //! validation, or instrumentation). Errors include the input file path
@@ -23,8 +22,7 @@ use clap::Parser;
 mod io;
 #[path = "cli/options.rs"]
 mod options;
-#[path = "cli/transform.rs"]
-mod transform;
+use fork_instrument::pipeline;
 use options::Cli;
 
 use fork_instrument::{
@@ -202,49 +200,44 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // The SDK link step guards a program it does not expect to be
-    // instrumented, such as one that maps side modules, or a side module.
-    // Optimizing after instrumentation would rewrite those checks past
-    // recognition, and the transform would add a second check after each.
-    // Remove them first; the transform adds them back once, last.
-    // Removing them moves code, and DWARF with it, so the source map built
-    // from that DWARF below stays right.
-    let unguarded = if fork_instrument::native::participates(input, &cli.entry)? {
-        stack_check::unguard(input)
-            .map_err(|error| anyhow::anyhow!(error))
-            .with_context(|| format!("removing link-time shadow-stack checks from {input_name}"))?
-            .map(|plain| {
-                if let Some(reason) = &plain.dwarf_removed {
-                    eprintln!("wasm-fork-instrument: removed DWARF from {input_name}: {reason}");
-                }
-                fork_instrument::artifact_io::MappedArtifact::snapshot(
-                    std::io::Cursor::new(plain.module),
-                    cli.max_output_bytes,
-                )
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    // Remove the SDK link step's shadow-stack checks first (see
+    // `pipeline::unguard`); the pipeline adds them back once, last.
+    let unguarded =
+        pipeline::unguard(input, &cli.entry, &input_name, cli.max_output_bytes)?;
     let source = unguarded.as_ref().unwrap_or(&snapshot);
     let input = source.bytes();
+    let wasm_opt = pipeline::default_wasm_opt();
     let preoptimized = cli.pre_optimize.as_deref().map(|level| {
-        transform::preoptimize(source, level, cli.max_output_bytes)
+        pipeline::preoptimize(source, level, &wasm_opt, cli.max_output_bytes)
             .with_context(|| format!("pre-optimizing {input_name}"))
     }).transpose()?;
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());
     let opts = Options {
         entry_import: cli.entry,
-        // The sink refinements use source-level libc shapes that inlining
-        // can erase. Keep the full fork closure for explicitly rewritten Wasm.
-        sinks: !cli.no_sinks && preoptimized.is_none(),
-        facts: !cli.no_facts && preoptimized.is_none(),
+        // `preoptimize` drops the facts and their code hash with the code they
+        // described, so the sink analysis runs without either
+        // (`SinkPolicy::linked_code`).
+        sinks: !cli.no_sinks,
+        facts: !cli.no_facts,
         effective_types: !cli.no_effective_types,
         side_modules: if cli.side_modules == "assume-all-entries-fork-returning" {
             fork_instrument::SideModules::AssumeAllEntriesForkReturning
         } else {
             fork_instrument::SideModules::TracedEntries
         },
+        resume: if cli.resume == "on-demand" {
+            fork_instrument::ResumeMode::OnDemand
+        } else {
+            fork_instrument::ResumeMode::Replay
+        },
+    };
+    let post_optimize = match (opts.resume, cli.post_optimize.as_deref()) {
+        (resume, None) => pipeline::default_post_optimize(resume),
+        (fork_instrument::ResumeMode::OnDemand, Some(level)) if level != "none" => anyhow::bail!(
+            "--post-optimize={level} needs --resume=replay: the resume map of on-demand \
+             output names exact offsets in the instrumented code"
+        ),
+        (_, Some(level)) => level,
     };
 
     if cli.sink_report {
@@ -334,11 +327,12 @@ fn main() -> Result<()> {
         )?;
         return retained.publish(output, permissions);
     }
-    let artifact = transform::run(
+    let artifact = pipeline::run(
         input,
         &opts,
-        transform::Settings {
-            optimize: &cli.post_optimize,
+        pipeline::Settings {
+            optimize: post_optimize,
+            wasm_opt: &wasm_opt,
             keep_names: cli.keep_names,
             debug_map: cli.debug_map,
             debug_map_if_present: cli.debug_map_if_present,

@@ -50,7 +50,7 @@ impl RawRegular {
         } else if crate::tmpfs::is_tmpfs_file_handle(self.handle) {
             crate::tmpfs::fstat(self.handle)
         } else {
-            host.host_fstat(self.handle)
+            crate::hostdir::fstat(host, self.handle)
         }
     }
 

@@ -45,12 +45,13 @@ import { resolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import type { SyscallTraceEvent } from '../src/kernel-worker';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
-import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { packagePrefixForBinary } from './package-prefix';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { sessionRootfs } from './wlroots-session';
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15, SIGKILL = 9;
@@ -82,8 +83,8 @@ function isBoRead(r: DisplayRecord): boolean {
  * a damaged frame. */
 function typeEcho(host: NodeKernelHost): void {
   for (const code of [KEY_E, KEY_C, KEY_H, KEY_O, KEY_ENTER]) {
-    host.injectInputEventBatch([{ device: 0, ev_type: EV_KEY, code, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-    host.injectInputEventBatch([{ device: 0, ev_type: EV_KEY, code, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+    host.reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
+    host.reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
   }
 }
 // include/uapi/drm/drm.h
@@ -263,7 +264,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   const sab = new SharedArrayBuffer(64);
   host.kmsSetDisplaySize(1, 640, 480);
   host.kmsAttachStats(1, sab);
-  host.setInputCanvasDims(640, 480);
+  host.reportInput(evdevRangeRecord(640, 480));
   const stats = new Int32Array(sab);
   // Every ioctl, and the last 64 syscalls of any kind for a failure's detail.
   const recent: SyscallTraceEvent[] = [];
@@ -373,8 +374,9 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(scanouts.filter(r => r.display[2] !== SCANOUT_KGPU), m.detail()).toEqual([]);
       const cursorBo = () => displayRecords(m).some(r => r.display[0] === DISPLAY_CURSOR && isBoRead(r));
       await until(() => {
-        m.host.injectInputEventBatch([{ device: 1, ev_type: EV_REL, code: REL_X, value: 7 },
-          { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        m.host.reportInput(evdevRecords([1, EV_REL, REL_X, 7],
+          [1, EV_SYN, SYN_REPORT, 0]
+));
         return cursorBo();
       }, 60_000, m.detail);
       // The renderer is GLES2 on kandelo-gl: Foot's wl_shm buffer reached
@@ -599,7 +601,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       // Sway's textures of the client's buffers. The exception is the
       // backend's black texture of a target, a 1x1 (0, 0, 0, 255) that an
       // unbound unit samples, made once and shared by every context for
-      // the worker's life (webgl2-backend.ts `blackTexture`).
+      // the worker's life (webgl/mod.rs `black_texture`).
       const killedAt = Date.now();
       expect(await m.host.signalProcess(client.pid, SIGKILL)).toBe(true);
       await within(client.exit, 30_000, 'the client exit after SIGKILL');
@@ -742,8 +744,9 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // Sway tiles ScummVM to the right of Foot. Its launcher answers
       // pointer motion over it with a new frame, which Sway composites.
       const framesBeforeInput = frames().length;
-      const pointAt = (x: number, y: number) => m.host.injectInputEventBatch([{ device: 1, ev_type: EV_ABS, code: ABS_X, value: x },
-        { device: 1, ev_type: EV_ABS, code: ABS_Y, value: y }, { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      const pointAt = (x: number, y: number) => m.host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x],
+        [1, EV_ABS, ABS_Y, y], [1, EV_SYN, SYN_REPORT, 0]
+));
       let step = 0;
       await until(() => {
         step++;
@@ -761,7 +764,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // objects and Sway's textures of its buffers. The one exception is
       // the backend's black texture of a target, a 1x1 (0, 0, 0, 255)
       // that an unbound unit samples, made once and shared by every
-      // context for the worker's life (webgl2-backend.ts `blackTexture`).
+      // context for the worker's life (webgl/mod.rs `black_texture`).
       // The total is not compared with the count before the client came:
       // Sway lays Foot out again afterwards, and its new buffers and its
       // title text are new objects of Sway's own.

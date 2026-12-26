@@ -120,7 +120,7 @@ pub struct SinkInterpreter<'p, 's, 'a> {
     plan: &'p PolicyPlan<'p, 's, 'a>,
     bodies: CachedBodies<'p, 'a>,
     limits: InterpreterLimits,
-    remaining: usize,
+    remaining: crate::limits::Work,
     escaped: Vec<bool>,
     cache: Cache,
     resolved_targets: ResolvedTargetCache,
@@ -160,7 +160,7 @@ impl<'p, 's, 'a> FrozenSinkInterpreter<'p, 's, 'a> {
         body: &FunctionIr<'a>,
         options: Options<'_>,
         specialize: bool,
-        work: usize,
+        work: crate::limits::Work,
     ) -> Result<Evaluation> {
         self.inner
             .evaluate_stable(body, &self.summaries, options, specialize, work)
@@ -171,7 +171,7 @@ impl<'p, 's, 'a> FrozenSinkInterpreter<'p, 's, 'a> {
         body: &FunctionIr<'a>,
         options: Options<'_>,
         specialize: bool,
-        work: usize,
+        work: crate::limits::Work,
     ) -> Result<Evaluation> {
         self.inner
             .evaluate(body, &self.summaries, options, specialize, work)
@@ -244,13 +244,13 @@ impl<'p, 's, 'a> SinkInterpreter<'p, 's, 'a> {
         summaries: &[Summary],
         mut options: Options<'_>,
         specialize: bool,
-        work: usize,
+        work: crate::limits::Work,
     ) -> Result<Evaluation> {
         ensure!(
             !options.child,
             "child evaluation requires refreshed normal states"
         );
-        let mut used = 0usize;
+        let mut used: crate::limits::Work = 0;
         loop {
             let remaining = work
                 .checked_sub(used)
@@ -272,7 +272,7 @@ impl<'p, 's, 'a> SinkInterpreter<'p, 's, 'a> {
         summaries: &[Summary],
         options: Options<'_>,
         specialize: bool,
-        work: usize,
+        work: crate::limits::Work,
     ) -> Result<Evaluation> {
         ensure!(
             summaries.len() == self.escaped.len(),
@@ -606,7 +606,7 @@ mod tests {
         let summaries = interpreter.normal_summaries(Default::default()).unwrap();
         let mut frozen = interpreter.freeze(summaries.functions).unwrap();
         let body = scan.body_provider(Default::default()).load(2).unwrap();
-        let work = usize::MAX / 4;
+        let work = crate::limits::Work::MAX / 4;
         let first = frozen
             .evaluate(&body, Options::default(), true, work)
             .unwrap();
@@ -677,7 +677,7 @@ mod tests {
             3
         ];
         let mut frozen = interpreter.freeze(summaries).unwrap();
-        frozen.inner.remaining = usize::MAX / 4;
+        frozen.inner.remaining = crate::limits::Work::MAX / 4;
         frozen
             .inner
             .specialized(1, &[Value::Constant(41)], &frozen.summaries, 1)

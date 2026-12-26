@@ -403,3 +403,30 @@ fn side_module_preserves_dylink_and_imports_the_process_stack() {
         walrus::ImportKind::Global(_)
     ));
 }
+
+/// The SDK's stack guard calls this function when a frame does not fit, so a
+/// frame of its own would not fit either and would call it again.
+#[test]
+fn leaves_the_stack_overflow_handler_without_a_frame() {
+    let wat = fixture(
+        r#"
+      (func $report (param i32))
+      (func $__kandelo_stack_overflow (export "__kandelo_stack_overflow") (param $pointer i32)
+        (local $alternate i32)
+        local.get $pointer
+        local.set $alternate
+        local.get $alternate
+        call $report
+        unreachable)
+      (func $caller (param i32)
+        local.get 0
+        call $report)
+"#,
+    );
+    let bytes = spill_wat(&wat);
+    validate(&bytes);
+    let module = module(&bytes);
+    assert_eq!(count_stack_pointer_sets(&module, "__kandelo_stack_overflow"), 0);
+    assert_eq!(count_i32_store_offsets(&module, "__kandelo_stack_overflow", 0), 0);
+    assert_eq!(count_i32_store_offsets(&module, "caller", 0), 1);
+}

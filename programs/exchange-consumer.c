@@ -108,13 +108,13 @@ static int publish_upper(const char *input_path, const char *name, const char *i
     /* Publishing an open file would let its bytes change under the host. */
     expect_errno("publish while open", rename(work, outbox), EBUSY);
     close(out);
-    if (rename(work, outbox) != 0) { fail("publish"); close(clone); return -1; }
-
-    /* Published outputs are frozen and carry their own ID. */
-    expect_errno("write a published output", open(outbox, O_WRONLY), EPERM);
+    /* The ID is known before publishing, after which the host may remove the
+     * output at any time. The tests' host holds it until the batch settles. */
     char id[64];
-    ssize_t id_length = getxattr(outbox, "user.kandelo.id", id, sizeof id - 1);
+    ssize_t id_length = getxattr(work, "user.kandelo.id", id, sizeof id - 1);
     if (id_length < 0) fail("output id"); else id[id_length] = '\0';
+    if (rename(work, outbox) != 0) { fail("publish"); close(clone); return -1; }
+    expect_errno("write a published output", open(outbox, O_WRONLY), EPERM);
     printf("EXCH_PUBLISHED name=upper-%s id=%s\n", name, id_length < 0 ? "?" : id);
     close(clone); /* ends the session; work/<n>/ goes with it */
     return 0;

@@ -1,9 +1,9 @@
 import { ERRNO } from "../../../host/src/generated/abi";
 import type { PersistentOverlayStorage } from "../../../host/src/vfs/overlay-storage";
 
-export type PositionedImageTarget = Omit<PersistentOverlayStorage, "close">;
+export type PositionedImageTarget = Omit<PersistentOverlayStorage, "close" | "truncate">;
 
-function failure(error: unknown): number {
+export function positionedFailure(error: unknown): number {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === "string" && Object.hasOwn(ERRNO, code)) {
     return -(ERRNO as Record<string, number>)[code];
@@ -20,15 +20,14 @@ export class PositionedImageTargets {
   constructor(private readonly memory: () => WebAssembly.Memory | undefined) {}
 
   attach(target: PositionedImageTarget): number {
-    if (this.active !== null || this.attaching) throw new Error("Persistent image target is busy");
-    if (this.nextToken > 0xffff_ffff) throw new Error("Persistent image target tokens exhausted");
+    if (this.active !== null || this.attaching) throw new Error("Image target is busy");
+    if (this.nextToken > 0xffff_ffff) throw new Error("Image target tokens exhausted");
     this.attaching = true;
     try {
       const snapshot = Object.freeze({
         len: target.len.bind(target),
         readExactAt: target.readExactAt.bind(target),
         writeAllAt: target.writeAllAt.bind(target),
-        truncate: target.truncate.bind(target),
         flush: target.flush.bind(target),
       });
       const token = this.nextToken++;
@@ -38,7 +37,7 @@ export class PositionedImageTargets {
   }
 
   detach(token: number): void {
-    if (this.active?.token !== token) throw new Error("Persistent image target owner mismatch");
+    if (this.active?.token !== token) throw new Error("Image target owner mismatch");
     this.active = null;
   }
 
@@ -69,7 +68,7 @@ export class PositionedImageTargets {
         const size = this.target(token).len();
         if (!Number.isSafeInteger(size) || size < 0) return BigInt(-ERRNO.EOVERFLOW);
         return BigInt(size);
-      } catch (error) { return BigInt(failure(error)); }
+      } catch (error) { return BigInt(positionedFailure(error)); }
     },
     host_image_target_write: (token: number, offset: bigint, pointer: number, length: number): number => {
       try {
@@ -79,7 +78,7 @@ export class PositionedImageTargets {
         if (!Number.isSafeInteger(position + bytes.length)) return -ERRNO.EOVERFLOW;
         if (target.writeAllAt(position, bytes) !== undefined) return -ERRNO.EIO;
         return bytes.length;
-      } catch (error) { return failure(error); }
+      } catch (error) { return positionedFailure(error); }
     },
     host_image_target_read: (token: number, offset: bigint, pointer: number, length: number): number => {
       try {
@@ -89,15 +88,11 @@ export class PositionedImageTargets {
         if (!Number.isSafeInteger(position + bytes.length)) return -ERRNO.EOVERFLOW;
         if (target.readExactAt(position, bytes) !== undefined) return -ERRNO.EIO;
         return bytes.length;
-      } catch (error) { return failure(error); }
-    },
-    host_image_target_truncate: (token: number, length: bigint): number => {
-      try { return this.target(token).truncate(this.position(length)) === undefined ? 0 : -ERRNO.EIO; }
-      catch (error) { return failure(error); }
+      } catch (error) { return positionedFailure(error); }
     },
     host_image_target_flush: (token: number): number => {
       try { return this.target(token).flush() === undefined ? 0 : -ERRNO.EIO; }
-      catch (error) { return failure(error); }
+      catch (error) { return positionedFailure(error); }
     },
   };
 }

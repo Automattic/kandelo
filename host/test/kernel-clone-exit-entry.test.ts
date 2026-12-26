@@ -27,26 +27,35 @@ import {
   PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
+import { emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
+import { reportEnds } from "./support/ended-processes";
 
 const CLONE_PARENT_SETTID = 0x0010_0000;
 const ENOMEM = 12;
 const KERNEL_EXPORT_NAMES = [
   "kernel_commit_process_exit",
   "kernel_dequeue_signal",
+  "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_get_memory_pages",
   "kernel_get_parent_pid",
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
+  "kernel_get_process_exit_status",
   "kernel_get_process_state",
+  "kernel_give_back_thread_slot",
   "kernel_handle_channel",
-  "kernel_inject_mouse_event",
-  "kernel_input_event",
+  "kernel_hold_if_stopped",
+  "kernel_input_report",
   "kernel_set_current_tid",
-  "kernel_set_input_canvas_dims",
+  "kernel_syscall_history",
+  "kernel_syscall_history_forget",
   "kernel_take_process_timer_cleanup",
+  "kernel_thread_create",
   "kernel_thread_exit",
+  "kernel_thread_launch_failed",
+  "kernel_trace_syscall",
+  "kernel_wait_next_timeout_ns",
 ] as const;
 
 afterEach(() => {
@@ -110,14 +119,22 @@ function makeHarness(
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
     kernel_handle_channel: () => 0,
-    kernel_inject_mouse_event: () => 0,
-    kernel_input_event: () => 0,
+    kernel_input_report: () => 0,
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
-    kernel_set_input_canvas_dims: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_wait_next_timeout_ns: () => -1n,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => 73,
+      implementations.kernel_thread_exit as undefined | (() => number)),
     kernel_thread_exit: () => 0,
     ...implementations,
   };
+  reportEnds(mutableImplementations, kernelMemory, () => 0);
   const gate = new KernelEntryGate();
   const rawInstance = createKernelScratchTestInstance(
     pointerWidth,
@@ -144,8 +161,6 @@ function makeHarness(
     activeChannels: [channel],
     channelTids: new Map([[`${channel.pid}:${channel.channelOffset}`, channel.pid]]),
     currentHandlePid: 0,
-    execHandoffPids: new Set<number>(),
-    hostReaped: new Set<number>(),
     pendingPipeReaders: new Map(),
     pendingPipeWriters: new Map(),
     pendingPollRetries: new Map(),
@@ -156,14 +171,9 @@ function makeHarness(
       execGeneration: 0n,
       channels: [channel],
       ptrWidth: pointerWidth,
-      explicitMaxAddr: true,
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    syscallTraceCap: 64,
-    syscallTraceEnabled: false,
-    syscallTraceRing: [],
-    threadForkContexts: new Map(),
     usePolling: true,
   });
   worker.testAuthority.initializeKernelForTest({
@@ -235,12 +245,6 @@ describe("clone and exit entry authority", () => {
     const onExit = vi.fn();
     const harness = makeHarness(4, { onExit, onClone: () => launch }, {
       kernel_thread_exit: rollback,
-      kernel_handle_channel: (pointer: number | bigint) => {
-        const view = new DataView(harness.kernelMemory.buffer, Number(pointer));
-        view.setBigInt64(CH_RETURN, 73n, true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      },
     });
     harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: vi.fn() });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -337,7 +341,7 @@ describe("clone and exit entry authority", () => {
     expect(commit).toHaveBeenCalledExactlyOnceWith(7);
     expect(onExit).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 7);
     expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(harness.worker.hostReaped.has(harness.channel.pid)).toBe(true);
+    expect(harness.worker.processes.get(harness.channel.pid).ended).toBe(7);
   });
 
   it.each([
@@ -359,12 +363,6 @@ describe("clone and exit entry authority", () => {
         order.push("Rust rollback");
         expect(pid).toBe(harness.channel.pid);
         expect(removedTid).toBe(tid);
-        expect(
-          new DataView(harness.channel.memory.buffer).getInt32(
-            parentTidPointer,
-            true,
-          ),
-        ).toBe(0);
         try {
           harness.worker.getKernelMemoryPages();
         } catch (error) {
@@ -393,16 +391,14 @@ describe("clone and exit entry authority", () => {
         { onClone },
         {
           kernel_get_memory_pages: getMemoryPages,
-          kernel_handle_channel: (pointer: number | bigint) => {
-            order.push("Rust clone allocation");
-            const view = new DataView(harness.kernelMemory.buffer);
-            view.setBigInt64(Number(pointer) + CH_RETURN, BigInt(tid), true);
-            view.setUint32(Number(pointer) + CH_ERRNO, 0, true);
-            return 0;
-          },
           kernel_thread_exit: threadExit,
         },
       );
+      const create = harness.implementations.kernel_thread_create as (...request: unknown[]) => number;
+      harness.implementations.kernel_thread_create = (...request: unknown[]) => {
+        order.push("Rust clone allocation");
+        return create(...request);
+      };
       const processView = new DataView(harness.channel.memory.buffer);
       processView.setUint32(CH_DATA, 11, true);
       processView.setUint32(CH_DATA + 4, 22, true);
@@ -435,6 +431,7 @@ describe("clone and exit entry authority", () => {
       );
       expect(getMemoryPages).toHaveBeenCalledOnce();
       expect(threadExit).toHaveBeenCalledOnce();
+      expect(processView.getInt32(parentTidPointer, true)).toBe(0);
       expect(channelResult(harness.channel)).toEqual({
         status: CHANNEL_STATUS_COMPLETE,
         result: -1,
@@ -451,7 +448,7 @@ describe("clone and exit entry authority", () => {
     async (_name, pointerWidth) => {
       const order: string[] = [];
       const mouse = vi.fn(() => {
-        order.push("queued mouse ingress");
+        order.push("queued input ingress");
         return 0;
       });
       const getMemoryPages = vi.fn(() => 512);
@@ -463,7 +460,7 @@ describe("clone and exit entry authority", () => {
         orderAtCallback = [...order];
         expect(pid).toBe(harness.channel.pid);
         expect(status).toBe(7);
-        expect(harness.worker.hostReaped.has(pid)).toBe(true);
+        expect(harness.worker.processes.get(pid).ended).toBe(7);
         expect(channelResult(harness.channel).status).toBe(
           CHANNEL_STATUS_COMPLETE,
         );
@@ -472,7 +469,7 @@ describe("clone and exit entry authority", () => {
         } catch (error) {
           callbackReentryError = error;
         }
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
         expect(mouse).not.toHaveBeenCalled();
       });
       harness = makeHarness(
@@ -496,20 +493,16 @@ describe("clone and exit entry authority", () => {
             order.push("Rust state proof");
             return PROCESS_STATE_EXITED;
           },
-          kernel_inject_mouse_event: mouse,
+          kernel_input_report: mouse,
         },
       );
       writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [7n]);
 
       harness.worker.handleSyscall(harness.channel);
 
-      // The parent is learned before the first drain: that drain announces
-      // the exit, and a parked parent (or the SA_NOCLDWAIT auto-reap) may
-      // consume the zombie in it.
       expect(orderAtCallback).toEqual([
         "Rust exit commit",
         "Rust state proof",
-        "Rust parent query",
         "Rust wake drain",
         "Rust wake drain",
         "host exit callback",
@@ -521,77 +514,28 @@ describe("clone and exit entry authority", () => {
 
       await flushLifecycleContinuations();
 
-      expect(mouse).toHaveBeenCalledExactlyOnceWith(1, 2, 3);
-      expect(order.at(-1)).toBe("queued mouse ingress");
+      expect(mouse).toHaveBeenCalledOnce();
+      expect(order.slice(-2)).toEqual(["queued input ingress", "Rust wake drain"]);
       expect(order.indexOf("host exit callback")).toBeLessThan(
-        order.indexOf("queued mouse ingress"),
+        order.indexOf("queued input ingress"),
       );
     },
   );
 
-  it("defers evdev ingress raised from a detached host callback", async () => {
+  it("drains Rust wakeups after the whole input report", () => {
     const order: string[] = [];
-    const inputEvent = vi.fn(() => {
-      order.push("queued evdev record");
-      return 0;
-    });
-    const canvasDims = vi.fn(() => {
-      order.push("queued canvas dimensions");
-      return 0;
-    });
-    let harness!: LifecycleHarness;
-    const onExit = vi.fn(() => {
-      order.push("host exit callback");
-      harness.worker.setInputCanvasDims(1024, 768);
-      harness.worker.injectInputEvent(0, 0x01, 30, 1);
-      expect(canvasDims).not.toHaveBeenCalled();
-      expect(inputEvent).not.toHaveBeenCalled();
-    });
-    harness = makeHarness(
-      4,
-      { onExit },
-      {
-        kernel_input_event: inputEvent,
-        kernel_set_input_canvas_dims: canvasDims,
-      },
-    );
-    writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [7n]);
-
-    harness.worker.handleSyscall(harness.channel);
-
-    await flushLifecycleContinuations();
-
-    expect(canvasDims).toHaveBeenCalledExactlyOnceWith(1024, 768);
-    expect(inputEvent).toHaveBeenCalledExactlyOnceWith(0, 0x01, 30, 1);
-    expect(order).toEqual([
-      "host exit callback",
-      "queued canvas dimensions",
-      "queued evdev record",
-    ]);
-  });
-
-  it("drains Rust wakeups after the whole evdev frame is queued", () => {
-    const order: string[] = [];
-    const inputEvent = vi.fn((_device: number, eventType: number) => {
-      order.push(`event ${eventType}`);
-      return 0;
-    });
-    const drainWakeups = vi.fn(() => {
-      order.push("wake drain");
-      return 0;
-    });
     const { worker } = makeHarness(4, {}, {
-      kernel_input_event: inputEvent,
-      kernel_drain_wakeup_events: drainWakeups,
+      kernel_input_report: () => {
+        order.push("report");
+        return 0;
+      },
+      kernel_drain_wakeup_events: () => {
+        order.push("wake drain");
+        return 0;
+      },
     });
-
-    worker.injectInputEventBatch([
-      { device: 0, ev_type: 1, code: 30, value: 1 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-    ]);
-
-    expect(order).toEqual(["event 1", "event 0", "wake drain"]);
-    expect(inputEvent.mock.calls).toEqual([[0, 1, 30, 1], [0, 0, 0, 0]]);
+    worker.reportInput(new Uint8Array(48));
+    expect(order).toEqual(["report", "wake drain"]);
   });
 
   it("keeps host exit state private when Rust cannot prove the committed status", async () => {
@@ -620,7 +564,7 @@ describe("clone and exit entry authority", () => {
     // the failing export's exact entry scope has been fully revoked.
     await flushLifecycleContinuations();
     expect(onKernelFatal).toHaveBeenCalledOnce();
-    expect(harness.worker.hostReaped.has(harness.channel.pid)).toBe(false);
+    expect(harness.worker.processes.get(harness.channel.pid).ended).toBeUndefined();
     expect(channelResult(harness.channel).status).toBe(
       CHANNEL_STATUS_PENDING,
     );

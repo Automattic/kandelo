@@ -74,6 +74,10 @@ pub struct Plan {
     pub rewrite_dependencies: Vec<String>,
     /// Host files that may hold preprocessed output: rewrite line markers.
     pub rewrite_line_markers: Vec<String>,
+    /// The guest's local directories the tool searches by default
+    /// (`toolchain::LocalDirs`), as `(host, guest)` paths: those on a
+    /// host-backed mount (`local_dirs`).
+    pub local_dirs: Vec<(String, String)>,
 }
 
 pub struct PathMap {
@@ -308,8 +312,8 @@ fn refused_option(arg: &str) -> Option<&'static str> {
     ];
     const PREFIXES: &[&str] = &[
         "-Wp,", "-Wa,", "-B", "-fplugin", "-fpass-plugin", "-fprofile-", "-fsanitize-ignorelist",
-        "-fsanitize-blacklist", "-fsanitize-coverage-", "-fdebug-prefix-map", "-ffile-prefix-map",
-        "-fmacro-prefix-map", "-fcoverage-prefix-map", "-fmodules-", "-fmodule-", "-fprebuilt-module-path",
+        "-fsanitize-blacklist", "-fsanitize-coverage-", "-fcoverage-prefix-map", "-fmodules-", "-fmodule-",
+        "-fprebuilt-module-path",
         "-fcrash-diagnostics", "-fdebug-compilation-dir", "-ffile-compilation-dir",
         "-fcoverage-compilation-dir", "-ftime-trace", "-fsave-optimization-record", "-foptimization-record",
         "-fuse-ld", "--ld-path", "-fxray-", "-fbasic-block-sections", "-save-temps", "-ccc-", "--driver-mode",
@@ -332,6 +336,34 @@ fn refused_option(arg: &str) -> Option<&'static str> {
         return Some("this long spelling is not delegated; its short form is");
     }
     None
+}
+
+/// The prefix maps of debug info and `__FILE__`: `-ffile-prefix-map=OLD=NEW`
+/// and its debug-only and macro-only forms. Homebrew's build environment
+/// passes `-ffile-prefix-map=<build directory>=.` to every compile.
+const PREFIX_MAP_OPTIONS: &[&str] = &["-ffile-prefix-map=", "-fdebug-prefix-map=", "-fmacro-prefix-map="];
+
+/// A prefix map with its old prefix spelled as the build machine names it.
+/// Clang replaces the old prefix where it starts a path it records, and the
+/// native tool records host paths, so the old prefix is translated like any
+/// path the command reads; the new one is text, recorded as written. The
+/// driver puts a delegated run's own host-to-guest maps before the caller's
+/// flags, and clang applies the last map that matches, so this one wins for
+/// its prefix as it does in the guest. `Ok(None)` when `arg` is no prefix map.
+fn prefix_map(mapper: &Mapper<'_>, arg: &str) -> Result<Option<String>, String> {
+    let Some(option) = PREFIX_MAP_OPTIONS.iter().find(|option| arg.starts_with(**option)) else {
+        return Ok(None);
+    };
+    // Clang splits at the first `=`, as here.
+    let Some((old, new)) = arg[option.len()..].split_once('=') else {
+        return Err(format!("{arg} has no `=` between its old and new prefix"));
+    };
+    // WHY: a relative prefix matches paths as clang spells them, which
+    // follow the working directory on each machine differently.
+    if !old.starts_with('/') {
+        return Err(format!("{arg}: only an absolute old prefix is translated"));
+    }
+    Ok(Some(format!("{option}{}={new}", mapper.path(old, Access::Read)?)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -491,6 +523,10 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         if let Some(reason) = refused_option(arg) {
             return Err(format!("{arg}: {reason}"));
         }
+        if let Some(mapped) = prefix_map(mapper, arg)? {
+            out.push(mapped);
+            continue;
+        }
         if arg == "-" || !arg.starts_with('-') {
             if arg == "-" {
                 reads_stdin = true;
@@ -608,6 +644,7 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         stdout,
         rewrite_dependencies,
         rewrite_line_markers,
+        local_dirs: Vec::new(),
     })
 }
 
@@ -679,6 +716,7 @@ fn plan_ar(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         stdout: StdoutMode::Raw,
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
+        local_dirs: Vec::new(),
     })
 }
 
@@ -719,6 +757,7 @@ fn plan_files(mapper: &Mapper<'_>, args: &[String], access: Access, stdout: Stdo
         stdout,
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
+        local_dirs: Vec::new(),
     })
 }
 
@@ -737,6 +776,30 @@ pub fn plan(tool: Tool, args: &[String], guest_cwd: &str, map: &PathMap) -> Resu
             &["-t", "--radix", "-f", "--format", "--target", "-X"],
         ),
     }
+}
+
+/// The guest's local directories a delegated compile or link searches, as
+/// the guest's driver searches them without being asked
+/// (`toolchain::LocalDirs`), with the host path of each.
+///
+/// A directory on a host-backed mount is searched at its host path. One
+/// that is not cannot be searched natively, which is the same search only
+/// when the guest's copy holds nothing: `holding_files` lists the ones the
+/// guest reports holding files, and any of those off the mounts refuses
+/// the run, as a path the command names would.
+pub fn local_dirs(map: &PathMap, guest_cwd: &str, holding_files: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mapper = Mapper::new(map, guest_cwd)?;
+    let mut dirs = Vec::new();
+    for guest in [crate::toolchain::GUEST_LOCAL_INCLUDE_DIR, crate::toolchain::GUEST_LOCAL_LIB_DIR] {
+        match mapper.path(guest, Access::Read) {
+            Ok(host) => dirs.push((host, guest.to_string())),
+            Err(reason) if holding_files.iter().any(|dir| dir == guest) => {
+                return Err(format!("the guest's {guest} holds files the compiler searches, but {reason}"));
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(dirs)
 }
 
 /// Environment variables the guest tool would read that change what it
@@ -766,7 +829,8 @@ pub fn passthrough_environment(env: &[(String, String)]) -> Vec<(String, String)
             matches!(
                 key.as_str(),
                 "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "KANDELO_FICTIONS" | "WASM_POSIX_DEP_NAME"
-            ) || key.starts_with("LC_")
+            ) || key == crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
+                || key.starts_with("LC_")
         })
         .cloned()
         .collect()
@@ -842,6 +906,27 @@ mod tests {
     }
 
     #[test]
+    fn translates_the_old_prefix_of_a_prefix_map() {
+        let f = fixture("prefix-map");
+        let plan = plan(
+            Tool::Cc,
+            &strings(&[
+                "-g", "-c", "src/a.c", "-ffile-prefix-map=/build=.", "-fdebug-prefix-map=/build/src=/x=y",
+                "-fmacro-prefix-map=/deps/include=",
+            ]),
+            "/build",
+            &f.map,
+        )
+        .unwrap();
+        assert_eq!(plan.args, [
+            "-g".to_string(), "-c".into(), "src/a.c".into(),
+            format!("-ffile-prefix-map={}=.", host(&f, "ws")),
+            format!("-fdebug-prefix-map={}=/x=y", host(&f, "ws/src")),
+            format!("-fmacro-prefix-map={}=", host(&f, "deps/include")),
+        ]);
+    }
+
+    #[test]
     fn refuses_what_it_cannot_translate() {
         let f = fixture("refuse");
         for (args, cwd) in [
@@ -854,7 +939,10 @@ mod tests {
             (vec!["-B", "bin", "-c", "src/a.c"], "/build"),
             (vec!["--version"], "/build"),
             (vec!["-print-search-dirs"], "/build"),
-            (vec!["-c", "src/a.c", "-ffile-prefix-map=/build=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-ffile-prefix-map=src=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-fdebug-prefix-map=/etc=/src"], "/build"),
+            (vec!["-c", "src/a.c", "-fmacro-prefix-map=/build"], "/build"),
+            (vec!["-c", "src/a.c", "-fcoverage-prefix-map=/build=/src"], "/build"),
             (vec!["-mllvm", "-x=/etc", "-c", "src/a.c"], "/build"),
             (vec!["-Wl,--version-script=/etc/v", "src/a.c"], "/build"),
             (vec!["-c", "a.c"], "/deps/include"),
@@ -964,7 +1052,39 @@ mod tests {
             ("SOURCE_DATE_EPOCH".into(), "1".into()),
             ("PATH".into(), "/usr/bin".into()),
             ("LC_ALL".into(), "C".into()),
+            (crate::driver::DEFER_FORK_INSTRUMENTATION_ENV.into(), "1".into()),
         ]);
-        assert_eq!(passed.len(), 2);
+        assert_eq!(passed.len(), 3);
+    }
+
+    #[test]
+    fn the_guests_local_directories_are_searched_where_the_host_reaches_them() {
+        let f = fixture("local-dirs");
+        let local = || vec!["/usr/local/include".to_string(), "/usr/local/lib".to_string()];
+        // Off the mounts: nothing to search natively, which is the guest's
+        // search only while its directories hold nothing.
+        assert_eq!(local_dirs(&f.map, "/build", &[]).unwrap(), []);
+        for holding in local() {
+            let refusal = local_dirs(&f.map, "/build", std::slice::from_ref(&holding)).unwrap_err();
+            assert!(refusal.contains(&holding) && refusal.contains("not on a host-backed mount"), "{refusal}");
+        }
+        // A host-backed /usr/local (seedFromImage) is searched at its host
+        // path, whatever the guest reports.
+        std::fs::create_dir_all(f.dir.join("prefix/include")).unwrap();
+        let mut roots = f.map.roots().to_vec();
+        roots.push(Root { guest: "/usr/local".into(), host: f.dir.join("prefix").to_string_lossy().into_owned(), writable: true });
+        let map = PathMap::new(roots).unwrap();
+        let both = vec![
+            (host(&f, "prefix/include"), "/usr/local/include".to_string()),
+            (host(&f, "prefix/lib"), "/usr/local/lib".to_string()),
+        ];
+        assert_eq!(local_dirs(&map, "/build", &[]).unwrap(), both);
+        assert_eq!(local_dirs(&map, "/build", &local()).unwrap(), both);
+        // A symbolic link out of the mount does not reach the guest's
+        // directory either.
+        std::os::unix::fs::symlink("/etc", f.dir.join("prefix/lib")).unwrap();
+        assert_eq!(local_dirs(&map, "/build", &[]).unwrap(), both[..1]);
+        let refusal = local_dirs(&map, "/build", &local()).unwrap_err();
+        assert!(refusal.contains("/usr/local/lib") && refusal.contains("resolves outside"), "{refusal}");
     }
 }

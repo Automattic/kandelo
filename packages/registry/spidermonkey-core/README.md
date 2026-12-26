@@ -54,6 +54,14 @@ Comments describe that uncertainty rather than establish an upstream defect.
 
 ## Future work: platform omissions
 
+- [ ] `[KANDELO-MUST-REPLACE]` Retire the two Node-wording patches,
+  `patches/0052-embedding-getter-only-errors.patch` and
+  `patches/0053-embedding-array-buffer-length-errors.patch`, in favor of the
+  Node bridge. They change engine error reporting so Node sees V8's messages
+  for getter-only assignments and rejected buffer lengths. That compatibility
+  belongs in the bridge; the maintainer tolerates the patches for now
+  (PR #2120 review). Each patch's Exit names a bridge-side replacement.
+  Keep `host/test/node-v8-engine-diagnostics.test.ts` passing when they go.
 - [ ] Review a narrower generic engine interface for native private keys,
   backed by bridge storage if it can preserve ordinary JavaScript access,
   hidden enumeration, own-only lookup, proxies, frozen objects and GC. Native

@@ -52,7 +52,9 @@ pub(super) fn reserve_boundary(
     inputs: &mut RuntimeInputs,
     options: &PipelineOptions,
 ) -> Result<Option<u32>> {
-    if options.boundaries.is_empty() {
+    // An on-demand sink ends the capture through the fork-resume
+    // extension's in-place import instead (see `planning`).
+    if options.boundaries.is_empty() || options.on_demand {
         return Ok(None);
     }
     let ty = scan

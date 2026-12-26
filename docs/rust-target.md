@@ -45,7 +45,7 @@ and `Cargo.lock` are unchanged. Every build says which ports it uses on
 stderr, and lists them in `<target-dir>/kandelo-sdk-crates/ports.txt`.
 `cargo tree` and `cargo metadata` show the ports too.
 
-- `libc` builds as `libc` 0.2.185 with `sdk/rust/libc-kandelo.patch`,
+- `libc` builds as `libc` 0.2.191 with `sdk/rust/libc-kandelo.patch`,
   whatever 0.2 version the project locks. A dependency that requires a
   newer `libc` fails with an explanation.
 - `psm` 0.1.21, 0.1.26 and 0.1.32 have ports. Another locked version fails
@@ -56,7 +56,7 @@ stderr, and lists them in `<target-dir>/kandelo-sdk-crates/ports.txt`.
   `psm`'s) work without extra settings.
 
 `programs/rust/stacker-demo` grows its stack through `stacker` with a
-committed lockfile that selects registry `libc` 0.2.191. It runs on Node
+committed lockfile that selects registry `libc` 0.2.192. It runs on Node
 and in Chromium, Firefox and WebKit (`host/test/rust-sdk-crates.test.ts`,
 `apps/browser-demos/test/rust-sdk-crates.spec.ts`). `stacker` moves only
 the linear-memory stack: each level still nests WebAssembly calls on the
@@ -72,7 +72,7 @@ opt-out are in
 
 The experimental `rustc` package builds the compiler itself for Kandelo,
 separately from host-side `wasm32posix-cargo`. It pins the repository's
-nightly compiler revision, statically links its matching LLVM 22 WebAssembly
+nightly compiler revision, statically links its matching LLVM 23 WebAssembly
 backend through the `rust-llvm` library package, and supplies matching
 prebuilt `std` in `rust-std.zip`. The shell carries these as lazy tools;
 the standalone Rust SDK bundle below is optional. The compiler package
@@ -92,7 +92,7 @@ library must come from the same pinned revision. Select the installed
 target by name:
 
 ```bash
-RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1 rustc -Zunstable-options --sysroot /usr \
+rustc -Zunstable-options --sysroot /usr \
   --target wasm32-unknown-kandelo-std hello.rs -o hello.wasm
 ./hello.wasm
 ```
@@ -130,8 +130,8 @@ To try the toolchain in the browser app, build a partial shell from
 ```
 
 This installs the same tools as the standalone SDK below, using separate
-lazy programs and archives. The shell supplies the musl environment flag;
-the project still needs the bounded build profile below. Other shell
+lazy programs and archives. The project still needs the bounded build
+profile below. Other shell
 activities are left out when their packages are absent. This development
 image does not establish canonical-shell integration readiness.
 
@@ -234,7 +234,7 @@ the wrapper with rustc; direct human-diagnostic links use a filename query. Inst
 the compile. Build scripts and executables using `std::process::Command`
 therefore follow the same preparation contract as packaged programs.
 
-Cargo is pinned to `eb9b60f1f6604b5e022c56be31692c215b8ba11d`, the
+Cargo is pinned to `7eba9fe95aa9abbde5f1b15cdb27cc7e7e8d6e4e`, the
 compiler source tree's Cargo revision. It retains curl and Git transports,
 using Kandelo's declared libcurl, OpenSSL and zlib. The current libcurl
 build supports HTTP/1.1; this Cargo build does not request HTTP/2. Registry
@@ -404,7 +404,7 @@ is missing. The `cc` parallel feature and arbitrary configure scripts
 remain unvalidated.
 
 The optional `rust-crate-port-fixtures` package prepares the same kind of
-offline workspace for the SDK's crate ports: it locks registry `libc` 0.2.191
+offline workspace for the SDK's crate ports: it locks registry `libc` 0.2.192
 and `psm` 0.1.21 and switches to heap stacks through `psm`. Set
 `KANDELO_GUEST_RUST_CRATE_PORT_FIXTURES` to its
 `share/kandelo/rust-crate-port-fixtures.zip` for the Node and browser
@@ -480,7 +480,9 @@ traces show only the enclosing function.
 Build through the normal `wasm32posix-cargo` wrapper. The SDK's rustc, the
 same program on the build machine and inside Kandelo, prepares each linked
 program once, when it links: it retains function names and prepares
-available DWARF source lines. Ordinary guest Cargo builds capture backtraces
+available DWARF source lines. It also optimizes a program that cannot fork
+with Binaryen at the build's `opt-level`, unless the build keeps source
+lines, and takes no calls out of its backtraces. Ordinary guest Cargo builds capture backtraces
 across a persistent reboot and a source edit on all four hosts. Release builds still need debug information for
 user source lines, for example:
 
@@ -550,6 +552,16 @@ into Rust frames (Rust here is `panic = "abort"` and does not unwind),
 so a C++ API called from Rust catches its exceptions and returns
 errors.
 
+**Which Rust symbols a program exports.** Both target specs set
+`"default-visibility": "hidden"`. A `#[no_mangle]` or `extern "C"` item
+keeps default visibility, so C code and `dlsym` still find it and an
+`-rdynamic` program still exports it. Rust-ABI symbols do not: these
+targets build no Rust `dylib` or proc-macro that could link against them
+from another module. Before this, a C program linked with `-rdynamic`
+exported every Rust function in its static libraries. Node, which links
+the `kandelo-ffi-adapter` crate, exported about 22,000 of them, and V8
+creates a JavaScript function object for every export of every instance.
+
 **What both sides share.** The Rust and C compiler runtimes both define
 the 128-bit arithmetic helpers (`__multi3`, `__udivti3`, ...); they link
 together without conflict. A program is fork-instrumented if any part
@@ -603,13 +615,21 @@ in a private sysroot:
 - `sdk/rust/libc-upstream/` (submodule, `rust-lang/libc` pinned to the
   version `std` uses) + `sdk/rust/libc-kandelo.patch` (our delta:
   `kandelo` arms reusing linux-musl bindings + a reconciled wasm32 arch
-  leaf). The crate is NOT vendored; the fork is assembled at build time
+  leaf). Its `build.rs` change gives Kandelo 64-bit `time_t` without the
+  `RUST_LIBC_UNSTABLE_MUSL_V1_2_3` setting other 32-bit musl targets need.
+  The crate is NOT vendored; the fork is assembled at build time
   (submodule + patch), mirroring how `build-musl.sh` overlays
   `libc/musl-overlay` onto the `libc/musl` submodule. A libc version bump
   makes the patch fail loudly — the signal to refresh the delta.
 - `sdk/rust/std-overlay/` — `kandelo` arms in `library/std` (the unix
   pal and errno), `library/unwind` and `library/backtrace` (file-copy
   overlay onto the toolchain's `rust-src`, which is not a submodule).
+  Overlay files are whole copies of upstream files. When the pinned nightly
+  moves, merge each one with the new upstream version; keeping the old copy
+  silently drops upstream's fixes. Check which arm of upstream's
+  `cfg_select!` lists Kandelo falls into: it is both `unix` and `wasm`, and a
+  `wasm` arm can compile while bypassing the kernel (as in
+  `std/src/sys/sync/futex/mod.rs`).
 - `crates/kandelo-rustc` — the SDK's `rustc`, `cargo`, `rustdoc` and
   `clippy-driver` entry points: one program, built for Kandelo by the
   `kandelo-rustc` package and for the build machine by
@@ -633,8 +653,7 @@ in a private sysroot:
 First checkout: `git submodule update --init sdk/rust/libc-upstream`.
 
 With the prebuilt `std` in the sysroot, the target behaves like an
-installed Rust target: builds need only the `RUSTC` wrapper,
-`RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1` (musl v1.2.3 time64) and
+installed Rust target: builds need only the `RUSTC` wrapper and
 `--target wasm32-unknown-kandelo-std` — no per-build `-Z build-std` or
 `-Z json-target-spec`. `wasm32posix-cargo` supplies these. The target
 must be selected by name, not by JSON path: rlibs record their target
@@ -696,7 +715,7 @@ file names per target OS and rejects an OS it does not list, so
 other ELF-style unix OSes). For example:
 
 ```
-RUSTC=$HOME/.kandelo/rust/rustc-kandelo RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1 \
+RUSTC=$HOME/.kandelo/rust/rustc-kandelo \
   cargo cinstall --release --target wasm32-unknown-kandelo-std \
     --library-type staticlib --prefix "$PREFIX"
 wasm32posix-cc main.c \

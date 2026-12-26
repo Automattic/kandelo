@@ -1,5 +1,5 @@
 import type { GpuDeviceState } from "./gpu-device-state";
-import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
+import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
 import { memoryGroupShellCommand, memoryGroupShellPrefix } from "./machine-display";
@@ -17,7 +17,6 @@ import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
 import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
-import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
 import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
 // KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
@@ -161,7 +160,7 @@ export interface ImageDecompressionProgress {
  * `total` is absent when no total is known, which callers render as
  * indeterminate rather than inventing a denominator. `totalProvisional` marks
  * a total that is a lower bound and may still grow; see the teardown phases in
- * `host/src/destroy-progress-reporter.ts`.
+ * `SHUTDOWN_PROGRESS` in `crates/shared/src/program_control.rs`.
  */
 export interface MachineProgress {
   phase: MachinePhase;
@@ -265,7 +264,7 @@ export interface KernelLike {
   exportBootableImage?(
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
-  ): Promise<OpfsImageIntegrity>;
+  ): Promise<{ length: number }>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
   /** Optional copied counters, one record per live group; reading never
    * creates a group or backing. */
@@ -317,37 +316,9 @@ export interface KernelLike {
    * round-trip.
    */
   writeFileToVfs?(path: string, bytes: Uint8Array, mode?: number): Promise<void>;
-  /**
-   * Append bytes to a process's stdin buffer. Used by the framebuffer
-   * input path so DOM key events on the canvas reach the fb-bound
-   * process (fbDOOM reads scancodes from stdin).
-   */
-  appendStdinData?(pid: number, data: Uint8Array): void;
-  /**
-   * Inject one PS/2 mouse event into `/dev/input/mice`. Deltas use the
-   * device convention: positive X is right, positive Y is up; buttons are
-   * bit0=left, bit1=right, bit2=middle.
-   */
-  injectMouseEvent?(dx: number, dy: number, buttons: number): void;
-  injectMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
-  /**
-   * Inject one evdev record into `/dev/input/event{0,1}`. `device` is
-   * 0 for the keyboard, 1 for the pointer; the remaining fields mirror
-   * Linux `struct input_event` (`ev_type`, `code`, `value`). Used to
-   * feed absolute-position pointer events to programs that read evdev
-   * (e.g. SDL2's KMSDRM backend on `/dev/input/event1`) rather than
-   * the PS/2 `/dev/input/mice` node `injectMouseEvent` targets.
-   */
-  injectInputEvent?(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void;
-  /** Deliver one complete ordered evdev frame, including its SYN_REPORT,
-   * through the existing Node/browser batch transport. Optional adapters that
-   * only expose injectInputEvent retain the same per-record fallback. */
-  injectInputEventBatch?(records: InputEvent[]): void;
+  /** Pass events at the host's keyboard and pointer to the kernel
+   *  (`host/src/input/host-input.ts`). */
+  reportInput?(records: Uint8Array): void;
   /**
    * Report the CRTC canvas's display size in device pixels. The GPU
    * worker's presenter draws at that size, so the scanout is GPU-scaled
@@ -369,20 +340,10 @@ export interface KernelLike {
    * telemetry without a 2D blit.
    */
   kmsAttachStats?(crtcId: number, stats: SharedArrayBuffer): void;
-  /**
-   * Legacy main-thread PCM drain endpoint.
-   *
-   * @deprecated PCM playback is owned by the machine-level host and its
-   * AudioWorklet transport. New callers should use `resumeAudio`.
-   */
-  drainAudio?(maxBytes: number): Promise<{
-    bytes: Uint8Array;
-    sampleRate: number;
-    channels: number;
-  }>;
   prepareAudio?(): Promise<void>;
   resumeAudio?(): Promise<void>;
   suspendAudio?(): Promise<void>;
+  setAudioMuted?(muted: boolean): void;
   getAudioState?(): MachineAudioState;
   onAudioStateChange?(cb: (state: MachineAudioState) => void): () => void;
   /**
@@ -673,13 +634,12 @@ export interface TerminalSessionPolicy {
  * `/dev/input/mice`. PCM playback belongs to the machine-level host.
  */
 export interface FramebufferHandle {
-  /** Send raw bytes to the fb-bound process's stdin. No-op if nothing is bound. */
-  sendInput(bytes: Uint8Array): void;
-  /**
-   * Send one mouse event to `/dev/input/mice`. No-op if no framebuffer
-   * process is bound or the wrapped kernel lacks mouse injection support.
-   */
-  sendMouseEvent(dx: number, dy: number, buttons: number): void;
+  /** Press or release a key of the machine's keyboard, named by its position
+   *  (`KeyboardEvent.code`). For controls the page draws itself. */
+  sendKey(code: string, down: boolean): void;
+  /** Pass on records of a mouse locked to the canvas
+   *  (`host/src/framebuffer/browser-controls.ts`). */
+  sendPointer(records: Uint8Array): void;
   /**
    * Return a compatibility handle for the machine-level PCM output.
    *
@@ -801,32 +761,24 @@ export interface KmsDisplayHandle {
   readonly crtcId: number;
   /** Int32Array view over the stats SAB. Slots above. */
   readonly stats: Int32Array;
-  /** Inject one PS/2-style mouse event into the kernel's
-   *  `/dev/input/mice`. The renderer (e.g. modeset.c → Pavel's fluid sim)
-   *  reads cursor + button state from there. Deltas use the same
-   *  convention as `KernelHost.injectMouseEvent` (positive X right,
-   *  positive Y up). `buttons` uses PS/2 bits: bit0=left, bit1=right,
-   *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
-  sendMouseEvent(dx: number, dy: number, buttons: number): void;
-  /** Send every legacy packet of one relative motion in the original order. */
-  sendMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
-  /** Inject an absolute-position pointer update into evdev
-   *  `/dev/input/event1`. `x`/`y` are pixels of the scanout mode (origin
-   *  top-left; `kmsClientToModePixel` maps a page point to one); `buttons` uses the
-   *  same bitmask as `sendMouseEvent` (bit0=left, bit1=right,
-   *  bit2=middle). This is the path SDL2's KMSDRM/evdev backend reads —
-   *  `sendMouseEvent` only feeds the PS/2 `/dev/input/mice` node, which
-   *  evdev consumers like SDL2 ignore. The handle tracks button state
-   *  internally so callers can pass the full bitmask every call and
-   *  only press/release transitions are emitted. No-op when the wrapped
-   *  kernel lacks evdev injection or no scanout has been published yet.
-   *  Positions are confined to the scanout's valid pixel indices. */
-  sendPointerAbs(x: number, y: number, buttons: number): void;
+  /**
+   * Report a pointer event at pixel `x`, `y` of the scanout mode (origin
+   * top-left; `kmsClientToModePixel` maps a page point to one), or with
+   * `relative` a motion of a locked pointer in the same unit. The kernel moves
+   * the absolute pointer `/dev/input/event1` and the PS/2 mouse
+   * `/dev/input/mice`, and presses and releases buttons by the event's
+   * snapshot. Does nothing before the first frame: layout can send
+   * pointerenter by then, and a guessed position outside the window makes
+   * SDL's direct-display backend lose mouse focus and hide its cursor.
+   */
+  sendPointer(event: { type: string; buttons: number }, x: number, y: number, relative?: boolean): void;
+  /** The page lost the pointer in the middle of a gesture. */
+  releasePointer(): void;
   /** The geometry a page point maps through to a mode pixel, or null
    *  before the first frame: the shown frame's own (`onFrameShown`), so a
    *  pointer lands where the user sees the mode, even while a resized
-   *  frame is still on its way. `sendPointerAbs` scales into the same
-   *  geometry's mode. */
+   *  frame is still on its way. `sendPointer` uses the same geometry's
+   *  mode. */
   pointerGeometry(): KmsPointerGeometry | null;
   /** Call `listener` with the frame the canvas shows, in the task that
    *  shows it, and whenever `settled` changes. Returns the unsubscribe. */
@@ -985,10 +937,6 @@ export interface FilesystemConfiguration {
   computerId?: string;
   format?: string;
   directory?: string;
-  mode?: "fixed" | "resizable";
-  baseFile?: string;
-  baseGeneration?: number;
-  baseBytes?: number;
   verification?: "crc32c";
   journalNamespace?: string;
 }
@@ -1076,7 +1024,6 @@ export interface GalleryQuery {
 export interface BootableImageArtifact {
   name: string;
   file: File;
-  sha256: string;
   release(): Promise<void>;
 }
 
@@ -1296,6 +1243,9 @@ export interface KernelHost {
   prepareAudio(): Promise<void>;
   resumeAudio(): Promise<void>;
   suspendAudio(): Promise<void>;
+  /** Silence the sink without suspending it: a guest writing to /dev/dsp
+   *  keeps running, which it does not while the sink is suspended. */
+  setAudioMuted(muted: boolean): void;
   getAudioState(): MachineAudioState;
   subscribeAudioState(cb: (state: MachineAudioState) => void): () => void;
   /** Latched: has any guest in this machine opened the audio device? */
@@ -1719,6 +1669,7 @@ export class LiveKernelHost implements KernelHost {
   private offLazyDownloads: (() => void) | null = null;
   private offAudioState: (() => void) | null = null;
   private offAudioActivity: (() => void) | null = null;
+  private audioMuted = false;
 
   private kernel?: KernelLike;
   /** The attached machine's memory group (`machineMemoryGroup`), or
@@ -1861,6 +1812,7 @@ export class LiveKernelHost implements KernelHost {
     this.invalidatePtySessions(previousKernel);
     this.kernel = kernel;
     this.setGpuDeviceState(null);
+    kernel.setAudioMuted?.(this.audioMuted);
     this.exchange.attach(kernel.exchange);
     if (kernel.framebuffers) {
       this.offFramebufferAvailability = kernel.framebuffers.onChange(() => {
@@ -1950,8 +1902,14 @@ export class LiveKernelHost implements KernelHost {
     this.refreshTerminalAvailability();
   }
 
-  /** Configure initial and post-exit programs for every logical PTY. */
-  setTerminalSessionPolicy(policy: TerminalSessionPolicy): void {
+  /** Configure initial and post-exit programs for every logical PTY, or none. */
+  setTerminalSessionPolicy(policy: TerminalSessionPolicy | null): void {
+    if (policy === null) {
+      this.shell = undefined;
+      this.terminalSessions = undefined;
+      this.refreshTerminalAvailability();
+      return;
+    }
     validateTerminalSessionPolicy(policy);
     this.terminalSessions = {
       initial: cloneTerminalProgram(policy.initial),
@@ -3040,14 +2998,14 @@ export class LiveKernelHost implements KernelHost {
     try {
       const handle = await directory.getFileHandle(stagingName, { create: true });
       assertCurrent();
-      const { length, imageSha256 } = await kernel.exportBootableImage(handle, onProgress);
+      const { length } = await kernel.exportBootableImage(handle, onProgress);
       assertCurrent();
       const file = await handle.getFile();
       assertCurrent();
-      if (file.size !== length || imageSha256 === undefined) {
+      if (file.size !== length) {
         throw new Error("The staged image does not match the export result");
       }
-      return { name, file, sha256: imageSha256, release };
+      return { name, file, release };
     } catch (error) {
       await release().catch(() => {});
       throw error;
@@ -3320,7 +3278,7 @@ export class LiveKernelHost implements KernelHost {
     if (fromDesc.length > 0) {
       const filesystem = this.filesystemConfiguration;
       return fromDesc.map(mount => mount.target === "/" && filesystem?.storage === "opfs"
-        ? { ...mount, source: `opfs:${filesystem.directory ?? ""}${filesystem.baseFile ? `/${filesystem.baseFile}` : ""}`, opts: `${mount.opts},journaled` }
+        ? { ...mount, source: `opfs:${filesystem.directory ?? ""}`, opts: `${mount.opts},journaled` }
         : mount);
     }
     const text = await this.readFileText("/proc/mounts").catch(() => "");
@@ -3466,6 +3424,11 @@ export class LiveKernelHost implements KernelHost {
     await this.kernel?.suspendAudio?.();
   }
 
+  setAudioMuted(muted: boolean): void {
+    this.audioMuted = muted;
+    this.kernel?.setAudioMuted?.(muted);
+  }
+
   getAudioState(): MachineAudioState {
     return this.kernel?.getAudioState?.() ?? "unavailable";
   }
@@ -3486,35 +3449,6 @@ export class LiveKernelHost implements KernelHost {
     return off;
   }
 
-  /**
-   * Walk the parent chain of `pid` and return the shell pid it descends from
-   * when it shares a terminal PTY for stdin. Used by attachFramebuffer to pick
-   * the right stdin-routing path.
-   *
-   * Returns null if there's no active shell, or the bound pid is itself
-   * the shell, or enumProcs can't reach the kernel.
-   */
-  private async findPtyRoutingPid(pid: number): Promise<number | null> {
-    if (this.shellPids.size === 0) return null;
-    if (this.shellPids.has(pid)) return null;
-    try {
-      const procs = await this.enumProcs();
-      const byPid = new Map(procs.map((p) => [p.pid, p.ppid]));
-      // Walk up the parent chain; bounded by the table size so a
-      // cycle (shouldn't happen but defensive) can't loop forever.
-      let cur: number | undefined = byPid.get(pid);
-      const seen = new Set<number>();
-      while (cur !== undefined && cur !== 0 && !seen.has(cur)) {
-        if (this.shellPids.has(cur)) return cur;
-        seen.add(cur);
-        cur = byPid.get(cur);
-      }
-    } catch {
-      // Kernel introspection unavailable; default to the non-PTY path.
-    }
-    return null;
-  }
-
   // ── KernelHost: framebuffer ──────────────────────────────────────────────
 
   attachFramebuffer(canvas: HTMLCanvasElement): FramebufferHandle {
@@ -3533,35 +3467,17 @@ export class LiveKernelHost implements KernelHost {
 
     let stop: (() => void) | null = null;
     let attachedPid: number | null = null;
-    /**
-     * Shell pid when the bound fb process inherits stdin from a terminal PTY
-     * (forked from bash). In that case sendInput routes bytes through
-     * `ptyWrite(shellPid)` so they reach the foreground process. Null for
-     * standalone host-spawned processes (e.g. fbdoom #1 from
-     * createLiveHost's auto-spawn) which read from their own stdin
-     * buffer; we route to `appendStdinData(pid)` and skip the PTY to
-     * avoid leaking scancode bytes into the shell after exit.
-     */
-    let attachedPtyPid: number | null = null;
     const boundPidListeners = new ListenerSet<number | null>();
 
     const setBoundPid = (pid: number | null) => {
       if (pid === attachedPid) return;
       attachedPid = pid;
-      if (pid === null) attachedPtyPid = null;
       boundPidListeners.emit(pid);
     };
 
     const tryAttach = (pid: number) => {
       if (attachedPid !== null) return; // already attached
       setBoundPid(pid);
-      // Decide which stdin path to use: if this pid descends from the
-      // shell's PTY, route input through the PTY master; otherwise feed
-      // the process's own host-side stdin buffer. We query enumProcs
-      // and check ppid — if it descends from a shell, use that PTY.
-      void this.findPtyRoutingPid(pid).then((ptyPid) => {
-        if (attachedPid === pid) attachedPtyPid = ptyPid;
-      });
       // Lazy-import the host renderer so it is not pulled into Kandelo
       // bundles that do not render framebuffers.
       void import("../../../host/src/framebuffer/canvas-renderer.js").then(({ attachCanvas }) => {
@@ -3617,22 +3533,9 @@ export class LiveKernelHost implements KernelHost {
     };
 
     return {
-      sendInput: (bytes) => {
-        const pid = ensureStillBound();
-        if (pid === null) return;
-        // Route input to the source the bound process actually reads from.
-        // Sending to both would leak unread bytes into bash's PTY buffer
-        // when a standalone fb process exits, polluting the next bash
-        // command line.
-        if (attachedPtyPid !== null) {
-          kernel.ptyWrite(attachedPtyPid, bytes);
-        } else if (kernel.appendStdinData) {
-          kernel.appendStdinData(pid, bytes);
-        }
-      },
-      sendMouseEvent: (dx, dy, buttons) => {
-        if (ensureStillBound() === null) return;
-        kernel.injectMouseEvent?.(dx, dy, buttons);
+      sendKey: (code, down) => kernel.reportInput?.(hostKeyPress(code, down)),
+      sendPointer: (records) => {
+        if (ensureStillBound() !== null) kernel.reportInput?.(records);
       },
       startAudio: async () => {
         if (!kernel.resumeAudio) return null;
@@ -4068,11 +3971,6 @@ export class LiveKernelHost implements KernelHost {
       this.kmsResizeObservers.set(canvas, resizeObserver);
       this.kmsObservedCanvases.add(canvas);
     }
-    // evdev codes for the pointer path (struct input_event).
-    const EV_SYN = 0x00, EV_KEY = 0x01, EV_ABS = 0x03;
-    const SYN_REPORT = 0x00, ABS_X = 0x00, ABS_Y = 0x01;
-    const BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112;
-    let prevButtons = 0;
     // Slice 7 round 4: pointers mapped through the stats slots, which the
     // GPU worker writes when it relays a frame, a few ms before the sink
     // shows it; during a resize a click was aimed through the next frame's
@@ -4095,73 +3993,11 @@ export class LiveKernelHost implements KernelHost {
         if (current) listener(current);
         return () => { shown.listeners.delete(listener); };
       },
-      sendMouseEvent: (dx, dy, buttons) => {
-        kernel.injectMouseEvent?.(dx, dy, buttons);
+      sendPointer: (event, x, y, relative = false) => {
+        const mode = pointerGeometry()?.mode;
+        if (mode) kernel.reportInput?.(hostPointerRecord(event, { x, y, ...mode, relative }));
       },
-      sendMouseEventBatch: packets => {
-        if (kernel.injectMouseEventBatch) kernel.injectMouseEventBatch(packets);
-        else for (const { dx, dy, buttons } of packets) kernel.injectMouseEvent?.(dx, dy, buttons);
-      },
-      sendPointerAbs: (x, y, buttons) => {
-        const inject = kernel.injectInputEvent;
-        const injectBatch = kernel.injectInputEventBatch;
-        if (!injectBatch && !inject) return;
-        // The device range spans the mode, which on a kgpu display machine
-        // is not the display-sized frame (Rust's letterbox), and is the
-        // mode of the frame the caller mapped the point through.
-        const geometry = pointerGeometry();
-        if (!geometry || !Number.isFinite(x) || !Number.isFinite(y)) return;
-        const { width, height } = geometry.mode;
-        // Layout can send pointerenter before the first scanout. Never
-        // inject guessed coordinates: an out-of-window event makes SDL's
-        // direct-display backend lose mouse focus and hide its cursor.
-        const rx = absolutePointerValue(x, width);
-        const ry = absolutePointerValue(y, height);
-        const sendFrame = (records: InputEvent[]): void => {
-          if (injectBatch) {
-            injectBatch.call(kernel, records);
-          } else {
-            for (const record of records) {
-              inject!.call(kernel, record.device, record.ev_type, record.code, record.value);
-            }
-          }
-        };
-        // The position, then the buttons, in that order: a consumer
-        // flushes motion on the SYN, so the cursor is already at (rx, ry)
-        // when a press arrives in the next frame.
-        //
-        // `/dev/input/event1` is an absolute pointer, so this states the
-        // position directly. It used to advertise REL_X and REL_Y as well,
-        // which made SDL classify it as a relative mouse and discard these
-        // records; the host compensated by driving the cursor to the
-        // origin with an over-large negative delta before every event, and
-        // any click that landed before the corrective frame registered at
-        // (0, 0). Device values are normalized to a fixed 0..65535 range,
-        // so clients that cache absinfo still work after a display modeset.
-        // Keep complete frames together through the generic transport; the
-        // worker injects every record in order before scheduling its wake.
-        sendFrame([
-          { device: 1, ev_type: EV_ABS, code: ABS_X, value: rx },
-          { device: 1, ev_type: EV_ABS, code: ABS_Y, value: ry },
-          { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
-        ]);
-        const changed = buttons ^ prevButtons;
-        if (changed) {
-          const records: InputEvent[] = [];
-          // A full snapshot may repair a missed release alongside a new
-          // press. End the old gesture before beginning the next one.
-          for (const value of [0, 1]) {
-            for (const [bit, code] of [[1, BTN_LEFT], [2, BTN_RIGHT], [4, BTN_MIDDLE]] as const) {
-              if ((changed & bit) && Number(Boolean(buttons & bit)) === value) {
-                records.push({ device: 1, ev_type: EV_KEY, code, value });
-              }
-            }
-          }
-          records.push({ device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 });
-          sendFrame(records);
-          prevButtons = buttons;
-        }
-      },
+      releasePointer: () => kernel.reportInput?.(hostPointerLost()),
       close: () => {
         // The worker auto-stops the pump tick for unused CRTCs on the
         // next teardown; there's no explicit detach API yet. Closing the

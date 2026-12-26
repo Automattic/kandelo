@@ -6,7 +6,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_VERSION } from "../src/generated/abi";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { exerciseHarperLsp, HarperLspProbe } from "./support/harper-lsp-probe";

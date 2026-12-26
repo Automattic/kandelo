@@ -209,7 +209,6 @@ env \
     KANDELO_EXPECTED_STAGED_SOURCE="$spidermonkey_valid_work/spidermonkey-source" \
     KANDELO_VALID_PATCH_MARKER="$spidermonkey_patch_marker" \
     KANDELO_VALID_MACH_MARKER="$spidermonkey_mach_marker" \
-    WASM_OPT=spidermonkey-test-no-wasm-opt \
     WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
     WASM_POSIX_DEP_WORK_DIR="$spidermonkey_valid_work" \
     WASM_POSIX_DEP_OUT_DIR="$spidermonkey_valid_out" \

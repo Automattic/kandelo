@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
 import { crossOriginIsolationHeaders, forceFreshDevWorkerResponses } from "../apps/browser-demos/vite/worker-isolation";
 import { tryResolveBinary } from "../host/src/binary-resolver";
-import { ensureDirRecursive, hasVfsErrorCode } from "../host/src/vfs/image-helpers";
+import { ensureDirRecursive, hasVfsErrorCode } from "../images/vfs/lib/image-helpers";
 import { ERRNO } from "../host/src/generated/abi";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { measureProgram, programOrder, type ProgramRun, type ProgramSample, type ProgramWorkload } from "./program-sample";

@@ -92,6 +92,11 @@ fn mark(body: &mut Body<'_>, table: &Table) -> Result<()> {
         I::LocalGet(3),
         I::GlobalSet(table.last_page),
         I::End,
+    ])?;
+    if table.private {
+        return body.emit([I::End]);
+    }
+    body.emit([
         I::I32Const(table.owner as i32),
         I::LocalGet(0),
         I::LocalGet(1),
@@ -110,8 +115,9 @@ fn grow(body: &mut Body<'_>, table: &Table, mark: u32) -> Result<()> {
         I::LocalGet(0),
         I::LocalGet(1),
         I::Call(mark),
-        I::Else,
-        I::Call(body.plan.host.abort),
-        I::End,
-    ])
+    ])?;
+    if !table.private {
+        body.emit([I::Else, I::Call(body.plan.host.abort)])?;
+    }
+    body.emit([I::End])
 }

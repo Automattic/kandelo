@@ -78,30 +78,22 @@ int main(int argc, char **argv) {
         require(fsync(bulk) == 0 && close(bulk) == 0, "bulk sync");
         puts("PRESSURE_MAPPING_AND_WRITEBACK_READY");
         fflush(stdout);
-        int refusal = 0;
         for (; created < 20000; created++) {
             name_at(path, sizeof(path), created);
             int descriptor = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
-            if (descriptor < 0) {
-                refusal = errno;
-                break;
-            }
-            require(close(descriptor) == 0, "created close");
+            require(descriptor >= 0 && close(descriptor) == 0, "create");
             if (created % 512 == 0) {
                 printf("PRESSURE_NAMES %d\n", created);
                 fflush(stdout);
             }
         }
-        printf("PRESSURE_REFUSAL created=%d errno=%d\n", created, refusal);
-        fflush(stdout);
-        require(refusal == ENOMEM && created >= 128, "bounded metadata refusal");
         for (int index = created - 64; index < created; index++) {
             name_at(path, sizeof(path), index);
-            require(unlink(path) == 0, "pressure reclaim");
+            require(unlink(path) == 0, "unlink");
         }
         created -= 64;
         int retry = open("/pressure/retry", O_CREAT | O_EXCL | O_RDWR, 0600);
-        require(retry >= 0 && close(retry) == 0, "creation retry after reclaim");
+        require(retry >= 0 && close(retry) == 0, "creation after unlink");
         require(pwrite(state, &created, sizeof(created), 0) == sizeof(created), "state write");
         window[0] = 0xa5;
         window[window_length - 1] = 0x7c;
@@ -109,7 +101,7 @@ int main(int argc, char **argv) {
         require(fsync(state) == 0 && fsync(mapped) == 0, "post-pressure fsync");
     } else {
         require(pread(state, &created, sizeof(created), 0) == sizeof(created), "state recover");
-        require(created >= 64 && created < 20000, "recovered count");
+        require(created == 20000 - 64, "recovered count");
     }
     for (int index = 0; index < created; index++) {
         name_at(path, sizeof(path), index);

@@ -230,7 +230,25 @@ impl AdvisoryLockManager {
         lock_type: AdvisoryLockType,
         range: LockRange,
     ) -> Option<LockRecord> {
-        let (start, end) = self.file_bounds(file);
+        self.first_conflict(self.file_bounds(file), owner, lock_type, range)
+    }
+
+    /// The conflict test, over one file's records (`file_bounds`). Both
+    /// `get_blocking_lock` and `set_lock` use it, so a caller that asks the
+    /// former first (`syscalls::advisory_lock_would_wait`) gets the answer
+    /// the latter gives.
+    // Engines compile each Wasm function on its first call, so a separate
+    // function here adds a compile to the first lock call that reaches it.
+    // Inlined, the conflict test compiles with `set_lock` and
+    // `get_blocking_lock`.
+    #[inline(always)]
+    fn first_conflict(
+        &self,
+        (start, end): (usize, usize),
+        owner: LockOwner,
+        lock_type: AdvisoryLockType,
+        range: LockRange,
+    ) -> Option<LockRecord> {
         self.records[start..end].iter().copied().find(|record| {
             record.owner != owner
                 && record.owner.conflicts_in_namespace(owner)
@@ -265,16 +283,10 @@ impl AdvisoryLockManager {
         let (file_start, file_end) = self.file_bounds(file);
 
         // POSIX conflict takes precedence over resource exhaustion.
-        if let Some(requested_type) = lock_type {
-            if self.records[file_start..file_end].iter().any(|record| {
-                record.owner != owner
-                    && record.owner.conflicts_in_namespace(owner)
-                    && record.range.overlaps(requested)
-                    && (record.lock_type == AdvisoryLockType::Write
-                        || requested_type == AdvisoryLockType::Write)
-            }) {
-                return Err(Errno::EAGAIN);
-            }
+        if lock_type.is_some_and(|requested_type| {
+            self.first_conflict((file_start, file_end), owner, requested_type, requested).is_some()
+        }) {
+            return Err(Errno::EAGAIN);
         }
 
         // A contiguous request can leave at most one left and one right

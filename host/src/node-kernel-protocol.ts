@@ -20,6 +20,7 @@ export type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -50,6 +51,7 @@ export type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -69,6 +71,7 @@ import type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -99,6 +102,7 @@ import type {
   WakeBlockedReadersMessage,
   WakeBlockedWritersMessage,
   HttpRequestMessage,
+  PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
   ReadVfsFileRangeMessage,
   ProcEventMessage,
@@ -125,15 +129,12 @@ import type {
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
-import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import type {
   ClosedLazyAsset,
   ClosedLazyAssetSource,
 } from "./vfs/closed-lazy-assets";
-import type { MountSpec } from "./vfs/default-mounts";
-import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
-import type { InputEvent } from "./input/input-source";
+import type { NodeSessionSeedTree } from "./vfs/session-seed";
 
 export type { HttpRequest, HttpResponse };
 export type { HostDiagnostic } from "./host-diagnostic";
@@ -147,6 +148,11 @@ export interface InitMessage {
   /** Native port ownership passes to this kernel worker during init. */
   remoteNetwork?: RemoteSegmentInit;
   kernelWasmBytes: ArrayBuffer;
+  /**
+   * The kernel Worker's end of its channel to the Worker supervisor, which
+   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
+   */
+  supervisorPort: import("node:worker_threads").MessagePort;
   config: {
     /** The machine's memory-group budget. The kernel creates every group. */
     memoryGroups?: MemoryGroupMachineOptions;
@@ -167,6 +173,8 @@ export interface InitMessage {
     maxProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
+    /** Forwarded to KernelConfig.directSyscalls. */
+    directSyscalls?: boolean;
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     dataBufferSize?: number;
@@ -191,16 +199,11 @@ export interface InitMessage {
    */
   rootfsImage?: ArrayBuffer;
   rootfsImageFile?: string;
-  experimentalKifsV3Identity?: string;
-  rootfsImageIntegrity?: import("./vfs/opfs-image-reader").OpfsImageIntegrity;
-  rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
-  experimentalFixedPersistencePath?: string;
+  rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
   experimentalResizablePersistencePath?: string;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
-  rootfsMountSpec?: MountSpec[];
+  rootfsNosuid?: boolean;
   /** Base used to resolve relative lazy URLs embedded in rootfsImage. */
   rootfsLazyUrlBase?: string;
   /** Where package members are served; image-owned addresses resolve under it. */
@@ -213,7 +216,6 @@ export interface InitMessage {
     mountPoint: string;
     hostPath: string;
     readonly?: boolean;
-    exclusiveNativeWriters?: boolean;
     nativePermissions?: boolean;
     uid?: number;
     gid?: number;
@@ -313,41 +315,10 @@ export interface KmsSetDisplaySizeMessage {
   requestId: number;
 }
 
-/**
- * Main-thread → kernel-worker evdev injection. Mirrors the Browser-side
- * `InputEventInjectMessage`. Under Node there is no DOM, so production
- * traffic on this channel comes from tests / headless drivers; the
- * Node-side `NodeInputSource` is a null-source. Routes to
- * `CentralizedKernelWorker.injectInputEvent`.
- */
-export interface InputEventInjectMessage {
-  type: "input_event_inject";
-  device: 0 | 1;
-  ev_type: number;
-  code: number;
-  value: number;
-}
-
-/**
- * Main-thread → kernel-worker batched evdev injection. Mirrors the
- * Browser-side `InputEventBatchInjectMessage`: one `SYN_REPORT` frame per
- * message, so the worker runs a single kernel entry and wake scan for the
- * whole frame. Routes to `CentralizedKernelWorker.injectInputEventBatch`.
- */
-export interface InputEventBatchInjectMessage {
-  type: "input_event_batch_inject";
-  records: InputEvent[];
-}
-
-/**
- * Main-thread → kernel-worker canvas-dims update. Mirrors the
- * Browser-side `SetInputCanvasDimsMessage`. Sets `ABS_X.maximum` /
- * `ABS_Y.maximum` reported by EVIOCGABS on `/dev/input/event1`.
- */
-export interface SetInputCanvasDimsMessage {
-  type: "set_input_canvas_dims";
-  width: number;
-  height: number;
+/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
+export interface InputReportMessage {
+  type: "input_report";
+  records: Uint8Array;
 }
 
 /**
@@ -414,6 +385,7 @@ export type MainToKernelMessage =
   | ReadVfsFileRangeMessage
   | ReadVfsDirMessage
   | StatVfsPathMessage
+  | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | OwnedJobMessage
   | GetForkCountRequestMessage
@@ -423,6 +395,7 @@ export type MainToKernelMessage =
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
+  | GetDirectSyscallCountsRequestMessage
   | SignalProcessMessage
   | EnumProcsRequestMessage
   | ReadProcMapsRequestMessage
@@ -432,9 +405,7 @@ export type MainToKernelMessage =
   | HttpRequestMessage
   | KmsAttachStatsMessage
   | KmsSetDisplaySizeMessage
-  | InputEventInjectMessage
-  | InputEventBatchInjectMessage
-  | SetInputCanvasDimsMessage;
+  | InputReportMessage;
 
 // ── Kernel Worker → Main Thread ──
 

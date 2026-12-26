@@ -47,6 +47,10 @@ name = "kandelo-ffi-adapter"
 class = "platform"
 
 [[packages]]
+name = "kandelo-gl"
+class = "platform"
+
+[[packages]]
 name = "node-libffi"
 class = "platform"
 
@@ -107,6 +111,10 @@ name = "web-stack-vfs"
 class = "browser-product"
 
 [[packages]]
+name = "which"
+class = "user-software"
+
+[[packages]]
 name = "wordpress-family-vfs"
 class = "browser-product"
 
@@ -121,24 +129,12 @@ package = "wordpress-family-vfs"
 manifest = "images/vfs/products/browser-wordpress-family.toml"
 
 [[dormant_products]]
-name = "browser-erlang"
-reason = "deferred product"
-
-[[dormant_products]]
 name = "browser-mariadb-wasm32"
 reason = "retired standalone browser product; use WordPress with MariaDB"
 
 [[dormant_products]]
 name = "browser-mariadb-wasm64"
 reason = "dormant product"
-
-[[dormant_products]]
-name = "browser-perl"
-reason = "retired standalone browser product"
-
-[[dormant_products]]
-name = "browser-python"
-reason = "retired standalone browser product"
 
 [[packages]]
 name = "atk"
@@ -641,6 +637,10 @@ name = "kandelo-sdk-browser-bundle"
 class = "browser-product"
 
 [[packages]]
+name = "gcc-aliases"
+class = "browser-product"
+
+[[packages]]
 name = "go-toolchain"
 class = "browser-product"
 
@@ -706,6 +706,10 @@ class = "test-support"
 
 [[packages]]
 name = "libevent-tests"
+class = "test-support"
+
+[[packages]]
+name = "zlib-shared"
 class = "test-support"
 
 [[packages]]
@@ -917,18 +921,6 @@ name = "nginx"
 class = "user-software"
 
 [[packages]]
-name = "nginx-php-vfs"
-class = "browser-product"
-
-[[packages]]
-name = "nginx-python-vfs"
-class = "browser-product"
-
-[[packages]]
-name = "nginx-vfs"
-class = "browser-product"
-
-[[packages]]
 name = "node"
 class = "user-software"
 
@@ -1029,10 +1021,6 @@ name = "ruby-docs"
 class = "browser-product"
 
 [[packages]]
-name = "ruby-todo-vfs"
-class = "browser-product"
-
-[[packages]]
 name = "ruby-browser-bundle"
 class = "browser-product"
 
@@ -1047,6 +1035,10 @@ class = "user-software"
 [[packages]]
 name = "scummvm-docs"
 class = "browser-product"
+
+[[packages]]
+name = "skopeo"
+class = "user-software"
 
 [[packages]]
 name = "freeciv"
@@ -1373,26 +1365,6 @@ package_dependencies = ["dinit"]
 root_mirror_packages = ["kernel"]
 
 [[products]]
-id = "browser-nginx"
-package = "nginx-vfs"
-manifest = "images/vfs/products/browser-nginx.toml"
-
-[[products]]
-id = "browser-nginx-php"
-package = "nginx-php-vfs"
-manifest = "images/vfs/products/browser-nginx-php.toml"
-
-[[products]]
-id = "browser-nginx-python"
-package = "nginx-python-vfs"
-manifest = "images/vfs/products/browser-nginx-python.toml"
-
-[[products]]
-id = "browser-ruby-todo"
-package = "ruby-todo-vfs"
-manifest = "images/vfs/products/browser-ruby-todo.toml"
-
-[[products]]
 id = "browser-wordpress"
 package = "wordpress"
 manifest = "images/vfs/products/browser-wordpress.toml"
@@ -1446,32 +1418,14 @@ class = "browser-product"
 name = "erlang"
 reason = "deferred software"
 
-[[exclusions]]
-name = "erlang-vfs"
-reason = "deferred product"
-
-[[exclusions]]
-name = "python-vfs"
-reason = "retired standalone browser product"
-
-[[exclusions]]
-name = "perl-vfs"
-reason = "retired standalone browser product"
 
 
 
-[[packages]]
-name = "redis-vfs"
-class = "user-software"
+
 
 [[packages]]
 name = "mariadb-vfs"
 class = "test-support"
-
-[[products]]
-id = "browser-redis"
-package = "redis-vfs"
-manifest = "images/vfs/products/browser-redis.toml"
 
 [[packages]]
 name = "cargo"

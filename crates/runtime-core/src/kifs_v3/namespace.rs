@@ -7,7 +7,7 @@ use wasm_posix_shared::mode::{
     S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, S_ISGID, S_ISUID,
 };
 
-mod deferred;
+pub(crate) mod deferred;
 mod lookup_cache;
 mod write_buffer;
 use lookup_cache::LookupCache;
@@ -139,7 +139,7 @@ pub struct KifsNamespace<S> {
     pub(super) volume: KifsVolume<S>,
     prepared: Option<KifsVolume<S>>,
     lookup_cache: LookupCache,
-    write_buffer: WriteBuffer,
+    pub(super) write_buffer: WriteBuffer,
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
@@ -167,13 +167,22 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Self::open(builder.finish(ROOT_INODE + 1)?)
     }
 
-    pub fn open(volume: KifsVolume<S>) -> Result<Self, Errno> {
-        let mut namespace = Self {
+    fn new(volume: KifsVolume<S>) -> Self {
+        Self {
             volume,
             prepared: None,
             lookup_cache: LookupCache::new(),
             write_buffer: WriteBuffer::default(),
-        };
+        }
+    }
+
+    /// Read from a tree already checked. See [`KifsVolume::at_root`].
+    pub(crate) fn at_root(storage: S, root: super::KifsVolumeRoot) -> Self {
+        Self::new(KifsVolume::at_root(storage, root))
+    }
+
+    pub fn open(volume: KifsVolume<S>) -> Result<Self, Errno> {
+        let mut namespace = Self::new(volume);
         let root = namespace.inode(ROOT_INODE)?.ok_or(Errno::EIO)?;
         if root.mode & S_IFMT != S_IFDIR || root.parent != ROOT_INODE || root.links == 0 {
             return Err(Errno::EIO);
@@ -183,19 +192,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
 
     pub fn into_volume(self) -> KifsVolume<S> {
         self.volume
-    }
-
-    pub(crate) fn compact_into<T: PositionedStorage>(&mut self, target: T) -> Result<(), Errno> {
-        if self.volume.journal_tail_start.is_some() {
-            // 2026-12-02: A snapshot can be requested at live-tail pressure.
-            // Stream buffered edits directly to the copy without growing
-            // the source tail or committing its journal.
-            let identity = self.volume.live.identity;
-            self.volume.build_checkpoint(target, identity, Some(&self.write_buffer))?;
-        } else {
-            self.volume.compact_into(target)?;
-        }
-        Ok(())
     }
 
     pub(crate) fn compact_journal_checkpoint<T: PositionedStorage>(
@@ -209,7 +205,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         // 2026-11-30: Rotation can start because the live tail is full.
         // Stream the admitted tree and buffered ranges into the successor
         // without allocating index or payload pages in the predecessor.
-        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer))
+        let mut candidate = self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)?;
+        // It replaces the only disk, so read it all back before that.
+        candidate.verify()?;
+        Ok(candidate)
     }
 
     /// Physical COW history can grow even at constant logical usage. Keep
@@ -257,45 +256,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
         self.volume.transaction_with_buffered_blocks(self.write_buffer.reserved_blocks(), apply)
-    }
-
-    pub(crate) fn export_inode_count(&mut self) -> Result<u64, Errno> {
-        let mut count = 0;
-        self.volume.visit_export_range(&[1], &[2], |key| {
-            if !matches!(key, Key::Inode(_)) { return Err(Errno::EIO); }
-            count += 1;
-            Ok(())
-        })?;
-        Ok(count)
-    }
-
-    pub(crate) fn export_file_allocations(
-        &mut self, inode: u64, mut visit: impl FnMut(u64) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        self.volume.visit_export_range(&super::key_prefix(3, inode), &super::prefix_end(3, inode), |key| {
-            match key {
-                Key::Block { inode: actual, block } if actual == inode => visit(block),
-                _ => Err(Errno::EIO),
-            }
-        })
-    }
-
-    pub(crate) fn export_directory(
-        &mut self, inode: u64, mut visit: impl FnMut(&[u8], u64) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        self.volume.for_directory(inode, None, |name, value| {
-            let child = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
-            visit(name, child)
-        })
-    }
-
-    pub(crate) fn export_archive_ids(&mut self) -> Result<crate::IoBuffer<u32>, Errno> {
-        let mut ids = crate::IoBuffer::new();
-        self.volume.visit_export_range(&[5], &[6], |key| {
-            if let Key::Archive { id, chunk: 0 } = key { ids.try_push(id)?; }
-            Ok(())
-        })?;
-        Ok(ids)
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Errno> {
@@ -442,14 +402,14 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         })
     }
 
-    /// Read one directory entry after the given name into caller-owned space.
-    /// The caller has already checked the parent inode's type.
-    /// Advances with every committed change to the volume. A position
-    /// derived from the namespace is valid only at the revision it was taken.
+    /// Advances with every committed change to the volume.
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.volume.revision
     }
 
+    /// Read one directory entry after the given name into caller-owned space.
+    /// The caller has already checked the parent inode's type.
     pub(crate) fn next_dirent(
         &mut self,
         parent: u64,
@@ -572,6 +532,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             record.clear_setid_on_modify();
             record.modified = modified;
             record.changed = changed;
+            let width = BLOCK_BYTES as u64;
+            if offset / width > old_size / width {
+                clear_past_end(transaction, inode, old_size)?;
+            }
             let mut written = 0;
             let mut bytes = [0; BLOCK_BYTES];
             let mut last_block = None;
@@ -597,7 +561,12 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                     bytes.fill(0);
                     None
                 } else {
-                    transaction.tree.read_block_location(transaction.next, inode, block, &mut bytes)?
+                    let previous =
+                        transaction.tree.read_block_location(transaction.next, inode, block, &mut bytes)?;
+                    // See `clear_past_end`. This block is written anyway.
+                    let end = (old_size - (position - within as u64)).min(width) as usize;
+                    bytes[end..].fill(0);
+                    previous
                 };
                 record.data_blocks += u64::from(previous.is_none());
                 bytes[within..within + count].copy_from_slice(&input[written..written + count]);
@@ -669,6 +638,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                         tx.put_block(inode, size / width, &bytes)?;
                     }
                 }
+            } else if size > record.size {
+                clear_past_end(tx, inode, record.size)?;
             }
             if record.size != size {
                 record.clear_setid_on_modify();
@@ -1072,6 +1043,27 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         }
         result
     }
+}
+
+/// Prepare a file that ends inside a block to grow without writing to that
+/// block. Everything written here has zeros after the end, but an image can
+/// come from anyone, and nothing reads all its files when a computer starts.
+/// Whatever its last block has there must not become part of the file.
+fn clear_past_end<S: PositionedStorage>(
+    transaction: &mut Transaction<'_, S>,
+    inode: u64,
+    size: u64,
+) -> Result<(), Errno> {
+    let (block, end) = (size / BLOCK_BYTES as u64, (size % BLOCK_BYTES as u64) as usize);
+    let mut bytes = [0; BLOCK_BYTES];
+    if end != 0
+        && transaction.read_block(inode, block, &mut bytes)?
+        && bytes[end..].iter().any(|byte| *byte != 0)
+    {
+        bytes[end..].fill(0);
+        transaction.put_block(inode, block, &bytes)?;
+    }
+    Ok(())
 }
 
 fn retire_link(

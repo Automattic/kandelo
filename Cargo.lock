@@ -98,6 +98,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "artifact-resolver"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "wasm-artifact",
+ "wasm-posix-shared",
+ "wat",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -567,6 +581,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "fork-resume",
  "gimli 0.32.3",
  "libc",
  "memmap2",
@@ -592,6 +607,20 @@ dependencies = [
  "fork-instrument",
  "tempfile",
  "wasm-encoder 0.247.0",
+ "wat",
+]
+
+[[package]]
+name = "fork-resume"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dlmalloc",
+ "fork-instrument",
+ "wasm-encoder 0.247.0",
+ "wasm-posix-program-abi",
+ "wasmparser 0.247.0",
+ "wasmtime",
  "wat",
 ]
 
@@ -788,8 +817,12 @@ name = "host-native"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fork-resume",
  "runtime-core",
+ "rustix",
+ "sha2",
  "wasm-posix-shared",
+ "wasmparser 0.247.0",
  "wasmtime",
 ]
 
@@ -951,9 +984,9 @@ version = "0.1.0"
 dependencies = [
  "dlmalloc",
  "runtime-core",
- "sha2",
  "spin",
  "wasm-posix-shared",
+ "wasmparser 0.247.0",
 ]
 
 [[package]]
@@ -966,6 +999,7 @@ dependencies = [
  "wasm-artifact",
  "wasm-local-root-spill",
  "wasm-posix-program-abi",
+ "wasmparser 0.247.0",
  "wat",
 ]
 
@@ -1059,6 +1093,13 @@ dependencies = [
  "toml",
  "wasm-artifact",
  "wasm-posix-program-abi",
+]
+
+[[package]]
+name = "kandelo-syscall-submit"
+version = "0.1.0"
+dependencies = [
+ "wasm-posix-shared",
 ]
 
 [[package]]
@@ -1204,16 +1245,6 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
-
-[[package]]
-name = "overlay-prototype"
-version = "0.1.0"
-dependencies = [
- "dlmalloc",
- "runtime-core",
- "spin",
- "wasm-posix-shared",
-]
 
 [[package]]
 name = "percent-encoding"
@@ -1375,6 +1406,19 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
+
+[[package]]
+name = "retirement-checks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dlmalloc",
+ "wasm-posix-program-abi",
+ "wasm-posix-shared",
+ "wasmparser 0.247.0",
+ "wasmtime",
+ "wat",
+]
 
 [[package]]
 name = "ring"
@@ -1551,6 +1595,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1559,6 +1614,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -1567,6 +1632,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "fork-instrument",
+ "fork-resume",
  "serde_json",
  "sha2",
  "tempfile",
@@ -2511,6 +2578,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "artifact-resolver",
  "base64",
  "bzip2",
  "flate2",
@@ -2521,6 +2589,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "stack-check",
  "tar",

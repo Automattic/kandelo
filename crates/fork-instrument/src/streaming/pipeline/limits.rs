@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineLimits {
     pub metadata_bytes: usize,
-    pub state_rewrite_work: usize,
+    pub state_rewrite_work: crate::limits::Work,
     pub gc_plan: GcPlanLimits,
     pub constructors: GcConstructorLimits,
     pub gc_codec: GcCodecLimits,

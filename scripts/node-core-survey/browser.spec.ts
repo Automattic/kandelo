@@ -88,7 +88,7 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
         ]);
         const createHost = (options: NodeKernelHostOptions) => {
           const host = new BrowserKernel({
-            kernelOwnedFs: true, onProcessEvent: options.onProcessEvent,
+            onProcessEvent: options.onProcessEvent,
             onHostDiagnostic: options.onHostDiagnostic, onProcessGenerationEvent: options.onProcessGenerationEvent,
           });
           return {

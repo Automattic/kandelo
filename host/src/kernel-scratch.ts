@@ -148,7 +148,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_clipboard_guest_read",
   "kernel_clipboard_stage",
   "kernel_dequeue_signal",
-  "kernel_drain_audio",
+  "kernel_disk_name",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_enum_procs",
@@ -164,25 +164,28 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_push",
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
-  "kernel_exec_target_admit",
+  "kernel_launch_first",
+  "kernel_exec_request_read",
+  "kernel_exec_request_resolve_image",
   "kernel_exec_target_content_identity",
-  "kernel_exec_target_prepare",
+  "kernel_exec_target_layout",
   "kernel_exec_target_read",
-  "kernel_get_cwd",
-  "kernel_get_dirfd_path",
-  "kernel_get_fd_path",
+  "kernel_fork_launch",
   "kernel_get_process_exec_generation",
   "kernel_getrusage",
   "kernel_getsockopt",
   "kernel_handle_channel",
   "kernel_handle_channel_record",
   "kernel_handle_channel_record_complete",
+  "kernel_input_report",
   "kernel_rootfs_stat_lease",
   "kernel_handle_guest_io",
+  "kernel_host_program_layout",
   "kernel_inject_datagram",
   "kernel_ioctl",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
+  "kernel_kgpu_readback",
   "kernel_memory_group_snapshot",
   "kernel_memory_group_storage_action",
   "kernel_group_completion",
@@ -190,6 +193,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_group_exec_control",
   "kernel_group_root_control",
   "kernel_group_retirement_control",
+  "kernel_program_report",
   "kernel_memory_group_storage_fork",
   "kernel_memory_group_storage_mapping",
   "kernel_memory_group_storage_snapshot",
@@ -205,10 +209,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_group_memory_exec_layout",
   "kernel_group_memory_exec_action",
   "kernel_group_memory_change_validate",
-  "kernel_ipc_shm_read_chunk",
-  "kernel_ipc_shm_write_chunk",
   "kernel_mq_drain_notification",
-  "kernel_overlay_activation_codec",
   "kernel_pipe2",
   "kernel_pipe_read",
   "kernel_pipe_write",
@@ -218,25 +219,25 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_memory_group_launch_create",
   "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
-  "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
   "kernel_pty_master_read",
   "kernel_pty_master_write",
   "kernel_read_proc_maps",
   "kernel_recv",
   "kernel_resolve_data",
-  "kernel_rootfs_export_container_read",
-  "kernel_rootfs_export_portable_read",
-  "kernel_rootfs_mkdir_parents",
+  "kernel_rootfs_prepare_directory",
   "kernel_rootfs_read_file",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_set_foreign_mount_roots",
+  "kernel_rootfs_storage_digest",
   "kernel_rootfs_stat_mode",
   "kernel_watch_fs_changes",
   "kernel_drain_fs_changes",
   "kernel_rootfs_inspect_stat",
   "kernel_rootfs_inspect_read_file",
   "kernel_rootfs_inspect_directory",
+  "kernel_rootfs_inspect_file_version",
+  "kernel_library_variant_admit",
   "kernel_rootfs_lazy_resource_limits",
   "kernel_rootfs_unlink_file",
   "kernel_rootfs_write_file",
@@ -245,11 +246,13 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_set_cwd",
   "kernel_setsockopt",
   "kernel_socketpair",
-  "kernel_spawn_exec_target_prepare",
-  "kernel_spawn_exec_target_prepare_handle",
+  "kernel_syscall_history",
+  "kernel_syscall_trace_drain",
+  "kernel_take_device_notices",
   "kernel_take_process_timer_cleanup",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
+  "kernel_thread_create",
   "kernel_transfer_channel_execute",
   "kernel_transfer_io_execute",
   "kernel_truncate",
@@ -297,7 +300,6 @@ const REQUIRED_POINTER_0_5_7 = intrinsicObjectFreeze([0, 5, 7] as const);
 const REQUIRED_POINTER_0_2_5 = intrinsicObjectFreeze([0, 2, 5] as const);
 const REQUIRED_POINTER_0 = intrinsicObjectFreeze([0] as const);
 const REQUIRED_POINTER_1 = intrinsicObjectFreeze([1] as const);
-const REQUIRED_POINTER_1_3 = intrinsicObjectFreeze([1, 3] as const);
 const REQUIRED_POINTER_2 = intrinsicObjectFreeze([2] as const);
 const REQUIRED_POINTER_2_7 = intrinsicObjectFreeze([2, 7] as const);
 const REQUIRED_POINTER_2_4 = intrinsicObjectFreeze([2, 4] as const);
@@ -307,6 +309,7 @@ const REQUIRED_POINTER_0_2 = intrinsicObjectFreeze([0, 2] as const);
 const REQUIRED_POINTER_0_3 = intrinsicObjectFreeze([0, 3] as const);
 const REQUIRED_POINTER_0_4 = intrinsicObjectFreeze([0, 4] as const);
 const REQUIRED_POINTER_4 = intrinsicObjectFreeze([4] as const);
+const REQUIRED_POINTER_7 = intrinsicObjectFreeze([7] as const);
 const REQUIRED_POINTER_11 = intrinsicObjectFreeze([11] as const);
 const NULLABLE_POINTER_1_3_5 = intrinsicObjectFreeze([1, 3, 5] as const);
 
@@ -315,6 +318,8 @@ export function kernelScratchRequiredPointerArguments(
   name: KernelScratchExportName,
 ): readonly number[] {
   switch (name) {
+    case "kernel_program_report":
+      return REQUIRED_POINTER_0_2;
     case "kernel_group_completion":
       // Rust decodes the entire request before mutation and copies its reply
       // before returning; neither scratch pointer is retained by ProcessTable.
@@ -351,20 +356,28 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_group_memory_change_validate":
     case "kernel_group_memory_thread_control_prepare":
       return REQUIRED_POINTER_4;
-    case "kernel_overlay_activation_codec":
-      return REQUIRED_POINTER_1_3;
+    case "kernel_kgpu_readback":
+      return REQUIRED_POINTER_7;
     case "kernel_memory_group_task_action":
       return REQUIRED_POINTER_0;
     case "kernel_memory_group_snapshot":
+    // Rust copies the drained records into, or decodes the completion batch
+    // out of, the lent bytes before returning and keeps no pointer.
+    case "kernel_kgpu_drain":
+    case "kernel_kgpu_complete":
       return REQUIRED_POINTER_1;
     case "kernel_memory_group_task_receipt":
       return REQUIRED_POINTER_2;
     case "kernel_clipboard_guest_read":
     case "kernel_clipboard_stage":
-    case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_enum_procs":
+    // Rust copies the decoded trace records into the lent bytes and keeps no
+    // pointer.
+    case "kernel_syscall_trace_drain":
+    case "kernel_take_device_notices":
+    case "kernel_input_report":
     case "kernel_handle_channel":
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
@@ -372,15 +385,13 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_handle_guest_io":
     case "kernel_mq_drain_notification":
     case "kernel_poll":
-    case "kernel_rootfs_mkdir_parents":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    // Rust copies the drained records into, or decodes the completion batch
-    // out of, the lent bytes before returning and keeps no pointer.
-    case "kernel_kgpu_drain":
-    case "kernel_kgpu_complete":
     case "kernel_rootfs_stat_mode":
+    case "kernel_rootfs_inspect_file_version":
+    case "kernel_library_variant_admit":
+    case "kernel_rootfs_prepare_directory":
     case "kernel_rootfs_unlink_file":
     case "kernel_truncate":
     case "kernel_uname":
@@ -391,8 +402,17 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_start":
       return REQUIRED_POINTER_0;
+    case "kernel_rootfs_storage_digest":
+      // the slot at arg 0, the digest out at arg 1.
+      return REQUIRED_POINTER_1;
+    case "kernel_disk_name":
+      // request at arg 0, the name at arg 1.
+      return REQUIRED_POINTER_1;
     case "kernel_resolve_data":
       // request at arg 0, the resolved bytes at arg 1.
+      return REQUIRED_POINTER_1;
+    case "kernel_syscall_history":
+      // the pid at arg 0, the history text out at arg 1.
       return REQUIRED_POINTER_1;
     case "kernel_exchange_output_end":
     case "kernel_exchange_stream_read":
@@ -412,12 +432,13 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_0_3;
     case "kernel_rootfs_lazy_resource_limits":
       return REQUIRED_POINTER_1;
-    case "kernel_get_cwd":
+    case "kernel_fork_launch":
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
     case "kernel_pipe2":
     case "kernel_memory_group_launch_create":
     case "kernel_memory_group_launch_join":
+    case "kernel_launch_first":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -429,31 +450,25 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
+    case "kernel_exec_request_resolve_image":
     case "kernel_exec_target_content_identity":
-    case "kernel_get_dirfd_path":
-    case "kernel_get_fd_path":
     case "kernel_ioctl":
-    case "kernel_ipc_shm_read_chunk":
-    case "kernel_ipc_shm_write_chunk":
     case "kernel_pipe_read":
     case "kernel_pipe_write":
     case "kernel_pick_tcp_listener_target":
     case "kernel_process_attach_exe_handle":
-    case "kernel_rootfs_export_container_read":
-    case "kernel_rootfs_export_portable_read":
-    case "kernel_spawn_exec_target_prepare":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
     case "kernel_epoll_wake_indices":
     case "kernel_process_metadata_stage":
-    case "kernel_exec_target_prepare":
-    case "kernel_spawn_exec_target_prepare_handle":
-    case "kernel_exec_target_admit":
-    case "kernel_process_metadata_read":
-    case "kernel_setsockopt":
-    case "kernel_socketpair":
-      return REQUIRED_POINTER_3;
     case "kernel_exec_target_read":
+    case "kernel_setsockopt":
+    case "kernel_host_program_layout":
+    case "kernel_socketpair":
+    case "kernel_thread_create":
+      return REQUIRED_POINTER_3;
+    case "kernel_exec_request_read":
+    case "kernel_exec_target_layout":
       return REQUIRED_POINTER_4;
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_inspect_read_file":
@@ -499,6 +514,7 @@ function isKernelScratchExportName(
 ): value is KernelScratchExportName {
   switch (value) {
     case "kernel_group_completion":
+    case "kernel_program_report":
     case "kernel_group_retirement_control":
     case "kernel_group_root_control":
     case "kernel_group_exec_control":
@@ -520,11 +536,9 @@ function isKernelScratchExportName(
     case "kernel_memory_group_snapshot":
     case "kernel_memory_group_task_action":
     case "kernel_memory_group_task_receipt":
-    case "kernel_overlay_activation_codec":
     case "kernel_clipboard_guest_read":
     case "kernel_clipboard_stage":
     case "kernel_dequeue_signal":
-    case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_enum_procs":
@@ -540,13 +554,14 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_read":
     case "kernel_exchange_stream_start":
-    case "kernel_exec_target_admit":
-    case "kernel_exec_target_prepare":
+    case "kernel_launch_first":
+    case "kernel_exec_request_resolve_image":
+    case "kernel_exec_request_read":
     case "kernel_exec_target_read":
+    case "kernel_exec_target_layout":
+    case "kernel_host_program_layout":
     case "kernel_exec_target_content_identity":
-    case "kernel_get_cwd":
-    case "kernel_get_dirfd_path":
-    case "kernel_get_fd_path":
+    case "kernel_fork_launch":
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
     case "kernel_getsockopt":
@@ -557,10 +572,9 @@ function isKernelScratchExportName(
     case "kernel_handle_guest_io":
     case "kernel_inject_datagram":
     case "kernel_ioctl":
-    case "kernel_ipc_shm_read_chunk":
-    case "kernel_ipc_shm_write_chunk":
     case "kernel_kgpu_complete":
     case "kernel_kgpu_drain":
+    case "kernel_kgpu_readback":
     case "kernel_mq_drain_notification":
     case "kernel_pipe2":
     case "kernel_pipe_read":
@@ -571,26 +585,27 @@ function isKernelScratchExportName(
     case "kernel_memory_group_launch_create":
     case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
-    case "kernel_process_metadata_read":
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
     case "kernel_read_proc_maps":
     case "kernel_recv":
+    case "kernel_disk_name":
     case "kernel_resolve_data":
-    case "kernel_rootfs_export_container_read":
-    case "kernel_rootfs_export_portable_read":
-    case "kernel_rootfs_mkdir_parents":
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":
     case "kernel_rootfs_set_foreign_mount_roots":
+    case "kernel_rootfs_storage_digest":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
     case "kernel_rootfs_stat_mode":
+    case "kernel_rootfs_inspect_file_version":
+    case "kernel_library_variant_admit":
     case "kernel_rootfs_inspect_stat":
     case "kernel_rootfs_inspect_read_file":
     case "kernel_rootfs_inspect_directory":
     case "kernel_rootfs_lazy_resource_limits":
+    case "kernel_rootfs_prepare_directory":
     case "kernel_rootfs_unlink_file":
     case "kernel_rootfs_write_file":
     case "kernel_select":
@@ -598,9 +613,12 @@ function isKernelScratchExportName(
     case "kernel_set_cwd":
     case "kernel_setsockopt":
     case "kernel_socketpair":
-    case "kernel_spawn_exec_target_prepare":
+    case "kernel_thread_create":
     case "kernel_take_process_timer_cleanup":
-    case "kernel_spawn_exec_target_prepare_handle":
+    case "kernel_syscall_history":
+    case "kernel_syscall_trace_drain":
+    case "kernel_take_device_notices":
+    case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_transfer_channel_execute":
@@ -1381,45 +1399,6 @@ export type KernelScratchReserver = (
   minimumCapacity: number,
 ) => KernelScratchReservation;
 
-declare const ownedHostByteDestinationBrand: unique symbol;
-
-export interface OwnedHostByteDestination {
-  readonly [ownedHostByteDestinationBrand]: never;
-}
-
-interface OwnedHostByteDestinationRecord {
-  readonly bytes: Uint8Array;
-  readonly capacity: number;
-}
-
-const ownedHostByteDestinations = new WeakMap<object, OwnedHostByteDestinationRecord>();
-
-export function allocateOwnedHostByteDestination(capacity: number): OwnedHostByteDestination {
-  const checkedCapacity = exactNonNegativeInteger(capacity, "host byte destination capacity");
-  if (checkedCapacity === 0) throw new KernelScratchError("host byte destination is empty");
-  const destination = intrinsicObjectFreeze({}) as OwnedHostByteDestination;
-  intrinsicApply(intrinsicWeakMapSet, ownedHostByteDestinations, [destination, {
-    bytes: new IntrinsicUint8Array(checkedCapacity), capacity: checkedCapacity,
-  }]);
-  return destination;
-}
-
-function ownedHostByteDestinationRecord(destination: OwnedHostByteDestination): OwnedHostByteDestinationRecord {
-  const record = intrinsicApply(intrinsicWeakMapGet, ownedHostByteDestinations, [destination]) as OwnedHostByteDestinationRecord | undefined;
-  if (record === undefined) throw new KernelScratchError("host byte destination was not allocated by its factory");
-  const span = intrinsicUint8ArraySpan(record.bytes, "host byte destination");
-  if (span.byteLength !== record.capacity) throw new KernelScratchError("host byte destination is detached");
-  return record;
-}
-
-export function ownedHostByteDestinationPrefix(destination: OwnedHostByteDestination, length: number): Uint8Array {
-  const record = ownedHostByteDestinationRecord(destination);
-  const checkedLength = exactNonNegativeInteger(length, "host byte destination prefix");
-  checkedRange(0, checkedLength, record.capacity, "host byte destination prefix");
-  const span = intrinsicUint8ArraySpan(record.bytes, "host byte destination");
-  return new IntrinsicUint8Array(span.buffer, span.byteOffset, checkedLength);
-}
-
 export interface KernelScratchLease {
   /**
    * Prove that one range belongs to this allocation without exposing its
@@ -1489,7 +1468,6 @@ export interface KernelScratchLease {
     length?: number,
   ): void;
   copyOut(sourceOffset: number, length: number): Uint8Array;
-  copyToOwnedHostDestination(destination: OwnedHostByteDestination, sourceOffset: number, length: number): void;
   fill(value: number, offset: number, length: number): void;
 }
 
@@ -2277,15 +2255,6 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       [kernelSource],
     );
     return detached;
-  }
-
-  copyToOwnedHostDestination(destination: OwnedHostByteDestination, sourceOffset: number, length: number): void {
-    const record = ownedHostByteDestinationRecord(destination);
-    const checkedLength = exactNonNegativeInteger(length, `${this.#label} host copy length`);
-    checkedRange(0, checkedLength, record.capacity, `${this.#label} host copy destination`);
-    const source = this.#readableRange(sourceOffset, checkedLength);
-    const kernelSource = new IntrinsicUint8Array(this.#currentMemoryBuffer(), source.pointer, source.length);
-    intrinsicApply(intrinsicUint8ArraySet, record.bytes, [kernelSource]);
   }
 
   fill(value: number, offset: number, length: number): void {

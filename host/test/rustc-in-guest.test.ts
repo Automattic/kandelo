@@ -42,9 +42,9 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       await host.init(Uint8Array.from(kernel!).buffer);
       const version = await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
       expect(version.exitCode, version.stderr).toBe(0);
-      expect(version.stdout).toContain("rustc 1.97.0-nightly");
+      expect(version.stdout).toContain("rustc 1.102.0-nightly");
       expect(version.stdout).toContain("host: wasm32-unknown-kandelo-std");
-      expect(version.stdout).toContain("LLVM version: 22.1.2");
+      expect(version.stdout).toContain("LLVM version: 23.1.8");
       const checked = await run("/usr/bin/rustc", [...rustCompilerArgs,
         "--emit=metadata", "--crate-type=lib", "-o", "/home/maker/hello.rmeta"]);
       expect(checked.exitCode, checked.stderr).toBe(0);

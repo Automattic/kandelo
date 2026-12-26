@@ -43,7 +43,7 @@
 //!       then diff their `programs/` subtrees. Exits non-zero if the build
 //!       is not reproducible, so a scheduled run flags the gap.
 //!
-//! VFS image packages (`*.kandelo-disk`, e.g. `nginx-php-vfs`) are programs-tree
+//! VFS image packages (`*.kandelo-disk`, e.g. `web-stack-vfs`) are programs-tree
 //! outputs like any other and are compared byte-for-byte. When one differs,
 //! both modes also decode the two images and name the files inside that
 //! differ (`vfs_image_describe::explain_image_difference`), because the
@@ -560,13 +560,13 @@ mod tests {
     fn run_flags_collect_every_product() {
         let args: Vec<String> = [
             "--set", "s.toml", "--product", "browser-main-shell", "--product",
-            "browser-nginx-php", "--scratch", "/tmp/x",
+            "browser-web-stack", "--scratch", "/tmp/x",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         let flags = parse_run_flags(&args).unwrap();
-        assert_eq!(flags.products, vec!["browser-main-shell", "browser-nginx-php"]);
+        assert_eq!(flags.products, vec!["browser-main-shell", "browser-web-stack"]);
     }
 
     #[test]
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn vfs_images_are_recognised_by_extension() {
-        assert!(is_vfs_image("programs/wasm32/nginx-php.kandelo-disk"));
+        assert!(is_vfs_image("programs/wasm32/web-stack-vfs.kandelo-disk"));
         assert!(is_vfs_image("programs/wasm32/rootfs.vfs"));
         assert!(!is_vfs_image("programs/wasm32/nginx.wasm"));
     }

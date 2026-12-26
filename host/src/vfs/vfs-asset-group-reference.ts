@@ -32,6 +32,15 @@ export function normalizeImageOwnedLazyReference(reference: string): string {
 }
 
 /**
+ * Whether an image's lazy address is a web address outside the project, such
+ * as a demo's sample data. The file loads from there when it is opened, so no
+ * package build produces it and no deployment has to serve it.
+ */
+export function isExternalLazyReference(reference: string): boolean {
+  return reference.startsWith("https://");
+}
+
+/**
  * The URL under `directory` that serves an address a product image records,
  * or `null` when the address is outside the image-owned grammar.
  *

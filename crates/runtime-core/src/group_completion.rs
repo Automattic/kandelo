@@ -136,6 +136,16 @@ impl ProcessTable {
         }
         Ok(binding)
     }
+    /// Whether task `receipt`'s grouped channel is idle: bound, attached,
+    /// with no captured call and no caught signal held for its completion.
+    /// The in-thread kernel runs a group task's call only then, so taking a
+    /// caught signal itself cannot consume one the channel's completion owns
+    /// (`prepare_group_completion_signal`).
+    pub fn group_channel_idle(&self, receipt: ReceiptRecord) -> bool {
+        self.completion_binding(receipt).is_ok_and(|binding| {
+            !binding.detached && binding.call.is_none() && binding.signal.is_none()
+        })
+    }
     fn set_completion_binding(&mut self, binding: Binding) {
         *self
             .group_completions()
@@ -215,6 +225,26 @@ impl ProcessTable {
         ).expect("scalar completion binding must fit its admitted reservation");
         self.group_completions().bindings.publish_io(prepared);
         Ok(())
+    }
+    /// Whether the request on `receipt`'s channel outlived its image: the
+    /// process exited or exec retired the image, no call is open, and the
+    /// image's storage has stopped. Nothing is left to capture or complete.
+    /// The Worker that published the request is retired with its image and
+    /// never reads a reply, and its channel lives in stopped storage.
+    ///
+    /// The host can ask about such a request after the stop. A Worker parks
+    /// on a request it has just published, a parked Worker counts as
+    /// quiescent, and so the stop can finish before the host dispatches the
+    /// request it already saw. Both TERMINAL and capture answer it as
+    /// acknowledged; a refusal would be a protocol fault the host treats as
+    /// fatal.
+    fn group_request_outlived_image(&mut self, receipt: ReceiptRecord) -> Result<bool, Errno> {
+        let binding = self.completion_binding(receipt)?;
+        if binding.call.is_some() || !(binding.natural_exit || binding.process_exit || binding.exec_retired) {
+            return Ok(false);
+        }
+        let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+        Ok(store.status(admission)? & S::STOPPED != 0)
     }
     pub fn capture_group_channel_request(
         &mut self,
@@ -524,6 +554,9 @@ impl ProcessTable {
                 if signal.flags & wasm_posix_shared::signal::SA_RESTART != 0 {
                     signal.flags &= !wasm_posix_shared::signal::SA_RESTART;
                     binding.signal_written = false;
+                    if let Some((process, _)) = self.task_and_advisory_locks(receipt.pid, receipt.tid) {
+                        process.suppress_restart_for(receipt.tid);
+                    }
                 }
             }
         }
@@ -964,6 +997,9 @@ impl ProcessTable {
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
             C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE => {
+                if self.group_request_outlived_image(record)? {
+                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
+                }
                 let call = match self.capture_group_channel_request(record, host) {
                     Ok(call) => call,
                     Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
@@ -1006,11 +1042,10 @@ impl ProcessTable {
             C::TERMINAL => {
                 let mut binding = self.completion_binding(record)?;
                 if !binding.natural_exit && !binding.process_exit && !binding.exec_retired { return Err(Errno::ESRCH); }
+                if self.group_request_outlived_image(record)? {
+                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
+                }
                 if binding.call.is_none() {
-                    let (store, admission) = self.memory_groups().storage_owner(record)?;
-                    if store.status(admission)? & S::STOPPED != 0 {
-                        return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-                    }
                     match self.capture_group_channel_request(record, host) {
                         Ok(_) => binding = self.completion_binding(record)?,
                         Err(Errno::EBUSY) => return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED)),

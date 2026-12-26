@@ -9,7 +9,7 @@ import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-} from "../../../../host/src/vfs/image-helpers";
+} from "../../../../images/vfs/lib/image-helpers";
 import { resolvePackageRuntimeFile } from "../../../../scripts/package-runtime-file";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

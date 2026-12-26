@@ -47,7 +47,7 @@ wasm32posix-cargo build --release                # just build
 (`crates/kandelo-rustc`), the same program Kandelo runs as `cargo`. It
 assembles the private sysroot (including the prebuilt `std`) on first
 use, builds for `wasm32-unknown-kandelo-std` unless told otherwise, makes
-the SDK's rustc Cargo's compiler, sets the musl-time64 env var, and runs
+the SDK's rustc Cargo's compiler, and runs
 programs with `examples/run-wasm.ts` (Cargo's runner setting). The SDK's
 rustc prepares each linked program when it links: it keeps names and
 debug source lines, and fork-instruments programs that use fork (e.g. a
@@ -84,7 +84,6 @@ For example:
 
 ```
 RUSTC=$HOME/.kandelo/rust/rustc-kandelo \
-RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1 \
 cargo build --release --target wasm32-unknown-kandelo-std
 
 npx tsx examples/run-wasm.ts \
@@ -256,7 +255,7 @@ version that builds, the version `Cargo.lock` selects when the two
 differ, and the port's path. A final line names the opt-out:
 
 ```
-Kandelo: using the SDK's port of libc 0.2.185 for Cargo.lock's 0.2.191 (/usr/share/kandelo/rust-sdk/crates/libc)
+Kandelo: using the SDK's port of libc 0.2.191 for Cargo.lock's 0.2.192 (/usr/share/kandelo/rust-sdk/crates/libc)
 Kandelo: using the SDK's port of psm 0.1.21 (crates.io source patched by /usr/share/kandelo/rust-sdk/crates/patches/psm-0.1.21.patch)
 Kandelo: ports listed in /home/maker/project/target/kandelo-sdk-crates/ports.txt
 Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead

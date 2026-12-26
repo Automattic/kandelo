@@ -12,10 +12,10 @@ library and license as `zig.zip`, rooted for a lazy mount at `/usr`:
 It is not included in the standard shell or selected by automatic local
 builds, including `local-build --all`. The package is declared in
 `packages/registry/shell/optional-packages.json`, so a partial shell can carry
-it with the C/C++ SDK and instrumenter the compiler needs at run time:
+it with the C/C++ SDK the compiler needs at run time:
 
 ```sh
-./run.sh partial shell zig-browser-bundle kandelo-sdk-browser-bundle wasm-fork-instrument
+./run.sh partial shell zig-browser-bundle kandelo-sdk-browser-bundle
 ```
 
 [`sdk/zig/README.md`](../../../sdk/zig/README.md#compiling-zig-programs-inside-kandelo)

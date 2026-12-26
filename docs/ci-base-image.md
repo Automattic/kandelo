@@ -16,10 +16,22 @@ images/ci-base/build-ci-base-image.sh                          # this machine's 
 images/ci-base/build-ci-base-image.sh --platform linux/amd64   # GitHub's runners
 ```
 
-The script composes the guest image with `./run.sh partial shell ...`,
-prepares it with `images/ci-base/prepare-guest-image.ts`, and runs
+The script builds the partial shell with `./run.sh partial shell ...`,
+composes the guest root over it with the Rust image builder, and runs
 `docker buildx build` with the prepared guest as the `guest` build
-context. The image is loaded into the local Docker daemon as
+context. Composing lays `images/ci-base/ci-base.kandelo-manifest` over the
+partial shell with `xtask vfs-image build --base ... --materialize-lazy
+local-binaries/source-only-v1`. That flag makes every lazy file the shell
+inherits resident in its own inode, keeping its owner, mode and links,
+with bytes read from the partial build's program view; runtime-core
+checks each file's and archive's SHA-256 as it does for a guest's lazy
+read, and the build fails if a resource is missing, differs, or declares
+no digest, or if anything is still lazy. `xtask vfs-image
+check-ci-base-guest` then checks the result and writes
+`guest-programs.txt`, every executable file, or symlink to one, in `/bin`,
+`/sbin`, `/usr/bin` and `/usr/sbin`, where the Dockerfile links the shim.
+The kernel is `xtask build-deps resolve kernel`'s. No guest boots while the
+image is built. The image is loaded into the local Docker daemon as
 `kandelo-ci-base:local` (`--tag` names another). The guest is the same
 for every platform, so `--guest local-binaries/ci-base/guest` reuses one
 already prepared. The script pushes nothing.
@@ -29,12 +41,25 @@ Ruby, Perl, tar and its compressors, and the autotools, gettext, pkgconf
 and texinfo. Every file is in the image: nothing is fetched lazily when a
 job first runs a program.
 
+The manifest also declares what the container and Homebrew rely on, each
+with its reason beside it: `/etc/homebrew/brew.env` (from
+`images/ci-base/brew.env`), a requirement that the base carry
+`/usr/lib/ruby/4.0.0/bootsnap.rb`, an empty `/.dockerenv`, and the
+`/usr/local` directories owned by the guest user. `check-ci-base-guest`
+refuses an image with a lazy file, an `/etc/os-release` without
+`ID=kandelo`, a `/bin/sh` that is not dash, or anything under `/usr/local`
+that is not a directory owned by 1000:1000, so a directory the shell adds
+there must be declared in the manifest.
+
 `/bin/sh` is dash, as on GitHub's Ubuntu runners, where Homebrew's Linux
 CI runs; Kandelo's other images keep bash. Configure scripts and make
 recipes run `/bin/sh`, and Kandelo's dash starts a simple command with
 `posix_spawn`, one process start where bash's fork and exec cost two. In
 one local ncurses build this cut configure from 200 to 159 seconds and
-the whole build from 611 to 538.
+the whole build from 611 to 538. The canonical shell doesn't carry dash,
+so the image declares it itself: `images/ci-base/ci-base.kandelo-manifest`
+places `/usr/bin/dash` and the `/bin/sh` link, and the build script lays
+that manifest over the partial shell with `xtask vfs-image build --base`.
 
 ## What is in the image
 
@@ -43,7 +68,7 @@ the whole build from 611 to 538.
 | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` | One link to the shim per guest program. `/usr/bin/tail` is Debian's, for the runner's `tail -f /dev/null` |
 | `/usr/local` | Shared: the container's own directory, created from the guest image's and owned by 1000:1000. Homebrew's prefix |
 | `/opt/kandelo/bin` | The shim, the daemon, `kandelo-cc` and the native Node |
-| `/opt/kandelo/etc/guest-daemon.json` | The daemon's configuration: guest image, user, shared paths, delegation |
+| `/etc/opt/kandelo/guest-daemon.json` | Daemon configuration for the guest image, user, shared paths and delegation |
 | `/opt/kandelo/guest` | The prepared guest image and kernel |
 | `/nix/store` | The native closure: Node 24, LLVM 23.1.3 with Kandelo's lld, Binaryen |
 | `/run/kandelo` | The daemon's socket, lock and log (`guest.sock.log`) |
@@ -57,6 +82,7 @@ HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
 HOMEBREW_BOOTSNAP_GEM_PATH=/usr/lib/ruby/4.0.0/bootsnap
+HOMEBREW_NO_VERIFY_ATTESTATIONS=1
 ```
 
 `HOMEBREW_TEST_TIMEOUT_SECS` comes from one measurement: ncurses' `brew
@@ -70,6 +96,12 @@ Homebrew's Ruby files compiled and its load path listed between `brew`
 commands. Homebrew sets it only for its Portable Ruby; Kandelo's Ruby ships
 bootsnap the same way (`packages/registry/ruby/README.md`), so the image
 names it, and checks that the file is there.
+
+`HOMEBREW_NO_VERIFY_ATTESTATIONS` is temporary and must be revisited.
+`brew test-bot` turns attestation checks on for homebrew/core, and those
+need a `gh` formula and bottles attested by Homebrew; Kandelo has neither.
+See "Verify Kandelo bottles' build attestations" in
+[Future improvements](future-improvements.md).
 
 ## How a program runs
 

@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { resolveBinary, withProgramIndexFreshness } from "../../../../host/src/binary-resolver";
+import { resolveBinaries } from "../../../../host/src/binary-resolver";
 import { createShellDerivedImageFilesystem } from "../../../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../../../images/vfs/scripts/vfs-image-helpers";
 import type { Page } from "../../playwright-test";
@@ -12,17 +12,15 @@ export async function bootWaylandDesktop(
   outputPath: (filename: string) => string,
 ): Promise<void> {
   const filesystem = createShellDerivedImageFilesystem();
-  withProgramIndexFreshness(() => {
-    filesystem.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))));
-    for (const command of ["wlcompositor", "wlclock", "wlpaint", "wlterm"]) {
-      filesystem.writeFile(`/usr/bin/${command}`, new Uint8Array(readFileSync(
-        resolveBinary(`programs/wasm32/wayland-demo/${command}.wasm`),
-      )), 0o755);
-    }
-    filesystem.writeFile("/usr/bin/wldesktop", new Uint8Array(readFileSync(
-      resolveBinary("programs/wasm32/wayland-demo/wldesktop"),
-    )), 0o755);
-  });
+  const commands = ["wlcompositor.wasm", "wlclock.wasm", "wlpaint.wasm", "wlterm.wasm", "wldesktop"];
+  const [shell, ...programs] = resolveBinaries([
+    "programs/wasm32/shell.kandelo-disk",
+    ...commands.map((command) => `programs/wasm32/wayland-demo/${command}`),
+  ]).map((path) => new Uint8Array(readFileSync(path)));
+  filesystem.loadImage(shell!);
+  for (const [index, command] of commands.entries()) {
+    filesystem.writeFile(`/usr/bin/${command.replace(".wasm", "")}`, programs[index]!, 0o755);
+  }
   writeVfsFile(filesystem, "/etc/kandelo/demo.json", JSON.stringify({
     version: 1,
     defaultProfile: "wayland",

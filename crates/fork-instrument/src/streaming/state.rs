@@ -108,6 +108,8 @@ pub struct StateHooks {
     pub mutation_begin: u32,
     pub guard: InlineTableGuard,
     pub tables: BTreeMap<u32, TableMarkers>,
+    /// Tables no peer shares: changing one only records its dirty pages.
+    pub private: BTreeSet<u32>,
     pub data: BTreeMap<u32, DropBit>,
     pub elements: BTreeMap<u32, DropBit>,
 }
@@ -210,7 +212,7 @@ impl StateRewrites {
         scan: &Scan<'_>,
         synchronized: BTreeSet<u32>,
         resume_table: Option<u32>,
-        helper_limit: usize,
+        helper_limit: crate::limits::Work,
     ) -> Result<Self> {
         let tables = scan.types.as_ref().table_count();
         ensure!(
@@ -225,7 +227,7 @@ impl StateRewrites {
                     if let Some(key) = Key::from_op(&reader.read()?, &synchronized, resume_table) {
                         if !key.reads() && !keys.contains(&key) {
                             ensure!(
-                                keys.len() < helper_limit,
+                                crate::limits::units(keys.len()) < helper_limit,
                                 "state rewrite exceeds helper budget"
                             );
                             keys.insert(key);
@@ -546,7 +548,14 @@ impl FrozenStateRewrites {
         });
         let mut output = Function::new(locals.into_iter());
         // Every remaining helper mutates a table (reads are guarded in place).
-        output.instruction(&Instruction::Call(self.hooks.mutation_begin));
+        // A mutation of an instance's private table has no peers to exclude.
+        let private = helper
+            .key
+            .mutation_table()
+            .is_some_and(|table| self.hooks.private.contains(&table));
+        if !private {
+            output.instruction(&Instruction::Call(self.hooks.mutation_begin));
+        }
         for i in 0..helper.params.len() as u32 {
             output.instruction(&Instruction::LocalGet(i));
         }

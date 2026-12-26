@@ -10,6 +10,13 @@ export const KGPU2_MODULE = "kandelo.kgpu.v2" as const;
 export const KGPU2_IMPORT = "__kandelo_kgpu_v2" as const;
 export const LOADER_MODULE = "kandelo.loader.v1" as const;
 export const LOADER_IMPORT = "__kandelo_map_module_v1" as const;
+export const LOADER2_MODULE = "kandelo.loader.v2" as const;
+export const LOADER2_IMPORT = "__kandelo_map_module_v2" as const;
+export const LOADER3_MODULE = "kandelo.loader.v3" as const;
+export const LOADER3_IMPORT = "__kandelo_map_module_v3" as const;
+export const LOADER3_LIBRARY_PATH = "/lib:/usr/local/lib:/usr/lib" as const;
+export const LOADER2_PROGRAM_MODULE = "env" as const;
+export const LOADER2_RELOCATION_MODULE_PREFIX = "GOT." as const;
 export const STAT_CACHE_MODULE = "kandelo.stat-cache.v1" as const;
 export const STAT_CACHE_IMPORT = "__kandelo_stat_cache_v1" as const;
 export const PSYNC_MODULE = "kandelo.psync.v1" as const;
@@ -20,6 +27,10 @@ export const CLOCK_MODULE = "kandelo.clock.v1" as const;
 export const CLOCK_IMPORT = "__kandelo_clock_gettime_v1" as const;
 export const MEMGROUP_MODULE = "kandelo.memgroup.v1" as const;
 export const MEMGROUP_IMPORT = "__kandelo_memgroup_v1" as const;
+export const SYSCALL_SUBMIT_MODULE = "kandelo.syscall-submit.v1" as const;
+export const SYSCALL_SUBMIT_IMPORT = "__kandelo_syscall_submit_v1" as const;
+export const SYSCALL_SUBMIT2_MODULE = "kandelo.syscall-submit.v2" as const;
+export const SYSCALL_SUBMIT2_IMPORT = "__kandelo_syscall_submit_v2" as const;
 export const MEMORY_GROUP_GROWTH_MODULE = "kandelo.memory-group-growth.v1" as const;
 export const MEMORY_GROUP_GROWTH_IMPORT = "__kandelo_memory_group_grow_v1" as const;
 export const FORK_TABLES_MODULE = "kandelo.fork-tables.v1" as const;
@@ -27,6 +38,24 @@ export const FORK_TABLES_RESUME_PEEK = "__kandelo_fork_resume_peek_v1" as const;
 export const FORK_TABLES_GC_TRANSIT_GET = "__kandelo_fork_gc_transit_get_v1" as const;
 export const FORK_TABLES_GC_TRANSIT_SET = "__kandelo_fork_gc_transit_set_v1" as const;
 export const FORK_TABLES_RESUME_TABLE_EXPORT = "__kandelo_fork_resume_table_v1" as const;
+export const FORK_RESUME_MODULE = "kandelo.fork-resume.v1" as const;
+export const FORK_RESUME_FRAME_RESERVE = "__kandelo_fork_frame_reserve_v1" as const;
+export const FORK_RESUME_FRAME_COMMIT = "__kandelo_fork_frame_commit_v1" as const;
+export const FORK_RESUME_IN_PLACE = "__kandelo_fork_resume_in_place_v1" as const;
+export const FORK_RESUME_IN_PLACE_TABLE = "__kandelo_fork_resume_in_place" as const;
+export const FORK_RESUME_CONTINUATION_SITES = "__kandelo_continuation_sites_v1" as const;
+export const FORK_RESUME_CONTINUATION_SITES_TABLE = "__kandelo_continuation_sites" as const;
+export const CONTINUATION_RESUME_MODULE = "kandelo.continuation-resume.v1" as const;
+export const CONTINUATION_RESUME_SITES = "__kandelo_continuation_resume_sites_v1" as const;
+export const CONTINUATION_RESUME2_MODULE = "kandelo.continuation-resume.v2" as const;
+export const CONTINUATION_RESUME2_SITES = "__kandelo_continuation_resume_sites_v2" as const;
+export const CONTINUATION_RESUME3_MODULE = "kandelo.continuation-resume.v3" as const;
+export const CONTINUATION_RESUME3_SITES = "__kandelo_continuation_resume_sites_v3" as const;
+export const CONTINUATION_LIBRARY_MODULE = "kandelo.continuation-library.v1" as const;
+export const CONTINUATION_LIBRARY_ACTIVATION = "__kandelo_continuation_library_activation_v1" as const;
+export const CONTINUATION_LIBRARY_KIND = "__kandelo_continuation_library_kind_v1" as const;
+export const RESUME_MAP_MODULE = "kandelo.resume-map.v1" as const;
+export const RESUME_MAP_DECLARATION = "__kandelo_resume_map_v1" as const;
 export const STACK_MAX_PACKET_BYTES = 65536 as const;
 export const STACK_MAX_FRAMES = 128 as const;
 export const STACK_MAX_NAME_BYTES = 4096 as const;
@@ -86,6 +115,7 @@ export const STACK2_FRAME_FILE_LENGTH_OFFSET = 28 as const;
 export const STACK2_INVALID_ARGUMENT = -22 as const;
 export const STACK2_INVALID_ADDRESS = -14 as const;
 export const STACK2_BUFFER_TOO_SMALL = -105 as const;
+export const FORK_RESUME_POINTER = 0 as const;
 export const CLOCK_TIMESPEC_BYTES = 16 as const;
 export const CLOCK_INVALID_ADDRESS = -14 as const;
 export const CLOCK_INVALID_ARGUMENT = -22 as const;
@@ -94,6 +124,48 @@ export const FORK_TABLES_FUNCTIONS = [
   { name: "__kandelo_fork_resume_peek_v1", params: [127], results: [127] },
   { name: "__kandelo_fork_gc_transit_get_v1", params: [127], results: [110] },
   { name: "__kandelo_fork_gc_transit_set_v1", params: [127, 110], results: [] },
+] as const;
+export const FORK_RESUME_FUNCTIONS = [
+  { name: "__kandelo_fork_frame_reserve_v1", params: [0], results: [0] },
+  { name: "__kandelo_fork_frame_commit_v1", params: [0], results: [] },
+  { name: "__kandelo_fork_resume_in_place_v1", params: [], results: [] },
+  { name: "__kandelo_continuation_sites_v1", params: [0, 127], results: [127] },
+] as const;
+export const CONTINUATION_RESUME_FUNCTIONS = [
+  { name: "__kandelo_continuation_resume_sites_v1", params: [0, 127], results: [127] },
+] as const;
+export const CONTINUATION_RESUME2_FUNCTIONS = [
+  { name: "__kandelo_continuation_resume_sites_v2", params: [0, 127], results: [127] },
+] as const;
+export const CONTINUATION_RESUME3_FUNCTIONS = [
+  { name: "__kandelo_continuation_resume_sites_v3", params: [127, 0, 127], results: [127] },
+] as const;
+export const CONTINUATION_LIBRARY_FUNCTIONS = [
+  { name: "__kandelo_continuation_library_reserve_v1", params: [127, 127], results: [127] },
+  { name: "__kandelo_continuation_library_commit_v1", params: [127], results: [] },
+  { name: "__kandelo_continuation_library_vector_begin_v1", params: [127], results: [127] },
+  { name: "__kandelo_continuation_library_vector_append_v1", params: [127, 127], results: [] },
+  { name: "__kandelo_continuation_library_vector_finish_v1", params: [127], results: [127] },
+  { name: "__kandelo_continuation_library_vector_get_v1", params: [127, 127], results: [127] },
+  { name: "__kandelo_continuation_library_restored_v1", params: [], results: [] },
+  { name: "__kandelo_continuation_library_leave_v1", params: [], results: [127] },
+  { name: "__kandelo_continuation_library_encode_funcref_v1", params: [112], results: [127] },
+  { name: "__kandelo_continuation_library_decode_funcref_v1", params: [127], results: [112] },
+  { name: "__kandelo_continuation_library_encode_externref_v1", params: [111], results: [127] },
+  { name: "__kandelo_continuation_library_decode_externref_v1", params: [127], results: [111] },
+  { name: "__kandelo_continuation_library_encode_exnref_v1", params: [105], results: [127] },
+  { name: "__kandelo_continuation_library_decode_exnref_v1", params: [127], results: [105] },
+  { name: "__kandelo_continuation_library_encode_anyref_v1", params: [110], results: [127] },
+  { name: "__kandelo_continuation_library_decode_anyref_v1", params: [127], results: [110] },
+] as const;
+export const RESUME_MAP_FUNCTIONS = [
+  { name: "__kandelo_resume_map_v1", params: [], results: [] },
+] as const;
+export const CONTINUATION_LIBRARY_GLOBALS = [
+  { name: "__kandelo_continuation_library_activation_v1", mutable: false },
+  { name: "__kandelo_continuation_library_kind_v1", mutable: true },
+  { name: "__kandelo_continuation_library_record_v1", mutable: true },
+  { name: "__kandelo_continuation_library_cursor_v1", mutable: true },
 ] as const;
 export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm_dlopen", "__wasm_dlopen_commit", "__wasm_dlopen_main", "__wasm_dlopen_next", "__wasm_dlopen_prepare", "__wasm_dlsym"] as const;
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;
@@ -111,6 +183,26 @@ export const LOADER_BIND_DIRECT = 1 as const;
 export const LOADER_BIND_FUNCTION_POINTER = 2 as const;
 export const LOADER_BIND_DATA = 3 as const;
 export const LOADER_BIND_WEAK = 128 as const;
+export const LOADER2_INSPECT = 1 as const;
+export const LOADER2_MAP = 2 as const;
+export const LOADER2_ADVANCE = 3 as const;
+export const LOADER2_RETIRE = 4 as const;
+export const LOADER2_REASON = 5 as const;
+export const LOADER2_TLS_BASE = 6 as const;
+export const LOADER2_MAX_IMPORTS = 8192 as const;
+export const LOADER2_BIND_DIRECT = 1 as const;
+export const LOADER2_BIND_FUNCTION_POINTER = 2 as const;
+export const LOADER2_BIND_DATA = 3 as const;
+export const LOADER2_BIND_WEAK = 128 as const;
+export const LOADER2_INDEX_MAGIC_V1 = 827540555 as const;
+export const LOADER2_INDEX_MAGIC_V2 = 844317771 as const;
+export const LOADER2_INDEX_HEADER_BYTES = 16 as const;
+export const LOADER2_INDEX_ROW_BYTES = 16 as const;
+export const LOADER2_INDEX_PROVIDED_MODULES_OFFSET = 12 as const;
+export const LOADER3_INSPECT_VERSION = 7 as const;
+export const LOADER3_MAP_VERSION = 8 as const;
+export const LOADER3_NAME_VERSION = 9 as const;
+export const LOADER3_DEFER_CONSTRUCTORS = 1 as const;
 export const KLOG_INVALID_ARGUMENT = -22 as const;
 export const KLOG_INVALID_ADDRESS = -14 as const;
 export const KLOG_PERMISSION_DENIED = -1 as const;
@@ -144,6 +236,11 @@ export const MEMGROUP_EXISTS = -17 as const;
 export const MEMGROUP_INVALID_ARGUMENT = -22 as const;
 export const MEMGROUP_TOO_MANY_FILES = -24 as const;
 export const MEMGROUP_NOT_SUPPORTED = -95 as const;
+export const SYSCALL_SUBMIT_INVALID_ARGUMENT = -22 as const;
+export const SYSCALL_SUBMIT2_SIGRETURN_RETURNED = 1 as const;
+export const SYSCALL_SUBMIT2_SIGRETURN_ABANDONED = 2 as const;
+export const SYSCALL_SUBMIT2_SIGRETURN_INTERRUPTED = 3 as const;
+export const SYSCALL_SUBMIT2_SIGRETURN_RESTART = 1 as const;
 export const STAT_CACHE_SYSCALL_BITS = 8 as const;
 export const STAT_CACHE_SYSCALL_MASK = 255 as const;
 export const STAT_CACHE_FLAGS_MAX = 16777215 as const;

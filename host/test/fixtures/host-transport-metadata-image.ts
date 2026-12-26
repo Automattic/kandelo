@@ -10,5 +10,5 @@ export async function hostTransportMetadataImage(oversized: boolean): Promise<Ui
       `https://metadata.invalid/${index}/${oversized ? "x".repeat(2048) : "small"}`,
       1, 0o444, digest);
   }
-  return filesystem.saveImage();
+  return filesystem.exportImage();
 }

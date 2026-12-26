@@ -62,11 +62,10 @@ its own exit path so it returns to an idle JS event loop, which `terminate()`
    The `_Noreturn` import is followed by an `unreachable` trap.
 3. **`host/src/worker-main.ts`** — catches the `unreachable` trap as a clean
    exit, posts `{exit}`, and the worker returns to its idle JS event loop.
-4. **Both host `handleDestroy`** (`browser-kernel-worker-entry.ts`,
-   `node-kernel-worker-entry.ts`) — call `killAllBlockedForTeardown()`, then
-   drain (`while (processes.size > 0)`, bounded by
-   `DESTROY_KILL_DRAIN_TIMEOUT_MS`) while the woken workers exit and their
-   `{exit}` handlers reclaim them, then terminate any stragglers.
+4. **The kernel** (`crates/runtime-core/src/program_control/`) asks for that wake
+   when the machine shuts down, waits up to 1.5 s (`COOPERATIVE_EXIT_MS`) for
+   the programs to leave, and has the host end the rest by force
+   (`host/src/program-driver.ts`, on both hosts).
 
 ## Single-process variant: `terminate_process` (machine switch)
 
@@ -76,20 +75,19 @@ only path that terminates a blocked worker: the `terminate_process` RPC
 machine switch uses it to tear down the previous terminal session's process
 before booting the next image. An idle shell is parked in an in-wasm
 `Atomics.wait` on its syscall channel (a blocked PTY `read`), so
-`handleTerminateProcess` calling `terminateTrackedWorker` directly leaked one
+terminating its Worker directly leaked one
 `WebCore: Worker` thread (+ its committed working set) per switch on the
 WebKit builds of that time (measured on Playwright webkit-2336, 2026-09) —
-non-decaying — until Safari/iOS threw "Out of memory". `destroy()`'s
-`performDestroy` never covered it: by the time it runs, `terminate_process` has
-already removed the process (`processes.size == 0`), so its Phase-1
-`killAllBlockedForTeardown` wakes nothing.
+non-decaying — until Safari/iOS threw "Out of memory". `destroy()` never
+covered it: by the time it runs, `terminate_process` has already removed the
+process, so there is nothing left to wake.
 
 Fix: `killBlockedProcessForTeardown(pid)` — a per-pid counterpart of
 `killAllBlockedForTeardown` that wakes only the target process's `CH_PENDING`
 channels, so sibling processes (e.g. several servers torn down independently)
-keep running. `handleTerminateProcess` calls it and drains (bounded) for the
-cooperative `{exit}`; if the process exits, `finishProcessExit` terminates the
-now-idle worker and the force path is skipped. A guest wedged in a
+keep running. When an embedder ends a process, the kernel records its
+death by `SIGKILL` and then treats it like any program that ended: it wakes the
+threads and gives them 100 ms to leave before their Workers are terminated. A guest wedged in a
 non-syscalling wasm loop never observes the wake and falls through to the
 force-terminate (that one worker still leaks wherever the defect is present —
 the truthful cost of an unresponsive guest). Delivering SIGKILL through the ordinary signal path
@@ -97,11 +95,9 @@ the truthful cost of an unresponsive guest). Delivering SIGKILL through the ordi
 (signal-waits, futex, `wait4`, pipe readers), never a channel merely parked at
 `CH_PENDING` on a blocked `read`/`accept` — the wake must scan `CH_STATUS`.
 
-The Node host's `handleTerminate` terminates the process's workers directly.
-This reclaims a worker parked in `Atomics.wait` on Node.js (V8). On affected
-Bun versions, including 1.3.3, a process killed through `terminate_process`
-can still leave a blocked worker alive. Whole-machine destroy and normal
-process-exit teardown wake blocked workers before terminating them.
+Both hosts do this. Until 2026-12-25 the Node host terminated the Workers
+directly, which left a blocked one alive on affected Bun versions, 1.3.3
+included.
 
 ## Exec retirement
 
@@ -136,11 +132,10 @@ All carry the registry tag:
   `__deliver_pending_signal` calling `kernel_exit`.
 - `host/src/kernel-worker.ts` — the `SIGKILL` constant, `killAllBlockedForTeardown()`,
   `killBlockedProcessForTeardown()` (per-pid), and `wakeChannelForTeardownExit()`.
-- `host/src/browser-kernel-worker-entry.ts` — `DESTROY_KILL_DRAIN_*` constants,
-  the wake/drain phases in `handleDestroy`, and the per-pid wake/drain preamble
-  in `handleTerminateProcess`.
-- `host/src/node-kernel-worker-entry.ts` — `DESTROY_KILL_DRAIN_*` constants and
-  the wake/drain preamble in `handleDestroy`.
+- `crates/runtime-core/src/program_control/mod.rs` — `COOPERATIVE_EXIT_MS`, the
+  wait for woken programs at shutdown.
+- `host/src/browser-kernel-worker-entry.ts` and
+  `host/src/node-kernel-worker-entry.ts` — `performDestroy`, which starts it.
 
 Note the musl glue change means every program binary must be **relinked** to pick
 up the new `kernel_exit`-on-SIGKILL behavior; CI rebuilds them from source.

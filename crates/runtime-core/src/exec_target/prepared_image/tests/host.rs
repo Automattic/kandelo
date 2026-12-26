@@ -35,9 +35,6 @@ impl HostIO for MutableHost {
     fn host_write(&mut self, _handle: i64, _bytes: &[u8]) -> Result<usize, Errno> {
         panic!("write")
     }
-    fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-        panic!("seek")
-    }
     fn host_pread(&mut self, handle: i64, bytes: &mut [u8], offset: i64) -> Result<usize, Errno> {
         if handle == IMAGE && self.corrupt_source_on_image_read {
             self.source[4] ^= 1;
@@ -128,11 +125,8 @@ impl HostIO for MutableHost {
     fn host_ftruncate(&mut self, _handle: i64, _length: i64) -> Result<(), Errno> {
         panic!("truncate")
     }
-    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<(), Errno> {
+    fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
         panic!("chmod")
-    }
-    fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
-        panic!("chown")
     }
     fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
         panic!("alarm")
@@ -191,77 +185,6 @@ impl HostIO for MutableHost {
     fn unbind_framebuffer(&mut self, _pid: i32) {}
     fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {
         panic!("framebuffer write")
-    }
-}
-
-#[test]
-fn trusted_host_program_uses_normal_observation_and_spawn_commit_with_exact_release() {
-    let mut host = private_program_host();
-    let mut proc = Process::new(100);
-    proc.ppid = 1;
-    proc.spawn_publication_pending = true;
-    let mut locks = AdvisoryLockManager::new();
-    let owner = PreparedExecOwner::Spawn { parent_pid: 1, child_pid: 100, launch: 0 };
-    let token = crate::exec_target::prepare_host_program(&mut proc, &mut locks, &mut host, owner,
-        SOURCE, b"current-preparer").unwrap();
-    assert!(proc.exe.is_none());
-    assert_eq!(proc.exec_generation, 0);
-    assert!(host.closed.is_empty());
-    assert_eq!(observe(&mut proc, &mut host, token), host.source);
-    assert!(matches!(admit(&proc, 100, token, wasm_posix_shared::ABI_VERSION), Ok(Admission::Program)));
-    commit_spawn(&mut proc, &mut locks, &mut host, 1, 100, token).unwrap();
-    assert_eq!(proc.exec_generation, 1);
-    assert!(!proc.secure_exec);
-    assert!(host.closed.is_empty());
-    assert_eq!(crate::exec_target::prepare_host_program(&mut proc, &mut locks, &mut host,
-        PreparedExecOwner::Spawn { parent_pid: 1, child_pid: 100, launch: 1 }, IMAGE, b"second-preparer"), Err(Errno::EINVAL));
-    assert_eq!(host.closed, vec![IMAGE]);
-    crate::exec_target::release_process_exe(&mut proc, &mut locks, &mut host);
-    assert_eq!(host.closed, vec![IMAGE, SOURCE]);
-    assert!(proc.exe.is_none());
-}
-
-#[test]
-fn trusted_host_program_refuses_mutable_named_set_id_or_unpublished_targets_and_closes_once() {
-    for (metadata, pending, generation) in [
-        ((0o755, 0), true, 0), ((0o555, 1), true, 0),
-        ((0o4555, 0), true, 0), ((0o2555, 0), true, 0),
-        ((0o555, 0), false, 0), ((0o555, 0), true, 1),
-    ] {
-        let mut host = private_program_host();
-        host.program_metadata = Some(metadata);
-        let mut proc = Process::new(100);
-        proc.ppid = 1;
-        proc.spawn_publication_pending = pending;
-        let mut locks = AdvisoryLockManager::new();
-        let owner = PreparedExecOwner::Spawn { parent_pid: 1, child_pid: 100, launch: generation };
-        assert!(crate::exec_target::prepare_host_program(&mut proc, &mut locks, &mut host, owner,
-            SOURCE, b"current-preparer").is_err());
-        assert_eq!(host.closed, vec![SOURCE]);
-        assert!(proc.exe.is_none());
-        assert!(proc.prepared_exec_targets.is_empty());
-    }
-}
-
-#[test]
-fn trusted_host_program_requires_complete_unchanged_observation_before_commit() {
-    for changed in [false, true] {
-        let mut host = private_program_host();
-        let mut proc = Process::new(100);
-        proc.ppid = 1;
-        proc.spawn_publication_pending = true;
-        let mut locks = AdvisoryLockManager::new();
-        let owner = PreparedExecOwner::Spawn { parent_pid: 1, child_pid: 100, launch: 0 };
-        let token = crate::exec_target::prepare_host_program(&mut proc, &mut locks, &mut host, owner,
-            SOURCE, b"current-preparer").unwrap();
-        if changed {
-            observe(&mut proc, &mut host, token);
-            host.source[4] ^= 1;
-        }
-        assert!(commit_spawn(&mut proc, &mut locks, &mut host, 1, 100, token).is_err());
-        assert_eq!(host.closed, vec![SOURCE]);
-        assert_eq!(proc.exec_generation, 0);
-        assert!(proc.exe.is_none());
     }
 }
 

@@ -1,7 +1,7 @@
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 /**
  * Build-script helpers for VFS images. Pure memfs operations are re-exported
- * from host/src/vfs/image-helpers.ts so demo runtime code can share them.
+ * from images/vfs/lib/image-helpers.ts so demo runtime code can share them.
  * The Node-only helpers (host-disk walk, save-to-file) live here.
  */
 import {
@@ -16,7 +16,7 @@ import { join, relative } from "path";
 import { zstdCompressSync, constants as zlibConstants } from "node:zlib";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "./filesystem-layout";
-import type { VfsImageMetadata } from "../../../host/src/vfs/vfs-image-filesystem";
+import type { VfsImageMetadata } from "../lib/vfs-image-filesystem";
 import { describeWasmArtifactPolicyFailures } from "../../../host/src/constants";
 import { GROUPED_WORKER_EXTENSIONS } from "../../../host/src/program-extensions";
 import {
@@ -27,16 +27,13 @@ import {
 export {
   writeVfsFile,
   writeVfsBinary,
-  ensureDir,
   ensureDirRecursive,
-  symlink,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 
 import {
   writeVfsBinary,
   ensureDirRecursive,
-  symlink,
-} from "../../../host/src/vfs/image-helpers";
+} from "../lib/image-helpers";
 
 export interface WalkOptions {
   exclude?: (relPath: string) => boolean;
@@ -145,32 +142,6 @@ export interface VfsWasmArtifactPolicy {
   forkInstrumentation: "auto" | "disabled";
   /** Explicit compatible trusted-group executable, never inferred from bytes. */
   memoryGroup?: "trusted-v1";
-}
-
-export interface ExactVfsImageAbi {
-  version: number;
-  snapshotSha256: string;
-}
-
-/** Bind a standalone product image to one exact structural ABI snapshot. */
-export function exactVfsImageMetadata(
-  abi: ExactVfsImageAbi,
-  createdBy: string,
-): VfsImageMetadata {
-  if (
-    !Number.isSafeInteger(abi.version) ||
-    abi.version < 0 ||
-    !/^[0-9a-f]{64}$/.test(abi.snapshotSha256) ||
-    createdBy.length === 0
-  ) {
-    throw new Error("standalone VFS image has an invalid exact ABI binding");
-  }
-  return {
-    version: 1,
-    kernelAbi: abi.version,
-    abiSnapshotSha256: abi.snapshotSha256,
-    createdBy,
-  };
 }
 
 const MAX_SOURCE_DATE_EPOCH_SECONDS = Math.floor(
@@ -560,30 +531,4 @@ export async function saveImage(
   console.log(`VFS image: ${rawMB} MB raw → ${compMB} MB zstd (${ratio}%)`);
   console.log(`Written to: ${outFile}`);
   return serialized.bytes;
-}
-
-/**
- * The paths every Kandelo image binds to bash. `/bin/sh` is what system(),
- * popen(), a `#!/bin/sh` script and a POSIX-conforming program exec, so it
- * must resolve to the same shell in every reference image; bash honors POSIX
- * mode when invoked as `sh`. A per-builder copy of this list is how three
- * images drifted to dash while the rootfs and the shell image used bash.
- */
-export const BASH_SHELL_PATHS = ["/bin/sh"] as const;
-
-/**
- * Install the essential shell at /bin/bash and bind /bin/sh to it.
- *
- * An image may still ship other shells (dash, for one) as ordinary commands at
- * their own names; none of them may claim /bin/sh.
- */
-export function installBashAsPosixShell(
-  fs: VfsImageFilesystem,
-  bash: Uint8Array,
-): void {
-  if (bash.byteLength === 0) {
-    throw new Error("installBashAsPosixShell: bash.wasm is empty");
-  }
-  writeVfsBinary(fs, "/bin/bash", bash);
-  for (const path of BASH_SHELL_PATHS) symlink(fs, "/bin/bash", path);
 }

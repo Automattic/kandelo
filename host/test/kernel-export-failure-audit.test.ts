@@ -8,26 +8,12 @@ import {
 
 const reservationSettlementAllowances = [
   {
-    owner: "CentralizedKernelWorker.#rootfsExportContainerVisit",
-    why: "The catch records a branded native export trap before rethrowing it "
-      + "unchanged. Its finally must not re-enter the damaged kernel to cancel "
-      + "an export whose native settlement is unknown.",
-  },
-  {
     owner:
       "CentralizedKernelWorker.#executeReservedChannelDispatch",
     why:
       "The catch records the branded execute trap, then its finally revokes "
       + "the lease and deliberately skips cancellation because Rust settlement "
       + "is unknown before throwing one fatal wrapper.",
-  },
-  {
-    owner:
-      "CentralizedKernelWorker.#readKernelOwnedPath",
-    why:
-      "The large canonical-path catch records a branded reservation or copy "
-      + "trap, then its finally revokes the lease and skips cancellation "
-      + "because Rust settlement is unknown before throwing one fatal wrapper.",
   },
   {
     owner:

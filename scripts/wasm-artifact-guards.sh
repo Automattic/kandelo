@@ -58,25 +58,33 @@ wasm_require_no_legacy_asyncify() {
     esac
 }
 
-# Remove the compiler facts fork instrumentation reads (`kandelo.calltypes`
-# and `kandelo.calltypes.code-sha256`, docs/sdk-guide.md) from an artifact
-# about to be installed. WHY: they are build inputs, not part of an
-# artifact. wasm-fork-instrument removes them, but a module can reach
-# installation without it: a recipe's own wasm-opt deletes an unused
-# kernel_fork import and keeps the unknown section, or a recipe links with
-# clang or wasm-ld directly instead of the SDK driver. The facts are often
-# larger than the code. The code is left byte-for-byte unchanged.
-wasm_drop_compiler_facts() {
+# Remove what only a build reads from an artifact about to be installed: the
+# compiler facts fork instrumentation reads (`kandelo.calltypes` and
+# `kandelo.calltypes.code-sha256`, docs/sdk-guide.md) and DWARF debug
+# information (`.debug_*`). The code, the function names and the `kandelo.*`
+# sections the host reads are left byte-for-byte unchanged.
+#
+# WHY here: wasm-fork-instrument removes both, but a module can reach
+# installation without it. The SDK's own wasm-opt keeps DWARF in a program
+# that cannot fork, a recipe's wasm-opt deletes an unused kernel_fork import
+# and keeps the unknown facts section, and a recipe can link with clang or
+# wasm-ld directly instead of the SDK driver. Many upstream builds default to
+# `-g`, nothing in Kandelo reads the DWARF of an installed program (source
+# lines come from its `--debug-map`, docs/fork-instrumentation.md), and either
+# section can be larger than the code.
+wasm_drop_build_only_sections() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 0
-    grep -a -q 'kandelo\.calltypes' "$path" 2>/dev/null || return 0
+    # A program can contain these names as text, such as a debugger. The
+    # rewrite then finds no such section and changes nothing.
+    grep -a -q -e 'kandelo\.calltypes' -e '\.debug_' "$path" 2>/dev/null || return 0
     if ! command -v llvm-objcopy >/dev/null 2>&1; then
-        echo "ERROR: $path carries kandelo.calltypes compiler facts and llvm-objcopy is not on PATH to remove them." >&2
+        echo "ERROR: $path may carry compiler facts or debug information, and llvm-objcopy is not on PATH to remove them." >&2
         echo "       Run inside scripts/dev-shell.sh." >&2
         return 1
     fi
-    local stripped="$path.facts-dropped.$$"
-    if ! llvm-objcopy --remove-section=kandelo.calltypes \
+    local stripped="$path.build-only-dropped.$$"
+    if ! llvm-objcopy --strip-debug --remove-section=kandelo.calltypes \
         --remove-section=kandelo.calltypes.code-sha256 "$path" "$stripped"; then
         rm -f "$stripped"
         return 1
@@ -99,11 +107,14 @@ wasm_drop_compiler_facts() {
 #
 #   * `__wasm_posix_*` — private libc/glue helpers.
 #   * `drmFoo` / `gbm_foo` / `eglFoo` / `glFoo` — entry points of the sysroot
-#     platform libraries scripts/build-{dri,gles}-stubs.sh install. The host
-#     implements none of them by name (guests reach the real implementation
-#     through /dev/dri ioctls), so seeing one as an import always means the
-#     link did not pick the archive up. That is exactly how kandelo.dev came
-#     to ship an sdl2.wasm that died on `env.drmAuthMagic`.
+#     platform libraries scripts/build-dri-stubs.sh and
+#     scripts/build-gl-driver.sh install. The host implements none of them by
+#     name (guests reach the real implementation through /dev/dri ioctls and
+#     the kgpu extension), so seeing one as an import means the link did not
+#     pick the archive up. That is exactly how kandelo.dev came to ship an
+#     sdl2.wasm that died on `env.drmAuthMagic`. A library linked against the
+#     shared GL driver does import EGL and GLES, from that driver; the
+#     inventory tool leaves those out.
 #
 # A missing entry point is therefore a loud build failure, not a runtime trap:
 # add the symbol to the relevant sysroot library, or link the library the
@@ -921,13 +932,15 @@ wasm_imports_kernel_fork() {
 }
 
 # Return 0 when a main program imports the module mapper libc's dlopen uses
-# (`kandelo.loader.v1.__kandelo_map_module_v1`), so it can map modules.
+# (`kandelo.loader.v<N>.__kandelo_map_module_v<N>`; 3 is current, 1 and 2
+# are in programs built before it), so it can map modules. The names are
+# `PROCESS_LOADER_IMPORTS` in crates/program-abi.
 wasm_imports_module_mapper() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 1
     if command -v wasm-objdump >/dev/null 2>&1; then
         _wasm_stream_awk '
-            /<- kandelo\.loader\.v1\.__kandelo_map_module_v1$/ { found = 1 }
+            /<- kandelo\.loader\.v[123]\.__kandelo_map_module_v[123]$/ { found = 1 }
             END { exit(found ? 0 : 1) }
         ' wasm-objdump -x -j Import "$path"
         return
@@ -935,7 +948,29 @@ wasm_imports_module_mapper() {
     # Without a decoder an unrelated string can match. Treat a match as
     # present: instrumenting a program that cannot map modules only costs
     # its table barriers.
-    grep -a -q '__kandelo_map_module_v1' "$path" 2>/dev/null
+    grep -a -q -E '__kandelo_map_module_v[123]' "$path" 2>/dev/null
+}
+
+# Return 0 when a linked program carries the SDK's guest-local continuations
+# (sdk/kandelo/continuation) and has not been instrumented yet. Their link
+# symbols trap until wasm-fork-instrument replaces and removes them, so such a
+# program must be instrumented even if it cannot fork.
+wasm_links_local_continuations() {
+    local path="${1:-}"
+    wasm_is_binary "$path" || return 1
+    # Export names are plain bytes. Most programs have none of these, so look
+    # for the bytes before decoding.
+    grep -a -q '__kandelo_local_continuation_dispatch' "$path" 2>/dev/null || return 1
+    if command -v wasm-objdump >/dev/null 2>&1; then
+        _wasm_stream_awk '
+            /-> "__kandelo_local_continuation_/ { found = 1 }
+            END { exit(found ? 0 : 1) }
+        ' wasm-objdump -x -j Export "$path"
+        return
+    fi
+    # Without a decoder a program that only names the symbol can match.
+    # Instrumenting a program with nothing to instrument leaves it unchanged.
+    return 0
 }
 
 # Return 0 only for the `env.fork` import used by a dynamically linked Wasm
@@ -1351,7 +1386,16 @@ _wasm_has_fork_capability_flag() {
     [ "${capability_hex:0:2}" = "01" ] || return 3
     flags_hex="${capability_hex:2:2}"
     flags=$((16#$flags_hex))
-    [ $((flags & ~7)) -eq 0 ] || return 3
+    # Bit 8 is on-demand resume, which lies outside the known mask and is
+    # valid only beside a `kandelo.fork-resume.v1` declaration. The module
+    # name in the bytes is a necessary condition only: package admission
+    # checks the declaration and the bit agree structurally
+    # (crates/wasm-artifact/src/program_extensions.rs).
+    local known=7
+    if [ $((flags & 8)) -ne 0 ] && LC_ALL=C grep -a -q 'kandelo\.fork-resume\.v1' "$path"; then
+        known=15
+    fi
+    [ $((flags & ~known)) -eq 0 ] || return 3
     [ $((flags & required_flag)) -eq "$required_flag" ]
 }
 
@@ -1529,16 +1573,12 @@ wasm_reject_exports() {
 wasm_require_target_aware_exec_authority() {
     local path="${1:-}"
     wasm_require_exports "$path" \
-        kernel_exec_target_prepare \
-        kernel_spawn_exec_target_prepare \
-        kernel_spawn_exec_target_prepare_handle \
         kernel_exec_target_size \
         kernel_exec_target_read \
         kernel_exec_target_cancel \
-        kernel_exec_commit \
-        kernel_initial_exec_commit \
-        kernel_publish_spawn_child \
-        kernel_spawn_exec_commit &&
+        kernel_launch_exec \
+        kernel_launch_first \
+        kernel_launch_spawn &&
         wasm_reject_exports "$path" \
             kernel_exec_prepare \
             kernel_exec_setup \

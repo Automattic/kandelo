@@ -9,8 +9,8 @@
 // fbdoom only after the old one exited, so a fresh pid painting DOOM is
 // evidence the WAD landed and was loaded.
 //
-// The demo boots by fetching the shareware doom1.wad; this spec uploads a WAD
-// obtained the same way. If that fetch is unavailable the whole demo can't run,
+// DOOM first plays the image's shareware doom1.wad, which the kernel fetches
+// when it is opened; this spec uploads a WAD from the same address. If that fetch is unavailable the whole demo can't run,
 // so the suite skips rather than reporting a false failure.
 
 import { expect, type Locator, type Page } from "../playwright-test";

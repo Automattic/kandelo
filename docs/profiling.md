@@ -119,7 +119,7 @@ measurement evidence. A sample with a wrong result fails the run.
 
 ## Syscall Profiler
 
-The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs.
+The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs. Calls the in-thread kernel runs in a process Worker (`docs/in-thread-kernel.md`) never reach the kernel worker, so the profiler does not see them; `getDirectSyscallCounts()` counts them per syscall.
 
 ### Enabling
 
@@ -191,6 +191,34 @@ The syscall trace subscription is independent of the timing profiler. Call
 events. The returned function removes the subscription. Host shutdown or
 worker failure clears subscriptions and stops trace polling automatically.
 
+The kernel itself records the trace (`crates/runtime-core/src/syscall_trace.rs`):
+every channel syscall and every call the in-thread kernel runs in a process
+Worker. While a subscription is active, each call is timestamped and its
+arguments are decoded from guest memory at the call; the kernel keeps the
+last 4096 such records and drops older ones, and the host drains them every
+250 ms. With no subscription the kernel only keeps each process's last 30
+calls as raw numbers and arguments, which costs no clock read or
+guest-memory read per call. The kernel Worker prints them when a process
+fails, decoding them then, so a string or buffer argument shows what guest
+memory holds at the report, not necessarily what the call saw.
+
+## Kernel Worker allocation profile
+
+On Node, `KANDELO_HEAP_PROFILE=<file>` makes the kernel Worker run V8's
+sampling heap profiler and write the profile to `<file>` when the host shuts
+down. The profile counts objects that were already collected, so it shows
+the garbage each syscall leaves behind, not only what is still live. Open the
+file in Chrome DevTools (Memory panel, load profile) to see bytes allocated
+per call site.
+
+```bash
+KANDELO_HEAP_PROFILE=$PWD/kernel.heapprofile npx tsx examples/run-example.ts <program.wasm>
+```
+
+Divide a call site's bytes by the number of syscalls the program made for a
+per-syscall figure, and count the program's syscalls exactly: a benchmark
+that warms up and repeats rounds makes more calls than its iteration count.
+
 ## Benchmark Suite
 
 The benchmark suite runs reproducible workloads on both Node.js and browser hosts, producing JSON results that can be compared across runs.
@@ -217,9 +245,10 @@ Some suites require additional binaries:
 | Suite | Requires |
 |-------|----------|
 | `syscall-io` | Base sysroot + benchmark programs |
+| `stdin-throughput`, `input-delivery` | Base sysroot + benchmark programs |
 | `process-lifecycle` | Base sysroot + benchmark programs |
 | `spawn-scratch` | Benchmark programs; supplies both executables and uses an empty VFS |
-| `erlang-ring` | Pre-built Erlang binary |
+| `go-runtime` | `benchmarks/wasm/go-bench.wasm`, built with the Kandelo Go toolchain (see [go-runtime](#go-runtime)) |
 | `wordpress` | PHP and unpacked WordPress for Node; the WordPress VFS image for browser |
 | `mariadb-aria`, `mariadb-innodb` | wasm32 MariaDB programs; MariaDB VFS image for browser |
 | `mariadb-aria-64`, `mariadb-innodb-64` | wasm64 MariaDB programs; wasm64 MariaDB VFS image for browser |
@@ -251,8 +280,12 @@ the prerequisite before running it.
 # All suites on Node.js (3 rounds each, reports median)
 scripts/dev-shell.sh npx tsx benchmarks/run.ts
 
-# All suites in the browser (via Playwright)
+# All suites in every supported browser: Chromium, Firefox and WebKit
+# (via Playwright), one results file per engine
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser
+
+# One engine
+scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser --browser-runtime=webkit
 
 # Single suite
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --suite=syscall-io
@@ -268,7 +301,11 @@ scripts/dev-shell.sh npx tsx benchmarks/run.ts --suite=spawn-scratch --rounds=3
 scripts/dev-shell.sh npx tsx benchmarks/run.ts --host=browser --suite=spawn-scratch --rounds=3
 ```
 
-Results are saved as JSON in `benchmarks/results/`.
+Results are saved as JSON in `benchmarks/results/`. A browser run writes one
+file per engine (`benchmark-browser-<engine>-<time>.json`), which records the
+engine and its version; compare files of the same engine. Engines differ
+widely (Firefox and WebKit are often slower than Chromium), so a result from
+one engine says nothing about another.
 
 Each result records the selected benchmark artifact paths, sizes, and SHA-256
 digests for that host's measurements. The application evidence covers
@@ -287,9 +324,10 @@ explicitly uses an empty VFS, so it neither resolves nor records a rootfs.
 Browser benchmarks do not record or require the default rootfs because they
 boot generated empty or app images.
 Node static benchmark Wasm inputs are required only by the selected suite that
-consumes them. The browser benchmark page imports its seven micro Wasm URLs at
-module load, so every runnable browser suite requires all seven;
-`exec-bench.wasm` remains Node-only.
+consumes them. The browser benchmark page imports its C micro Wasm URLs at
+module load, so every runnable browser suite requires all of them;
+`exec-bench.wasm` remains Node-only, and `go-bench.wasm` is loaded and required
+only by `go-runtime`.
 After printing the artifact report, the runner stops before workloads when a
 required, selected input is missing.
 
@@ -324,18 +362,30 @@ capacity tests.
 | `file_write_mbps` | MB/s | Write 1 MB to a file |
 | `file_read_mbps` | MB/s | Read 1 MB from a file |
 | `syscall_latency_us` | microseconds | Average `getpid()` round-trip over 1000 calls |
-| `lock_many_files_acquire_us_per_op` | microseconds/operation | Acquire separated write locks across 64 files with one to three records each |
-| `lock_many_files_conflict_us_per_op` | microseconds/operation | Find each many-file lock from an independently opened OFD |
-| `lock_many_files_replace_us_per_op` | microseconds/operation | Replace each many-file write lock with a read lock under the same OFD owner |
-| `lock_many_files_unlock_us_per_op` | microseconds/operation | Unlock each many-file record |
-| `lock_dense_file_acquire_us_per_op` | microseconds/operation | Acquire 256 separated write ranges on one file |
-| `lock_dense_file_conflict_us_per_op` | microseconds/operation | Find each dense-file lock from an independently opened OFD |
-| `lock_dense_file_replace_us_per_op` | microseconds/operation | Replace each dense-file write range with a read range under the same OFD owner |
-| `lock_dense_file_unlock_us_per_op` | microseconds/operation | Unlock each dense-file range |
+| `poll_ready_us_per_op`, `epoll_ready_us_per_op` | microseconds/operation | A timed wait whose descriptor is already ready |
+| `poll_timeout_us_per_op`, `select_timeout_us_per_op` | microseconds/operation | A 1 ms timed wait that runs to expiry, the millisecond included |
+| `nanosleep_100us_us`, `nanosleep_1ms_us` | microseconds | How long a `nanosleep()` of 100 µs or 1 ms takes, the requested time included |
+| `lock_first_use_us` | microseconds | A process's first lock calls: one write lock, one conflict query, one replacement and one unlock together |
+| `lock_many_files_acquire_warm_us_per_op` | microseconds/operation | Acquire separated write locks across 64 files with one to three records each |
+| `lock_many_files_conflict_warm_us_per_op` | microseconds/operation | Find each many-file lock from an independently opened OFD |
+| `lock_many_files_replace_warm_us_per_op` | microseconds/operation | Replace each many-file write lock with a read lock under the same OFD owner |
+| `lock_many_files_unlock_warm_us_per_op` | microseconds/operation | Unlock each many-file record |
+| `lock_dense_file_acquire_warm_us_per_op` | microseconds/operation | Acquire 256 separated write ranges on one file |
+| `lock_dense_file_conflict_warm_us_per_op` | microseconds/operation | Find each dense-file lock from an independently opened OFD |
+| `lock_dense_file_replace_warm_us_per_op` | microseconds/operation | Replace each dense-file write range with a read range under the same OFD owner |
+| `lock_dense_file_unlock_warm_us_per_op` | microseconds/operation | Unlock each dense-file range |
 
-On the Node host, all but the timed-wait metrics measure warm-up, not
-steady-state cost. Each program gets a fresh kernel worker and times 127 to
-1000 operations, often under 50 ms, which has two consequences:
+The `_warm_` lock metrics exclude first use. Lock calls run in the process
+Worker ([in-thread kernel](in-thread-kernel.md#first-use)), whose engine
+compiles each kernel function on its first call. Each case therefore runs 16
+times untimed, then its times are averaged over 16 more. The first calls are
+reported alone, as `lock_first_use_us`. Results from before this split call
+the metrics `lock_many_files_acquire_us_per_op` and so on; those include first
+use and cannot be compared with the warmed ones.
+
+On the Node host, all but the timed-wait and warmed lock metrics measure
+warm-up, not steady-state cost. Each program gets a fresh kernel worker and
+times 1000 operations or fewer, often under 50 ms, which has two consequences:
 
 - The kernel worker's JavaScript is still being compiled while it is timed.
   On one binary the 1000-call `getpid()` window ranged from about 300,000 to
@@ -343,11 +393,11 @@ steady-state cost. Each program gets a fresh kernel worker and times 127 to
   threads got CPU, against about 200,000 once warm. Background load moves
   this suite far more than the long-running ones, and `--rounds` does not
   remove that: it takes a median inside one parent process.
-- A single garbage collection can outweigh a phase. The kernel worker's
-  collection during the lock workload takes about 7 ms, and the 127-operation
-  `lock_many_files_conflict` phase about 5 to 10 ms. A small change in
-  startup allocation moves that collection into or out of the phase and
-  changes that metric two to three times. The move from Node.js 24.17 to
+- A single garbage collection can outweigh a phase. When lock calls still
+  went to the kernel worker, its collection during the lock workload took
+  about 7 ms and a 127-operation phase about 5 to 10 ms, so a small change
+  in startup allocation moved that collection into or out of the phase and
+  changed its metric two to three times. The move from Node.js 24.17 to
   24.18 did this with no measurable change in the cost of a syscall.
 
 Before attributing a difference in this suite to a runtime, toolchain or
@@ -449,27 +499,33 @@ reads each spawn request straight from the caller's memory (ABI 51), so there
 is no retained spawn scratch to report. These are properties of the measured implementation, not a general
 claim that a final sample can substitute for peak-memory instrumentation.
 
-#### erlang-ring
+#### go-runtime
 
-Runs the Erlang/OTP BEAM VM, spawning 1000 lightweight processes in a ring topology and passing a token around 100 times.
+Measures the syscalls the Go runtime makes itself, without libc, and the
+scheduling, locking and collection that depend on them. The other suites run C
+programs, so none of them reaches this code. The program uses an empty VFS and
+writes only to `/tmp`. Build it with the Go toolchain described in
+[go.md](go.md); for a before/after comparison, build each side with its own
+toolchain, because the measured code is in the Go runtime:
+
+```bash
+export KANDELO_GO_ROOT="$PWD/.scratch/go-sdk/go"
+scripts/dev-shell.sh benchmarks/go-bench/build.sh
+```
 
 | Metric | Unit | What it measures |
 |--------|------|------------------|
-| `total_ms` | ms | Wall-clock time for full ring completion |
-| `messages_per_sec` | msg/s | Total messages (100,000) / elapsed seconds |
-
-**Prerequisites:**
-
-| Component | Path | Build command |
-|-----------|------|---------------|
-| BEAM VM | `packages/registry/erlang/bin/beam.wasm` | `scripts/dev-shell.sh bash packages/registry/erlang/build-erlang.sh` |
-| OTP libraries | `packages/registry/erlang/erlang-install/` | (built by same script) |
-| Ring program | `packages/registry/erlang/demo/ring.beam` | (included in repo) |
-
-Build requirements: Erlang/OTP 28 and the `wasm32posix-cc` SDK supplied through
-the declared development shell. If a required tool is absent there, report the
-block and update the declared environment rather than substituting an
-undeclared host binary for validation.
+| `go_start_ms` | ms | Kernel start plus a Go program that exits at once |
+| `go_time_now_us` | microseconds | `time.Now()`, which reads two clocks |
+| `go_fstat_us` | microseconds | `File.Stat()` on a tmpfs file |
+| `go_stat_path_us` | microseconds | `os.Stat()` on the same file |
+| `go_write_4k_us`, `go_read_4k_us` | microseconds | One 4 KiB `pwrite`/`pread` on that file |
+| `go_usleep_20us_us`, `go_usleep_1000us_us` | microseconds | How long the runtime's internal `usleep` of 20 µs or 1 ms takes |
+| `go_time_sleep_1ms_us` | microseconds | How long `time.Sleep(time.Millisecond)` takes |
+| `go_chan_round_trip_us` | microseconds | Channel round trip between two goroutines on one thread |
+| `go_pipe_round_trip_us` | microseconds | One-byte pipe round trip between two goroutines |
+| `go_mutex_contended_ms` | ms | Four goroutines contending for a mutex on two threads |
+| `go_gc_ms` | ms | `runtime.GC()` with 50,000 live objects, on two threads |
 
 #### wordpress
 
@@ -650,7 +706,7 @@ const SUITE_MODULES: Record<string, string> = {
 };
 ```
 
-Benchmark programs (C source) live in `benchmarks/programs/` and output metrics as `key=value` lines on stdout, which suites parse with a simple regex.
+Benchmark programs live in `benchmarks/programs/` (C) and `benchmarks/go-bench/` (Go) and output metrics as `key=value` lines on stdout, which suites parse with a simple regex.
 
 
 ## Native visible-frame observer controls

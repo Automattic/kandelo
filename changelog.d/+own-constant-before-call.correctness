@@ -1,0 +1,1 @@
+Build programs that store a constant right before a call that can fork. The fork instrumenter mistook it for its own marker and stopped with "generated resume code would restore function ... in the wrong place".

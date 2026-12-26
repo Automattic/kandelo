@@ -1,9 +1,10 @@
 /**
- * serve.ts — Run the nginx service VFS on the Node host.
+ * serve.ts — Run the Web Stack image's static nginx site on the Node host.
  *
  * The image boots dinit as the first user process, and dinit starts nginx from
- * /etc/dinit.d/nginx. This mirrors the browser demo instead of staging
- * nginx manually on the Node host filesystem.
+ * /etc/dinit.d/web-static, the service behind the browser's nginx activity.
+ * This mirrors the browser demo instead of staging nginx manually on the Node
+ * host filesystem.
  *
  * Usage:
  *   npx tsx packages/registry/nginx/demo/serve.ts [port]
@@ -23,16 +24,16 @@ import {
 async function main() {
   const port = parsePort(process.argv[2] ?? "8080");
 
-  console.log("Booting nginx VFS with dinit...");
+  console.log("Booting the Web Stack image's static site with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/nginx-vfs.kandelo-disk",
-      publicFile: "nginx-vfs.kandelo-disk",
-      buildHint: "./run.sh build nginx-vfs",
+      relPath: "programs/web-stack-vfs.kandelo-disk",
+      publicFile: "web-stack-vfs.kandelo-disk",
+      buildHint: "./run.sh build web-stack-vfs",
     },
-    target: "nginx",
+    target: "web-static",
     maxWorkers: 8,
-    configure: (fs) => rewriteNginxListenPort(fs, port),
+    configure: (fs) => rewriteNginxListenPort(fs, port, "/etc/nginx/static.conf"),
   });
 
   installSignalHandlers(host);

@@ -123,7 +123,7 @@ pub struct Limits {
     /// Conservative upper bound on values across simultaneously live states,
     /// including structured-control scratch and recorded post-call states.
     pub state_values: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
     pub control_depth: usize,
     pub frame_slots: usize,
     /// Memberships in distinct retained target sets of this one body.
@@ -169,7 +169,7 @@ pub struct Evaluation {
     /// Exact sorted unions per original instruction; identical sets share storage.
     pub targets: BTreeMap<usize, Arc<[u32]>>,
     pub states: BTreeMap<usize, State>,
-    pub work_steps: usize,
+    pub work_steps: crate::limits::Work,
 }
 
 fn join_state(into: &mut Option<State>, from: &State) -> bool {

@@ -37,15 +37,6 @@ use crate::signal::{PerThreadSignalState, RtSigEntry, SignalAction, SignalHandle
 use crate::socket::SocketTable;
 use crate::terminal::{NCCS, TerminalState, WinSize};
 
-/// Classify a host launch failure after the ordinary fork child is rolled back.
-pub const fn launch_errno(resource_busy: bool, worker_startup_failed: bool) -> Errno {
-    if resource_busy || worker_startup_failed {
-        Errno::EAGAIN
-    } else {
-        Errno::ENOMEM
-    }
-}
-
 const FORK_MAGIC: u32 = 0x464F524B; // "FORK"
 #[cfg(test)]
 const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"
@@ -1602,6 +1593,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         line_buffer: Vec::new(),
         cooked_buffer: Vec::new(),
         eof_pending: false,
+        keyboard_mode: Default::default(),
     };
 
     // ── Program break ──
@@ -2292,13 +2284,13 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
         line_buffer: Vec::new(),
         cooked_buffer: Vec::new(),
         eof_pending: false,
+        keyboard_mode: Default::default(),
     };
 
     // ── Program break ──
     // Read but discard: POSIX exec resets the program break (Linux does the
-    // same), and the host calls `kernel_set_brk_base` with the new program's
-    // `__heap_base` immediately after exec to install the correct value
-    // before `_start` runs. Preserving the previous program's brk here would
+    // same), and the commit installs the new program's own memory layout
+    // (`process_layout`). Preserving the previous program's brk here would
     // leave malloc allocating from inside the new program's stack region
     // when the new program has a larger data section than the old one
     // (e.g. /bin/sh exec'ing mariadbd).
@@ -3460,9 +3452,9 @@ mod tests {
         let written = serialize_fork_state(&proc, &mut buf).unwrap();
         let mut child = deserialize_fork_state(&buf[..written], 42).unwrap();
 
-        // `kernel_fork_process` does not inherit parent dynamic reservations.
+        // A fork does not inherit the parent's dynamic reservations.
         // For fork-from-pthread, the host then retains only the caller slot
-        // with `kernel_reserve_host_region_at`.
+        // (`fork_start::reserve`).
         assert!(child.memory.reserved_regions().is_empty());
         assert_eq!(
             child.memory.reserve_host_region_at(caller, slot_len),
@@ -3498,9 +3490,8 @@ mod tests {
 
     #[test]
     fn test_exec_resets_program_break() {
-        // POSIX/Linux: exec resets the program break. The host re-installs
-        // it via `kernel_set_brk_base(__heap_base)` immediately after, so
-        // the new program's malloc gets a value above its data + stack
+        // POSIX/Linux: exec resets the program break. The commit installs the
+        // new program's layout (`process_layout`), so its malloc gets a value above its data + stack
         // region instead of inheriting an arbitrary value from the prior
         // program (which could land inside the new program's stack region
         // when the new program has a larger data section).
@@ -3511,8 +3502,7 @@ mod tests {
         let written = serialize_exec_state(&proc, &mut buf).unwrap();
         let child = deserialize_exec_state(&buf[..written], 1).unwrap();
 
-        // Default fallback (no `set_brk_base` call yet); host overrides
-        // this with the new program's `__heap_base` before `_start` runs.
+        // The fallback of a new address space, until a layout is installed.
         let default_brk = {
             let m = crate::memory::MemoryManager::new();
             m.get_brk()

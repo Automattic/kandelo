@@ -82,16 +82,17 @@ make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
 
 **Missing features**: Check [wasm-limitations.md](wasm-limitations.md) for what cannot be implemented (mprotect, raw server sockets in browser, `PTHREAD_CANCEL_ASYNCHRONOUS`). Most software has graceful fallbacks for these.
 
-**fork() support**: If the program uses `fork()` or fork-like behavior, run
-`wasm-fork-instrument` after linking and after any `wasm-opt` pass of your
-own. The tool runs `wasm-opt -Os` over its output itself, skipping Binaryen's `constraint-analysis` pass (see [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)). Fork-like behavior includes `vfork()`, `_Fork()`, shell
-pipelines, command substitution, `system()`, `popen()`, and helper processes
-implemented through fork.
+**fork() support**: If the program uses `fork()` or fork-like behavior, pass
+the link to `install_local_binary`, which runs `wasm-fork-instrument`, or run
+it yourself after linking. Run no `wasm-opt` on its output: the output
+records exact code offsets for resuming a fork. Fork-like behavior includes
+`vfork()`, `_Fork()`, shell pipelines, command substitution, `system()`,
+`popen()`, and helper processes implemented through fork.
 ```bash
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" program.wasm -o program.wasm
 ```
 
-The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. Optimize before instrumenting (the SDK's `-O` link already runs `wasm-opt`): wasm-opt's inlining shrinks the call graph the tool has to instrument, and the tool's own post-pass then cleans up the code it added. See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
+The tool auto-discovers the fork-call closure via call-graph analysis (direct + indirect calls). No onlylist file is needed, and no manual tracing of fork paths. The SDK does not run `wasm-opt` on a link that can fork, and a recipe should not either: it discards the compiler facts the tool plans from and made most measured programs slower. If a measurement favors it for your program, set `pre` in its [fork optimization profile](package-management.md#fork-optimization-profiles). See "Optimization around instrumentation" in [fork-instrumentation.md](fork-instrumentation.md).
 
 Instrumentation is mandatory for fork-using programs. Do not treat it as an
 optional optimization, and do not use Binaryen Asyncify as a fallback. The host
@@ -220,7 +221,7 @@ wasm32posix-configure \
 ```
 
 SDL2 2.32.x needs the Kandelo package's platform-classification patch to
-recognize `wasm32-unknown-kandelo` as a Unix target. Refresh its bundled GNU
+recognize `wasm32-unknown-kandelo-musl` as a Unix target. Refresh its bundled GNU
 config scripts as described in the [SDK guide](sdk-guide.md#autoconf-projects).
 
 For SDL3, configure a truthful Kandelo CMake toolchain and retain:
@@ -257,7 +258,7 @@ library rather than rebuilding private copies.
 The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 `playwave` example unchanged and runs it with `SDL_AUDIODRIVER=dsp`. It checks
 44.1 kHz signed-16 stereo and 22.05 kHz unsigned-8 mono WAVs byte-for-byte at
-the paced Node sink, including negotiated fragment geometry, the SDL2 OSS
+the device, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
 
 ### GL programs
@@ -265,7 +266,9 @@ ioctl sequence, complete drain, and zero discarded data.
 The SDK sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
 (`crates/kandelo-gl`; see the SDK guide, "Sysroot platform libraries"). A
 GL package links `-lEGL -lGLESv2` (or `pkg-config egl glesv2`) like any
-other library and needs no dependency for the driver. The driver is not a
+other library and needs no dependency for the driver. A shared library that
+calls EGL or GLES depends on `kandelo-gl` instead
+([why](sdk-guide.md#the-gl-driver-as-a-shared-library)). The driver is not a
 global package input, so a package that links it declares its inputs in
 `build.toml` (`cargo:kandelo-gl`, `crates/kandelo-gl/build-archive.sh`,
 `sdk/rust/wasm32-unknown-kandelo.json`, `scripts/build-gl-driver.sh`,
@@ -425,8 +428,7 @@ reference time; `fbdoom-docs` is a typical example.
 - For the shell, lock the docs dependency in
   `packages/registry/shell/package.toml` and declare its ZIP in
   `images/vfs/manifests/shell/shell.kandelo-manifest`. Use `lazy-archive` with
-  `package=` set to the producer, `base=/usr`, and `required=` naming a
-  shipped page. An existing runtime bundle may carry the pages when it owns
+  `package=` set to the producer and `base=/usr`. An existing runtime bundle may carry the pages when it owns
   those paths.
   Then add the docs package to `man-index`'s `depends_on` (see "The man-page
   index" below).
@@ -590,7 +592,7 @@ The simplest way to run a Wasm program is with `examples/run-example.ts`. For cu
 ```typescript
 import { readFileSync } from "fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../host/src/kernel-worker";
-import { NodePlatformIO } from "../host/src/platform/node";
+import { NodePlatformIO } from "../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../host/src/worker-adapter";
 
 const CH_TOTAL_SIZE = 40 + 65536;
@@ -606,22 +608,10 @@ const kernelWorker = new CentralizedKernelWorker(
   { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
   io,
   {
-    onFork: async ({
-      parentPid,
-      childPid,
-      parentMemory,
-      continuation,
-    }) => {
-      // childPid is already allocated by Rust. Copy parent memory,
-      // attach the child host state, and spawn its worker. Pass
-      // continuation.forkBufAddr to the child init message; it is the
-      // kernel worker's authoritative linked-frame address, not an address
-      // that can be derived from the child channel.
-      // See examples/run-example.ts for full implementation
-    },
-    onExec: async (pid, path, argv, envp) => {
-      // Resolve path to wasm binary, replace process
-      // Return 0 on success, -2 (ENOENT) if not found
+    onLaunch: () => {
+      // The kernel launches a program, for fork, posix_spawn or exec. Make a
+      // program report and do what it answers with; see
+      // host/src/program-driver.ts and program-launcher.ts.
     },
     onClone: async (attachment) => {
       const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory } =
@@ -1199,31 +1189,31 @@ source_roles = []
 That dependency entry does not itself make a product selectable. A product
 also needs a VFS-producing package whose declared output filename equals the
 product manifest's `output`, plus a `[[products]]` binding in
-`packages/sets/local-supported.toml`. The checked-in Ruby todo product is the
+`packages/sets/local-supported.toml`. The checked-in Web Stack product is the
 executable example:
 
 ```toml
-# images/vfs/products/browser-ruby-todo.toml
-id = "browser-ruby-todo"
-output = "ruby-todo-vfs.kandelo-disk"
+# images/vfs/products/browser-web-stack.toml
+id = "browser-web-stack"
+output = "web-stack-vfs.kandelo-disk"
 ```
 
 ```toml
-# packages/registry/ruby-todo-vfs/package.toml
-name = "ruby-todo-vfs"
+# packages/registry/web-stack-vfs/package.toml
+name = "web-stack-vfs"
 
 [[outputs]]
-name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.kandelo-disk"
+name = "web-stack-vfs"
+wasm = "web-stack-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
 ```toml
 # packages/sets/local-supported.toml
 [[products]]
-id = "browser-ruby-todo"
-package = "ruby-todo-vfs"
-manifest = "images/vfs/products/browser-ruby-todo.toml"
+id = "browser-web-stack"
+package = "web-stack-vfs"
+manifest = "images/vfs/products/browser-web-stack.toml"
 ```
 
 Exercise that registered product through the same local DAG used by other
@@ -1237,7 +1227,7 @@ scripts/dev-shell.sh bash -lc '
     --set packages/sets/local-supported.toml \
     --source-cache-root "$HOME/.cache/kandelo/source-only" \
     --output-root "$PWD/local-binaries/source-only-v1" \
-    --product browser-ruby-todo \
+    --product browser-web-stack \
     --jobs 16
 '
 ```
@@ -1360,6 +1350,14 @@ in C. Some native calling conventions tolerate particular mismatches;
 that does not make the call portable. On Wasm, a mismatch in the lowered
 function signature traps with `null function or function signature
 mismatch`. Casting a pointer does not adapt the function it points to.
+
+One mismatch needs no patch. A call through a pointer declared with empty
+parentheses, such as bash's `Function *`, may pass more arguments than the
+function takes: the SDK drops the extra ones. Don't add wrappers for it, and
+don't cast such a call to a prototyped type, which turns the rule off. See
+[`unprototyped-call`](sdk-workarounds.md#unprototyped-call), one of the
+[SDK workarounds](sdk-workarounds.md).
+The casts below name a prototype, so they still need adapting.
 
 GLib and GTK contain callback casts that need explicit adaptation for
 this target. The port carries

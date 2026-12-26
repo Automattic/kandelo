@@ -16,7 +16,7 @@
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary, tryResolveBinaries, withProgramIndexFreshness } from "../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
 import {
@@ -24,7 +24,7 @@ import {
     type ResolvedBuiltinPrograms,
 } from "./run-example-builtins";
 import { isWithinRealDirectory } from "./run-example-paths";
-import { prepareCheckedPersistentRunExampleRootfs, prepareDefaultRunExampleRootfs } from "./run-example-rootfs";
+import { prepareDefaultRunExampleRootfs, preparePersistentRunExampleRootfs } from "./run-example-rootfs";
 import {
     buildRunExampleGuestEnvironment,
     resolveRunExampleFilesystem,
@@ -444,12 +444,8 @@ async function main() {
         let rootfs: ReturnType<typeof prepareDefaultRunExampleRootfs> | undefined;
         let kernelWasm: ArrayBuffer;
         try {
-            // The rootfs, its lazy members, and the kernel belong to one
-            // validated program projection. Reuse that validation for setup.
-            ({ rootfs, kernelWasm } = withProgramIndexFreshness(() => ({
-                rootfs: runnerFilesystem.isolated ? prepareDefaultRunExampleRootfs() : undefined,
-                kernelWasm: loadBytes(resolveBinary("kernel.wasm")),
-            })));
+            rootfs = runnerFilesystem.isolated ? prepareDefaultRunExampleRootfs() : undefined;
+            kernelWasm = loadBytes(resolveBinary("kernel.wasm"));
         } catch (error) {
             // Only this host-side stage can write a setup result. Guest exit
             // codes and diagnostics retain their ordinary test meanings.
@@ -459,13 +455,15 @@ async function main() {
             }
             throw error;
         }
-        const persistentImage = runnerFilesystem.persistentFixtureRoot === undefined
-            ? undefined
-            : await prepareCheckedPersistentRunExampleRootfs(
+        let persistentImage: { rootfsImageFile: string } | undefined;
+        if (runnerFilesystem.persistentFixtureRoot !== undefined) {
+            const rootfsImageFile = runnerFilesystem.experimentalResizablePersistencePath! + ".base";
+            writeFileSync(rootfsImageFile, await preparePersistentRunExampleRootfs(
                 rootfs!.rootfsImage,
                 runnerFilesystem.persistentFixtureRoot,
-                runnerFilesystem.experimentalResizablePersistencePath! + ".base",
-            );
+            ));
+            persistentImage = { rootfsImageFile };
+        }
         host = new NodeKernelHost({
             maxWorkers: 4,
             // Exec authority stays in the image; local bytes only supply
@@ -474,9 +472,6 @@ async function main() {
             experimentalResizablePersistencePath: runnerFilesystem.experimentalResizablePersistencePath,
             rootfsLazyUrlBase: persistentImage === undefined ? undefined : rootfs?.rootfsLazyUrlBase,
             rootfsLazyAssets: persistentImage === undefined ? undefined : rootfs?.rootfsLazyAssets,
-            ...(runnerFilesystem.rootfsMountSpec === undefined
-                ? {}
-                : { rootfsMountSpec: runnerFilesystem.rootfsMountSpec }),
             sessionSeedTrees: runnerFilesystem.sessionSeedTrees,
             ...(runnerNetwork() === "offline-egress"
                 ? { offlineEgressLink: true }

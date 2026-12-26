@@ -39,7 +39,15 @@ Wait for the operation's completion event or promise rather than a fixed
 number of event-loop turns. For example, compiling a child Wasm module can
 finish later under full-suite load; a spawn assertion should observe the
 channel completion before checking its result. Keep a timeout so a missing
-completion remains a visible failure.
+completion remains a visible failure. If there is nothing to wait for, the
+system may lack an event it should have; see
+[Wait for a fact, not for a time](debugging-and-posix.md#wait-for-a-fact-not-for-a-time).
+
+The browser suites load Kandelo from Vite's development server, which serves
+each module unbundled. They cannot show what a production bundle changes,
+such as code the bundler removes. Test behavior that depends on object
+lifetime or on a side effect nothing reads against a production build, as
+`bundled-process-churn.spec.ts` does.
 
 Select the intended terminal and observe its visible repaint before reading
 rendered output. A hidden xterm can parse new output while its DOM still
@@ -73,9 +81,7 @@ runner. `resolveRootfsArtifact()` tries the `programs/rootfs.kandelo-disk`
 package request first and falls back to `rootfs.kandelo-disk`, so an older
 `host/wasm/rootfs.kandelo-disk` is used only when no package rootfs resolves.
 Refresh it with `scripts/dev-shell.sh bash scripts/build-rootfs.sh` before
-the broad host run. Outside SourceOnly, that package request runs the
-program-index freshness check on every call, which takes seconds in a
-source checkout. For a lazy artifact size mismatch, check the selected image and
+the broad host run. For a lazy artifact size mismatch, check the selected image and
 executable identities and repair stale inputs. Do not relax size checks
 or substitute unrelated executable bytes.
 
@@ -105,6 +111,11 @@ as `gotoMachineOrSkip` and `gotoApp` in
 documented optional content, such as network-fetched data or a product
 outside `packages/sets/local-supported.toml`.
 
+To run such specs against a partial image (`./run.sh partial`), set
+`KANDELO_TEST_PARTIAL_IMAGE=1`. Then, and only then, a machine that image
+lacks is skipped. A spec must not switch to the partial image, or skip,
+because it noticed which images are built.
+
 The kernel-memory ownership audit excludes the fork instrumenter's offline
 JavaScript fixtures and `scripts/check-fork-memory-artifact.ts`: they create
 private synthetic module memories, never views into a live kernel. Production
@@ -125,6 +136,18 @@ proxy session can copy the browser's `Headers` object. Check final URLs,
 header values, credentials, and referrer policy; copies do not replay a
 test subclass's `append` calls. Preserve checks for dropped fields and
 the order of repeated values.
+
+Do not start or remove a Playwright route (`page.route`, `context.route`,
+`unroute`) while a guest is running. In Chromium, turning request
+interception on or off waits for every attached Worker to answer a
+DevTools command. A guest process Worker blocked in `Atomics.wait` for a
+syscall never answers, so the call never returns. Routes also miss the
+service worker's own fetches: Chromium page routes do, and so does every
+route in Firefox and WebKit. To make a computer's source image unavailable,
+serve the page through `startPersistentImageSource`
+(`apps/browser-demos/test/support/persistent-image-source.ts`) and call
+`disableImage()`. To check that something is not downloaded again, count
+it with a `request` listener on the browser context.
 
 ## Recorded failures and anomalies
 
@@ -269,7 +292,13 @@ bash scripts/test-wasmtime-smoke.sh "$(bash scripts/resolve-binary.sh kernel.was
 The runner loads the production wasm32 kernel and a minimal VFS image with
 Wasmtime. The SDK-built test program opens and reads the image, sleeps through
 the kernel's parked-wait protocol, compares its thread and process CPU clocks,
-and exits through the guest syscall channel.
+and exits through the guest syscall channel. A second program starts, joins and
+runs out of threads, which the native host starts with the same kernel calls as
+the JavaScript hosts. A third uses a directory of the building machine, mounted
+with `--mount`, through the same file imports as `extraMounts` on Node.
+The host also plays its user: it pastes text, which the
+test program takes from the clipboard device, and presses a key and a mouse
+button, which it reads from the input devices.
 The native adapter validates the ABI's read and write access directions and
 the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested
@@ -297,6 +326,16 @@ builds the host, and runs:
   WordPress must serve Hello world. Reloads,
   runtime errors, forced teardown, unreviewed shared worker messages, and main-thread
   shared Wasm allocations fail the test.
+- Process-memory churn in each engine: 600 short-lived constrained-profile
+  memories, 20 at a time, through the browser kernel's allocator. On WebKit,
+  ballast first leaves only an iOS-sized slice of the reservation pool free,
+  so the engine refuses while retired memories await collection; every
+  process must still get its memory, and the test fails if WebKit never
+  refused.
+- A check that each engine's answer to Playwright's `worker.evaluate()` in a
+  Worker that has not yet yielded still matches the GPU-worker probe's
+  `realmsInstrumented`. It fails when a Playwright upgrade's Firefox stops
+  crashing there, so the probe can instrument Firefox again.
 
 This gate owns its browser server on an automatically selected free port;
 `KANDELO_PLAYWRIGHT_PORT` can pin one explicitly. Missing products or the
@@ -629,9 +668,9 @@ run used the wrong config and toolchain, and its results are invalid.
     recorded result. Wait by id to retain that job's outcome.
   - The locked-run check is per worktree: a peer's `local-build` does not
     stop yours from starting. Choosing to wait on it is the agent's call.
-- **Before a suite**, `npx tsx scripts/check-artifact-closures.ts` reports
+- **Before a suite**, `cargo xtask check-artifact-closures` reports
   any program package whose artifact closure would fail to resolve with
-  "Package artifact closure is incomplete". It takes about 3 s once warm, and
+  "Package artifact closure is incomplete". It takes a few seconds, and
   saves the minutes a suite would spend reaching the same error.
 - **Results:** both `agent-job wait <id>` and `agent-job result <id>`
   report a completed job's exit status, log tail and `[suite-health]`
@@ -736,7 +775,7 @@ part of the task. Build what is missing:
    images. `setup --all` source-builds the supported graph declared in
    `packages/sets/local-supported.toml` into `local-binaries/source-only-v1/`.
    It does not build excluded packages or dormant standalone images such as
-   `perl-vfs`. If a selected test loads one, resolve that
+   `mariadb-vfs`. If a selected test loads one, resolve that
    recipe through the normal package resolver for its declared architecture.
    There is no separate fetch step. (`scripts/fetch-binaries.sh` was deleted when binary resolution became
    local-first; do not look for it. A single package can be resolved on demand

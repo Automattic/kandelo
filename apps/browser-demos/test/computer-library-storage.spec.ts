@@ -35,6 +35,48 @@ test("a local image is owned by its computer and expires with it", async ({ page
   expect(result).toEqual({ firstBytes: "first", secondBytes: "second", missingSourceRefused: true, expired: true });
 });
 
+test("a replaced local image starts the filesystem of its computer again", async ({ page }) => {
+  await page.goto("/trap-signal-test.html");
+  const result = await page.evaluate(async urls => {
+    const { BrowserComputerStore, readBrowserComputerLocalImage } = await import(urls.store);
+    const { LOCAL_VFS_IMAGE_REF } = await import(urls.library);
+    const { browserComputerDirectory, browserComputerStorageName } = await import(urls.storage);
+    const { acquireBrowserPersistenceComputerLease } = await import(urls.lease);
+    const store = new BrowserComputerStore();
+    const descriptor = (ref: string) => ({ version: 1, id: "foo", title: "Foo", base: "kandelo:shell@local",
+      runtime: { arch: "wasm32", kernel: "kernel@local", features: [] }, packages: [],
+      mounts: [{ path: "/", source: "image", ref }],
+      boot: { argv: ["/bin/login"], cwd: "/root", env: {} } });
+    const refusal = (operation: Promise<void>) => operation.then(() => "", error => String(error));
+    const local = await store.create(descriptor(LOCAL_VFS_IMAGE_REF), "saved", null, "Foo", new File(["foo"], "foo.vfs"));
+    const remote = await store.create(descriptor("https://example.com/bar.vfs"), "saved", null, "Bar");
+    const directory = await browserComputerDirectory(local.id, false);
+    await directory.getDirectoryHandle("filesystem", { create: true });
+    await store.markFilesystemInitialized(local.id);
+    const lease = await acquireBrowserPersistenceComputerLease(browserComputerStorageName(local.id));
+    const leased = await refusal(store.replaceLocalImage(local.id, new File(["baz"], "baz.vfs")));
+    await lease();
+    const leasedBytes = await (await readBrowserComputerLocalImage(local.id)).text();
+    await store.replaceLocalImage(local.id, new File(["baz"], "baz.vfs"));
+    const entries: string[] = [];
+    for await (const name of directory.keys()) entries.push(name);
+    const result = {
+      leased: leased !== "", leasedBytes,
+      bytes: await (await readBrowserComputerLocalImage(local.id)).text(),
+      initialized: await store.filesystemInitialized(local.id),
+      filesystem: entries.includes("filesystem"),
+      remote: await refusal(store.replaceLocalImage(remote.id, new File(["baz"], "baz.vfs"))),
+    };
+    await store.remove(local.id);
+    await store.remove(remote.id);
+    return result;
+  }, urls);
+  expect(result).toEqual({
+    leased: true, leasedBytes: "foo", bytes: "baz", initialized: false, filesystem: false,
+    remote: expect.stringContaining("does not boot a local disk image"),
+  });
+});
+
 test("the computer namespace starts fresh without reading, migrating or cleaning the old machine storage", async ({ page }) => {
   await page.goto("/trap-signal-test.html");
   const result = await page.evaluate(async urls => {

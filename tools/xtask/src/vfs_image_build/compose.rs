@@ -98,11 +98,13 @@ pub(super) struct Inputs<'a> {
     pub(super) resolver_handoffs: bool,
     pub(super) reuse_inherited: bool,
     pub(super) inherited_manifest: Option<&'a Path>,
+    /// A program mirror that serves every deferred file the base inherits;
+    /// the output must then defer nothing (`materialize.rs`).
+    pub(super) materialize_lazy: Option<&'a Path>,
 }
 
 pub(super) struct Export<'a> {
     pub(super) capacity: Option<u64>,
-    pub(super) inode_capacity: Option<u32>,
     pub(super) metadata: Metadata<'a>,
     pub(super) eager_budget: Option<(&'a Path, &'a Budget)>,
     pub(super) timestamp: u64,
@@ -408,6 +410,15 @@ pub(super) fn assemble(
         if base.is_some() {
             rootfs::load_image_for_composition(disk.len() as u64, image_source(&disk))
                 .map_err(|error| format!("load base image: {error:?}"))?;
+            // Before inheritance rules and overlay checks, which then judge
+            // the base as the resident tree it becomes.
+            if let Some(mirror) = inputs.materialize_lazy {
+                let (files, bytes) = super::materialize::run(&disk, mirror)?;
+                eprintln!(
+                    "vfs-image build: made {files} inherited deferred files resident ({bytes} bytes) from {}",
+                    mirror.display()
+                );
+            }
         } else {
             rootfs::reset();
             rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1)
@@ -477,7 +488,7 @@ fn bind_stages(stages: &mut Vec<Vec<Entry>>, inputs: &Inputs<'_>) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn image_source(
+pub(crate) fn image_source(
     disk: &[u8],
 ) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
     move |request, out: &mut [u8]| {
@@ -500,9 +511,10 @@ fn compose(
     base_image: Option<&derived::BaseImage>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let mut source = image_source(disk);
+    let materialized = inputs.materialize_lazy.is_some();
     let product_overlay = matches!(output.metadata, Metadata::ProductOverlay);
     let eager_product = matches!(output.metadata, Metadata::EagerProduct(_));
-    let inherited_capacity = rootfs::loaded_image_capacity_bytes();
+    let inherited_capacity = rootfs::image_capacity_bytes();
     let capacity = if product_overlay {
         output.capacity.max(inherited_capacity)
     } else {
@@ -529,10 +541,6 @@ fn compose(
     } else {
         None
     };
-    if let Some(inodes) = output.inode_capacity {
-        rootfs::set_export_inode_capacity(inodes)
-            .map_err(|error| format!("set image inode capacity: {error:?}"))?;
-    }
     let inherited_archives = rootfs::archive_payloads()
         .map_err(|error| format!("list base image archives: {error:?}"))?;
     let mut archive_id = inherited_archives
@@ -540,7 +548,6 @@ fn compose(
         .map(|(id, _)| *id)
         .max()
         .unwrap_or(0);
-    let mut lazy_inode = 0x7fff_0000;
     let mut installed = BTreeSet::new();
     let mut updated_members = BTreeSet::new();
     let mut reused_files = BTreeSet::new();
@@ -569,9 +576,8 @@ fn compose(
             inputs.source_tree,
             inputs.repo,
             Some(&reused),
-            &mut lazy_inode,
         )?;
-        archives::install(archives, &mut lazy_inode, &mut archive_id)?;
+        archives::install(archives, &mut archive_id)?;
         if inherited_lazy.is_some() {
             reused_files.extend(reused);
         }
@@ -596,7 +602,11 @@ fn compose(
     // profile explicitly, its capacity is also the upper bound.
     let grows = eager_product && output.capacity.is_none();
     let bytes = if grows {
-        super::export_image_bounded(capacity, MAX_IMAGE_BYTES, timestamp, &metadata, source)?
+        let bytes = super::export_growing_image(capacity, timestamp, &metadata, source)?;
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Err(format!("image exceeds its export limit of {MAX_IMAGE_BYTES} bytes"));
+        }
+        bytes
     } else {
         export_image(capacity, timestamp, &metadata, source)?
     };
@@ -610,9 +620,12 @@ fn compose(
         super::validate_product_image(&bytes, (!grows).then_some(capacity))?;
     }
     let exported_source = image_source(&bytes);
-    if composed_lazy.is_some() || output.eager_budget.is_some() {
+    if composed_lazy.is_some() || output.eager_budget.is_some() || materialized {
         rootfs::load_image_for_composition(bytes.len() as u64, exported_source)
             .map_err(|error| format!("verify exported image: {error:?}"))?;
+    }
+    if materialized {
+        super::materialize::check_resident()?;
     }
     if let Some(expected) = composed_lazy {
         expected.check_export(LazyState::capture()?)?;
@@ -1039,7 +1052,6 @@ mod tests {
     use super::*;
     use crate::vfs_image_build::{build, compress_image, read_manifest};
     use crate::vfs_image_describe::describe_container;
-    use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1066,7 +1078,7 @@ mod tests {
             concat!(
                 "/etc d 0755\n",
                 "/etc/group f 0644 src=group\n",
-                "lazy-archive url=kandelo-lazy:game.zip base=/usr/bin required=game\n"
+                "lazy-archive url=kandelo-lazy:game.zip base=/usr/bin\n"
             ),
         )
         .unwrap();
@@ -1093,10 +1105,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1147,7 +1159,7 @@ mod tests {
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         rootfs::reset();
         rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        apply_entries(&entries, repo, repo, None, &mut 0x7fff_0000).unwrap();
+        apply_entries(&entries, repo, repo, None).unwrap();
         rootfs::link(b"/bin/program", b"/bin/hardlink").unwrap();
         let disk = export_image(4 << 20, timestamp, b"", |_, _| Err(Errno::EIO)).unwrap();
         rootfs::reset();
@@ -1167,10 +1179,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1228,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_exact_product_metadata_and_inode_capacity() {
+    fn exports_exact_product_metadata() {
         let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
@@ -1261,10 +1273,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: Some(65_536),
                     metadata: Metadata::Json(&file),
                     eager_budget: None,
                     timestamp,
@@ -1296,10 +1308,6 @@ mod tests {
         let image = apply().unwrap();
         let container = describe_container(&image, "product").unwrap().container;
         assert_eq!(container.metadata.as_deref(), Some(metadata.as_str()));
-        let (offset, length) = kandelo_image_span(&image).unwrap();
-        let fs =
-            KandeloImageFs::mount(&image[offset as usize..(offset + length) as usize]).unwrap();
-        assert_eq!(fs.statfs().unwrap().f_files, 65_536);
     }
 
     #[test]
@@ -1322,7 +1330,7 @@ mod tests {
                 "/bin/old f 0644 src=resident\n",
                 "/bin/overlay f 0644 src=resident\n",
                 "/bin/foreign l 0777 target=/tmp\n",
-                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin required=base format=zstd\n",
+                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin member=base format=zstd\n",
             ),
         )
         .unwrap();
@@ -1351,8 +1359,8 @@ mod tests {
                 "/bin/missing f 0755 package=skip artifact=missing\n",
                 "/bin/missing-dependency f 0755 package=keep requires=skip artifact=missing\n",
                 "# @section archives\n",
-                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin required=overlay format=zstd package=keep replaces=/bin/overlay\n",
-                "lazy-archive url=kandelo-lazy:missing.zip base=/bin required=missing package=skip\n",
+                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin member=overlay format=zstd package=keep replaces=/bin/overlay\n",
+                "lazy-archive url=kandelo-lazy:missing.zip base=/bin package=skip\n",
                 "# @section collision\n",
                 "/bin/new f 0644 src=resident replaces=/bin/new\n",
                 "# @section symlink-ancestor\n",
@@ -1377,10 +1385,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1474,10 +1482,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1589,10 +1597,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1725,10 +1733,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: Some(4 << 20),
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
@@ -1804,10 +1812,10 @@ mod tests {
                 resolver_handoffs: false,
                 reuse_inherited: false,
                 inherited_manifest: None,
+                materialize_lazy: None,
             },
             Export {
                 capacity: Some(2 << 20),
-                inode_capacity: None,
                 metadata: Metadata::ProductOverlay,
                 eager_budget: None,
                 timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1817,7 +1825,7 @@ mod tests {
         )
         .unwrap();
         rootfs::load_image_for_composition(image.len() as u64, image_source(&image)).unwrap();
-        assert_eq!(rootfs::loaded_image_capacity_bytes(), Some(4 << 20));
+        assert_eq!(rootfs::image_capacity_bytes(), Some(4 << 20));
         assert_eq!(
             rootfs::lstat(b"/inherited").unwrap().st_mtime_sec,
             base_timestamp as i64
@@ -1860,7 +1868,7 @@ mod tests {
             &overlay,
             "/bin/program f 0755 artifact=program lazy_url=kandelo-lazy:program package=demo replaces=/bin/old-program\n\
              /bin/old-program l 0777 package=demo target=/bin/program\n\
-             lazy-archive url=kandelo-lazy:tools.zip base=/usr required=bin/tool package=demo",
+             lazy-archive url=kandelo-lazy:tools.zip base=/usr package=demo",
         )
         .unwrap();
         fs::write(
@@ -1897,10 +1905,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity,
-                    inode_capacity: None,
                     metadata: Metadata::EagerProduct(EagerMetadata::Json(&metadata)),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -1990,10 +1998,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: Some(4 << 20),
-                    inode_capacity: None,
                     metadata: Metadata::Standalone(b"{}"),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -2055,8 +2063,8 @@ mod tests {
         fs::write(
             &base_manifest,
             concat!(
-                "lazy-archive url=kandelo-lazy:old.zip base=/usr/share required=first,second\n",
-                "lazy-archive url=kandelo-lazy:other.zip base=/usr/share required=unrelated\n",
+                "lazy-archive url=kandelo-lazy:old.zip base=/usr/share\n",
+                "lazy-archive url=kandelo-lazy:other.zip base=/usr/share\n",
             ),
         )
         .unwrap();
@@ -2086,10 +2094,10 @@ mod tests {
                     resolver_handoffs: false,
                     reuse_inherited: false,
                     inherited_manifest: None,
+                    materialize_lazy: None,
                 },
                 Export {
                     capacity: None,
-                    inode_capacity: None,
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
@@ -2117,9 +2125,203 @@ mod tests {
         apply().unwrap();
         fs::write(&overlay, format!("{replace}{first}{second}{replace}")).unwrap();
         assert!(matches!(apply(), Err(error) if error.contains("duplicate replacement")));
-        assert!(super::super::parse_entry(
-            "lazy-archive url=kandelo-lazy:new.zip required=first replaces_archive=kandelo-lazy:old.zip",
-            "fixture".into(),
-        ).is_err());
+        assert!(
+            super::super::parse_entry(
+                "lazy-archive url=kandelo-lazy:new.zip replaces_archive=kandelo-lazy:old.zip",
+                "fixture".into(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn materializes_every_inherited_deferred_file_from_a_program_mirror() {
+        let _image_state = super::super::lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().canonicalize().unwrap();
+        let programs = repo.join("programs/wasm32");
+        fs::create_dir_all(&programs).unwrap();
+        let mut writer = zip::ZipWriter::new(fs::File::create(programs.join("tools.zip")).unwrap());
+        for (name, mode, bytes) in [
+            ("bin/tool", 0o755, &b"archive tool"[..]),
+            ("share/tool/data", 0o644, &b"archive data"[..]),
+            ("share/tool/empty", 0o644, &b""[..]),
+        ] {
+            writer
+                .start_file(
+                    name,
+                    zip::write::SimpleFileOptions::default().unix_permissions(mode),
+                )
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer
+            .add_symlink(
+                "bin/tool-alias",
+                "tool",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let program = b"the standalone program";
+        let setuid = b"a set-user-ID program";
+        let declare = |path: &str, mode: &str, name: &str, bytes: &[u8], digest: bool| {
+            fs::write(programs.join(name), bytes).unwrap();
+            let hash = if digest {
+                format!(" lazy_sha256={:x}", Sha256::digest(bytes))
+            } else {
+                String::new()
+            };
+            format!(
+                "{path} f {mode} lazy_url=kandelo-lazy:programs/wasm32/{name} lazy_size={}{hash}\n",
+                bytes.len()
+            )
+        };
+        let base = repo.join("base.kandelo-disk");
+        let write_base = |extra: &str| {
+            let manifest = format!(
+                "/bin d 0755\n/usr d 0755\n/usr/local d 0755\n/usr/local/bin d 0755\n\
+                 {}{}/bin/program-alias l 0777 target=program\n\
+                 lazy-archive url=kandelo-lazy:programs/wasm32/tools.zip base=/usr\n{extra}",
+                declare("/bin/program", "0755 12 34", "program.wasm", program, true),
+                declare("/bin/su", "4755", "su.wasm", setuid, true),
+            );
+            let path = repo.join("base.kandelo-manifest");
+            fs::write(&path, manifest).unwrap();
+            let entries = read_manifest(&[path.to_str().unwrap()]).unwrap();
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            let archives = super::super::archives::plan(&entries, &repo).unwrap();
+            apply_entries(&entries, &repo, &repo, None).unwrap();
+            super::super::archives::install(archives, &mut 0).unwrap();
+            rootfs::link(b"/bin/program", b"/bin/program-hardlink").unwrap();
+            let disk = export_image(4 << 20, KANDELO_REFERENCE_EPOCH_MILLIS, b"", |_, _| {
+                Err(Errno::EIO)
+            })
+            .unwrap();
+            rootfs::reset();
+            fs::write(&base, disk).unwrap();
+        };
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let apply = |mirror: &Path| {
+            run(
+                Some(&base),
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: &repo,
+                    repo: &repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                    materialize_lazy: Some(mirror),
+                },
+                Export {
+                    capacity: None,
+                    metadata: Metadata::Inherited,
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+            .map(|(image, _)| image)
+        };
+        // Inheritance rules judge the materialized base: an archive member is
+        // a resident file by then.
+        fs::write(
+            &overlay,
+            "/usr/local d 0755 1000 1000\n/usr/local/bin d 0755 1000 1000\n\
+             /usr/share/tool/data f 0644 inherit=required\n",
+        )
+        .unwrap();
+        write_base("");
+        let mirror = repo.as_path();
+
+        let missing = tempfile::tempdir().unwrap();
+        let error = apply(missing.path()).unwrap_err();
+        assert!(
+            error.contains("3 lazy resources are not in the program mirror"),
+            "{error}"
+        );
+
+        fs::write(programs.join("program.wasm"), vec![b'x'; program.len()]).unwrap();
+        let error = apply(mirror).unwrap_err();
+        assert!(error.contains("materialize /bin/program"), "{error}");
+        fs::write(programs.join("program.wasm"), program).unwrap();
+
+        let bytes = apply(mirror).unwrap();
+        let image = describe_container(&bytes, "materialized image").unwrap();
+        assert!(image.deferred.is_empty());
+        assert!(image.archives.is_empty());
+        let entry = |path: &str| {
+            image
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+        };
+        let digest = |bytes: &[u8]| Some(format!("{:x}", Sha256::digest(bytes)));
+        let file = entry("/bin/program");
+        assert_eq!(
+            (file.mode & 0o7777, file.uid, file.gid, file.nlink),
+            (0o755, 12, 34, 2)
+        );
+        assert_eq!(file.ino, entry("/bin/program-hardlink").ino);
+        assert_eq!(file.content_sha256, digest(program));
+        assert_eq!(
+            entry("/bin/program-alias").symlink_target.as_deref(),
+            Some("program")
+        );
+        let su = entry("/bin/su");
+        assert_eq!(
+            (su.mode & 0o7777, su.content_sha256.clone()),
+            (0o4755, digest(setuid))
+        );
+        for (path, mode, bytes) in [
+            ("/usr/bin/tool", 0o755, &b"archive tool"[..]),
+            ("/usr/share/tool/data", 0o644, &b"archive data"[..]),
+            ("/usr/share/tool/empty", 0o644, &b""[..]),
+        ] {
+            let member = entry(path);
+            assert_eq!(
+                (member.mode & 0o7777, member.content_sha256.clone()),
+                (mode, digest(bytes))
+            );
+        }
+        assert_eq!(
+            entry("/usr/bin/tool-alias").symlink_target.as_deref(),
+            Some("tool")
+        );
+        for path in ["/usr/local", "/usr/local/bin"] {
+            assert_eq!((entry(path).uid, entry(path).gid), (1000, 1000));
+        }
+
+        // The output may defer nothing, including what an overlay adds.
+        fs::write(
+            &overlay,
+            format!(
+                "/bin/late f 0755 lazy_url=kandelo-lazy:programs/wasm32/program.wasm lazy_size={}\n",
+                program.len()
+            ),
+        )
+        .unwrap();
+        let error = apply(mirror).unwrap_err();
+        assert!(error.contains("still defers 1 files"), "{error}");
+
+        // The image's digest makes the mirror's bytes the image's.
+        fs::write(&overlay, "").unwrap();
+        write_base(&declare(
+            "/bin/unhashed",
+            "0755",
+            "unhashed.wasm",
+            b"no digest",
+            false,
+        ));
+        let error = apply(mirror).unwrap_err();
+        assert!(
+            error.contains("/bin/unhashed declares no SHA-256"),
+            "{error}"
+        );
     }
 }

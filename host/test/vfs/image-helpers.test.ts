@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import type { VfsImageFilesystem } from "../../src/vfs/vfs-image-filesystem";
+import type { VfsImageFilesystem } from "../../../images/vfs/lib/vfs-image-filesystem";
 import {
   ensureDir,
   ensureDirRecursive,
   symlink,
   writeVfsBinary,
   writeVfsFile,
-} from "../../src/vfs/image-helpers";
+} from "../../../images/vfs/lib/image-helpers";
 import {
   ensureDir as ensureBrowserDir,
   ensureDirRecursive as ensureBrowserDirRecursive,
@@ -15,7 +15,7 @@ import {
   writeVfsFile as writeBrowserVfsFile,
 } from "../../../apps/browser-demos/lib/init/vfs-utils";
 // Errnos from `vfs-errors.ts`.
-import { EEXIST, ENOSPC } from "../../src/vfs/vfs-errors";
+import { EEXIST, ENOSPC } from "../../../images/vfs/lib/vfs-errors";
 
 const O_RDONLY = 0;
 

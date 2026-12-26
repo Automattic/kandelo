@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive } from "../../../../host/src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../../../images/vfs/lib/image-helpers";
 import {
   registerDeclaredShellLazyArchive,
   SHELL_LAZY_ARCHIVE_SPECS,

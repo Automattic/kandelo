@@ -2,7 +2,11 @@
 
 The experimental Go SDK builds pure-Go programs for `kandelo/wasm32` on a
 development machine. The setup script checks out a pinned revision of upstream
-Go and applies the [Go patches](../sdk/go/patches/) in order. The toolchain
+Go and applies the [Go patches](../sdk/go/patches/) in order. It then adds
+the files in [`sdk/go/generated`](../sdk/go/generated/), such as the runtime's
+syscall channel layout and the rt_sigreturn values its signal code passes the
+kernel, which `cargo xtask dump-abi` generates from Kandelo's Rust ABI
+definitions; the ABI check fails when they drift. The toolchain
 version identifies the patched source tree. The compiler writes the program
 ABI version and contract digest when it links, so build with the toolchain
 pinned by the Kandelo checkout that will run your program.
@@ -112,12 +116,84 @@ OS-specific code can require a Kandelo port. The guest package covers
 in-guest `go build` for `kandelo/wasm32`. Additional Go tools and automatic
 toolchain switching are outside this iteration.
 
-The Go scheduler defaults to `GOMAXPROCS=1`. Set `GOMAXPROCS` in the guest
-environment or call `runtime.GOMAXPROCS` to adjust how many threads can run
-Go code at once. The compiler inserts scheduler checks in user loops so a
-call-free loop can yield for a pending scheduling or GC request. The
-runtime still uses cooperative checkpoints. For comparison when profiling,
-build with `GOEXPERIMENT=nopreemptibleloops` to disable the loop checks.
+Package `syscall` issues Kandelo syscalls through `Syscall` and
+`RawSyscall`, so modules can call the kernel directly. Each argument fills
+one 64-bit word of the syscall channel. A syscall that splits a 64-bit
+value into two words needs a wrapper, as `golang.org/x/sys/unix` provides.
+The runtime installs its signal handlers with `SA_RESTART`, as it does on
+Linux, the BSDs and macOS, so the kernel runs an interrupted call such as a
+blocking `read` again instead of returning `EINTR`; calls POSIX answers
+with `EINTR` under `SA_RESTART`, such as `connect` and `nanosleep`, still
+return it.
+`net` resolves host names through the kernel's resolver, as Kandelo's C
+library does. `crypto/x509` reads the system roots from
+`/etc/ssl/certs/ca-certificates.crt` or `/etc/ssl/cert.pem`, which the
+`ca-certificates` package installs.
+
+### Port Go dependencies
+
+The SDK carries ports of two modules that most Unix programs need:
+`golang.org/x/sys` (`sdk/go/x-sys`) and `golang.org/x/term`
+(`sdk/go/x-term`). Each is a patch series for one upstream release, named
+in its `upstream.env`.
+
+The `x/sys` port is generated as upstream generates its other ports.
+`mkall.sh` runs `mkerrors.sh`, `mksysnum_kandelo.sh`, `mksyscall.go
+-kandelo` and `cgo -godefs` against the Kandelo sysroot. `mkerrors.sh`
+builds a small C program for its error and signal strings, and the program
+runs in a Kandelo kernel. The generated files are not checked in.
+
+A Go package recipe sources `scripts/kandelo-go-package.sh`:
+
+- `kandelo_go_prepare_toolchain` builds the patched Go toolchain from the
+  recipe's `upstream_go` Git input.
+- `kandelo_go_port_x_sys <src>` generates the port from the `x_sys` Git
+  input and substitutes it for the module the package vendors.
+- `kandelo_go_port_x_term <src>` does the same for `x/term`.
+
+The recipe depends on `kernel@0.1.0` and lists `cargo:host-native` among
+its inputs. Each substitution is a `go.mod` replacement under
+`_kandelo/`, so the binary's build information names the port.
+`packages/registry/skopeo` is the reference recipe.
+
+A package that vendors a different release of either module fails the
+build. Port that release in `sdk/go` rather than mixing releases. Other
+dependencies that name operating systems explicitly need package patches.
+Prefer the `unix` build constraint where the code is plain POSIX. Name
+`kandelo` only where an OS-specific value forces it, such as the termios
+ioctl request (`TCGETS` on Kandelo). See `packages/registry/skopeo/patches` for examples.
+
+Some `syscall` interfaces still differ from other Unix ports. `Stat_t`
+reports times as nanosecond counts, as on `wasip1`, rather than as
+`Timespec` fields. `Sendmsg`, `Recvmsg`, `Sendto` and `Recvfrom` return
+`ENOSYS`, so Go code cannot yet pass descriptors over Unix sockets or use
+datagram sockets. `go version -m` cannot read the build information of a
+Wasm executable.
+
+Idle Go threads, and a thread waiting for a thread it created to start, park
+in the kernel's `futex`, as on Linux, so exec, exit and signals reach them as
+they reach blocked C threads. Each futex call is a
+syscall to the kernel, so a thread waking an idle thread issues the wake only
+when that thread has already parked; Linux wakes unconditionally because a
+wake with no waiter costs it almost nothing. A goroutine that enters a
+syscall keeps its thread's P, as on Linux; if the call blocks, the runtime's
+`sysmon` thread hands the P to another thread so other goroutines keep
+running.
+
+The Go scheduler defaults to `GOMAXPROCS=1`. `runtime.NumCPU` reports the
+processors the kernel reports through `sched_getaffinity`, as on Linux (see
+`sched_getaffinity()` in [POSIX status](posix-status.md)), but unlike on
+Linux the default does not follow it. Each Go thread is a Worker, so starting
+and waking threads costs far more than on Linux. On a host reporting 18
+processors, defaulting to that count ran eight CPU-bound goroutines 40-56%
+faster but started programs 20-33% slower and handed goroutines between
+threads 55-65% slower. Revisit the default once switching threads is about as
+cheap as on Linux. Set `GOMAXPROCS` in the guest environment or call
+`runtime.GOMAXPROCS` to adjust how many threads can run Go code at once. The
+compiler inserts scheduler checks in user loops so a call-free loop can yield
+for a pending scheduling or GC request. The runtime still uses cooperative
+checkpoints. For comparison when profiling, build with
+`GOEXPERIMENT=nopreemptibleloops` to disable the loop checks.
 
 ### Parallelism for embeddings
 
@@ -146,10 +222,20 @@ Rebuild programs with the matching SDK after a program ABI change.
 
 `tests/go/hello` is a minimal module for checking a normal `go build`.
 `tests/go/sdk-probe` is a standalone module that exercises goroutines, GC,
-thread startup and retirement, file I/O, loopback TCP, subprocess execution
-and SIGTERM delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
-`4`, a budgeted host default, and scheduler and GC progress during a
-call-free loop at `1`.
+thread startup and retirement, file I/O, loopback TCP, subprocess execution,
+`syscall.Exec`, raw `syscall.Syscall` calls, a read that continues
+after an `SA_RESTART` handler, errno text, resource limits,
+`SCM_RIGHTS` message encoding, system certificate roots and SIGTERM
+delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
+`4`, a budgeted host default, `runtime.NumCPU` against the host's processor
+count, and scheduler and GC progress during a
+call-free loop at `1`. The Node test also runs the probe on a `direct-entry`
+kernel and checks that its eligible syscalls ran in its own Workers: the Go
+runtime submits system calls through `kandelo.syscall-submit.v2`, as libc
+does (see [program extensions](program-extensions.md#syscall-submit-version-2)).
+Those calls include the runtime's clock readings and `fstat`, which it sends
+in the [record form](in-thread-kernel.md#which-calls-run-in-the-process-worker)
+libc uses, and its short waits (`usleep`), which are `nanosleep` calls.
 From the repository root in the SDK shell, prepare the browser products
 and run the same executable on all four hosts:
 

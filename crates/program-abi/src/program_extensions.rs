@@ -352,6 +352,228 @@ pub mod loader_v1 {
     ];
 }
 
+/// Worker-local mapping transport, version 2: v1's signature, actions,
+/// request words and binding kinds, with three differences.
+///
+/// 1. An executable's dynamic symbols are reached only through its
+///    dynamic symbol index. A v2 executable is linked with
+///    `--kandelo-table-bound-dynsym` (sdk/lld), so a symbol with an index
+///    row is not also a Wasm export, and the host binds an import the
+///    executable provides to the function in the row's table slot. It
+///    never looks an executable symbol up by export name.
+/// 2. INSPECT rows name their import module: the kind word, then the
+///    module (`u32` length plus one, bytes, NUL), then the name in the
+///    same form. Rows cover v1's `env` and `GOT.*` imports plus function
+///    imports from any other module that is not a `kandelo.` extension
+///    ([`program_binding`]).
+/// 3. A library's dynamic symbol index may declare the import modules it
+///    provides (`INDEX_MAGIC_V2`, `--kandelo-provide-import-module` in
+///    sdk/lld). Libc resolves a row from a module other than `env` only
+///    against libraries that declare it.
+///
+/// WHY a new version: v1's meanings are immutable, and a host that binds
+/// v1 executable symbols by export name cannot load a table-bound
+/// executable's side modules. v1 stays served unchanged beside v2 for
+/// existing artifacts. Removal condition for v1: no supported package
+/// artifact imports `kandelo.loader.v1`.
+pub mod loader_v2 {
+    pub use super::loader_v1::{
+        ACTIVATION_FUNCTIONS, ACTIVATION_FUNCTION_PREFIX, ADVANCE, BIND_DATA, BIND_DIRECT,
+        BIND_FUNCTION_POINTER, BIND_WEAK, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
+        PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
+    };
+    pub const MODULE: &str = "kandelo.loader.v2";
+    pub const IMPORT: &str = "__kandelo_map_module_v2";
+
+    /// The dynamic symbol index wasm-ld writes (sdk/lld) and libc reads
+    /// (libc/glue/dynsym.c): a 16-byte header of four little-endian words
+    /// (magic, total size, row count, a fourth word), then 16-byte rows
+    /// sorted by name (name offset, kind, 64-bit value), then the names.
+    /// `INDEX_MAGIC_V1` indexes have a zero fourth word.
+    pub const INDEX_MAGIC_V1: u32 = u32::from_le_bytes(*b"KDS1");
+    /// An index whose fourth word is the byte offset of the provided import
+    /// module list: a `u32` count, then that many NUL-terminated module
+    /// names. wasm-ld writes it only for a link given
+    /// `--kandelo-provide-import-module`, so a v1 libc keeps reading every
+    /// other library.
+    pub const INDEX_MAGIC_V2: u32 = u32::from_le_bytes(*b"KDS2");
+    pub const INDEX_HEADER_BYTES: u32 = 16;
+    pub const INDEX_ROW_BYTES: u32 = 16;
+    pub const INDEX_PROVIDED_MODULES_OFFSET: u32 = 12;
+
+    /// The import module of a side module's ordinary program symbols.
+    pub const PROGRAM_MODULE: &str = "env";
+    /// The prefix of wasm-ld's relocation modules (`GOT.func`, `GOT.mem`).
+    pub const RELOCATION_MODULE_PREFIX: &str = "GOT.";
+
+    /// Whether `module` is one a library can declare it provides: not
+    /// `env`, not a `GOT.` relocation module and not a `kandelo.`
+    /// extension, which the host supplies itself. The host's copy of this
+    /// test reads these constants (host/src/program-extensions.ts).
+    pub fn is_provided_module(module: &str) -> bool {
+        module != PROGRAM_MODULE
+            && !module.starts_with(RELOCATION_MODULE_PREFIX)
+            && !module.starts_with(super::RESERVED_MODULE_PREFIX)
+    }
+
+    /// v1's rule ([`super::loader_v1::program_binding`]), plus a direct
+    /// binding for every function import from a provided module
+    /// ([`is_provided_module`]), such as N-API's `napi`. The one
+    /// definition of which imports a v2 program or library must provide:
+    /// the host's INSPECT reads the same constants and the build's export
+    /// check (`xtask side-module-imports`) calls this.
+    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
+        if function && is_provided_module(module) {
+            return Some(BIND_DIRECT);
+        }
+        super::loader_v1::program_binding(module, name, function, global)
+    }
+
+    pub const WIRE: &[(&str, u32)] = &[
+        ("INSPECT", INSPECT),
+        ("MAP", MAP),
+        ("ADVANCE", ADVANCE),
+        ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
+        ("MAX_IMPORTS", MAX_IMPORTS),
+        ("BIND_DIRECT", BIND_DIRECT),
+        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
+        ("BIND_DATA", BIND_DATA),
+        ("BIND_WEAK", BIND_WEAK),
+        ("INDEX_MAGIC_V1", INDEX_MAGIC_V1),
+        ("INDEX_MAGIC_V2", INDEX_MAGIC_V2),
+        ("INDEX_HEADER_BYTES", INDEX_HEADER_BYTES),
+        ("INDEX_ROW_BYTES", INDEX_ROW_BYTES),
+        ("INDEX_PROVIDED_MODULES_OFFSET", INDEX_PROVIDED_MODULES_OFFSET),
+    ];
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// v2 keeps v1's transport words and adds only the index constants.
+        #[test]
+        fn v2_wire_is_v1_with_the_index_format() {
+            let v1 = super::super::loader_v1::WIRE;
+            assert!(v1.iter().all(|entry| WIRE.contains(entry)));
+            for (name, _) in WIRE.iter().filter(|entry| !v1.contains(entry)) {
+                assert!(name.starts_with("INDEX_"), "{name}");
+            }
+        }
+
+        /// v2 binds what v1 binds, and function imports from any module
+        /// other than `env`, `GOT.*` and the `kandelo.` extensions.
+        #[test]
+        fn v2_binds_v1_rows_and_provided_module_functions() {
+            use super::super::loader_v1;
+            for (module, name, function, global) in [
+                ("env", "calloc", true, false),
+                ("env", "fork", true, false),
+                ("env", "__wpk_fork_frame_commit", true, false),
+                ("env", "__kandelo_stack_overflow", true, false),
+                ("env", "__memory_base", false, true),
+                ("GOT.func", "free", false, true),
+                ("GOT.mem", "stderr", false, true),
+                ("GOT.mem", "__dso_handle", false, true),
+            ] {
+                assert_eq!(
+                    program_binding(module, name, function, global),
+                    loader_v1::program_binding(module, name, function, global),
+                    "{module}.{name}"
+                );
+            }
+            assert_eq!(program_binding("napi", "napi_create_function", true, false), Some(BIND_DIRECT));
+            assert_eq!(loader_v1::program_binding("napi", "napi_create_function", true, false), None);
+            // Only functions: a provider module's global or memory has no row.
+            assert_eq!(program_binding("napi", "value", false, true), None);
+            // The host supplies the extensions and the relocation modules.
+            assert_eq!(program_binding(super::MODULE, super::IMPORT, true, false), None);
+            assert_eq!(program_binding("kandelo.stack.v2", "__kandelo_stack_capture_v2", true, false), None);
+            assert_eq!(program_binding("GOT.other", "f", true, false), None);
+            assert!(!is_provided_module("env") && !is_provided_module("GOT.func"));
+            assert!(is_provided_module("napi") && is_provided_module("wasi_snapshot_preview1"));
+        }
+    }
+}
+
+/// Version 2, plus libraries the host already compiled.
+///
+/// A library file has a version: `fcntl(fd, F_KANDELO_FILE_VERSION)`
+/// answers the kernel's name for the exact content of an open file. The
+/// host keeps one compiled module per version and gives it to every
+/// program, so libc asks for the version before it reads the file. A host
+/// may hold no module for any version; the caller then reads the file and
+/// uses INSPECT and MAP.
+///
+/// ADVANCE takes a flag in field 1. With `DEFER_CONSTRUCTORS` it finishes
+/// without the module's constructors, which the caller runs as ordinary guest
+/// code. So every library of a program can be bound before any library code
+/// runs, and a constructor may start threads and fork. A binding to a side module's
+/// function goes through that module's table slot, as a binding to the
+/// executable's does since version 2, so a library need not export the
+/// functions it offers.
+pub mod loader_v3 {
+    pub use super::loader_v2::{
+        ADVANCE, INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
+        INDEX_ROW_BYTES, INSPECT, MAP, PROGRAM_MODULE, REASON, RELOCATION_MODULE_PREFIX, RETIRE,
+        TLS_BASE, is_provided_module, program_binding,
+    };
+    pub const MODULE: &str = "kandelo.loader.v3";
+    pub const IMPORT: &str = "__kandelo_map_module_v3";
+    /// `[version, buffer, capacity, 0]`: answer INSPECT's metadata for the
+    /// module of `version`. Returns its byte count and fills the buffer when
+    /// it fits, or `-ENOENT` when the host holds no such module.
+    pub const INSPECT_VERSION: u32 = 7;
+    /// `[version, 0, record, table high water]`: MAP the module of `version`.
+    pub const MAP_VERSION: u32 = 8;
+    /// `[version, path, path length, 0]`: the bytes last inspected are the
+    /// content `version` names of the file at the absolute `path`, so the
+    /// host may give their module to other programs. libc calls it when the
+    /// version did not change while it read the file. The host checks the
+    /// claim against the file and ignores a wrong one.
+    pub const NAME_VERSION: u32 = 9;
+
+    /// ADVANCE's field 1: the caller runs the module's constructors itself.
+    /// They have a row in its symbol index (`CONSTRUCTORS`). The mapping then
+    /// finishes before any code of the module runs.
+    pub const DEFER_CONSTRUCTORS: u32 = 1;
+    /// The index row of a module's constructors.
+    pub const CONSTRUCTORS: &str = "__wasm_call_ctors";
+
+    /// Where libc looks for a library by name after `LD_LIBRARY_PATH` and
+    /// the program's run path. The host compiles a program's libraries early
+    /// by the same list.
+    pub const LIBRARY_PATH: &str = "/lib:/usr/local/lib:/usr/lib";
+
+    /// The constants version 3 adds to [`super::loader_v2::WIRE`].
+    pub const ADDED_WIRE: &[(&str, u32)] = &[
+        ("INSPECT_VERSION", INSPECT_VERSION),
+        ("MAP_VERSION", MAP_VERSION),
+        ("NAME_VERSION", NAME_VERSION),
+        ("DEFER_CONSTRUCTORS", DEFER_CONSTRUCTORS),
+    ];
+}
+
+/// The process-owned loaders' mapping imports, newest first. A program
+/// imports exactly one (`wasm_artifact::program_extensions` refuses one
+/// that mixes them). Code that detects a program able to map modules by
+/// its import names reads this list, so a new loader version is never
+/// missed by one of them.
+pub const PROCESS_LOADER_IMPORTS: &[(&str, &str)] = &[
+    (loader_v3::MODULE, loader_v3::IMPORT),
+    (loader_v2::MODULE, loader_v2::IMPORT),
+    (loader_v1::MODULE, loader_v1::IMPORT),
+];
+
+/// Whether an import is a process-owned loader's mapping import, of any
+/// version ([`PROCESS_LOADER_IMPORTS`]).
+pub fn is_process_loader_import(module: &str, name: &str) -> bool {
+    PROCESS_LOADER_IMPORTS
+        .iter()
+        .any(|(candidate_module, candidate_name)| *candidate_module == module && *candidate_name == name)
+}
+
 /// Try a cached result for an ordinary memory32 stat-family request.
 ///
 /// `(path: pointer, output: i32, request: i32) -> i32`. The low bits of
@@ -369,6 +591,70 @@ pub mod stat_cache_v1 {
         ("SYSCALL_BITS", SYSCALL_BITS),
         ("SYSCALL_MASK", SYSCALL_MASK),
         ("FLAGS_MAX", FLAGS_MAX),
+    ];
+}
+
+/// Deliver the request a program wrote into its syscall channel.
+///
+/// `(channel: pointer, flags: i32, reserved: i32) -> i32`. The program fills
+/// in its channel as for any request (number, arguments, request flags and
+/// any record) and calls the import; on 0 the channel holds the result,
+/// exactly as when the program had published `PENDING` and waited itself.
+/// How the request reached the kernel (the Worker's in-thread kernel or the
+/// kernel Worker) is the host's decision, not the program's. Version 1
+/// defines no flags; nonzero `flags` or `reserved` answers
+/// `INVALID_ARGUMENT` without touching the channel. The import never returns
+/// when the host retires the calling thread. The host's implementation
+/// never calls back into the program, so the call is a leaf for fork
+/// instrumentation. See docs/program-extensions.md.
+pub mod syscall_submit_v1 {
+    pub const MODULE: &str = "kandelo.syscall-submit.v1";
+    pub const IMPORT: &str = "__kandelo_syscall_submit_v1";
+    pub const INVALID_ARGUMENT: i32 = -22;
+    pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
+}
+
+/// Version 1's interface, with the kernel owning SA_RESTART and the
+/// handler's signal mask.
+///
+/// Same signature and flags as version 1. A program that imports version 2
+/// ends each caught handler with `rt_sigreturn(ending, nr, a1, a2,
+/// a4_nonzero)`:
+///
+/// - `SIGRETURN_RETURNED`: the handler returned at the end of a call that
+///   did not complete with `EINTR`. The kernel restores the pre-handler
+///   signal mask.
+/// - `SIGRETURN_INTERRUPTED`: the handler returned, and the call it
+///   interrupted completed with `EINTR`. The remaining arguments describe
+///   that call: its number, first and second arguments, and whether its
+///   fourth argument was nonzero. The kernel restores the mask and returns
+///   `SIGRETURN_RESTART` when `SA_RESTART` applies to the call; the program
+///   then submits the same request again, after its own cancellation
+///   checks. A restarted `ppoll` is submitted with the time it has left.
+/// - `SIGRETURN_ABANDONED`: the handler left by longjmp, siglongjmp or an
+///   exception. The handler's mask stays in place, as when such an exit
+///   skips sigreturn on other Unix systems.
+///
+/// `SIGRETURN_V1` (zero) is version 1's rt_sigreturn, after which the
+/// program decides restart and restores the mask with `sigprocmask`. The
+/// kernel tells the two apart by this argument alone. See
+/// docs/program-extensions.md.
+pub mod syscall_submit_v2 {
+    pub const MODULE: &str = "kandelo.syscall-submit.v2";
+    pub const IMPORT: &str = "__kandelo_syscall_submit_v2";
+    pub const INVALID_ARGUMENT: i32 = super::syscall_submit_v1::INVALID_ARGUMENT;
+    pub const ERRORS: &[(&str, i32)] = &[("INVALID_ARGUMENT", INVALID_ARGUMENT)];
+    pub const SIGRETURN_V1: u32 = 0;
+    pub const SIGRETURN_RETURNED: u32 = 1;
+    pub const SIGRETURN_ABANDONED: u32 = 2;
+    pub const SIGRETURN_INTERRUPTED: u32 = 3;
+    /// `rt_sigreturn`'s result when the interrupted call runs again.
+    pub const SIGRETURN_RESTART: u32 = 1;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("SIGRETURN_RETURNED", SIGRETURN_RETURNED),
+        ("SIGRETURN_ABANDONED", SIGRETURN_ABANDONED),
+        ("SIGRETURN_INTERRUPTED", SIGRETURN_INTERRUPTED),
+        ("SIGRETURN_RESTART", SIGRETURN_RESTART),
     ];
 }
 
@@ -613,6 +899,306 @@ pub mod fork_tables_v1 {
     }
 }
 
+/// Frame storage for programs whose saved frames are resumed by generated
+/// code (`wasm-fork-instrument --resume on-demand`).
+///
+/// WHY an extension: an on-demand program carries no replay code. Its
+/// capture saves frames as replay programs do, but nothing in the program
+/// reads them back: the host generates continuation code from the
+/// program's resume map and calls it. Importing frame storage from this
+/// module declares that contract, so admission accepts the program's
+/// on-demand capability bit only beside it, and a host that cannot generate
+/// resume code refuses the program before instantiation. A module importing
+/// this interface imports none of the replay frame imports
+/// (`env.__wpk_fork_frame_reserve/commit/next/peek`,
+/// `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`).
+pub mod fork_resume_v1 {
+    pub const MODULE: &str = "kandelo.fork-resume.v1";
+    /// `(size: P) -> P`, P being the process memory's pointer type (i32 for
+    /// 32-bit memory, i64 for 64-bit memory). Reserve a frame payload of
+    /// `size` bytes in the current fork capture and return its address, a
+    /// multiple of 8. With
+    /// bit 0 set, frame storage is exhausted and this is the last frame the
+    /// capture can hold (the host keeps room for one frame of the resume
+    /// map's largest payload): the frame saves and commits itself as usual,
+    /// then calls `RESUME_IN_PLACE` instead of continuing the unwind.
+    pub const FRAME_RESERVE: &str = "__kandelo_fork_frame_reserve_v1";
+    /// `(payload: P) -> ()`. Commit the frame reserved at `payload`.
+    pub const FRAME_COMMIT: &str = "__kandelo_fork_frame_commit_v1";
+    /// `() -> ()`. End the capture at the frame just committed. Either its
+    /// storage ran out there, and the host turns the capture into a failed
+    /// fork, or the frame is a fork sink (a boundary in
+    /// `kandelo.wpk_fork.boundaries`, whose callers never unwind), and the
+    /// host forks. Then it puts, in slot 0 of the table the program exports
+    /// as `IN_PLACE_TABLE`, a function `() -> R` (R being the committing
+    /// function's results) that resumes that frame and every frame below it,
+    /// with the fork returning its result (`-ENOMEM` when storage ran out).
+    /// The frame calls it through `call_indirect` and returns its results.
+    pub const RESUME_IN_PLACE: &str = "__kandelo_fork_resume_in_place_v1";
+    /// A funcref table of at least one slot.
+    pub const IN_PLACE_TABLE: &str = "__kandelo_fork_resume_in_place";
+    /// `(sites: P, count: i32) -> i32`. Imported only by a program that links
+    /// the SDK's guest-local continuations. `sites` is `count` pairs of
+    /// little-endian u32: the activation and call ordinals of saved frames
+    /// this instance has no resume code for. The host generates it, puts one
+    /// function per pair, in order, in new consecutive slots of the table
+    /// exported as `CONTINUATION_SITES_TABLE`, and returns the first slot.
+    /// Each function has type `() -> R`, R being the results of the frame's
+    /// function.
+    pub const CONTINUATION_SITES: &str = "__kandelo_continuation_sites_v1";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const CONTINUATION_SITES_TABLE: &str = "__kandelo_continuation_sites";
+
+    /// The value types of each function, in the binary shorthand encoding,
+    /// with [`POINTER`] standing for the process memory's pointer type: see
+    /// [`pointer_type`]. The process has one memory, 32- or 64-bit.
+    pub const I32: u8 = 0x7f;
+    pub const I64: u8 = 0x7e;
+    /// Not a value type: the pointer type of the process memory.
+    pub const POINTER: u8 = 0x00;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (FRAME_RESERVE, &[POINTER], &[POINTER]),
+        (FRAME_COMMIT, &[POINTER], &[]),
+        (RESUME_IN_PLACE, &[], &[]),
+        (CONTINUATION_SITES, &[POINTER, I32], &[I32]),
+    ];
+
+    /// The value type [`POINTER`] stands for in a process whose memory has
+    /// `pointer_width`-byte pointers (4 or 8), or `None` for another width.
+    pub fn pointer_type(pointer_width: u32) -> Option<u8> {
+        match pointer_width {
+            4 => Some(I32),
+            8 => Some(I64),
+            _ => None,
+        }
+    }
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// Declares that the module's resume map has the layout of
+/// `WPK_FORK_RESUME_MAP_VERSION`. Without it the map is of version 6.
+///
+/// WHY: the map's layout is part of `fork_resume_v1`, the
+/// `continuation_resume` versions and `continuation_library_v1`. A host reads
+/// the map only when a frame resumes, so a host that knows them but not the
+/// new layout would run the program until its first fork. It refuses this
+/// module before instantiation instead, and one declaration serves all of
+/// those interfaces, which otherwise did not change.
+pub mod resume_map_v1 {
+    pub const MODULE: &str = "kandelo.resume-map.v1";
+    /// `() -> ()`. Never called: importing it is the declaration.
+    pub const DECLARATION: &str = "__kandelo_resume_map_v1";
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(DECLARATION, &[], &[])];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// Resume code for the guest-local continuations of a program that cannot
+/// fork (`wasm-fork-instrument --resume on-demand`).
+///
+/// WHY not `fork_resume_v1`, whose continuation sites import does the same:
+/// that interface declares a fork-instrumented program, which must carry the
+/// fork capabilities, controls and module state. A program that only uses the
+/// SDK's continuations has none of them, so it declares only what it needs.
+pub mod continuation_resume_v1 {
+    pub const MODULE: &str = "kandelo.continuation-resume.v1";
+    /// `(sites: P, count: i32) -> i32`, P being the process memory's pointer
+    /// type. The contract of `fork_resume_v1::CONTINUATION_SITES`, for the
+    /// table this program exports as `SITES_TABLE`.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v1";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
+        SITES,
+        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
+        &[super::fork_resume_v1::I32],
+    )];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// Resume code for guest-local continuations that brings back one saved
+/// function at a time: a resume runs only the innermost one, and each of its
+/// callers when it returns or throws. A program that can fork declares this
+/// beside `fork_resume_v1`; one that cannot declares it alone. The instrumenter
+/// now produces `continuation_resume_v3`.
+///
+/// WHY a new version: what a program does for its resume code to work (its
+/// resume map's layout and the functions the map names) is part of the
+/// extension's version. `continuation_resume_v1` and
+/// `fork_resume_v1::CONTINUATION_SITES` bring back every saved function at
+/// once, and hosts keep serving programs built for them.
+pub mod continuation_resume_v2 {
+    pub const MODULE: &str = "kandelo.continuation-resume.v2";
+    /// `(sites: P, count: i32) -> i32`, as `continuation_resume_v1::SITES`.
+    /// The slots receive functions that follow the resume map's
+    /// `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS` contract.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v2";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(
+        SITES,
+        &[super::fork_resume_v1::POINTER, super::fork_resume_v1::I32],
+        &[super::fork_resume_v1::I32],
+    )];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// Resume code for guest-local continuations, one saved function at a time as
+/// in `continuation_resume_v2`, whose stacks may hold functions of side
+/// modules. A request therefore names the module instance its sites belong to.
+pub mod continuation_resume_v3 {
+    use super::fork_resume_v1::{I32, POINTER};
+
+    pub const MODULE: &str = "kandelo.continuation-resume.v3";
+    /// `(activation: i32, sites: P, count: i32) -> i32`:
+    /// `continuation_resume_v2::SITES` for functions of one module instance.
+    /// Activation 0 is the program; any other is the side module that
+    /// imported it as `continuation_library_v1::ACTIVATION`.
+    pub const SITES: &str = "__kandelo_continuation_resume_sites_v3";
+    /// A growable funcref table. Slot 0 is the program's own.
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    /// Value types as in `fork_resume_v1::FUNCTIONS`.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[(SITES, &[I32, POINTER, I32], &[I32])];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
+/// What a side module's functions need to be on the stack of a guest-local
+/// continuation that suspends: the frame storage of the program's
+/// continuation provider, and what resumed code continues through.
+///
+/// A program that imports `continuation_resume_v3` and can load side modules
+/// exports each of these under the same name, except `ACTIVATION`, which the
+/// host defines, and `SITES_TABLE`, which every such program exports. The host
+/// binds a side module's imports to those exports. In a program that does not
+/// export the functions, `KIND` is a global that stays zero, and they are never
+/// called. A program whose continuations resume by replay exports only `KIND`,
+/// which tells the host that it has them.
+pub mod continuation_library_v1 {
+    use super::fork_resume_v1::I32;
+
+    pub const MODULE: &str = "kandelo.continuation-library.v1";
+    /// Immutable i32: the process-unique, non-zero ID of this instance.
+    pub const ACTIVATION: &str = "__kandelo_continuation_library_activation_v1";
+    /// Mutable i32: non-zero while a continuation's frames, not a fork's, are
+    /// being saved or read.
+    pub const KIND: &str = "__kandelo_continuation_library_kind_v1";
+    /// Mutable i32: the address of the record of the suspending
+    /// continuation. Its first word is the address of the frame being saved.
+    pub const RECORD: &str = "__kandelo_continuation_library_record_v1";
+    /// Mutable i32: the node of the saved frame that resumed code restores.
+    pub const CURSOR: &str = "__kandelo_continuation_library_cursor_v1";
+    pub const SITES_TABLE: &str = super::fork_resume_v1::CONTINUATION_SITES_TABLE;
+    pub const RESERVE: &str = "__kandelo_continuation_library_reserve_v1";
+    pub const COMMIT: &str = "__kandelo_continuation_library_commit_v1";
+    pub const VECTOR_BEGIN: &str = "__kandelo_continuation_library_vector_begin_v1";
+    pub const VECTOR_APPEND: &str = "__kandelo_continuation_library_vector_append_v1";
+    pub const VECTOR_FINISH: &str = "__kandelo_continuation_library_vector_finish_v1";
+    pub const VECTOR_GET: &str = "__kandelo_continuation_library_vector_get_v1";
+    pub const RESTORED: &str = "__kandelo_continuation_library_restored_v1";
+    pub const LEAVE: &str = "__kandelo_continuation_library_leave_v1";
+    /// The encode and decode functions of each reference type.
+    pub const CODECS: [(&str, &str); 4] = [
+        (
+            "__kandelo_continuation_library_encode_funcref_v1",
+            "__kandelo_continuation_library_decode_funcref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_externref_v1",
+            "__kandelo_continuation_library_decode_externref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_exnref_v1",
+            "__kandelo_continuation_library_decode_exnref_v1",
+        ),
+        (
+            "__kandelo_continuation_library_encode_anyref_v1",
+            "__kandelo_continuation_library_decode_anyref_v1",
+        ),
+    ];
+    /// The i32 globals, and whether each is mutable.
+    pub const GLOBALS: &[(&str, bool)] = &[
+        (ACTIVATION, false),
+        (KIND, true),
+        (RECORD, true),
+        (CURSOR, true),
+    ];
+    const FUNCREF: u8 = 0x70;
+    const EXTERNREF: u8 = 0x6f;
+    const EXNREF: u8 = 0x69;
+    const ANYREF: u8 = 0x6e;
+    /// Name, parameter types and result types, as in
+    /// `fork_resume_v1::FUNCTIONS`. The interface is wasm32 only, as the
+    /// continuation provider is.
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        // (activation, payload size) -> payload address
+        (RESERVE, &[I32, I32], &[I32]),
+        (COMMIT, &[I32], &[]),
+        (VECTOR_BEGIN, &[I32], &[I32]),
+        (VECTOR_APPEND, &[I32, I32], &[]),
+        (VECTOR_FINISH, &[I32], &[I32]),
+        (VECTOR_GET, &[I32, I32], &[I32]),
+        (RESTORED, &[], &[]),
+        (LEAVE, &[], &[I32]),
+        (CODECS[0].0, &[FUNCREF], &[I32]),
+        (CODECS[0].1, &[I32], &[FUNCREF]),
+        (CODECS[1].0, &[EXTERNREF], &[I32]),
+        (CODECS[1].1, &[I32], &[EXTERNREF]),
+        (CODECS[2].0, &[EXNREF], &[I32]),
+        (CODECS[2].1, &[I32], &[EXNREF]),
+        (CODECS[3].0, &[ANYREF], &[I32]),
+        (CODECS[3].1, &[I32], &[ANYREF]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+
+    /// Whether `name` is a global of this interface.
+    pub fn is_global(name: &str) -> bool {
+        GLOBALS.iter().any(|(candidate, _)| *candidate == name)
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -634,11 +1220,15 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
+    (loader_v2::MODULE, loader_v2::IMPORT),
+    (loader_v3::MODULE, loader_v3::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
+    (syscall_submit_v1::MODULE, syscall_submit_v1::IMPORT),
+    (syscall_submit_v2::MODULE, syscall_submit_v2::IMPORT),
 ];
 
 /// The function import a known extension module supplies.
@@ -653,6 +1243,13 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 pub fn is_extension_import_name(name: &str) -> bool {
     name == memory_group_growth_v1::IMPORT
         || fork_tables_v1::function(name).is_some()
+        || fork_resume_v1::function(name).is_some()
+        || continuation_resume_v1::function(name).is_some()
+        || continuation_resume_v2::function(name).is_some()
+        || continuation_resume_v3::function(name).is_some()
+        || resume_map_v1::function(name).is_some()
+        || continuation_library_v1::function(name).is_some()
+        || continuation_library_v1::is_global(name)
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

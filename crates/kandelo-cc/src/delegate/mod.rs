@@ -26,11 +26,13 @@
 //!   prints (diagnostics, preprocessor line markers, dependency files) back
 //!   to the guest paths the guest tool would have printed.
 //!
-//! The host service in `host/src/sdk-tool-delegation.ts` provides what only
-//! the host can: the connection, a native copy of the guest's SDK read out
-//! of the guest filesystem, the operator's configuration, and cleanup of
-//! native processes when the machine goes away. It passes the connection's
-//! bytes through without reading them.
+//! - `service` (on the build machine): runs for as long as the machine does.
+//!   It copies the guest's SDK out of the guest filesystem, starts a
+//!   supervisor for each connection, and cleans up.
+//!
+//! `host/src/sdk-tool-delegation.ts` provides what only the host has: the
+//! guest's connections, whose bytes it passes through without reading them,
+//! the guest's files, and the operator's configuration.
 
 pub mod mapping;
 pub mod translate;
@@ -39,6 +41,8 @@ pub mod translate;
 pub mod client;
 #[cfg(not(target_os = "kandelo"))]
 pub mod sandbox;
+#[cfg(not(target_os = "kandelo"))]
+pub mod service;
 #[cfg(not(target_os = "kandelo"))]
 pub mod supervisor;
 
@@ -50,7 +54,9 @@ pub const SERVICE_PORT: u16 = 7024;
 
 /// Protocol version the client announces in its OPEN request. A guest
 /// driver speaking another version is refused and runs its tool itself.
-pub const PROTOCOL_VERSION: &str = "2";
+/// Version 3 added `searched-dir`: a guest driver that searches its local
+/// directories says which of them hold files.
+pub const PROTOCOL_VERSION: &str = "3";
 
 /// Frame types. Every frame is a type byte, a little-endian u32 payload
 /// length, and the payload.
@@ -97,13 +103,20 @@ pub enum Tool {
     Nm,
 }
 
+/// The driver names a Kandelo SDK image installs in /usr/bin that select a
+/// delegable tool.
+pub const SERVICE_PROGRAMS: &[&str] = &[
+    "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32posix-cc", "wasm32posix-c++",
+    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm",
+];
+
 impl Tool {
     /// The tool a driver name selects, if it may be delegated. Only the
     /// wasm32 names: the guest SDK ships no wasm64 sysroot.
     pub fn from_driver_name(name: &str) -> Option<Tool> {
         match name {
-            "cc" | "c89" | "c99" | "clang" | "wasm32posix-cc" => Some(Tool::Cc),
-            "c++" | "clang++" | "wasm32posix-c++" => Some(Tool::Cxx),
+            "cc" | "c89" | "c99" | "clang" | "gcc" | "wasm32posix-cc" => Some(Tool::Cc),
+            "c++" | "clang++" | "g++" | "wasm32posix-c++" => Some(Tool::Cxx),
             "wasm32posix-ar" => Some(Tool::Ar),
             "wasm32posix-ranlib" => Some(Tool::Ranlib),
             "wasm32posix-nm" => Some(Tool::Nm),
@@ -215,6 +228,8 @@ mod tests {
     fn only_wasm32_compile_and_archive_tools_are_delegable() {
         assert_eq!(Tool::from_driver_name("clang"), Some(Tool::Cc));
         assert_eq!(Tool::from_driver_name("clang++"), Some(Tool::Cxx));
+        assert_eq!(Tool::from_driver_name("gcc"), Some(Tool::Cc));
+        assert_eq!(Tool::from_driver_name("g++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("wasm32posix-ar"), Some(Tool::Ar));
         for name in [
             "wasm32posix-configure",

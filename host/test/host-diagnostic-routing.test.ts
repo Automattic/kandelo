@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { formatHostErrorDiagnostic } from "../src/host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "../src/host-diagnostic";
 import {
   initializeBrowserCorsProxyForWorker,
 } from "../src/browser-kernel-protocol";
@@ -28,8 +28,28 @@ describe("bounded host failure causes", () => {
   it("preserves the underlying allocation refusal before its stack", () => {
     const cause = new RangeError("Out of memory");
     const detail = formatHostErrorDiagnostic(new Error("kernel export failed", { cause }));
-    expect(detail).toContain("kernel export failed\nCaused by: Out of memory");
-    expect(detail).toContain("RangeError: Out of memory");
+    expect(detail).toContain("kernel export failed\nCaused by: RangeError: Out of memory");
+    expect(detail).toContain("RangeError: Out of memory\n    at ");
+  });
+
+  it("names a DOMException whose message is generic and whose stack is empty", () => {
+    const failure = new DOMException(
+      "The operation failed for an unknown transient reason (e.g. out of memory).", "UnknownError",
+    );
+    // WebKit gives OPFS DOMExceptions an empty stack; model that here.
+    Object.defineProperty(failure, "stack", { value: "" });
+    expect(formatHostErrorDiagnostic(failure)).toBe(
+      "UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).",
+    );
+  });
+
+  it("summarizes the cause chain on one line without repeating a quoted cause", () => {
+    const cause = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    const quoted = new Error(`Writing a.json failed: ${formatErrorSummary(cause)}`, { cause });
+    expect(formatErrorSummary(quoted)).toBe("Writing a.json failed: QuotaExceededError: The quota has been exceeded.");
+    const unquoted = new Error("boot failed", { cause: new TypeError("bad input") });
+    expect(formatErrorSummary(unquoted)).toBe("boot failed; caused by: TypeError: bad input");
+    expect(formatErrorSummary("plain")).toBe("plain");
   });
 
   it("bounds deep or cyclic cause graphs", () => {
@@ -63,17 +83,9 @@ describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
     expect(source).toMatch(/onStderr:[\s\S]{0,160}type:\s*"stderr"/);
   });
 
-  it("routes lifecycle, protocol, exec, clone, and thread failures as host diagnostics", () => {
-    for (const diagnosticSource of [
-      "worker protocol",
-      "worker-main error message",
-      "exec post-commit transition",
-      "clone allocation",
-      "thread worker failure",
-    ]) {
-      expect(source).toContain(`source: "${diagnosticSource}"`);
-    }
-    expect(source).toContain("reportHostDiagnostic({");
+  it("routes protocol failures as host diagnostics", () => {
+    // Those of programs come from the shared program runtime.
+    expect(source).toMatch(/reportHostDiagnostic\(\{\s*pid: 0,\s*source: "worker protocol",/);
   });
 
   it("does not classify an ordinary nonzero process exit as a host failure", () => {

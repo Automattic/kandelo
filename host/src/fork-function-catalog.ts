@@ -26,8 +26,17 @@ function recipeKey(moduleActivation: number, ordinal: number): string {
   return `${moduleActivation}:${ordinal}`;
 }
 
+/**
+ * WHY lazy: reading a funcref table entry makes the engine create a JS
+ * function for it (in V8, also an entry in the process-wide JS dispatch
+ * table). A large program's catalog holds every original function, and
+ * every guest thread and process registers one, so eager reads cost each
+ * instance tens of thousands of function objects that no fork ever uses.
+ * Entries are therefore read only when a replay decodes them or a capture
+ * needs the inverse mapping.
+ */
 export class ForkFunctionCatalog {
-  private readonly catalogs = new Map<number, CallableFunction[]>();
+  private readonly catalogs = new Map<number, WebAssembly.Table>();
   private recipesByFunction?: Map<CallableFunction, ForkFunctionRecipe>;
 
   register(moduleActivation: number, table: WebAssembly.Table): void {
@@ -35,17 +44,10 @@ export class ForkFunctionCatalog {
     if (this.catalogs.has(moduleActivation)) {
       throw new Error(`function catalog ${moduleActivation} is already registered`);
     }
-    const entries: Array<CallableFunction> = [];
-    for (let ordinal = 0; ordinal < table.length; ordinal++) {
-      const value = table.get(ordinal);
-      if (typeof value !== "function") {
-        throw new Error(
-          `function catalog ${moduleActivation} has non-function entry ${ordinal}`,
-        );
-      }
-      entries.push(value);
+    if (!(table instanceof WebAssembly.Table)) {
+      throw new TypeError(`function catalog ${moduleActivation} is not a Table`);
     }
-    this.catalogs.set(moduleActivation, entries);
+    this.catalogs.set(moduleActivation, table);
     this.recipesByFunction = undefined;
   }
 
@@ -63,11 +65,13 @@ export class ForkFunctionCatalog {
       throw new TypeError("funcref encoder received a non-function value");
     }
     // Replay resolves ordinals directly from the snapshots. Only a capture
-    // that encounters a non-null funcref needs the inverse mapping.
+    // that encounters a non-null funcref needs the inverse mapping, which
+    // reads every registered catalog entry once.
     if (!this.recipesByFunction) {
       const recipes = new Map<CallableFunction, ForkFunctionRecipe>();
-      for (const [moduleActivation, entries] of this.catalogs) {
-        for (const [ordinal, entry] of entries.entries()) {
+      for (const [moduleActivation, table] of this.catalogs) {
+        for (let ordinal = 0; ordinal < table.length; ordinal++) {
+          const entry = catalogEntry(table, moduleActivation, ordinal);
           const previous = recipes.get(entry);
           // Ordinals arrive in ascending order within each activation.
           if (!previous || moduleActivation < previous.moduleActivation) {
@@ -88,21 +92,32 @@ export class ForkFunctionCatalog {
     if (recipe === null) return null;
     assertU32(recipe.moduleActivation, "module activation");
     assertU32(recipe.ordinal, "function ordinal");
-    const catalog = this.catalogs.get(recipe.moduleActivation);
-    if (!catalog) {
+    const table = this.catalogs.get(recipe.moduleActivation);
+    if (!table) {
       throw new Error(`function catalog ${recipe.moduleActivation} is not registered`);
     }
-    const value = catalog[recipe.ordinal];
-    if (!value) {
+    if (recipe.ordinal >= table.length) {
       throw new Error(
         `function recipe ${recipeKey(recipe.moduleActivation, recipe.ordinal)} is out of bounds`,
       );
     }
-    return value;
+    return catalogEntry(table, recipe.moduleActivation, recipe.ordinal);
   }
 
   clear(): void {
     this.catalogs.clear();
     this.recipesByFunction = undefined;
   }
+}
+
+function catalogEntry(
+  table: WebAssembly.Table,
+  moduleActivation: number,
+  ordinal: number,
+): CallableFunction {
+  const value: unknown = table.get(ordinal);
+  if (typeof value !== "function") {
+    throw new Error(`function catalog ${moduleActivation} has non-function entry ${ordinal}`);
+  }
+  return value as CallableFunction;
 }

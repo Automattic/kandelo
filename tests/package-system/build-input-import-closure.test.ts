@@ -10,7 +10,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
+import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const packages = discoverVfsImagePackages();
@@ -32,32 +32,38 @@ describe("package build input import closure", () => {
       "host/src/process.ts",
       "host/src/kernel-worker.ts",
     ]) {
-      // Build guests and the legacy family builders track the host runtime.
-      // The Rust assemblers that only run a layout audit track its VFS reader.
+      // Images that run a build-time guest track the host runtime.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
-        "nginx-php-vfs",
-        "nginx-python-vfs",
         "web-stack-vfs",
         "wordpress",
-        "wordpress-family-vfs",
       ]);
     }
 
-    // Every image builder stamps `kernelAbi` into the image it writes, so the
-    // generated ABI constants are in every derived image's cache identity.
-    expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(packages);
-    // So is the image writer every builder drives.
+    // Every image builder stamps `kernelAbi` into the image it writes. xtask
+    // writes every image, and its cargo closure carries the Rust ABI version,
+    // so every derived image keys it.
+    for (const packageName of packages) {
+      expect(declaredInputs(packageName), packageName).toContain("cargo:xtask");
+    }
+    // Builders that run host TypeScript key the generated copy as well. The
+    // others build and audit with xtask; the two rootfs builders run only the
+    // TypeScript client of the binary resolver, which holds no ABI facts.
+    const rustOnly = ["kandelo-build-image", "kandelo-sdk", "mariadb-test", "mariadb-vfs", "rootfs"];
+    expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(
+      packages.filter((name) => !rustOnly.includes(name)),
+    );
+    // Builders that drive the image module through its TypeScript binding
+    // key it.
     expect(
       packagesAffectedBy("images/vfs/lib/kandelo-image-fs.ts"),
-    ).toEqual(packages);
+    ).toEqual(packages.filter((name) => !rustOnly.includes(name)));
 
     expect(
       packagesAffectedBy(
         "scripts/check-shell-image.ts",
       ),
     ).toContain("shell");
-    expect(packagesAffectedBy("host/src/vfs/tar.ts")).toContain("shell");
   });
 
   it("keeps local WordPress setup aliases outside product VFS builds", () => {
@@ -86,11 +92,11 @@ describe("package build input import closure", () => {
     expect(lampManifest).toContain("# @include wordpress-source.kandelo-manifest#core");
 
     const manifest = join(repoRoot, "images/vfs/manifests/products/wordpress-source.kandelo-manifest");
-    expect(loadManifestFile(manifest, "core")).toContainEqual(expect.objectContaining({
+    expect(manifestEntries(manifest, "core")).toContainEqual(expect.objectContaining({
       artifact: "wordpress-source",
       treeExclude: expect.arrayContaining(["wp-content/plugins/sqlite-database-integration"]),
     }));
-    expect(loadManifestFile(manifest, "sqlite")).toContainEqual(expect.objectContaining({
+    expect(manifestEntries(manifest, "sqlite")).toContainEqual(expect.objectContaining({
       artifact: "sqlite-source",
       package: "wordpress-sqlite-integration-source",
     }));
@@ -226,7 +232,7 @@ describe("package build input import closure", () => {
       );
       expect(revision).toBeGreaterThanOrEqual(minimumRevision);
       const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
-      const entries = loadManifestFile(
+      const entries = manifestEntries(
         join(repoRoot, "images/vfs/manifests/products", `${image}.kandelo-manifest`), "commands",
       );
       expect(entries).toContainEqual(expect.objectContaining({
@@ -240,6 +246,12 @@ describe("package build input import closure", () => {
     }
   });
 });
+
+function declaredInputs(packageName: string): string[] {
+  return parseBuildInputs(
+    readFileSync(join(repoRoot, "packages", "registry", packageName, "build.toml"), "utf8"),
+  );
+}
 
 function packagesAffectedBy(changedPath: string): string[] {
   const absoluteChangedPath = resolve(repoRoot, changedPath);

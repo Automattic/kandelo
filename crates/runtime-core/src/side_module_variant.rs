@@ -114,6 +114,37 @@ pub fn admit_variant(
     })
 }
 
+/// [`admit_variant`] for the host, which compiles a library's variant before
+/// a program asks for it. `proc` is the inspecting root process, and the file
+/// is found and read by its content address instead of a descriptor. The
+/// answer is the SHA-256 of the bytes admitted, so a file replaced meanwhile
+/// is noticed when the host reads other bytes.
+pub fn admit_installed_variant(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    source_sha256: &[u8; 32],
+) -> Result<[u8; 32], Errno> {
+    let path = variant_path(source_sha256);
+    let bytes = path.as_bytes();
+    let mut size = 0;
+    for end in (1..=bytes.len()).filter(|&i| i == bytes.len() || bytes[i] == b'/') {
+        let stat = syscalls::inspect_namespace_stat(proc, host, &bytes[..end], false)?;
+        match (stat.st_mode & S_IFMT, end == bytes.len()) {
+            (S_IFLNK, _) => return Err(Errno::ELOOP),
+            (S_IFDIR, false) => {}
+            (S_IFREG, true) => size = stat.st_size,
+            (_, true) => return Err(Errno::ENOEXEC),
+            _ => return Err(Errno::ENOTDIR),
+        }
+    }
+    if size > MAX_VARIANT_BYTES {
+        return Err(Errno::EFBIG);
+    }
+    admit_stream(size, source_sha256, |buffer, offset| {
+        syscalls::inspect_namespace_read_file(proc, host, bytes, offset as i64, buffer)
+    })
+}
+
 /// The byte-level half of [`admit_variant`]: stream `size` bytes through
 /// `pread(buffer, offset)` and admit them as a current grouped side-module
 /// translation (a `dylink.0` section, the grouped layout, the ABI marker)

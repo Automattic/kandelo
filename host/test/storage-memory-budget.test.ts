@@ -1,106 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ImageManifestMemoryScope, MAX_IMAGE_MANIFEST_BYTES } from "../src/vfs/image-manifest-memory";
 import { decodeInspectionResourceLimits } from "../src/vfs/rootfs-inspection";
-import { OverlayGenerationMetadata, OVERLAY_GENERATION_BASE_BYTES } from "../src/vfs/overlay-generation-metadata";
 import { selectRootfsHostMetadataBytes } from "../src/runtime-memory-profile";
 import { StorageMemoryBudget, StorageMetadataMap, STORAGE_ENTRY_BYTES, storageEntryBytes, validateStorageMemoryUsage } from "../src/vfs/storage-memory-budget";
-import { selectImageBinding, validateImageBindingState, UnprovenImageFreshnessError, type ImageBindingIdentity } from "../src/vfs/image-binding-state";
-import { nativeOverlayControlCall } from "./fixtures/native-overlay-activation";
-import { ERRNO } from "../src/generated/abi";
-
-function bindingIdentity(generation: number, label: string, initialized = true, version = 6): ImageBindingIdentity {
-  return { generation, digest: label, content: label, initialized, version };
-}
-
-describe("persistent active image binding selection", () => {
-  const source = bindingIdentity(3, "source");
-  const target = bindingIdentity(4, "target");
-
-  it("does not make a prepared replacement authoritative before primary commit", async () => {
-    const prepared = { phase: "prepared" as const, source, target };
-    expect(await selectImageBinding(nativeOverlayControlCall, source, prepared)).toEqual({ choice: "source", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, null, prepared)).toEqual({ choice: "source", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, target, prepared)).toEqual({ choice: "target", repair: true });
-    await expect(selectImageBinding(nativeOverlayControlCall, bindingIdentity(3, "different source"), prepared)).rejects.toThrow(UnprovenImageFreshnessError);
-  });
-
-  it("uses the active current pair rather than an older intact primary", async () => {
-    const active = { phase: "active" as const, target };
-    expect(await selectImageBinding(nativeOverlayControlCall, source, active)).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, null, active)).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, target, active)).toEqual({ choice: "target", repair: false });
-    await expect(selectImageBinding(nativeOverlayControlCall, bindingIdentity(4, "ambiguous target"), active)).rejects.toThrow(UnprovenImageFreshnessError);
-  });
-
-  it("repairs a missing binding and does not regress a newer committed primary", async () => {
-    const latest = bindingIdentity(5, "latest");
-    expect(await selectImageBinding(nativeOverlayControlCall, null, null)).toEqual({ choice: "empty", repair: false });
-    expect(await selectImageBinding(nativeOverlayControlCall, latest, null)).toEqual({ choice: "primary", repair: true });
-    for (const binding of [{ phase: "active" as const, target }, { phase: "prepared" as const, source, target }]) {
-      expect(await selectImageBinding(nativeOverlayControlCall, latest, binding)).toEqual({ choice: "primary", repair: true });
-    }
-  });
-
-  it("admits same-pair initialization without confusing it with a new image", async () => {
-    const pending = bindingIdentity(0, "uninitialized", false);
-    const ready = { ...bindingIdentity(0, "initialized"), content: pending.content };
-    await validateImageBindingState(nativeOverlayControlCall, { phase: "prepared", source: pending, target: ready });
-    expect(await selectImageBinding(nativeOverlayControlCall, pending, { phase: "active", target: ready })).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, ready, { phase: "active", target: pending })).toEqual({ choice: "primary", repair: true });
-  });
-
-  it.each([1, 2, 3, 4, 5, 7])("refuses unsupported envelope version %s in every selection position", async version => {
-    const unsupported = { ...source, version };
-    await expect(selectImageBinding(nativeOverlayControlCall, unsupported, null)).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, unsupported, { phase: "active", target })).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, null, { phase: "prepared", source: unsupported, target })).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, null, { phase: "active", target: unsupported })).rejects.toThrow(UnprovenImageFreshnessError);
-  });
-
-  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("refuses invalid generation %s", async generation => {
-    await expect(selectImageBinding(nativeOverlayControlCall, source, { phase: "active", target: { ...target, generation } })).rejects.toThrow(UnprovenImageFreshnessError);
-  });
-
-  it("refuses skipped generations, deinitialization and cross-image same-generation preparations", async () => {
-    for (const invalid of [
-      { phase: "prepared" as const, source, target: bindingIdentity(5, "skipped") },
-      { phase: "prepared" as const, source: { ...source, initialized: false }, target },
-      { phase: "prepared" as const, source, target: { ...source, initialized: false } },
-      { phase: "prepared" as const, source, target: bindingIdentity(source.generation, "different") },
-      { phase: "active" as const, target: { ...target, version: 4 } },
-    ]) await expect(validateImageBindingState(nativeOverlayControlCall, invalid)).rejects.toThrow(UnprovenImageFreshnessError);
-  });
-
-  it("does not turn protocol or resource failures into image damage or fallback", async () => {
-    for (const errno of [ERRNO.EINVAL, ERRNO.ENOSYS, ERRNO.ENOMEM, ERRNO.ENOSPC]) {
-      const call = vi.fn(() => -errno);
-      await expect(selectImageBinding(call, source, { phase: "active", target })).rejects.toMatchObject({ errno });
-      await expect(validateImageBindingState(call, { phase: "active", target })).rejects.not.toBeInstanceOf(UnprovenImageFreshnessError);
-      for (const [operation, packet] of call.mock.calls as unknown as Array<[number, Uint8Array]>) {
-        expect([19, 20]).toContain(operation);
-        expect(packet.length).toBe(64);
-      }
-    }
-    const failure = new Error("worker refused");
-    await expect(selectImageBinding(async () => { throw failure; }, source, null)).rejects.toBe(failure);
-  });
-
-  it("refuses malformed native replies without selecting any image", async () => {
-    for (const reply of [0, 1, new Uint8Array(7), new Uint8Array(9), Uint8Array.of(4, 0, 0, 0, 0, 0, 0, 0), Uint8Array.of(1, 0, 0, 0, 2, 0, 0, 0)]) {
-      await expect(selectImageBinding(() => reply, source, null)).rejects.not.toBeInstanceOf(UnprovenImageFreshnessError);
-    }
-    await expect(validateImageBindingState(() => new Uint8Array(8), { phase: "active", target })).rejects.toThrow(/geometry/);
-  });
-
-  it("does not coerce nonnumeric identity fields into valid wire numbers", async () => {
-    for (const value of [null, false, "6", "0", {}, 6n]) {
-      for (const field of ["version", "generation"] as const) {
-        const invalid = { ...target, [field]: value } as unknown as ImageBindingIdentity;
-        await expect(selectImageBinding(nativeOverlayControlCall, source, { phase: "active", target: invalid })).rejects.toThrow(UnprovenImageFreshnessError);
-      }
-    }
-  });
-});
 
 function resources(entries: [string, bigint][]): Uint8Array {
   const records = entries.map(([name, limit]) => {
@@ -199,29 +101,6 @@ describe("host storage metadata ownership", () => {
     expect(budget.used).toBe(0);
   });
 
-  it("serializes generation owners, rolls back failed discovery and retains published metadata until disposal", () => {
-    const budget = new StorageMemoryBudget(OVERLAY_GENERATION_BASE_BYTES + 16 * STORAGE_ENTRY_BYTES + 4);
-    const metadata = new OverlayGenerationMetadata(budget);
-    const first = metadata.enter();
-    first.retainSlot("g0");
-    expect(budget.used).toBe(budget.limit);
-    first.retainSlot("g0");
-    expect(() => first.retainSlot("g1")).toThrow(expect.objectContaining({ code: "ENOMEM" }));
-    expect(() => metadata.enter()).toThrow(expect.objectContaining({ code: "EBUSY" }));
-    expect(() => metadata.dispose()).toThrow("active owner");
-    first.finish(false);
-    expect(budget.used).toBe(OVERLAY_GENERATION_BASE_BYTES);
-    expect(() => first.retainSlot("g0")).toThrow("released");
-    const next = metadata.enter();
-    next.retainSlot("g0");
-    next.finish(true);
-    first.finish(false);
-    expect(budget.used).toBe(budget.limit);
-    metadata.dispose();
-    metadata.dispose();
-    expect(budget.used).toBe(0);
-    expect(() => metadata.enter()).toThrow(expect.objectContaining({ code: "EBADF" }));
-  });
   it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects invalid limit %s", limit => {
     expect(() => new StorageMemoryBudget(limit)).toThrow(RangeError);
   });

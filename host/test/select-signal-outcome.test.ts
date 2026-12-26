@@ -25,6 +25,7 @@ import {
 import {
   createKernelScratchTestInstance,
 } from "./support/kernel-scratch-instance";
+import { reportEnds } from "./support/ended-processes";
 
 const EAGAIN = 11;
 const EINTR = 4;
@@ -38,7 +39,6 @@ interface TestChannel {
 }
 
 interface SelectState {
-  readonly hostReaped: Set<number>;
   readonly pendingSelectRetries: Map<TestChannel, unknown>;
 }
 
@@ -131,8 +131,12 @@ function createHarness(options: {
     kernel_get_process_exit_signal: vi.fn(() => exitSignal),
     kernel_handle_channel: handleChannel,
     kernel_set_current_tid: setCurrentTid,
+    kernel_trace_syscall: () => undefined,
     kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    kernel_wait_next_timeout_ns: () => -1n,
   };
+  const { end } = reportEnds(implementations, kernelMemory, () => 0);
+  if (exitSignal > 0) end(PID, 128 + exitSignal);
   const gate = new KernelEntryGate();
   const kernelInstance = createKernelEntryGatedInstance(
     createKernelScratchTestInstance(
@@ -145,12 +149,16 @@ function createHarness(options: {
         "kernel_blocking_retry_release",
         "kernel_blocking_retry_token",
         "kernel_dequeue_signal",
+        "kernel_drain_wait_completions",
         "kernel_drain_wakeup_events",
         "kernel_get_parent_pid",
         "kernel_get_process_exec_generation",
         "kernel_get_process_exit_signal",
         "kernel_handle_channel",
+        "kernel_hold_if_stopped",
         "kernel_set_current_tid",
+        "kernel_trace_syscall",
+        "kernel_wait_next_timeout_ns",
         "kernel_take_process_timer_cleanup",
       ],
     ),
@@ -314,7 +322,6 @@ describe("select and pselect signal outcomes", () => {
 
     expect(harness.onExit).toHaveBeenCalledWith(PID, 128 + 15);
     expect(harness.dequeueSignal).not.toHaveBeenCalled();
-    expect(harness.state.hostReaped.has(PID)).toBe(true);
     expect(harness.completeChannel).not.toHaveBeenCalled();
     expect(harness.state.pendingSelectRetries.size).toBe(0);
     expect(

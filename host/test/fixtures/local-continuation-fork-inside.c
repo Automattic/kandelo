@@ -1,7 +1,9 @@
 /* fork() from inside a running guest-local continuation. Both processes
  * keep the continuation: each resumes and suspends it again afterwards and
  * sees the continuation's own stack (a shadow-stack local and a deeper
- * frame) survive the fork and later suspensions. */
+ * frame) survive the fork and later suspensions. A frame outside the
+ * continuation holds more operands than its wasm locals keep, so saving it
+ * moves the stack pointer while the fork passes from one stack to the other. */
 #include "continuation.h"
 
 #include <stdint.h>
@@ -46,6 +48,41 @@ __attribute__((noinline)) static void body(void *argument)
     steps++;
 }
 
+#define LONGS(a, b, c, d, e) \
+    long long a, long long b, long long c, long long d, long long e
+#define FIVE one, one, one, one, one
+
+static volatile long long one = 1;
+
+__attribute__((noinline)) static int last_of_many(
+    LONGS(a0, a1, a2, a3, a4),
+    LONGS(b0, b1, b2, b3, b4),
+    LONGS(c0, c1, c2, c3, c4),
+    LONGS(d0, d1, d2, d3, d4),
+    LONGS(e0, e1, e2, e3, e4),
+    LONGS(f0, f1, f2, f3, f4),
+    LONGS(g0, g1, g2, g3, g4),
+    LONGS(h0, h1, h2, h3, h4), int last)
+{
+    long long sum = a0 + a1 + a2 + a3 + a4 +
+        b0 + b1 + b2 + b3 + b4 +
+        c0 + c1 + c2 + c3 + c4 +
+        d0 + d1 + d2 + d3 + d4 +
+        e0 + e1 + e2 + e3 + e4 +
+        f0 + f1 + f2 + f3 + f4 +
+        g0 + g1 + g2 + g3 + g4 +
+        h0 + h1 + h2 + h3 + h4;
+    return sum == 40 ? last : -1;
+}
+
+/* Volatile reads happen in order, so all forty stay live across the enter. */
+__attribute__((noinline)) static int enter_holding_operands(
+    struct kandelo_continuation *continuation)
+{
+    return last_of_many(FIVE, FIVE, FIVE, FIVE, FIVE, FIVE, FIVE, FIVE,
+        kandelo_continuation_enter(continuation));
+}
+
 int main(void)
 {
     int value = 41;
@@ -55,7 +92,7 @@ int main(void)
     require(stack && continuation);
     require(kandelo_continuation_enter(continuation) == 1 && steps == 1);
     // The continuation forks, then suspends in both processes.
-    require(kandelo_continuation_enter(continuation) == 1 && steps == 2);
+    require(enter_holding_operands(continuation) == 1 && steps == 2);
     const int child = forked == 0;
     require(kandelo_continuation_enter(continuation) == 1 && steps == 3);
     require(kandelo_continuation_enter(continuation) == 0 && steps == 4);

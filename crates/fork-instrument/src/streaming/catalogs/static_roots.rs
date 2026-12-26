@@ -11,7 +11,7 @@ mod tests;
 #[derive(Clone, Copy, Debug)]
 pub struct StaticRootLimits {
     pub metadata_bytes: usize,
-    pub work: usize,
+    pub work: crate::limits::Work,
 }
 impl Default for StaticRootLimits {
     fn default() -> Self {
@@ -37,7 +37,7 @@ pub struct NativeStaticRoots {
     declarations: FrozenDeclarations,
     pub table: u32,
     pub harvest: u32,
-    work: usize,
+    work: crate::limits::Work,
 }
 impl StaticRootPlan {
     pub fn discover(scan: &Scan<'_>, limits: StaticRootLimits) -> Result<Self> {

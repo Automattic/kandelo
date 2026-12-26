@@ -13,12 +13,17 @@
 #
 # The guest is architecture-independent, so one prepared guest serves every
 # platform:
-#   1. Compose the guest image through the normal resolver: the shell with
+#   1. Build the partial shell through the normal resolver: the shell with
 #      the developer SDK, git, curl, Ruby and what Homebrew needs to build
 #      formulae (`./run.sh partial shell ...`).
-#   2. Prepare it (prepare-guest-image.ts): every lazy file fetched into the
-#      image, Homebrew's /etc/homebrew/brew.env, /.dockerenv, /usr/local
-#      owned by the guest user, and the list of guest programs.
+#   2. Compose the guest root with the Rust image builder: ci-base.kandelo-manifest
+#      laid over the partial shell for what the shell doesn't carry (dash as
+#      /bin/sh, skopeo, Homebrew's /etc/homebrew/brew.env, /.dockerenv,
+#      /usr/local owned by the guest user), with every lazy file the shell
+#      inherits made resident from the partial build's program view
+#      (`--materialize-lazy`, which checks each file's SHA-256).
+#      `vfs-image check-ci-base-guest` checks the result and lists the guest
+#      programs; the kernel comes from the resolver.
 #   3. `docker buildx build` from the repository root, with the prepared
 #      guest as the `guest` build context.
 #
@@ -34,10 +39,12 @@ cd "$REPO_ROOT"
 # Each is resolved into the image when it is built; none stays lazy.
 GUEST_PACKAGES=(
   kandelo-sdk-browser-bundle clang wasm-fork-instrument  # the developer SDK
+  gcc-aliases                                            # gcc as clang, as on macOS
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
+  unzip                                                  # brew pr-pull's CI artifacts
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
-  dash                                                   # /bin/sh, as on Ubuntu
+  which                                                  # setup-homebrew
 )
 
 platform=""
@@ -60,8 +67,26 @@ if [ -z "$guest" ]; then
   guest="$REPO_ROOT/local-binaries/ci-base/guest"
   bash run.sh partial shell "${GUEST_PACKAGES[@]}"
   rm -rf "$guest"
-  bash scripts/dev-shell.sh npx tsx images/ci-base/prepare-guest-image.ts \
-    "$REPO_ROOT/local-binaries/partial/shell-partial.kandelo-disk" "$guest"
+  mkdir -p "$guest"
+  # shellcheck disable=SC2016 # expanded by the dev shell's bash
+  bash scripts/dev-shell.sh bash -c '
+    set -euo pipefail
+    xtask=(cargo run --locked --quiet -p xtask --target "$(rustc -vV | sed -n "s/^host: //p")" --)
+    dash="$("${xtask[@]}" build-deps resolve dash)"
+    skopeo="$("${xtask[@]}" build-deps resolve skopeo)"
+    kernel="$("${xtask[@]}" build-deps resolve kernel)"
+    "${xtask[@]}" vfs-image build "images/ci-base/ci-base.kandelo-manifest#*" images/rootfs \
+      --base local-binaries/partial/shell-partial.kandelo-disk \
+      --materialize-lazy local-binaries/source-only-v1 \
+      --artifact "dash=$dash/dash.wasm" \
+      --artifact "skopeo=$skopeo/skopeo.wasm" \
+      --artifact "skopeo-policy=$skopeo/containers/policy.json" \
+      --artifact "skopeo-registries=$skopeo/containers/registries.d/default.yaml" \
+      -o "$1/rootfs.kandelo-disk"
+    "${xtask[@]}" vfs-image check-ci-base-guest "$1/rootfs.kandelo-disk" \
+      --programs "$1/guest-programs.txt"
+    cp "$kernel/kandelo-kernel.wasm" "$1/kernel.wasm"
+  ' compose "$guest"
 fi
 for file in rootfs.kandelo-disk kernel.wasm guest-programs.txt; do
   [ -s "$guest/$file" ] || { echo "build-ci-base-image: $guest/$file is missing" >&2; exit 1; }

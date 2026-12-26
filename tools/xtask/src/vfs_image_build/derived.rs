@@ -214,4 +214,57 @@ mod tests {
         let invalid = inherited.replace(r#""schema":1,"packages""#, r#""schema":2,"packages""#);
         assert!(metadata(invalid.as_bytes(), &base, STANDARD_CAPACITY).is_err());
     }
+
+    #[test]
+    fn refuses_a_base_that_is_not_the_current_package_shell() {
+        let base = BaseImage::new(b"sealed");
+        let abi = base.kernel_abi;
+        let with = |composition: &str, kernel_abi: u32| {
+            let inherited = format!(
+                r#"{{"version":1,"kernelAbi":{kernel_abi},"shellComposition":{composition}}}"#
+            );
+            metadata(inherited.as_bytes(), &base, STANDARD_CAPACITY)
+        };
+        let shell = r#"{"schema":1,"kind":"package-rootfs-shell"}"#;
+        with(shell, abi).unwrap();
+        let refused = "base image must be the package shell for the current kernel ABI";
+        for composition in [
+            r#"{"schema":2,"kind":"package-rootfs-shell"}"#,
+            r#"{"schema":0,"kind":"package-rootfs-shell"}"#,
+            r#"{"schema":1,"kind":"rootfs"}"#,
+        ] {
+            assert_eq!(
+                with(composition, abi).unwrap_err(),
+                refused,
+                "{composition}"
+            );
+        }
+        assert_eq!(with(shell, abi + 1).unwrap_err(), refused);
+        assert_eq!(with(shell, abi - 1).unwrap_err(), refused);
+        // The composition record is closed: an added field is not ignored.
+        let error = with(
+            r#"{"schema":1,"kind":"package-rootfs-shell","sealed":true}"#,
+            abi,
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("invalid package shell metadata: unknown field `sealed`"),
+            "{error}"
+        );
+        let error = with(r#"{"schema":1}"#, abi).unwrap_err();
+        assert!(
+            error.starts_with("invalid package shell metadata"),
+            "{error}"
+        );
+        let error = metadata(
+            format!(r#"{{"version":1,"kernelAbi":{abi}}}"#).as_bytes(),
+            &base,
+            STANDARD_CAPACITY,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("missing field `shellComposition`"),
+            "{error}"
+        );
+    }
 }

@@ -25,8 +25,7 @@ async function main() {
 
     if (!pythonWasm) {
         console.error(
-            "cpython.wasm not found. Run: scripts/fetch-binaries.sh " +
-            "(or bash packages/registry/cpython/build-cpython.sh to build locally).",
+            "cpython.wasm not found. Run: ./run.sh build cpython",
         );
         process.exit(1);
     }

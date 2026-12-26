@@ -38,7 +38,9 @@
  * many small modules never fill the large budget.
  */
 
+import type { SharedLibraryStats } from "./shared-libraries";
 import { registerWasmModuleReflection } from "./wasm-module-reflection";
+import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
 export type WasmModuleVariant = "program" | "thread";
@@ -113,10 +115,20 @@ export interface WasmModuleCacheStats {
   readonly retainedBytes: number;
   /** The part of `retainedBytes` held by the large pool. */
   readonly retainedLargeBytes: number;
+  /** Compiled shared libraries, which have their own cache. */
+  readonly libraries?: SharedLibraryStats;
 }
 
 export interface WasmModuleCacheOptions {
   readonly compile?: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * What to compile in place of an image, or undefined to compile the image
+   * itself (`RetirementChecksService.rewrite`). Every other use of the
+   * program's bytes, module reflection and fork resume included, keeps the
+   * original.
+   */
+  readonly rewrite?: (image: ProgramBytes) => Promise<ArrayBuffer | undefined>;
   readonly retention?: WasmModuleRetentionPolicy;
   readonly now?: () => number;
 }
@@ -193,6 +205,7 @@ function remember(
 
 export class WasmModuleCache {
   readonly #compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
+  readonly #rewrite: WasmModuleCacheOptions["rewrite"];
   readonly #retention: WasmModuleRetentionPolicy;
   readonly #now: () => number;
   readonly #entries = new Map<string, WeakEntry>();
@@ -201,7 +214,13 @@ export class WasmModuleCache {
    * The process record retains the admitted buffer and its identity, so fork
    * and thread creation can use the running image after its file is unlinked.
    */
-  readonly #identities = new WeakMap<ArrayBuffer, ContentIdentity>();
+  readonly #identities = new WeakMap<ProgramBytes, ContentIdentity>();
+  /** The one shared copy of each identified image, while any Worker or
+   * process record holds it. See program-bytes.ts. */
+  readonly #sharedImages = new Map<string, WeakRef<SharedArrayBuffer>>();
+  readonly #sharedImageFinalizer = new FinalizationRegistry<string>((id) => {
+    if (this.#sharedImages.get(id)?.deref() === undefined) this.#sharedImages.delete(id);
+  });
   readonly #kernelScopes = new WeakMap<WebAssembly.Instance, bigint>();
   #nextScope = 0n;
   readonly #retained = new Map<string, RetainedEntry>();
@@ -243,6 +262,7 @@ export class WasmModuleCache {
 
   constructor(options: WasmModuleCacheOptions = {}) {
     this.#compile = options.compile ?? ((bytes) => WebAssembly.compile(bytes));
+    this.#rewrite = options.rewrite;
     this.#retention = options.retention ?? DEFAULT_WASM_MODULE_RETENTION;
     this.#now = options.now ?? (() => performance.now());
   }
@@ -253,26 +273,30 @@ export class WasmModuleCache {
    * `WebAssembly.CompileError`) when the bytes do not compile; failures are
    * never cached.
    */
-  async programModule(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
+  async programModule(bytes: ProgramBytes, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
     const identity = this.#identify(bytes, proof);
     return this.#getOrCompile(
       "program",
       identity,
-      () => this.#compileBytes(bytes),
+      // The rewriter's Worker reads the image, and the launch shares it with
+      // its own Workers next: make the one shared copy now.
+      () => this.#compileBytes(
+        this.#rewrite && !isSharedProgramBytes(bytes) ? this.sharedProgramImage(bytes) : bytes,
+      ),
     );
   }
 
   /** A launch may transport the module only when this cache already bound
    * its exact, kernel-owned immutable byte buffer to the requested variant.
    * A new buffer, a cleared cache, or an expired module uses byte compilation. */
-  cachedModuleForOwnedBytes(bytes: ArrayBuffer, variant: WasmModuleVariant): WebAssembly.Module | undefined {
+  cachedModuleForOwnedBytes(bytes: ProgramBytes, variant: WasmModuleVariant): WebAssembly.Module | undefined {
     const identity = this.#identities.get(bytes);
     if (!identity || identity.byteLength !== bytes.byteLength) return undefined;
     return this.#entries.get(`${variant}:${identity.id}`)?.ref.deref();
   }
 
   /** Copy the fork template ID for this exact, already identified program buffer. */
-  programTemplateId(bytes: ArrayBuffer): Uint8Array | undefined {
+  programTemplateId(bytes: ProgramBytes): Uint8Array | undefined {
     const identity = this.#identities.get(bytes);
     if (identity?.byteLength !== bytes.byteLength) return undefined;
     // The init message gets its own copy of the cached template ID.
@@ -285,13 +309,14 @@ export class WasmModuleCache {
    * them unchanged, the thread module is the program module itself.
    */
   async threadModule(
-    programBytes: ArrayBuffer,
+    programBytes: ProgramBytes,
     patchForThread: (bytes: ArrayBuffer) => ArrayBuffer,
   ): Promise<WebAssembly.Module> {
     const identity = this.#identify(programBytes);
     return this.#getOrCompile("thread", identity, () => {
-      const patched = patchForThread(programBytes);
-      if (patched !== programBytes) {
+      const source = privateProgramBytes(programBytes);
+      const patched = patchForThread(source);
+      if (patched !== source) {
         this.#stats.threadCompiles += 1;
         return this.#compileBytes(patched);
       }
@@ -301,6 +326,31 @@ export class WasmModuleCache {
         () => this.#compileBytes(programBytes),
       );
     });
+  }
+
+  /**
+   * The shared copy of an image this cache identified, created on first
+   * use and reused by every later launch of the same content while any
+   * holder keeps it. Every Worker that runs the image shares it instead of
+   * receiving its own copy.
+   */
+  sharedProgramImage(bytes: ProgramBytes): SharedArrayBuffer {
+    if (isSharedProgramBytes(bytes)) return bytes;
+    const identity = this.#identify(bytes);
+    const existing = this.#sharedImages.get(identity.id)?.deref();
+    if (existing && existing.byteLength === bytes.byteLength) return existing;
+    const image = new SharedArrayBuffer(bytes.byteLength);
+    new Uint8Array(image).set(new Uint8Array(bytes));
+    this.#identities.set(image, identity);
+    this.#sharedImages.set(identity.id, new WeakRef(image));
+    this.#sharedImageFinalizer.register(image, identity.id);
+    return image;
+  }
+
+  /** That shared copy for content the kernel identified, if it still exists. */
+  sharedImageOf(proof: KernelExecContentIdentity, byteLength: number): SharedArrayBuffer | undefined {
+    const image = this.#sharedImages.get(this.#identityOf(byteLength, proof).id)?.deref();
+    return image?.byteLength === byteLength ? image : undefined;
   }
 
   stats(): WasmModuleCacheStats {
@@ -335,10 +385,17 @@ export class WasmModuleCache {
     }
   }
 
+  /** Retain a module compiled elsewhere like one this cache produced. */
+  adopt(key: string, module: WebAssembly.Module, byteLength: number): void {
+    this.#modules.set(module, { keys: [key], byteLength });
+    this.#retain(key, module, byteLength, true);
+  }
+
   /** Drop every entry and retained module, e.g. when the kernel is destroyed. */
   clear(): void {
     this.#entries.clear();
     this.#inflight.clear();
+    this.#sharedImages.clear();
     this.#retained.clear();
     this.#retainedBytes = 0;
     this.#retainedLargeBytes = 0;
@@ -347,19 +404,18 @@ export class WasmModuleCache {
     this.#cancelSweep();
   }
 
-  #identify(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): ContentIdentity {
+  #identify(bytes: ProgramBytes, proof?: KernelExecContentIdentity): ContentIdentity {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
-    const byteLength = bytes.byteLength;
-    let identity: ContentIdentity;
-    if (proof && "archiveKey" in proof) {
-      const templateId = proof.archiveKey.slice().buffer;
-      identity = { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
-    } else {
-      identity = this.#localIdentity(byteLength, proof);
-    }
+    const identity = this.#identityOf(bytes.byteLength, proof);
     this.#identities.set(bytes, identity);
     return identity;
+  }
+
+  #identityOf(byteLength: number, proof?: KernelExecContentIdentity): ContentIdentity {
+    if (!proof || !("archiveKey" in proof)) return this.#localIdentity(byteLength, proof);
+    const templateId = proof.archiveKey.slice().buffer;
+    return { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
   }
 
   #localIdentity(byteLength: number, file?: KernelFileVersion): ContentIdentity {
@@ -425,12 +481,14 @@ export class WasmModuleCache {
     return compilation;
   }
 
-  async #compileBytes(bytes: ArrayBuffer): Promise<WebAssembly.Module> {
+  async #compileBytes(bytes: ProgramBytes): Promise<WebAssembly.Module> {
     const start = this.#now();
     this.#stats.compiles += 1;
     this.#stats.compiledBytes += bytes.byteLength;
     try {
-      const module = await this.#compile(bytes);
+      const module = await this.#compile(
+        await this.#rewrite?.(bytes) ?? privateProgramBytes(bytes),
+      );
       // WHY: [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Safari's
       // JavaScriptCore compiles fork artifacts, which import an anyref
       // table, but throws from WebAssembly.Module.imports() on them.

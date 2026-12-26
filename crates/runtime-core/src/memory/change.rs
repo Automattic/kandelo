@@ -188,7 +188,7 @@ impl PreparedMemoryChange {
 }
 
 fn next_change(sequence: &AtomicU64) -> Result<u64, Errno> {
-    sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old.checked_add(1))
+    sequence.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| old.checked_add(1))
         .map(|old| old + 1).map_err(|_| Errno::EOVERFLOW)
 }
 fn aligned_len(len: usize) -> Result<usize, Errno> {
@@ -379,7 +379,9 @@ impl MemoryManager {
                     && self.overlaps_reserved_prefix(hint, len) { return Err(Errno::EINVAL); }
                 let addr = self.try_mmap_anonymous(hint, len, prot, flags).map_err(|error| match error {
                     MmapRefusal::Invalid => Errno::EINVAL,
-                    MmapRefusal::AddressSpaceExhausted | MmapRefusal::KernelMemoryExhausted => Errno::ENOMEM,
+                    MmapRefusal::AddressSpaceExhausted
+                    | MmapRefusal::KernelMemoryExhausted
+                    | MmapRefusal::HostMemoryExhausted => Errno::ENOMEM,
                 })?;
                 if let Some(linear) = self.grouped_linear.as_deref_mut() { linear.replace(addr, addr + len, None)?; }
                 Ok(MemoryChangeEffect::Map { addr, len, prot, flags })

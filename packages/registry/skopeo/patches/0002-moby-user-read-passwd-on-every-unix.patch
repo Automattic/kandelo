@@ -1,0 +1,19 @@
+# Purpose: vendor/github.com/moby/sys/user (v0.4.1), lookup_unix.go:
+#   build the /etc/passwd and /etc/group lookups for every Unix system.
+# Reason: the file lists seven systems by name. On Kandelo the package
+#   fails to build: "undefined: LookupUser" (idtools_unix.go, built for
+#   every system but Windows).
+# Justification: the lookups read the POSIX passwd and group files and
+#   call only Getuid and Getgid, so the generic unix constraint is the
+#   accurate one and names no Kandelo-specific behavior.
+# Exit: drop when moby/sys/user builds lookup_unix.go for kandelo.
+diff --git a/vendor/github.com/moby/sys/user/lookup_unix.go b/vendor/github.com/moby/sys/user/lookup_unix.go
+index 4540747..f6fd227 100644
+--- a/vendor/github.com/moby/sys/user/lookup_unix.go
++++ b/vendor/github.com/moby/sys/user/lookup_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
++//go:build unix
+ 
+ package user
+ 

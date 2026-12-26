@@ -1,7 +1,11 @@
-import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 } from './generated/abi';
+import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, CH_SIG_SIGNUM, CH_SIG_SI_CODE, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1, MEMORY_GROUP_PROTOCOL } from './generated/abi';
+import { trapProcessWorker } from './fork-worker-import-exceptions';
 import { GroupProcessAddressSpace } from './process-address-space';
 import { processDataView, type ProcessDataView, type ProcessMemorySource } from './process-memory-views';
 import { waitForChannelCompletion, waitForGroupedChannelCompletion } from './channel-completion-wait';
+
+const SIGKILL = 9;
+const EXEC_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec;
 
 export type GroupedWorkerWait32 = (address: number, expected: number, timeout: bigint) => number;
 
@@ -33,6 +37,16 @@ export class WorkerChannelIPC {
       Atomics.store(words, statusAddress / 4, CHANNEL_STATUS_PENDING);
       Atomics.notify(words, statusAddress / 4, 1);
       waitForChannelCompletion(words, statusAddress / 4);
+    }
+    // WHY: exec committed while this host import waited, and Rust answered
+    // the request with the exec retirement marker (`kernel_image_request`).
+    // Unwind the Worker as kernel_exit and the guest's own syscall glue do.
+    // Returning would run more guest code, whose next request reaches a
+    // channel the host no longer serves, so exec would wait out its limit.
+    const view = this.view();
+    if (view.getUint32(this.offset + CH_SIG_SIGNUM, true) === SIGKILL
+      && view.getUint32(this.offset + CH_SIG_SI_CODE, true) === EXEC_RETIRE_SIGNAL_CODE) {
+      trapProcessWorker();
     }
   }
 

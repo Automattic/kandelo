@@ -174,9 +174,9 @@ impl GuestRecvmsg {
             }
 
             if result >= 0 {
-                match crate::msghdr::write_ipv6_control(
+                match crate::msghdr::write_ip_control(
                     host, pid, header.control_addr + u64::from(published_control_len),
-                    header.control_len - published_control_len, width, &received.ipv6,
+                    header.control_len - published_control_len, width, &received.ip,
                 ) {
                     Ok((length, truncated)) => {
                         published_control_len += length;

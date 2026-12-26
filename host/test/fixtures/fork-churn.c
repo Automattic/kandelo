@@ -9,9 +9,8 @@
 
 int main(void)
 {
-    // WHY: fork-churn-guest.test.ts sizes the process memory budget to three
-    // memories of exactly this size, so three retiring children fill the
-    // host's retired-memory backlog.
+    // WHY: fork-churn-guest.test.ts and process-memory-retirement.spec.ts
+    // size the process memory budget in memories of exactly this size.
     size_t pages = (size_t)__builtin_wasm_memory_size(0);
     if (pages > MEMORY_PAGES ||
         (pages < MEMORY_PAGES &&

@@ -54,8 +54,7 @@ for canonical_input in \
     host/src/vfs/vfs-image-transport.ts \
     images/vfs/lib/kandelo-image-fs.ts \
     crates/kandelo-image-module/build-wasm.sh \
-    host/src/vfs/tar.ts \
-    host/src/vfs/zip.ts \
+    images/vfs/lib/zip.ts \
     web-libs/kandelo-session/src/experimental-terminal-session.ts \
     web-libs/kandelo-session/src/demo-config.ts \
     web-libs/kandelo-session/src/vfs-capacity.ts \
@@ -70,7 +69,6 @@ done
 grep -Fq '"cargo:xtask"' "$BUILD_TOML" || fail "canonical shell cache identity omits xtask"
 
 for forbidden in \
-    prepare-build-tools.sh \
     resolve-binary.sh npm\ install bottle-cache mirror-repository
 do
     grep -Fq "$forbidden" "$PACKAGE_TOML" "$BUILD_TOML" "$SHELL_BUILDER" &&

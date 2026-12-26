@@ -2,7 +2,8 @@ kind = "program"
 name = "toybox"
 version = "0.8.15"
 # toybox (Rob Landley): a small single-binary POSIX utility suite. Kandelo
-# builds two applets from it as standalone programs, and nothing else.
+# builds the applets listed in build-toybox.sh as standalone programs, and
+# nothing else.
 #
 # `dmesg` (toys/lsb/dmesg.c, 187 lines) reads the kernel log through exactly
 # the two surfaces this platform provides -- /dev/kmsg by default and
@@ -14,6 +15,23 @@ version = "0.8.15"
 # honest end-to-end client for the syslog facility. sysklogd ships a `logger`
 # too, but that one links sysklogd's own libsyslog instead of the system's,
 # so it would not exercise the platform path at all.
+#
+# The process tools (`ps`, `pgrep`, `pkill`, `kill`, `killall`, `pidof`,
+# `pwdx`, `renice`) read /proc/<pid>, which the kernel serves
+# (crates/runtime-core/src/procfs.rs). `ps`, `pgrep` and `renice`
+# replace posix-utils-lite's placeholders. Homebrew's `brew test` needs
+# `pgrep -P` and `pkill -P` to stop a test's child processes in CI.
+#
+# The rest are commands the guest had no program for at all. Applets that
+# need hardware, kernel modules, mounts, network interfaces or login
+# accounting are not built. Nor are `top`, `uptime`, `free`, `vmstat`, `w`,
+# `pmap` and `time`: the kernel has no system-wide /proc/stat, /proc/meminfo,
+# /proc/uptime or /proc/loadavg, sysinfo() fails with ENOSYS, and
+# /proc/<pid>/maps and child resource usage are incomplete, so they would
+# print zeros or wrong figures, or fail (docs/future-improvements.md).
+# `sysctl` needs /proc/sys, which the kernel does not serve, and `host`
+# needs DNS over UDP, which is not verified here. `netcat` is not built:
+# the netcat package already provides `nc` and `netcat`.
 kernel_abi = 55
 depends_on = []
 
@@ -37,4 +55,153 @@ fork_instrumentation = "disabled"
 [[outputs]]
 name = "logger"
 wasm = "logger.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "ps"
+wasm = "ps.wasm"
+fork_instrumentation = "disabled"
+
+# The grouped (shared-memory) variant of ps, which processes in a memory
+# group exec, as posix-utils-lite's ps had (docs/shared-memory-groups.md).
+# Normal derived output; the ordinary executable remains available.
+[[outputs]]
+name = "ps-shared"
+wasm = "ps-shared.zip"
+shared_memory_from = "ps"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "pgrep"
+wasm = "pgrep.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "pkill"
+wasm = "pkill.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "kill"
+wasm = "kill.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "killall"
+wasm = "killall.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "pidof"
+wasm = "pidof.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "pwdx"
+wasm = "pwdx.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "renice"
+wasm = "renice.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "setsid"
+wasm = "setsid.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "watch"
+wasm = "watch.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "xxd"
+wasm = "xxd.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "getopt"
+wasm = "getopt.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "flock"
+wasm = "flock.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "cpio"
+wasm = "cpio.wasm"
+fork_instrumentation = "auto"
+
+[[outputs]]
+name = "rev"
+wasm = "rev.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "uuidgen"
+wasm = "uuidgen.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "dos2unix"
+wasm = "dos2unix.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "unix2dos"
+wasm = "unix2dos.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "hostname"
+wasm = "hostname.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "fallocate"
+wasm = "fallocate.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "fsync"
+wasm = "fsync.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "mountpoint"
+wasm = "mountpoint.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "sha3sum"
+wasm = "sha3sum.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "crc32"
+wasm = "crc32.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "ts"
+wasm = "ts.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "ascii"
+wasm = "ascii.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "count"
+wasm = "count.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "unicode"
+wasm = "unicode.wasm"
 fork_instrumentation = "disabled"

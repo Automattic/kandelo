@@ -14,6 +14,15 @@ pub(super) struct Declaration {
     pub(super) directory: bool,
 }
 
+impl Declaration {
+    /// The copy's declared fields for `vfs-image entries --json`.
+    pub(super) fn describe(&self, out: &mut serde_json::Map<String, serde_json::Value>) {
+        out.insert("image".into(), self.artifact.clone().into());
+        out.insert("src".into(), self.source.clone().into());
+        out.insert("type".into(), if self.directory { "d" } else { "f" }.into());
+    }
+}
+
 pub(super) fn parse<'a>(
     mut words: impl Iterator<Item = &'a str>,
     location: &str,

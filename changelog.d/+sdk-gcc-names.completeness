@@ -1,0 +1,1 @@
+The new `gcc-aliases` package links `gcc` and `g++` to clang, as on macOS, so Makefiles that run GCC by name build in Kandelo.

@@ -1004,7 +1004,8 @@ pub fn regular_file_object_id(entry: &ProcfsEntry) -> Option<u64> {
 ///
 /// - Regular files: generates a refcounted content snapshot
 /// - Directories: creates OFD with PROCFS_DIR_HANDLE
-/// - Symlinks: returns ELOOP (caller should follow the link)
+/// - Symlinks: returns ELOOP. The path walk follows the ordinary ones, and
+///   `sys_open` opens what `exe` and `fd/N` refer to, so none reaches here.
 pub fn procfs_open(
     proc: &mut Process,
     entry: &ProcfsEntry,
@@ -1035,12 +1036,6 @@ pub fn procfs_open(
     }
 
     if entry.is_symlink() {
-        // Opening a symlink with O_NOFOLLOW should fail with ELOOP.
-        // Otherwise the caller (sys_open) should have followed the link.
-        if oflags & O_NOFOLLOW != 0 {
-            return Err(Errno::ELOOP);
-        }
-        // Follow the symlink — let caller handle
         return Err(Errno::ELOOP);
     }
 
@@ -2484,10 +2479,10 @@ mod tests {
         let report = generate_content(&process, &entry, None).unwrap();
         let text = core::str::from_utf8(&report).unwrap();
         assert!(text.starts_with("version 1\nunits admission_credits\nlifetime kernel\naggregate current="));
-        for owner in ["namespace", "journal", "journal_writeback", "io", "io_writeback"] {
+        for owner in ["namespace", "io", "io_writeback"] {
             assert!(text.lines().any(|line| line.starts_with(&alloc::format!("{owner} live="))));
         }
-        assert_eq!(text.lines().count(), 9);
+        assert_eq!(text.lines().count(), 7);
     }
 
     #[test]

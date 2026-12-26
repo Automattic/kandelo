@@ -936,11 +936,30 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
     },
 ];
 
+/// Calls that a program makes the same way whatever is said here: only the
+/// kernel and the host need these rules. They are not in [`SYSCALLS`] because
+/// that list is part of the program ABI's digest.
+pub const HOST_SYSCALLS: &[ChannelScalarSyscall] = &[
+    ChannelScalarSyscall {
+        syscall_number: extended_syscalls::SYS_SHMAT,
+        musl_name: "shmat",
+        arguments: PROCESS_ADDRESS_ARGUMENT_1,
+        result: ChannelResultKind::ProcessAddress,
+    },
+    ChannelScalarSyscall {
+        syscall_number: extended_syscalls::SYS_SHMDT,
+        musl_name: "shmdt",
+        arguments: PROCESS_ADDRESS_ARGUMENT_0,
+        result: ChannelResultKind::I32,
+    },
+];
+
 pub fn syscall_contract(syscall_number: u32) -> Option<&'static ChannelScalarSyscall> {
     SYSCALLS
         .binary_search_by_key(&syscall_number, |contract| contract.syscall_number)
         .ok()
         .map(|index| &SYSCALLS[index])
+        .or_else(|| HOST_SYSCALLS.iter().find(|contract| contract.syscall_number == syscall_number))
 }
 
 pub fn argument_kind(syscall_number: u32, index: usize) -> ChannelScalarKind {

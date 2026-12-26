@@ -72,7 +72,7 @@ export async function exerciseRustCoverage(host:GuestHost,baseEnv:string[]){
   }
   for(const tool of ['llvm-cov','llvm-profdata']){
     const version=await run(tool+'-version','/usr/bin/'+tool,['--version']);
-    require(version.stdout.includes('22.1.2'),`${tool} does not match the Rust compiler's LLVM`);
+    require(version.stdout.includes('23.1.8'),`${tool} does not match the Rust compiler's LLVM`);
   }
   await run('build','/usr/bin/cargo',['build','--offline','-j1'],'utility',0,600000);
   require((await run('positive',binary,['positive'],'positive')).stdout==='positive\n','instrumented binary output changed');

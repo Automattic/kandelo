@@ -282,9 +282,8 @@ The optional rootfs stat lease is gated by
 can certify an ordinary stat result through `kernel_rootfs_stat_lease()`.
 Grouped-memory programs use the ordinary stat syscall.
 
-`kernel_rootfs_compact_kifs_v3()` writes a verified compact snapshot of
-the quiescent volume through the positioned target storage imports. It
-returns zero or a negative errno.
+Host adapter 75 replaced `kernel_rootfs_compact_kifs_v3()`, which wrote a
+compact snapshot of a quiescent volume, with `kernel_rootfs_export_image`.
 
 ## Kernel-owned SysV detach
 
@@ -1979,7 +1978,7 @@ ABI epoch" below):
   kernel imports and no new wakeup types: the host learns the agent's
   answer by polling `kernel_clipboard_ack` on a timer, and a copy-out by
   polling `kernel_clipboard_guest_generation` while a copy gesture is
-  pending.
+  pending. (Until host adapter 86, below.)
 
 ### ABI 47 honest program links and kernel-owned host stdin
 
@@ -2012,10 +2011,7 @@ startup, could not be created. A guest GLES library that emits them needs a
 host that decodes them, so they ride this epoch rather than `OP_VERSION`.
 
 Every artifact is rebuilt for ABI 47; the strict `__abi_version` equality
-check rejects ABI 46 programs. As with any bump, the committed resolver bundle
-`scripts/resolve-binary.bundle.mjs` embeds the ABI version and the required
-kernel exports, so it is regenerated (`scripts/build-resolve-binary-bundle.sh`)
-in the same change; a stale bundle rejects the new kernel "by artifact policy".
+check rejects ABI 46 programs.
 
 ### ABI 48 opaque transport, kernel-owned marshalling, and kernel-owned readiness
 
@@ -2199,7 +2195,7 @@ Structural changes (recorded in the snapshot):
     directories beneath `/` that the rootfs must not claim, and the
     directory handle that anchors each one.
   - `kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
-    `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
+    `kernel_rootfs_prepare_directory`, `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
     `kernel_rootfs_mkdir_parents`: the host's own access to kernel-owned
     files (the main thread's `read_vfs_file`/`write_vfs_file`/
     `unlink_vfs_file`, the spawn preflight's program reads, and the browser's
@@ -2216,7 +2212,7 @@ Structural changes (recorded in the snapshot):
     before retaining them. Rust remains responsible for content validation.
   - `kernel_rootfs_export_container_read(off_lo, off_hi, buf, len)`: stream
     the finished image of the live `/`, which replaces the host rebuilding
-    one (`export_rootfs_image`).
+    one (`export_rootfs_image`). Host adapter 75 removed it.
   - `kernel_rootfs_load_manifest` and `kernel_rootfs_export_tree`: an
     alternative loader for a pre-walked tree and a metadata dump of the live
     tree, kept as entry points for tests and tools.
@@ -2572,6 +2568,7 @@ unreleased ABI 55 snapshot; it does not alter guest syscall marshalling.
 New hosts require it before starting an export and return `ENOSYS` when an
 older kernel lacks it, rather than retaining a failed export plan or inventing
 an EOF read to discard one. Existing hosts can still use the new kernel.
+Host adapter 75 removed it together with the streamed export.
 
 Within ABI 55, `sync()` and `syncfs(fd)` no longer acknowledge a persistent
 rootfs journal without flushing it. `syncfs` also validates its descriptor and
@@ -2736,9 +2733,10 @@ Semantic changes (not visible to the snapshot):
   only the header), as on Linux, where `exec` after `vfork` fails the same
   way. Targets a `posix_spawnp` PATH walk would retry (`ENOENT`, `EACCES`)
   are still refused before any file action.
-- **The fork-instrumentation contract** is still checked by the host's
+- **The fork-instrumentation contract** was still checked by the host's
   TypeScript (`describeWasmArtifactPolicyFailures`), because
-  `crates/wasm-artifact` does not yet carry the `wpk_fork` decoders.
+  `crates/wasm-artifact` did not yet carry the `wpk_fork` decoders. Since host
+  adapter 82 the kernel checks it.
 - **The Node host's `execPrograms`, `execProgramBytes` and `onResolveExec`
   options are gone.** They fed only the spawn preflight; no launch ever ran
   their bytes.
@@ -3767,6 +3765,7 @@ instrumenter's other special cases for the import: dynamic-linker detection,
 the closure seed, the contract inventory count and the sink planner's refusal.
 The planner must still refuse an imported `__wasm_longjmp`. Replace the
 retained-import guards in `host/src/constants.ts`,
+`crates/wasm-artifact/src/fork_contract.rs`,
 `scripts/wasm-artifact-guards.sh` and `tools/xtask/src/build_deps.rs` with
 ordinary undeclared-import rejection. Drop the `__wasm_dlopen` source
 heuristic in `kandelo-cc` and the name from the Go toolchain patch's
@@ -3779,6 +3778,35 @@ such an input instead of lowering it; and the `dylink`, `dylink-fork-archive`,
 `fork-from-dlopen-side-module-e2e` host suites and the browser
 `dlopen-main-scope` spec pass. The ABI check fails above 56 while
 `host_env_imports` still lists `__wasm_dlopen`.
+
+### Remove syscall submit version 1
+
+The first program ABI after **56** must remove `kandelo.syscall-submit.v1`
+and version 1's signal handler protocol. Version 1 programs call
+`rt_sigreturn` with no arguments, decide `SA_RESTART` from the delivered
+action's flags and libc's own list of calls, and restore the mask with
+`sigprocmask`. The kernel follows them with a second bookkeeping path:
+`returned_handler_depths`, the acknowledgement in `sigprocmask`, the
+abandoned-handler branch of `cancel_signal_mask_wait_for`, and libc's
+self-targeted `SYS_THREAD_CANCEL` after a final `EINTR`. The host also
+clears `SA_RESTART` in delivered records for them. Version 2 moved all of
+this into the kernel; an ABI bump rebuilds every program, so nothing needs
+the old path afterwards.
+
+Remove `syscall_submit_v1` from `crates/program-abi/src/program_extensions.rs`
+and its host and native-runner bindings, the `SIGRETURN_V1` branch of the
+kernel's `rt_sigreturn`, the bookkeeping above, and the record-flag
+clearing in `#dequeueSignalForDelivery`. Current libc already uses version
+2 for memory32 and memory64 programs alike (host adapter 66), so only
+programs built before it read the channel's `SIG_OLD_MASK` field; the field
+then has no reader.
+
+Acceptance: libc-test, the POSIX suite and Sortix pass on Node and in
+Chromium, Firefox and WebKit for wasm32 and wasm64 programs, as do the
+host signal, `SA_RESTART`, `ppoll`/`pselect` mask, `siglongjmp` and
+fork-from-handler suites and the Go SDK tests. The ABI check fails above
+56 while `abi/program-extensions.json` still declares
+`kandelo.syscall-submit.v1`.
 
 To schedule another verified change for a specific program ABI, record its
 current epoch, required behavior, and acceptance tests here. Add a check to
@@ -4140,3 +4168,766 @@ written or `-errno`; `-ENOSYS` makes the kernel look names up one call at a
 time. The kernel's path walk uses it for the names it is about to look up
 on a host mount (`crates/runtime-core/src/hostdir.rs`). Rebuild the kernel
 and host together. Programs keep ABI 56.
+
+### Host adapter 60
+
+The kernel records every syscall a process makes, on the channel path and on
+the in-thread kernel's direct path (`crates/runtime-core/src/syscall_trace.rs`):
+raw in each process's history, decoded when the history is read, and decoded
+at the call while a trace subscriber is active. The host passes each channel
+call's arguments, as the program wrote them, to the required export
+`kernel_trace_syscall(pid, tid, nr, a0_lo, a0_hi, …, a5_lo, a5_hi)`; each
+`i64` travels as its low and high 32 bits. The required exports
+`kernel_syscall_trace_set(enabled)` and
+`kernel_syscall_trace_drain(out, len) -> count` run the live trace, in the
+`syscall_trace_wire` record format, and `kernel_syscall_history(pid, out,
+len) -> len` and `kernel_syscall_history_forget(pid)` hold each process's
+last 30 calls until the host retires its registration. Rebuild the kernel
+and host together. Programs keep ABI 56.
+
+### Host adapter 61
+
+The kernel carries the wasm32 syscall submit module (`crates/syscall-submit`)
+and exports its location through the required exports
+`kernel_syscall_submit_module32_ptr` and `kernel_syscall_submit_module32_len`.
+The host compiles it once, instantiates it on each program's memory and links
+one of its exports to the program's `kandelo.syscall-submit.v1` import:
+channel or in-thread kernel, with or without bounded waits. Extension imports
+sit outside the program ABI digest, so programs keep ABI 56, and programs
+built before the extension keep their own channel transport. Rebuild the
+kernel and host together.
+
+### Host adapter 62
+
+The host no longer chooses the signal for a process that ended without the
+kernel seeing it exit. It reports what it observed to the required export
+`kernel_mark_process_failed(pid, cause, trap) -> i32`, where `cause` is a
+`shared::abi::HostProcessFailure` (a refused Worker start, a Worker that failed
+before its program ran or was lost, a classified engine trap, vfork
+containment, a post-commit exec failure, a protocol failure or machine
+teardown) and `trap` is zero or a `WasmIndirectCallTrap`. The kernel decides
+the signal (`runtime_core::host_process_failure::signal`: `SIGKILL` for a
+refused start and teardown) and records the reason in the kernel log. The
+export `kernel_mark_process_signaled(pid, signum, trap)` is removed. The
+generated `HOST_PROCESS_FAILURES` binding carries each cause's wire value and
+signal, which the host reads only to report the status the kernel records.
+Rebuild the kernel and host together. Programs keep ABI 56.
+
+### Host adapter 63
+
+The grouped completion commands `capture`, `captureDispatch` and
+`captureExecute` answer `acknowledged`, with no token and no call, for a
+request that outlived its image: its process exited or exec retired the image,
+no call is open, and the image's storage has stopped. `terminal` already
+answered such a request this way; both now share one rule
+(`ProcessTable::group_request_outlived_image`). Before, capture refused it with
+`ESRCH` and the host stopped the kernel. A Worker parks on a request it has
+just published, and a parked Worker counts as quiescent, so a group stop can
+finish before the host dispatches that request. The host leaves the channel to
+the image's retirement. A refusal for any other request is unchanged. Rebuild
+the kernel and host together. Programs keep ABI 56.
+
+### Host adapter 64
+
+The host offers `kandelo.syscall-submit.v2` beside version 1, with the
+same submit-module export. A version 2 program ends each caught handler
+with a `rt_sigreturn` whose first argument says how it ended; the kernel
+then restores the pre-handler mask and decides `SA_RESTART`
+([program extensions](program-extensions.md#syscall-submit-version-2)).
+The kernel records each delivery's mask and restart eligibility, and the
+host reports a delivery whose interrupted operation suppresses the restart
+through the required export `kernel_signal_suppress_restart(pid, tid)`.
+A zero first argument keeps version 1's `rt_sigreturn`. Programs keep ABI
+56; libc and Go programs built with this SDK import version 2 and need this
+host. Rebuild the kernel and host together.
+
+### Host adapter 66
+
+The kernel also carries the memory64 syscall submit module, through the
+required exports `kernel_syscall_submit_module64_ptr` and
+`kernel_syscall_submit_module64_len`. The host instantiates it on each
+memory64 program's memory, as it does the memory32 module for memory32
+programs, in place of its JavaScript submit path. libc's memory64 glue now
+imports `kandelo.syscall-submit.v2` like the memory32 glue: the kernel
+restores a handler's mask and decides `SA_RESTART` for both widths, and libc
+no longer carries its own restart list. Programs keep ABI 56; memory64
+programs built with this SDK need this host. Rebuild the kernel and host
+together.
+
+### Host adapter 67
+
+The kernel carries the wasm32 fork resume generator (`crates/fork-resume`,
+built by `crates/kernel/build/private_module.rs`) and exports its location
+through the required exports `kernel_fork_resume_module32_ptr` and
+`kernel_fork_resume_module32_len`. The host compiles it once and gives it to
+one generator Worker per kernel, which every process Worker reaches through
+a channel (`host/src/fork-resume-service.ts`). After a fork, a Worker running
+a program built with `wasm-fork-instrument --resume on-demand`, the default, asks it for
+the code that resumes each saved stack
+([on-demand resume](fork-instrumentation.md#on-demand-resume)).
+The module interface is `WPK_FORK_RESUME_MODULE_*` in
+`crates/program-abi/src/lib.rs`; generator interface 4 takes the stack's
+programs as a list, so two instances of one program on a stack stay
+distinct, and version 5 also generates the call sites of guest-local
+continuations (`WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES`). The kernel embeds the generator, so a host built for another
+interface fails its first on-demand resume at the generator's version check.
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK` and the program
+digest, so programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.fork-resume.v1` extension
+
+An on-demand program declares the
+[program extension](program-extensions.md#fork-resume-version-1)
+`kandelo.fork-resume.v1` by importing its frame storage from it instead of
+`env`. It imports none of the replay frame imports
+(`env.__wpk_fork_frame_reserve/commit/next/peek` and the fork-tables resume
+peek) and no longer exports the fork-tables resume table. Package
+installation and the hosts accept the on-demand capability bit only beside
+that declaration, and a host without the extension refuses such a program
+before instantiation. Every program-surface section, the program digest and
+`HOST_ADAPTER_VERSION` are unchanged, so replay programs, including every
+program built before on-demand resume became the default, run as before. Programs built with `--resume on-demand` before the extension
+carry the bit without the declaration and are refused; reinstrument them.
+
+### The `kandelo.continuation-resume.v1` extension
+
+A program that suspends guest-local continuations but cannot fork declares
+the [program extension](program-extensions.md#continuation-resume-version-1)
+`kandelo.continuation-resume.v1` when it resumes them on demand. It carries
+no fork surface, so the fork capability bit does not apply to it. A host
+without the extension refuses it before instantiation. The generator now
+indexes a program without a capabilities section when its map names
+continuations; its interface, the program digest, the base snapshot and
+`HOST_ADAPTER_VERSION` are unchanged. Programs instrumented earlier carry
+their replay code and run as before.
+
+### Host adapter 68
+
+The `kernel_rootfs_mkdir_parents` export is removed. The browser host writes
+its per-session TLS root only into an image's existing `/etc/ssl/certs`, so
+it no longer creates directories in the kernel-owned root.
+`kernel_exchange_commit` returns `-ENXIO` when the exchange is not mounted.
+Programs keep ABI 56 and its digest. Rebuild the kernel and host together.
+
+### Host adapter 69
+
+The kernel runs `memory.atomic.notify` on the PCM transport's `state` word each
+time it changes that word. The transport's layout and field meanings are
+unchanged. Hosts wait on the word instead of polling the transport while no
+audio plays, so a kernel without
+the notify would leave the device silent. Programs keep ABI 56. Rebuild the
+kernel and host together.
+
+### The `kandelo.continuation-resume.v2` extension and host adapter 70
+
+A program that suspends guest-local continuations now declares the
+[program extension](program-extensions.md#continuation-resume-version-2)
+`kandelo.continuation-resume.v2`, whether or not it can fork. Its resume map
+sets a new flag, `WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS`, and names what
+resuming one saved function at a time needs. The map's version and every other
+entry are unchanged, so programs that only fork are byte for byte what they
+were. Programs built for `kandelo.continuation-resume.v1`, or that import
+`__kandelo_continuation_sites_v1` from `kandelo.fork-resume.v1`, keep their
+flag and the resume code it asks for, and run as before. A host without the
+extension refuses a new program before instantiation.
+
+The generator in the kernel reads both flags. Generated code for a new
+program also imports a tag that marks the host's own exceptions
+(`WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`), so its interface is version 6
+and `HOST_ADAPTER_VERSION` advances from 69 to 70. Programs keep ABI 56.
+Rebuild the kernel and host together.
+
+### Host adapter 71
+
+The kernel keeps anonymous `MAP_SHARED` regions coherent, as it already did
+SysV segments and its own files. After `mmap` of one, the host registers it
+through the new export `kernel_shared_mapping_anonymous_track(pid, addr, len,
+writable, memory_len)`, and unmaps it and fails the call if that refuses. The
+existing `kernel_shared_mapping_*` exports then cover it, and
+`kernel_shared_mapping_sync_process` reconciles it at a syscall's entry as
+well as its completion. The host no longer holds a copy of its bytes. Programs
+keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 72
+
+The kernel carries the retirement checks rewriter (`crates/retirement-checks`,
+built by `crates/kernel/build/private_module.rs`) and exports its location
+through the required exports `kernel_retirement_checks_module32_ptr` and
+`kernel_retirement_checks_module32_len`. The host keeps
+a **retirement word** in the eight bytes after each thread's channel
+(`wasm_posix_shared::retirement`), in the channel's last page, which nothing
+used. It stores the channel's address there when it prepares the channel. When
+it retires a thread that runs guest code, it stores the reason in the four
+bytes after the word and then clears the word. A JavaScriptCore host runs the
+programs it loads through the rewriter, whose checks read the word
+([Ending Workers on JavaScriptCore](in-thread-kernel.md#ending-workers-on-javascriptcore)).
+Programs neither read nor write the word and are not built differently, so
+they keep ABI 56 and need no rebuild. Rebuild the kernel and host together.
+
+### Continuations through side modules and host adapter 73
+
+A guest-local continuation can suspend while functions of `dlopen`ed side
+modules are on its stack. Two new
+[program extensions](program-extensions.md#continuation-resume-version-3)
+declare what that needs. `kandelo.continuation-resume.v3` replaces version 2
+in programs instrumented now: a request for resume functions names the module
+instance they belong to. `kandelo.continuation-library.v1` is what every
+wasm32 side module that resumes on demand imports from the program. A side
+module's resume map sets a new flag,
+`WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`. The map's version is
+unchanged, and main programs without continuations are byte for byte what they
+were.
+
+Programs and side modules built earlier run as before, in any combination, and
+a continuation that suspends in a side module when either was built earlier
+ends the process with an error naming the module. A host without the
+extensions refuses a new program or side module before instantiation. The
+generator in the kernel reads the new flag, so `HOST_ADAPTER_VERSION` advances
+from 72 to 73. Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Ending in-thread sleeps at teardown and host adapter 74
+
+A host that ends a process must also end the sleep of each thread that is
+asleep in an in-thread call. `kernel_direct_teardown_task(pid, tid)` does that
+and returns whether the thread slept
+([Exits and the doorbell](in-thread-kernel.md#exits-and-the-doorbell)). It
+replaces `kernel_direct_wake_process`, which no host called.
+`HOST_ADAPTER_VERSION` advances from 73 to 74. Programs keep ABI 56. Rebuild the
+kernel and host together.
+
+### Host adapter 75
+
+`kernel_rootfs_export_image(slot, portable) -> i32` writes the live `/` as a
+KIFS v3 volume through the positioned-storage imports and returns zero or a
+negative errno. Until host adapter 77, zero meant that the kernel had opened
+the volume again and checked every block of it. `slot` names the storage: 0 is
+the active one, 1 the target and 2 the compaction one, and the host passes one
+that the mounted computer does not use. `portable` is 1 for an image that
+starts on another deployment. The kernel then asks
+`host_resolve_export_lazy_url` for an address of each file that is not present
+and does not wait for programs to stop.
+
+It replaces `kernel_rootfs_export_container_read`,
+`kernel_rootfs_export_container_cancel`, `kernel_rootfs_export_portable_read`
+and `kernel_rootfs_compact_kifs_v3`. A volume's parts are written out of order,
+so it needs storage and cannot be a stream.
+
+`kernel_rootfs_install_image(id0 … id7) -> i32` makes a new computer's disk of
+the loaded image, which must be a KIFS v3 volume (`EOPNOTSUPP` otherwise). The
+active storage receives a copy with the given identity and the
+compaction storage its empty redo journal. Both must be empty. The host mounts
+the pair afterwards with `kernel_rootfs_mount_kifs_v3_journaled`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 76
+
+`kernel_rootfs_install_image` keeps its signature and accepts more. The loaded
+image may be in the older format, which it converts into empty active storage.
+The active storage may also already hold the bytes of the loaded KIFS v3 image,
+which it then checks and makes the disk without copying them (`EEXIST` for an
+older image, which cannot become a disk in place).
+
+`kernel_rootfs_prepare_directory(path, path_len, mode, uid, gid) -> i32` gives
+a directory of `/` an owner and a mode, and makes it and the directories above
+it if they are missing. It returns zero or a negative errno: `ENOTDIR` for an
+entry of another kind, `EROFS` for a scratch path.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 77
+
+Two exports keep their signatures and promise less, because each block of a
+file is checked when it is read.
+
+When `kernel_rootfs_export_image` returns zero, the volume is written and
+flushed and both of its superblocks were read back. The kernel checked each
+file block when it copied it, and does not read the copy again. A tree that was
+not in a KIFS v3 volume before is still compared with the new volume when
+`portable` is 0.
+
+When `kernel_rootfs_install_image` returns zero, the tree of a KIFS v3 image is
+checked and its file blocks are not. A damaged block gives `EIO` to the program
+that reads it. An older image is still compared with the disk made from it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 78
+
+`kernel_overlay_activation_codec` operation 32 says whether no install of a
+saved computer's disk ever finished. Its input is 4 bytes of flags, 4 zero
+bytes and one activation record (zeros when there is none). Flag 1 says that
+the record is there, 2 that an install's files are, beyond an image in the
+first volume, and 4 that a journal in the format before KIFS is. The result is
+1 when the host may remove the disk and install it again, and 0 otherwise.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 79
+
+The kernel decides how a program ends. The host reports what it saw through
+`kernel_program_report` and performs the effects it answers with. Both are
+lists of 32-byte records, whose kinds and fields are in
+`shared::program_control` and, for JavaScript, in the generated
+`PROGRAM_CONTROL`. When the answer fills the host's buffer, an empty report
+returns the rest.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 80
+
+The kernel reads and checks what `execve` and `execveat` ask for:
+
+- `kernel_exec_request_begin(pid, caller_tid, dirfd, path, argv, envp, flags)`
+  takes addresses in the caller's memory and returns a token, or the errno the
+  caller gets.
+- `kernel_exec_request_read(pid, token, kind, index, out, out_len)` copies one
+  entry of the checked request. The kinds are those of
+  `kernel_process_metadata_read` and two more: the pathname as given, and the
+  program's full name. Those two come in pieces of up to 64 KiB.
+- `kernel_exec_request_end(pid, token)` releases it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 81
+
+The kernel finds the program an exec request asks for, reads it, follows a
+script to its interpreter and judges the result. The host waits when bytes are
+still arriving, compiles, and commits.
+
+- `kernel_exec_request_resolve(pid, token, expected_abi)` returns the retained
+  target, `-EAGAIN` while bytes are arriving, or the errno the caller gets.
+- `kernel_exec_request_first(pid, path, path_len)` makes the request for the
+  first program of a process the host created, with the arguments that process
+  has. `kernel_exec_request_of_spawn(parent_pid, child_pid)` returns the one
+  that `kernel_spawn_process` now makes for its child.
+- `kernel_exec_request_resolve_image(pid, token, path, path_len)` retains and
+  reads a possible memory-group build of the program.
+- `kernel_exec_request_end(pid, token)` also gives up the request's files. A
+  committed or cancelled target ends its request itself.
+- A commit gives the program the request's `argv` and environment, so the host
+  does not set them again.
+- `kernel_exec_request_read` has a kind for the reason of a refusal instead of
+  the pathname.
+- `kernel_exec_target_read(pid, target, offset, out, out_len)` takes one 64-bit
+  offset and copies bytes the kernel already holds.
+
+`kernel_exec_target_prepare`, `kernel_spawn_exec_target_prepare`,
+`kernel_exec_target_admit` and `kernel_process_metadata_read` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 82
+
+`kernel_exec_request_resolve` also judges the fork-instrumentation contract, so
+the host does not check a program itself before it launches it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 83
+
+The kernel hands out the memory of each thread. The host passes a program's
+thread limit and TLS size to `kernel_configure_thread_slots`, gets a slot
+with each new thread and returns it with `kernel_give_back_thread_slot`.
+`kernel_reserve_host_region` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 84
+
+The kernel reads and checks what `clone` asks for. `kernel_thread_create`
+takes the request out of the caller's channel, makes the thread with its slot
+and tells the host how to start it. `kernel_thread_launch_failed` undoes a
+thread that could not be started. `kernel_take_vfork_slot` hands out the slot
+of a `vfork` child. `kernel_clone` and `kernel_take_thread_slot` are gone, and
+`SYS_CLONE` through `kernel_handle_channel` fails with `ENOSYS`, as `fork`
+does.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 85
+
+The kernel decides where everything goes in a process's memory. The host asks
+with `kernel_exec_target_layout`, or with `kernel_host_program_layout` for a
+program it holds as bytes, and makes a memory of the size it is told. A commit
+installs the layout, and a `fork` child inherits it. These are gone, because
+the kernel no longer needs to be told: `kernel_configure_thread_slots`,
+`kernel_psync_admit_image`, `kernel_set_brk_base`, `kernel_set_brk_limit`,
+`kernel_set_mmap_base` and `kernel_set_process_pointer_width`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 86
+
+The kernel decides when a program gets memory. `kernel_program_report` takes
+new facts about memories (`MEMORY_LIMITS` to `MEMORY_COLLECTED`) and answers
+with `MAKE_MEMORY` or `REFUSE_MEMORY`. A host has to report its limits before
+it starts the first program, and to ask before it makes a memory.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 87
+
+The kernel grows a process's memory before it hands out addresses there, clears
+what was used before, and moves the bytes of an `mremap`. Three imports do
+that: `host_proc_grow_memory` returns the size from before, and
+`host_proc_clear_memory` and `host_proc_copy_memory` return 0 or a negated
+errno. A host does nothing more after `mmap`, `brk` or `mremap`. Programs in a
+memory group are not affected.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 88
+
+The kernel finishes three more calls itself:
+
+- `mmap` of a file reads the file into a private mapping. The host only fills
+  a `MAP_SHARED` mapping of a file whose bytes it has.
+- `shmat` is an ordinary system call whose result is an address. These exports,
+  with which a host attached a segment in steps, are gone:
+  `kernel_ipc_shmat`, `_for_process` and `_for_task`;
+  `kernel_ipc_shm_record_mapping_for_process` and `_for_task`;
+  `kernel_ipc_shm_lookup_mapping_for_task`; `kernel_ipc_shmdt_addr`, its
+  `_for_process` and `_for_task`; `kernel_ipc_shmdt_for_process` and
+  `_for_task`; `kernel_ipc_shm_read_chunk` and `_write_chunk`; and
+  `kernel_shared_mapping_sysv_track`, `_sync_segment`, `_publish_mapping` and
+  `_drop_mapping`.
+- `kernel_thread_create` and `kernel_take_vfork_slot` return a slot whose
+  memory exists and is clear. The host used to grow and clear it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 89
+
+The kernel runs `posix_spawn`. `kernel_launch_spawn(pid, caller_tid, path,
+path_len, blob, blob_len, pid_out)` reads the request and returns the wait of
+the caller, as a call that parks does, or a negated errno. The kernel then
+makes the child, finds its program, commits it, writes the pid and ends the
+wait. What only a host can do comes as effects of `kernel_program_report`
+(`AWAIT_CONTENT`, `CHILD`, `TRY_IMAGE`, `PREPARE`, `START` and `DROP`), which it
+answers with `CONTENT`, `IMAGE_TRIED`, `PREPARED` and `STARTED`. A host makes a
+report, which may be empty, after each call that can begin a launch.
+
+The exchange agent starts in the same way: `kernel_exchange_activate` returns 1
+when it began a launch, not the pid. These are gone: `kernel_spawn_process`,
+`kernel_exec_request_of_spawn`, `kernel_spawn_exec_commit`,
+`kernel_publish_spawn_child`, `kernel_exchange_agent_failed`, and
+`kernel_spawn_exec_target_prepare_handle`, which nothing used.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 90
+
+The kernel runs `execve`, `execveat` and the first program of a process as it
+runs `posix_spawn`. `kernel_launch_exec(pid, caller_tid, dirfd, path, argv, envp,
+flags)` returns the wait of the caller, which ends with its program if the exec
+succeeds. `kernel_launch_first(pid, path, path_len)` launches a file for a
+process that the host made, and returns the exec request. The host makes a
+program report after either.
+
+`START` says in `c` whether the program takes the place of another one. `DROP`
+says in `a` what became of the process (`ended`, `removed` or `stays`) and in
+`b` the errno. After a first program that did not start, the host can read the
+reason from the request and removes the process.
+
+`kernel_exec_request_caller(pid, request)` returns the thread that execs. These
+are gone, because the kernel does all of it: `kernel_exec_request_begin`,
+`_first`, `_resolve` and `_end`; `kernel_exec_target_backend`;
+`kernel_exec_commit` and `kernel_initial_exec_commit`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 91
+
+The kernel runs `fork` and `vfork` in the same way.
+`kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes)` returns
+the wait of the caller, which ends with the child's pid. The last two arguments
+are what a `vfork` child needs in its parent's memory, as the parent measured it.
+
+After `CHILD` comes the new effect `FORK` with the mode in `a`.
+`kernel_fork_launch(program, out, len)` writes the details
+(`fork_launch_contract`): where the caller saved its stack, the start routine and
+argument of the thread that forked, if it was not the main one, and the slot a
+`vfork` child works in. The host answers with `PREPARED` once the child's Worker
+stands where its parent forked. `START` lets it go on. After a `vfork`, the host
+reports the new fact `RETURNED` when the child has execed or ended, or `a` 0 if
+nobody can tell whether it still uses the memory. The effect `CONTAIN` then ends
+both processes.
+
+These are gone: `kernel_fork_process`, `kernel_fork_launch_errno`,
+`kernel_clear_fork_child`, `kernel_take_vfork_slot` and
+`kernel_reserve_host_region_at`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 92
+
+The kernel keeps the threads of a stopped process waiting. The host asks
+`kernel_hold_if_stopped(pid, tid)` before it serves a request, and before it
+gives a thread the answer to one. 0 lets the thread go on. Otherwise the result
+is the generation of a wait, which `kernel_drain_wait_completions` ends with the
+new flag `FLAG_CONTINUED` (8) when the process goes on. The host then serves the
+request, or gives the answer it kept. Until then,
+`kernel_drain_wait_completions` keeps back what the process waited for.
+
+While a process is stopped, `kernel_settle_wakeup_events` adds `SETTLED_STOPPED`
+to its count, so a host can ask only then. Hosts no longer track which processes
+are stopped.
+
+The kernel sends the parent SIGCHLD for a stop and a continue, with the child
+and `CLD_STOPPED` or `CLD_CONTINUED` in its `siginfo_t`. `kernel_has_sa_nocldstop`
+is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 93
+
+The kernel reports every process that ends. `kernel_drain_wait_completions`
+returns a record with the new flag `FLAG_ENDED` (16). `pid` is the process,
+`value` its exit status or 128 and the signal that ended it, and `tid` the
+parent it had. The record comes before the completions of others that the exit
+decided. Hosts no longer look for ended processes after a signal, nor remember
+which they have seen.
+
+Taking the record publishes the exit. A host calls `kernel_publish_process_exit`
+only for programs in memory groups. `kernel_get_process_exit_published` and
+`kernel_direct_take_exited` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.resume-map.v1` extension and host adapter 94
+
+A program or side module that resumes on demand now carries a smaller resume
+map, version 7, and says so by importing the
+[program extension](program-extensions.md#resume-map-version-1)
+`kandelo.resume-map.v1`. The map no longer records where the code that
+restores each frame's operands starts, which the generator finds by the rule
+the instrumenter follows and checks
+([on-demand resume](fork-instrumentation.md#on-demand-resume)); it writes
+function indices as gaps and saved locals as runs.
+
+The generator in the kernel reads versions 6 and 7, so programs built earlier
+run as before, also beside side modules built later and the reverse. A host
+without the extension refuses a new program before instantiation.
+`HOST_ADAPTER_VERSION` advances from 93 to 94. Every program-surface section
+and the program digest are unchanged, so programs keep ABI 56. Rebuild the
+kernel and host together.
+
+### Host adapter 95
+
+A program that needs more memory than the machine has left waits while other
+programs are ending, and is refused only when none is. So a host may ask for
+memory at any time and never waits for earlier programs itself. It answers
+`RELEASE_MEMORY` with the new fact `MEMORY_RELEASED`: until then the kernel
+takes the program for one that still has its memory.
+
+`END_WORKER` no longer says whether the Worker's fence came. Hosts used it
+only to choose how long to wait after they ended a Worker, and a wait proves
+nothing that the kernel could use.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 96
+
+Rust 1.102 lays out the kernel's static data in slightly less space, so the
+kernel's imported memory starts at 36 pages instead of 37. Hosts read that
+minimum from the kernel module, so none needs a code change.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 97
+
+The kernel tells the host how a request to a device ended. It queues a record
+(`device_notice_wire`) that the host takes with `kernel_take_device_notices`
+when a wake record names the reserved index `deviceNotice`. The clipboard is
+the first user: `kernel_clipboard_offer` now takes a timeout, and
+`kernel_clipboard_await_guest_text` asks for the desktop's next selection.
+`kernel_clipboard_ack` and `kernel_clipboard_guest_generation`, which the host
+polled, are gone. The clipboard exports are required.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 98
+
+The kernel takes keyboard events as the host saw them. `kernel_input_report`
+reads `host_input_wire` records: a key's position and value, modifier flags, the
+end of a paste, or the loss of the keyboard. `KDSKBMODE` now has its effect. It
+used to succeed without one, while hosts wrote `K_MEDIUMRAW` bytes to the
+terminal of any program that drew on `/dev/fb0`. A program that reads key codes
+from its terminal has to ask for them.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 99
+
+The kernel takes pointer and wheel events as the host saw them, through the
+same `kernel_input_report`: where the pointer is on a screen of a given size or
+how far it moved, with a snapshot of its buttons. It makes the events of
+`/dev/input/event1` and the packets of `/dev/input/mice` from them. A record can
+also carry an evdev event of another machine. `kernel_input_event`,
+`kernel_inject_mouse_event` and `kernel_set_input_canvas_dims` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 100
+
+The kernel plays the sound device itself where the host does not:
+`kernel_pcm_claim_transport` takes `PCM_TRANSPORT_SILENT` in place of the retired
+pull mode, and the device's next period counts in `kernel_wait_next_timeout_ns`. Each
+change of the device's state is a device notice of kind `audioState`.
+`kernel_pcm_clock_update`, `kernel_drain_audio`, `kernel_audio_sample_rate`,
+`kernel_audio_channels` and `kernel_audio_pending` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 101
+
+The kernel runs the GPU device's worker. Two kinds of device notice carry its
+orders and its state (`gpuWorker`, `gpuState`), and the host answers with
+`kernel_kgpu_worker_event`. `kernel_kgpu_attach` says at init what the host can
+run. `kernel_kgpu_restart`, `kernel_kgpu_state` and `kernel_kgpu_backing` are new.
+`kernel_kgpu_drain` and `kernel_kgpu_complete` take the worker's generation first.
+The restart delay, both watchdogs, and the vblanks of a device that is down count
+in `kernel_wait_next_timeout_ns`. Gone are `kernel_kgpu_reset`,
+`kernel_kgpu_watchdog`, `kernel_kgpu_set_renderer`, `kernel_kgpu_executor_ready`,
+`kernel_kgpu_set_display`, `kernel_memory_group_serves_gpu`, `kernel_vblank`,
+`kernel_vblank_elapsed` and `kernel_kms_take_vblank_wake`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 102
+
+`kernel_kgpu_readback` tells the host where the bytes of a GPU worker's readback go.
+The kernel holds a completion back until the readbacks before it have come in, so a
+host passes completions on as they come. `kernel_kgpu_complete` with no records
+applies those that waited.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 103
+
+The kernel owns the position of every host file. `host_seek` and
+`host_append_position` are gone. `host_append(handle, pointer, length)` writes
+at the end of the file as the host's own `O_APPEND` does and returns how much
+it wrote. `host_openat` gets `O_CREAT` only together with `O_EXCL`, and never
+`O_TRUNC`; `O_APPEND` tells the host to expect appends, and `host_pwrite`
+still writes where it is told.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 104
+
+The kernel keeps the mode, owner and times guests give host files.
+`host_fchown` and `host_fchownat` are gone. `host_fchmod` and `host_fchmodat`
+return 0 when the file's native change time is now that of the change and 1
+when it is not. `host_utimensat` always gets two explicit times.
+`kernel_set_mount_root_attributes(handle, mode, uid, gid)` sets what guests see
+on a mounted directory itself.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 105
+
+The kernel refuses `rename` and `link` between two mounts with `EXDEV` before
+it asks the host. `kernel_get_cwd`, `kernel_get_fd_path` and
+`kernel_get_dirfd_path` are gone: no host resolves a guest path.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 106
+
+`kernel_rootfs_check_image(length_low, length_high, digest_words...)` returns 1
+for an image of that length and SHA-256 digest and 0 for a damaged one. A host
+with a digest calls it before `kernel_rootfs_load_image`.
+`kernel_rootfs_storage_digest(slot, pointer, length)` writes the digest of what
+a storage slot holds, such as an exported image. `host_image_read` may return
+fewer bytes than asked for; the kernel caches what it reads.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 107
+
+`kernel_rootfs_set_foreign_mount_roots` is called once, before the image is
+loaded, and also says what the kernel must not serve itself, so
+`kernel_rootfs_set_foreign_prefixes` is gone. It returns `-EINVAL` for a mount
+point that is not a canonical absolute path, is given twice, or that a scratch
+mount would hide.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 108
+
+The kernel decides how often to fetch a deferred file and how long to wait.
+`host_resolve_resource` is one try and returns how many milliseconds of local
+work may come first; `kernel_resolve_data` with no bytes says that work is
+done. `kernel_resolve_end(request, status, retry_after_ms)` ends the try;
+`0xffffffff` means the source asked for no pause. `host_kernel_alarm(ms)` asks
+for a `kernel_background_step` at that time, and bit 4 of `host_kernel_wake`
+says nothing is left to wait for. `host_resolution_failed(pointer, length,
+errno)` replaces `host_resolution_rejected`; errno 0 means the bytes failed
+their check. `kernel_resolve_restart` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 109
+
+The kernel decides which files are a saved computer's KIFS disk and in what
+order they change. `kernel_disk_open(flags, base words...)` opens or makes a
+disk and `kernel_disk_compact()` compacts it; both end with
+`host_disk_done(operation, how, detail)`. `kernel_disk_maintain()` writes
+changes back and compacts a disk that has grown enough. `kernel_disk_stop()`
+returns 1 while an operation is under way. The kernel names files through
+`host_disk_open`, `_remove` and `_list`, and has the image loaded with
+`host_disk_load_image`; the host answers with `kernel_disk_reply(request,
+answer)`, after one `kernel_disk_name` for each listed file. `host_disk_len`,
+`_read`, `_write`, `_flush`, `_truncate`, `_close` and `_flush_names` act at once
+on the handles those answers gave. `shared::disk_contract` has the flags and
+outcomes. This replaces `kernel_rootfs_install_image`,
+`kernel_rootfs_mount_kifs_v3_journaled`, `kernel_rootfs_kifs_compaction_needed`
+and the KIFS handoff exports.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 110
+
+The kernel also opens, converts and compacts the older journal of a saved
+computer through `kernel_disk_open` and `kernel_disk_compact`, with four new
+flags (`OPEN_FIXED` and `OPEN_UPGRADE*`). The exports that enabled, converted,
+checkpointed and compacted a journal or staged a KIFS copy of it are gone, and so
+are the fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` and
+`kernel_rootfs_storage_digest` take the handle of an open file, not a storage
+slot.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 111
+
+The positioned image module checks that a saved computer started from an image
+with `sm_saved_computer_check(digest words...)`, and reads its files through the
+same `host_disk_*` imports, `sm_disk_name` and `sm_disk_reply`. `sm_image_policy`
+replaces `sm_overlay_activation_codec` and keeps only its digest and
+image-binding operations. `kernel_overlay_activation_codec` is gone with the
+packed records it read.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 112
+
+Images and disks from before KIFS v3 are no longer read. An image in one of
+those formats gives `EOPNOTSUPP`, and `kernel_disk_open` of such a computer ends
+with `DONE_OLDER_FORMAT` and changes none of its files. The flags for the older
+journal are gone, so `OPEN_HAS_BASE` is now 8 and `OPEN_NOSUID` 16.
+`kernel_rootfs_load_persistent_image` and the three
+`kernel_rootfs_*journal_state*` exports are gone.
+
+In the image module, `sm_saved_computer_check` is gone with its imports, and
+`sm_image_policy` keeps only its digest operations.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 113
+
+`kernel_rootfs_mount_kifs_v3`, which mounted a bare volume file, is gone. A
+host loads an image or opens a saved computer.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

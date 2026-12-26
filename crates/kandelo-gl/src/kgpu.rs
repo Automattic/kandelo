@@ -117,10 +117,12 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "wasm32")]
 unsafe extern "C" {
-    /// libc's signal checkpoint (`libc/glue/channel_syscall.c`): one
-    /// ordinary channel request, whose completion runs a pending caught
-    /// handler through libc's trampoline.
-    fn __wasm_posix_signal_checkpoint();
+    /// One ordinary channel request, whose completion runs a pending caught
+    /// handler through libc's trampoline. It is what libc's own checkpoint,
+    /// `__wasm_posix_signal_checkpoint`, does. WHY not that function: libc
+    /// keeps its `__wasm_posix_*` helpers out of a program's dynamic symbol
+    /// index, so the shared driver could not bind it.
+    fn getpid() -> i32;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -131,8 +133,8 @@ const EINVAL: i32 = 22;
 ///
 /// The import is completed by the process worker's JavaScript, not by
 /// libc's syscall trampoline, so a caught signal is left pending when the
-/// kernel ends a kgpu park with `-EINTR` (defect D1). Running libc's
-/// checkpoint here runs its handler before the caller sees `-EINTR`, as a
+/// kernel ends a kgpu park with `-EINTR` (defect D1). An ordinary system
+/// call here runs its handler before the caller sees `-EINTR`, as a
 /// Linux handler runs before an interrupted ioctl returns. Without it the
 /// handler would wait for the program's next libc call, and a re-issued
 /// kgpu call would meet the same pending signal and answer `-EINTR` again,
@@ -141,7 +143,7 @@ const EINVAL: i32 = 22;
 fn raw<T>(op: i32, arg: &mut T) -> i32 {
     let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
     if r == EINTR {
-        unsafe { __wasm_posix_signal_checkpoint() };
+        unsafe { getpid() };
     }
     r
 }

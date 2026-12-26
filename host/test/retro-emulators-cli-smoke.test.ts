@@ -17,11 +17,13 @@
  * tests skip when the package has not been built.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRecords, hostKeyPress } from "../src/input/host-input";
+import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
 const CORES = [
   { program: "fceumm", core: /FCEUmm/i },
@@ -104,14 +106,14 @@ describe("retro-emulators CLI", () => {
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     const EV_SYN = 0x00, EV_KEY = 0x01, SYN_REPORT = 0x00;
     const KEY_ESC = 1, KEY_LEFTCTRL = 29, KEY_C = 46, KEY_F2 = 60, KEY_F4 = 62;
-    const tap = (kernel: { injectInputEvent(d: 0 | 1, t: number, c: number, v: number): void }, ...keys: number[]) => {
+    const tap = (kernel: { reportInput(records: Uint8Array): void }, ...keys: number[]) => {
       for (const key of keys) {
-        kernel.injectInputEvent(0, EV_KEY, key, 1);
-        kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        kernel.reportInput(evdevRecords([0, EV_KEY, key, 1]));
+        kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       }
       for (const key of [...keys].reverse()) {
-        kernel.injectInputEvent(0, EV_KEY, key, 0);
-        kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        kernel.reportInput(evdevRecords([0, EV_KEY, key, 0]));
+        kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       }
     };
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -155,6 +157,43 @@ describe("retro-emulators CLI", () => {
       expect(result.stderr, detail).toMatch(/^Keys for FCEUmm:$/m);
     } finally {
       if (timer !== undefined) clearInterval(timer);
+    }
+  }, 90_000);
+
+  // From a terminal it asks for key codes (KDSKBMODE) and gives the terminal
+  // back as it was, so no key of the game reaches the shell.
+  it.skipIf(!nes || !rom || !existsSync(rom))("in a terminal it reads key codes, and Ctrl+C quits", async () => {
+    const image = KandeloImageFs.create();
+    image.setImageCapacity(4 * 1024 * 1024);
+    ensureDirRecursive(image, "/roms");
+    ensureDirRecursive(image, "/tmp", 0o1777);
+    ensureDirRecursive(image, "/home/player", 0o777);
+    writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
+    let output = "";
+    const host = new NodeKernelHost({
+      rootfsImage: await image.saveImage(),
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
+    });
+    const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);
+    const press = (code: string) => host.reportInput(hostKeyPress(code, true));
+    try {
+      await host.init();
+      const program = readFileSync(nes!);
+      const exit = host.spawn(
+        program.buffer.slice(program.byteOffset, program.byteOffset + program.byteLength) as ArrayBuffer,
+        ["fceumm", "/roms/240pee.nes"],
+        { pty: true, env: ["HOME=/home/player"] },
+      );
+      await printed("[retro] running");
+      press("F2");
+      await printed("[retro] saved state:");
+      press("ControlLeft");
+      press("KeyC");
+      expect(await exit, output).toBe(0);
+      expect(output).toContain("[retro] quit");
+      expect(output).not.toContain("[retro] keyboard:");
+    } finally {
+      await host.destroy().catch(() => {});
     }
   }, 90_000);
 
@@ -235,8 +274,8 @@ describe("retro-emulators CLI", () => {
           timer = setInterval(() => {
             if (Date.now() - started < 2_000) return;
             for (const [key, value] of [[KEY_LEFTCTRL, 1], [KEY_C, 1], [KEY_C, 0], [KEY_LEFTCTRL, 0]]) {
-              kernel.injectInputEvent(0, EV_KEY, key, value);
-              kernel.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+              kernel.reportInput(evdevRecords([0, EV_KEY, key, value]));
+              kernel.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
             }
           }, 250);
         },

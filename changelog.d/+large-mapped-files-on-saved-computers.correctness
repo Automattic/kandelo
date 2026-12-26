@@ -1,0 +1,1 @@
+**Programs can write large files through memory mapping on computers stored in the browser.** When a mapped file was tens of megabytes, the write could fail with an I/O error once the disk's journal filled. The guest Swift compiler hit this every time it linked a program in the shell. The write now waits for the journal to empty and then finishes.

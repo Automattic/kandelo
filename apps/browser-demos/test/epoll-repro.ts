@@ -21,7 +21,6 @@ import {
   STRUCT_SIZE_WASM_EPOLL_EVENT,
   WASM_EPOLL_EVENT_DATA_OFFSET,
 } from "../../../host/src/generated/abi.ts";
-import { VirtualPlatformIO } from "../../../host/src/vfs/index.ts";
 import { BrowserTimeProvider } from "../../../host/src/vfs/time.ts";
 import { readFileSync } from "fs";
 
@@ -46,7 +45,7 @@ async function main() {
   // No host mounts: the repro exercises epoll over kernel objects and touches
   // no files. The kernel owns `/` (its rootfs, tmpfs scratch mounts and devfs)
   // without any host backend.
-  const io = new VirtualPlatformIO([], new BrowserTimeProvider());
+  const io = new BrowserTimeProvider();
 
   const kw = createCentralizedKernelWorkerTestDouble({
     config: {

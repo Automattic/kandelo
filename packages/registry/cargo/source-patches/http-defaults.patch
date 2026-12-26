@@ -1,6 +1,12 @@
---- a/src/cargo/util/network/http.rs
-+++ b/src/cargo/util/network/http.rs
-@@ -80,7 +80,7 @@
+# Purpose: default HTTP multiplexing to whether the linked curl has HTTP/2.
+# Reason: Cargo turns multiplexing on by default, and Kandelo's libcurl
+#   supports HTTP/1.1 only.
+# Justification: upstream portability. It is a default: an explicit
+#   http.multiplexing setting still wins.
+# Exit: drop when Kandelo's libcurl supports HTTP/2, or Cargo checks it.
+--- a/src/util/network/http.rs
++++ b/src/util/network/http.rs
+@@ -56,7 +56,7 @@
          } else {
              format!("cargo/{}", crate::version())
          };

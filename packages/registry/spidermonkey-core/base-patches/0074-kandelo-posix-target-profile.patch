@@ -10,7 +10,9 @@
 # or a supported configuration supplies the same identity without changing
 # engine algorithms.
 #
-# The SDK refreshes config.sub during source staging.
+# The SDK refreshes config.sub during source staging. It canonicalizes
+# Kandelo as `<arch>-unknown-kandelo-musl`, so the OS test also accepts
+# `kandelo-<libc>`, as GNU config spells `linux-musl`.
 # Retained provisionally; see README.md: Future work: platform omissions.
 
 --- a/python/mozbuild/mozbuild/configure/constants.py
@@ -45,7 +47,7 @@
      if "android" in os:
          canonical_os = "Android"
          canonical_kernel = "Linux"
-+    elif os == "kandelo":
++    elif os == "kandelo" or os.startswith("kandelo-"):
 +        canonical_os = canonical_kernel = "Kandelo"
      elif os.startswith("linux"):
          canonical_os = "GNU"

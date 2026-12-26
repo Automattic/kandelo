@@ -47,7 +47,7 @@ export function useBootableImageExport(host: KernelHost) {
       void retained.current?.release().catch(() => {});
       retained.current = result;
       setArtifact(result);
-      return { name: result.name, bytes: result.file.size, sha256: result.sha256, downloadReady: true };
+      return { name: result.name, bytes: result.file.size, downloadReady: true };
     } catch (cause) {
       if (!operation.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
       throw cause;
@@ -119,8 +119,8 @@ export function BootableImageExportDialog({ image }: { image: ImageExport }) {
     </header>
     <p>Save a bootable copy of this computer’s filesystem as a Kandelo disk (.kandelo-disk).</p>
     {image.busy && <div role="status">
-      <p>{progress?.phase === "verifying" ? "Verifying the staged image…" : "Capturing the root filesystem…"}</p>
-      <progress aria-label="Image export progress" max={progress?.total} value={progress?.total ? progress.completed : undefined} />
+      <p>{progress?.phase === "flushing" ? "Finishing the image…" : "Capturing the root filesystem…"}</p>
+      <progress aria-label="Image export progress" />
     </div>}
     {image.artifact && !image.busy && <p>{image.artifact.name} · {image.artifact.file.size.toLocaleString()} bytes</p>}
     {(image.error || saveError) && <p role="alert">{image.error || saveError}</p>}

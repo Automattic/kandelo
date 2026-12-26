@@ -38,8 +38,8 @@
  */
 import { dirname } from "node:path";
 import { NodeKernelHost } from "../../../host/src/node-kernel-host";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { writeVfsBinary, ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
+import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 
 export interface PythonPrewarmOptions {
   /** Absolute VFS directories to compile recursively (stdlib + app). */

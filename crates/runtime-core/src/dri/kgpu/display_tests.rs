@@ -187,7 +187,7 @@ fn flip_completes_at_vblank_applying_its_seq() {
     d.vblank(seq).unwrap();
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
-    // Every vblank ticks the counter, as retire_vblank does.
+    // Every vblank ticks the counter.
     assert_eq!(crate::dri::vblank_count(), before + 2);
     // A vblank reporting a record never queued is malformed.
     assert_eq!(d.vblank(seq + 1), Err(Errno::EINVAL));
@@ -454,7 +454,7 @@ fn restart_replays_display_state() {
     crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
-    d.f.table.kgpu_set_renderer(true);
+    d.f.table.kgpu_set_renderer(&d.f.host, true);
     let ring = d.ring();
     let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
     assert_eq!(kinds, vec![SubmissionKind::BoCreate, SubmissionKind::Display, SubmissionKind::Display, SubmissionKind::Display,
@@ -557,7 +557,7 @@ fn restart_replays_a_kgpu_cursor() {
     let (_, cursor_bo) = d.gpu_cursor();
     d.ring();
     assert!(d.f.table.kgpu_reset(1) >= 0);
-    d.f.table.kgpu_set_renderer(true);
+    d.f.table.kgpu_set_renderer(&d.f.host, true);
     let ring = d.ring();
     let cursor = ring.iter().find(|r| matches!(r.2, Some(DisplayOp::Cursor { .. }))).expect("a replayed cursor");
     assert!(matches!(cursor.2, Some(DisplayOp::Cursor { buffer: 0, .. })), "{cursor:?}");
@@ -565,11 +565,9 @@ fn restart_replays_a_kgpu_cursor() {
 }
 
 #[test]
-fn host_vblank_counts_only_while_device_down() {
-    // Task 8a review M1: on a display machine the kernel worker's timer
-    // vblanks are the down mode's clock only. One that arrives while the
-    // device is up (a tick racing the restart) completes nothing and does
-    // not count; the kernel decides, whatever the host's timer does.
+fn a_vblank_of_its_own_counts_only_while_the_device_is_down() {
+    // Task 8a review M1: the kernel's own vblanks are the down mode's clock
+    // only. While the device is up one completes nothing and does not count.
     let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
@@ -942,5 +940,23 @@ fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
     assert!(kms::flip_pending());
     d.vblank(scanout.0).unwrap();
     assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+}
+
+#[test]
+fn a_lost_context_does_not_stop_the_vblanks() {
+    // A completion names its context, but a vblank names its CRTC. The first
+    // context and the CRTC are both number 1.
+    let (_g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let context = d.f.create();
+    assert_eq!(context, kms::CRTC_ID);
+    d.ring();
+    d.f.lose_with(context, EPROTO);
+    d.vblank(display_seq()).unwrap();
+    d.flip(fb).unwrap();
+    d.ring();
+    d.vblank(display_seq()).unwrap();
     assert_eq!(d.flip_events(), 1);
 }

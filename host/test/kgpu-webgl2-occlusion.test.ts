@@ -5,8 +5,8 @@
 // the WebGL 2 calls answer whether a sample passed, no sooner than WebGL 2
 // gives a result (between tasks), and that segments are released.
 import { describe, expect, it } from 'vitest';
-import { EIO, INITIAL_DRAW_STATE } from '../src/kgpu/backend';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { EIO, INITIAL_DRAW_STATE } from './support/kgpu-webgl-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TRIANGLES = 4, FLOAT = 0x1406, STATIC_DRAW = 0x88e4, OTHER = 0;

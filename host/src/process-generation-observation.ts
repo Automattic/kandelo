@@ -1,4 +1,9 @@
-import type { ProcessGenerationDetachObservation } from "./process-generation-detach";
+/** How an image was given up. */
+export interface ProcessGenerationDetachObservation {
+  readonly leaseDisposition: "quiescent" | "forced";
+  readonly postCommitFailed: boolean;
+  readonly detachDisposition: "removed-or-absent" | "superseded";
+}
 
 /** Correlation within one host instance/kernel realm, not an authority to
  * release Memory. executionId is the authenticated externref process-image ID,

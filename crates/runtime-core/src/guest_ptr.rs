@@ -50,6 +50,10 @@
 //! the kernel, so no `exec` or `exit` can interleave and rebind the pid's
 //! memory. Every caller in this module passes the dispatching pid.
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+
 use wasm_posix_shared::Errno;
 
 use crate::process::HostIO;
@@ -75,6 +79,73 @@ pub fn read_guest_bytes_into_at_any_address(
 ) -> Result<(), Errno> {
     if !buffer.is_empty() && host.proc_read_bytes(pid, addr, buffer) < 0 { return Err(Errno::EFAULT); }
     Ok(())
+}
+
+/// Reads a caller's memory a page at a time, for arguments whose length is
+/// not known before they are read.
+///
+/// WHY whole pages: a string may end just before memory the caller does not
+/// have, so nothing past the page that holds its end may be read. Each byte
+/// used comes from one read of its page unless the reader goes back to it.
+pub struct GuestWindow {
+    page: crate::IoBuffer<u8>,
+    start: Option<u64>,
+}
+
+impl GuestWindow {
+    /// Divides every page size a guest address space can have.
+    const PAGE: usize = 4096;
+
+    pub fn new() -> Result<Self, Errno> {
+        Ok(Self { page: crate::IoBuffer::try_filled(Self::PAGE, 0)?, start: None })
+    }
+
+    /// The bytes from `addr` to the end of its page.
+    fn rest_of_page(&mut self, host: &mut dyn HostIO, pid: i32, addr: u64) -> Result<&[u8], Errno> {
+        let offset = (addr % Self::PAGE as u64) as usize;
+        let start = addr - offset as u64;
+        if self.start != Some(start) {
+            self.start = None;
+            read_guest_bytes_into_at_any_address(host, pid, start, &mut self.page)?;
+            self.start = Some(start);
+        }
+        Ok(&self.page[offset..])
+    }
+
+    pub fn read(
+        &mut self, host: &mut dyn HostIO, pid: i32, mut addr: u64, mut out: &mut [u8],
+    ) -> Result<(), Errno> {
+        while !out.is_empty() {
+            let bytes = self.rest_of_page(host, pid, addr)?;
+            let count = bytes.len().min(out.len());
+            let (now, later) = out.split_at_mut(count);
+            now.copy_from_slice(&bytes[..count]);
+            out = later;
+            addr = addr.checked_add(count as u64).ok_or(Errno::EFAULT)?;
+        }
+        Ok(())
+    }
+
+    /// The string at `addr` without its NUL, or `None` if the first `limit`
+    /// bytes hold no NUL.
+    pub fn c_string(
+        &mut self, host: &mut dyn HostIO, pid: i32, mut addr: u64, limit: usize,
+    ) -> Result<Option<Vec<u8>>, Errno> {
+        let mut string = Vec::new();
+        while string.len() < limit {
+            let bytes = self.rest_of_page(host, pid, addr)?;
+            let bytes = &bytes[..bytes.len().min(limit - string.len())];
+            let end = bytes.iter().position(|&byte| byte == 0);
+            let bytes = &bytes[..end.unwrap_or(bytes.len())];
+            string.try_reserve(bytes.len()).map_err(|_| Errno::ENOMEM)?;
+            string.extend_from_slice(bytes);
+            if end.is_some() {
+                return Ok(Some(string));
+            }
+            addr = addr.checked_add(bytes.len() as u64).ok_or(Errno::EFAULT)?;
+        }
+        Ok(None)
+    }
 }
 
 pub fn zeroed_io_staging(len: usize, limit: usize) -> Result<crate::IoBuffer<u8>, Errno> {

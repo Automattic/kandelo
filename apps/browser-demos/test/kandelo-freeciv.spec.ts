@@ -1728,7 +1728,7 @@ for (const density of [1, 2]) {
       // count of cursor presentations becomes the cursor's position in each
       // frame. The presenter sets three ivec4 uniforms per frame, uSrc,
       // uViewport and uCursorRect, in that order (host/src/kgpu
-      // webgl2-backend.ts); the last one before the frame is taken is the
+      // crates/gpu-executor/src/webgl); the last one before the frame is taken is the
       // cursor plane's rectangle in mode pixels, its top left the pointer
       // less the cursor's hotspot. The program that is current when a frame
       // is taken is the presenter's.

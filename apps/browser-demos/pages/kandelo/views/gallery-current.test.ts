@@ -8,7 +8,7 @@ import type {
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 const SHELL_IMAGE = "https://kandelo.test/products/browser-main-shell.kandelo-disk";
-const NGINX_IMAGE = "https://kandelo.test/products/browser-nginx.kandelo-disk";
+const NGINX_IMAGE = "https://kandelo.test/products/browser-web-stack.kandelo-disk";
 
 function item(id: string, vfsImageUrl?: string): GalleryItem {
   return {

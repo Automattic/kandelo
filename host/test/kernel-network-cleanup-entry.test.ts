@@ -174,24 +174,18 @@ describe("network cleanup entry authority", () => {
             memory: memory41,
             channels: [],
             ptrWidth: pointerWidth,
-            explicitMaxAddr: true,
           }],
           [42, {
             pid: 42,
             memory: memory42,
             channels: [],
             ptrWidth: pointerWidth,
-            explicitMaxAddr: true,
           }],
         ]),
         udpBindings: new Set(["41:7", "42:9"]),
         tcpListenerTargets: new Map([
           [8_000, [{ pid: 41, fd: 4 }]],
           [8_001, [{ pid: 41, fd: 5 }, { pid: 42, fd: 6 }]],
-        ]),
-        tcpListenerRRIndex: new Map([
-          [8_000, 0],
-          [8_001, 1],
         ]),
         tcpVirtualListenerKeys: new Map([
           [8_000, "virtual:8000"],
@@ -256,7 +250,6 @@ describe("network cleanup entry authority", () => {
         .toHaveBeenCalledExactlyOnceWith("virtual:8000");
       expect(finalServer.close).toHaveBeenCalledOnce();
       expect(sharedServer.close).not.toHaveBeenCalled();
-      expect(harness.worker.tcpListenerRRIndex.get(8_001)).toBe(0);
       expect(harness.worker.tcpVirtualListenerKeys.get(8_001))
         .toBe("virtual:8001");
       expect(harness.worker.tcpListeners.get("42:6")?.server)
@@ -313,7 +306,6 @@ describe("network cleanup entry authority", () => {
         memory,
         channels: [],
         ptrWidth: pointerWidth,
-        explicitMaxAddr: true,
       });
       harness.worker.pendingPipeReaders.set(7, new Set());
 

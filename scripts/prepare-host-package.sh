@@ -5,20 +5,10 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 HOST_WASM_DIR="$REPO_ROOT/host/wasm"
 mkdir -p "$HOST_WASM_DIR"
 
-# Keep the standalone npm package on the same Rust-generated program closure
-# and artifact policy as source checkouts. The package has no registry TOML to
-# inspect at runtime. The program index is a generated artifact (gitignored),
-# so regenerate it from the committed manifests here and bundle that fresh copy
-# — the package never ships a projection that drifted from another checkout.
-HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
-    build-deps program-index \
-    --source-repo-root "$REPO_ROOT" \
-    "$REPO_ROOT/packages/registry" \
-    "$REPO_ROOT/packages/registry/program-packages.json"
-cp \
-    "$REPO_ROOT/packages/registry/program-packages.json" \
-    "$HOST_WASM_DIR/program-packages.json"
+# An installed package finds these files by name, with no index beside them:
+# what it holds is fixed here. If it ever carries program packages, check here
+# that each one is complete.
+rm -f "$HOST_WASM_DIR/program-packages.json"
 
 # `npm run build` copies the self-contained browser PCM worklet through the
 # tsup onSuccess hook. Keep prepack strict so a publish can never contain a

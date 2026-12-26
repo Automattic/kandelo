@@ -305,7 +305,6 @@ function makeScratchHarness(
     return error ? -error : Number(length);
   });
   kernelExports = {
-    kernel_rootfs_export_container_cancel: vi.fn(),
     kernel_handle_channel: handleChannel,
     kernel_handle_guest_io: handleGuestIo,
     kernel_blocking_retry_token: blockingRetryToken,
@@ -319,6 +318,11 @@ function makeScratchHarness(
     kernel_get_process_exit_signal: () => 0,
     kernel_pick_signal_target_tid: () => 0,
     kernel_set_current_tid: () => 0,
+    // The kernel records each syscall for its trace and history
+    // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
+    kernel_trace_syscall: () => undefined,
+    kernel_syscall_history: () => 0,
+    kernel_syscall_history_forget: () => undefined,
     kernel_thread_has_deliverable: () => 0,
     kernel_transfer_scratch_begin: (minimumCapacity: number | bigint) => {
       transferCapacity = Number(minimumCapacity);
@@ -370,7 +374,6 @@ function makeScratchHarness(
       // contract.
       handleBlockingRetry(...args.slice(0, 3));
     },
-    deferChannelWhileStopped: () => false,
     getReadinessDeadline: () => 0,
     isRegisteredChannel: () => true,
     handleSharedMappingsAfterFileSyscall: () => {},
@@ -444,9 +447,6 @@ function prepareGenericSyscallHarness(
   ptrWidth: 4 | 8,
 ): void {
   harness.worker.config = {};
-  harness.worker.syscallTraceEnabled = false;
-  harness.worker.syscallTraceRing = [];
-  harness.worker.syscallTraceCap = 64;
   harness.worker.channelTids = new Map();
   harness.worker.processes = new Map([
     [
@@ -461,7 +461,6 @@ function prepareGenericSyscallHarness(
     ],
   ]);
   harness.worker.sharedMmapBackings = new Map();
-  harness.worker.hostReaped = new Set();
 }
 
 function dispatchScratchBoundarySyscall(harness: ScratchHarness): void {
@@ -499,23 +498,29 @@ function dispatchScratchBoundarySyscallWithArgs(
   dispatchScratchBoundarySyscall(harness);
 }
 
-it("retains bounded syscall diagnostics until the exact process registration detaches", () => {
+it("passes each syscall to the kernel's trace and forgets it with the exact registration", () => {
   const harness = makeScratchHarness();
   prepareGenericSyscallHarness(harness, 4);
   const { worker, channel } = harness;
-  for (let fd = 0; fd < 35; fd++) {
-    dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [fd, 1, 0]);
-  }
+  const traced = vi.fn();
+  const forgotten = vi.fn();
+  harness.kernelExports.kernel_trace_syscall = traced;
+  harness.kernelExports.kernel_syscall_history_forget = forgotten;
+  // AT_FDCWD (-100) checks the sign of the high half; a wasm32 `long` is
+  // 32 bits, so the program's third argument arrives as 2.
+  dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [-100, 1, 0x1_0000_0002]);
 
-  const history = worker.dumpLastSyscalls(channel.pid).split("\n");
-  expect(history).toHaveLength(30);
-  expect(history[0]).toContain("fcntl(5,");
-  expect(history.at(-1)).toContain("fcntl(34,");
+  expect(traced).toHaveBeenCalledTimes(1);
+  const [pid, , nr, a0lo, a0hi, a1lo, a1hi, a2lo, a2hi] = traced.mock.calls[0];
+  expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.Fcntl]);
+  expect([a0lo >>> 0, a0hi >>> 0]).toEqual([0xffff_ff9c, 0xffff_ffff]);
+  expect([a1lo, a1hi]).toEqual([1, 0]);
+  expect([a2lo, a2hi]).toEqual([2, 0]);
+
   expect(worker.deactivateProcess(channel.pid, sharedMemory(2))).toBe(false);
-  expect(worker.dumpLastSyscalls(channel.pid)).toBe(history.join("\n"));
-
+  expect(forgotten).not.toHaveBeenCalled();
   expect(worker.deactivateProcess(channel.pid, channel.memory)).toBe(true);
-  expect(worker.dumpLastSyscalls(channel.pid)).toBe("");
+  expect(forgotten).toHaveBeenCalledWith(channel.pid);
 });
 
 function invokeNetworkIoctlHandler(
@@ -536,46 +541,6 @@ function invokeNetworkIoctlHandler(
     BigInt(pointer),
   ]);
   dispatchScratchBoundarySyscall(harness);
-}
-
-function installCompletePathProducer(
-  harness: ScratchHarness,
-  path: Uint8Array,
-  fd: number | null,
-  directoryOnly = false,
-): ReturnType<typeof vi.fn> {
-  const copy = (
-    pointer: number | bigint,
-    capacity: number,
-  ): number => {
-    if (capacity === 0) return path.byteLength;
-    if (capacity < path.byteLength) return -ERANGE;
-    harness.kernelBytes.set(path, Number(pointer));
-    return path.byteLength;
-  };
-  const producer = fd === null
-    ? vi.fn((
-      _pid: number,
-      pointer: number | bigint,
-      capacity: number,
-    ) => copy(pointer, capacity))
-    : vi.fn((
-      _pid: number,
-      actualFd: number,
-      pointer: number | bigint,
-      capacity: number,
-    ) => {
-      expect(actualFd).toBe(fd);
-      return copy(pointer, capacity);
-    });
-  harness.kernelExports[
-    fd === null
-      ? "kernel_get_cwd"
-      : directoryOnly
-        ? "kernel_get_dirfd_path"
-        : "kernel_get_fd_path"
-  ] = producer;
-  return producer;
 }
 
 function alignUp(value: number, alignment: number): number {
@@ -792,348 +757,6 @@ function expectScratchTailUntouched(harness: ScratchHarness): void {
   expect(tail.every((byte) => byte === 0xa5)).toBe(true);
 }
 
-describe("complete kernel-owned path transfers", () => {
-  it.each([
-    [4, null],
-    [8, null],
-    [4, 17],
-    [8, 17],
-  ] as const)(
-    "copies the exact main allocation capacity for wasm%s fd=%s",
-    (pointerWidth, fd) => {
-      const harness = makeScratchHarness(pointerWidth);
-      const path = new Uint8Array(CH_TOTAL_SIZE).fill(0x61);
-      path[0] = 0x2f;
-      const producer = installCompletePathProducer(harness, path, fd);
-      const begin = vi.spyOn(
-        harness.kernelExports,
-        "kernel_transfer_scratch_begin",
-      );
-
-      const result = harness.worker.testAuthority.readKernelOwnedPathForTest(
-        harness.channel,
-        fd,
-      );
-
-      expect(result).toEqual({ kind: "ok", value: path });
-      expect(producer).toHaveBeenCalledOnce();
-      expect(producer.mock.calls[0]?.at(-1)).toBe(CH_TOTAL_SIZE);
-      expect(begin).not.toHaveBeenCalled();
-      expect(
-        harness.kernelBytes.slice(harness.scratchOffset, harness.scratchEnd),
-      ).toEqual(path);
-      expect(
-        harness.kernelBytes.slice(harness.scratchEnd, harness.scratchEnd + 32),
-      ).toEqual(new Uint8Array(32).fill(0xa5));
-    },
-  );
-
-  it.each([
-    [4, null],
-    [8, null],
-    [4, 23],
-    [8, 23],
-  ] as const)(
-    "queries and reserves main capacity plus one for wasm%s fd=%s",
-    (pointerWidth, fd) => {
-      const harness = makeScratchHarness(pointerWidth);
-      const path = new Uint8Array(CH_TOTAL_SIZE + 1).fill(0x62);
-      path[0] = 0x2f;
-      const producer = installCompletePathProducer(harness, path, fd);
-      const begin = vi.spyOn(
-        harness.kernelExports,
-        "kernel_transfer_scratch_begin",
-      );
-      const cancel = vi.spyOn(
-        harness.kernelExports,
-        "kernel_transfer_scratch_cancel",
-      );
-      harness.kernelBytes[harness.transferOffset + path.byteLength] = 0x5a;
-
-      const result = harness.worker.testAuthority.readKernelOwnedPathForTest(
-        harness.channel,
-        fd,
-      );
-
-      expect(result).toEqual({ kind: "ok", value: path });
-      expect(
-        producer.mock.calls.map((call) => call.at(-1)),
-      ).toEqual([CH_TOTAL_SIZE, 0, CH_TOTAL_SIZE + 1]);
-      expect(begin).toHaveBeenCalledWith(
-        pointerWidth === 8 ? BigInt(path.byteLength) : path.byteLength,
-      );
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(
-        harness.kernelBytes.slice(
-          harness.transferOffset,
-          harness.transferOffset + path.byteLength,
-        ),
-      ).toEqual(path);
-      expect(
-        harness.kernelBytes[harness.transferOffset + path.byteLength],
-      ).toBe(0x5a);
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "propagates allocation failure without publishing a partial wasm%s path",
-    (pointerWidth) => {
-      const harness = makeScratchHarness(pointerWidth);
-      const path = new Uint8Array(CH_TOTAL_SIZE + 1).fill(0x63);
-      path[0] = 0x2f;
-      installCompletePathProducer(harness, path, null);
-      harness.kernelExports.kernel_transfer_scratch_begin = vi.fn(
-        () => BigInt(-ENOMEM),
-      );
-      const beforeMain = harness.kernelBytes.slice(
-        harness.scratchOffset,
-        harness.scratchEnd,
-      );
-
-      expect(
-        harness.worker.testAuthority.readKernelOwnedPathForTest(
-          harness.channel,
-          null,
-        ),
-      ).toEqual({ kind: "error", errno: ENOMEM });
-      expect(
-        harness.kernelBytes.slice(harness.scratchOffset, harness.scratchEnd),
-      ).toEqual(beforeMain);
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "cancels an invalid wasm%s allocator range and fails closed",
-    (pointerWidth) => {
-      const harness = makeScratchHarness(pointerWidth);
-      const path = new Uint8Array(CH_TOTAL_SIZE + 1).fill(0x64);
-      path[0] = 0x2f;
-      installCompletePathProducer(harness, path, null);
-      const token = 91n;
-      harness.kernelExports.kernel_transfer_scratch_begin = vi.fn(
-        () => token,
-      );
-      harness.kernelExports.kernel_transfer_scratch_pointer = vi.fn(
-        () => pointerWidth === 8
-          ? BigInt(harness.kernelMemory.buffer.byteLength - path.byteLength + 1)
-          : harness.kernelMemory.buffer.byteLength - path.byteLength + 1,
-      );
-      harness.kernelExports.kernel_transfer_scratch_capacity = vi.fn(
-        () => pointerWidth === 8
-          ? BigInt(path.byteLength)
-          : path.byteLength,
-      );
-      const cancel = vi.fn(() => 0);
-      harness.kernelExports.kernel_transfer_scratch_cancel = cancel;
-
-      expect(
-        harness.worker.testAuthority.readKernelOwnedPathForTest(
-          harness.channel,
-          null,
-        ),
-      ).toEqual({ kind: "error", errno: EIO });
-      expect(cancel).toHaveBeenCalledWith(token);
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "rejects a mismatched exact retry and permits the next wasm%s transfer",
-    (pointerWidth) => {
-      const harness = makeScratchHarness(pointerWidth);
-      let path = new Uint8Array(CH_TOTAL_SIZE + 1).fill(0x65);
-      path[0] = 0x2f;
-      const producer = installCompletePathProducer(harness, path, null);
-      producer.mockImplementationOnce((
-        _pid: number,
-        _pointer: number | bigint,
-        _capacity: number,
-      ) => -ERANGE);
-      producer.mockImplementationOnce((
-        _pid: number,
-        _pointer: number | bigint,
-        _capacity: number,
-      ) => path.byteLength);
-      producer.mockImplementationOnce((
-        _pid: number,
-        _pointer: number | bigint,
-        _capacity: number,
-      ) => path.byteLength - 1);
-
-      expect(
-        harness.worker.testAuthority.readKernelOwnedPathForTest(
-          harness.channel,
-          null,
-        ),
-      ).toEqual({ kind: "error", errno: EIO });
-
-      path = new TextEncoder().encode("/next");
-      installCompletePathProducer(harness, path, null);
-      expect(
-        harness.worker.testAuthority.readKernelOwnedPathForTest(
-          harness.channel,
-          null,
-        ),
-      ).toEqual({ kind: "ok", value: path });
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "uses the directory-only wasm%s producer for a relative dirfd base",
-    (pointerWidth) => {
-      const harness = makeScratchHarness(pointerWidth);
-      const fd = 23;
-      const ordinary = installCompletePathProducer(
-        harness,
-        new TextEncoder().encode("/regular"),
-        fd,
-      );
-      const directory = vi.fn(() => -ENOTDIR);
-      harness.kernelExports.kernel_get_dirfd_path = directory;
-
-      expect(
-        harness.worker.testAuthority.readKernelOwnedPathForTest(
-          harness.channel,
-          fd,
-          true,
-        ),
-      ).toEqual({ kind: "error", errno: ENOTDIR });
-      expect(directory).toHaveBeenCalledOnce();
-      expect(ordinary).not.toHaveBeenCalled();
-      expectScratchTailUntouched(harness);
-    },
-  );
-});
-
-describe("trusted host executable target preparation", () => {
-  it("commits an unregistered initial image once and captures its secure state", () => {
-    const harness = makeScratchHarness();
-    const consumed = vi.fn();
-    const commit = vi.fn(() => { expect(consumed).toHaveBeenCalledOnce(); return 0; });
-    const cancel = vi.fn(() => 0);
-    harness.kernelExports.kernel_exec_target_size = () => 123n;
-    harness.kernelExports.kernel_initial_exec_commit = commit;
-    harness.kernelExports.kernel_exec_target_cancel = cancel;
-    harness.kernelExports.kernel_process_secure_exec = () => 1;
-    expect(harness.worker.kernelInitialExecCommit(100, 71, 123, consumed)).toBe(0);
-    expect(commit).toHaveBeenCalledExactlyOnceWith(100, 71);
-    expect(cancel).not.toHaveBeenCalled();
-    expect(harness.worker.takeCommittedExecSecureExec(100)).toBe(true);
-    expect(() => harness.worker.takeCommittedExecSecureExec(100)).toThrow(/no committed/);
-  });
-
-  it("cancels rather than committing a registered image or changed initial size", () => {
-    for (const pid of [41, 100]) {
-      const harness = makeScratchHarness();
-      const consumed = vi.fn();
-      const commit = vi.fn(() => 0);
-      const cancel = vi.fn(() => 0);
-      harness.kernelExports.kernel_exec_target_size = () => pid === 41 ? 123n : 124n;
-      harness.kernelExports.kernel_initial_exec_commit = commit;
-      harness.kernelExports.kernel_exec_target_cancel = cancel;
-      expect(harness.worker.kernelInitialExecCommit(pid, 71, 123, consumed)).toBe(pid === 41 ? -EINVAL : -EIO);
-      expect(cancel).toHaveBeenCalledExactlyOnceWith(pid, 71);
-      expect(consumed).toHaveBeenCalledOnce();
-      expect(commit).not.toHaveBeenCalled();
-      expect(() => harness.worker.takeCommittedExecSecureExec(pid)).toThrow(/no committed/);
-    }
-  });
-
-  it("leaves the initial token unconsumed when the entry gate is busy", () => {
-    const harness = makeScratchHarness();
-    const consumed = vi.fn();
-    const commit = vi.fn(() => 0);
-    harness.kernelExports.kernel_initial_exec_commit = commit;
-    harness.kernelExports.kernel_exec_target_size = () => {
-      expect(() => harness.worker.kernelInitialExecCommit(100, 71, 123, consumed))
-        .toThrow(/cannot run while kernel_exec_target_size is active/);
-      return 123n;
-    };
-    expect(harness.worker.execTargetSize(100, 71)).toBe(123n);
-    expect(consumed).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
-  });
-
-  it("reclaims only an image whose scratch preflight failed before the ownership handoff", () => {
-    const harness = makeScratchHarness(4, ["kernel_spawn_exec_target_prepare_handle"]);
-    const discard = vi.spyOn(WasmPosixKernel.prototype, "discardUnclaimedProgramImage");
-    try {
-      expect(() => harness.worker.spawnHostExecTargetPrepare(1, 100, {
-        bytes: Uint8Array.of(0, 97, 115, 109), name: "current-preparer",
-      })).toThrow();
-      expect(discard).toHaveBeenCalledOnce();
-      expect(typeof discard.mock.calls[0][0]).toBe("bigint");
-    } finally { discard.mockRestore(); }
-  });
-
-  it("never closes a possibly consumed image after Rust entry throws", () => {
-    const harness = makeScratchHarness();
-    harness.kernelExports.kernel_spawn_exec_target_prepare_handle = () => {
-      throw new KernelScratchError("failure after consuming the handle");
-    };
-    const discard = vi.spyOn(WasmPosixKernel.prototype, "discardUnclaimedProgramImage");
-    try {
-      expect(() => harness.worker.spawnHostExecTargetPrepare(1, 100, {
-        bytes: Uint8Array.of(0, 97, 115, 109), name: "current-preparer",
-      })).toThrow();
-      expect(discard).not.toHaveBeenCalled();
-    } finally { discard.mockRestore(); }
-  });
-
-  it.each([4, 8] as const)("sends the copied program handle and diagnostic name through a %i-byte scratch lease", (width) => {
-    const harness = makeScratchHarness(width);
-    const prepare = vi.fn((_parent: number, _child: number, handle: bigint, pointer: number | bigint, length: number) => {
-      expect(typeof handle).toBe("bigint");
-      expect(handle).toBeGreaterThan(0n);
-      expect(new TextDecoder().decode(harness.kernelBytes.subarray(Number(pointer), Number(pointer) + length)))
-        .toBe("current-preparer");
-      return 71;
-    });
-    harness.kernelExports.kernel_spawn_exec_target_prepare_handle = prepare;
-    expect(harness.worker.spawnHostExecTargetPrepare(1, 100, { bytes: Uint8Array.of(0, 97, 115, 109), name: "current-preparer" })).toBe(71);
-    expect(prepare).toHaveBeenCalledOnce();
-    expect(prepare.mock.calls[0].slice(0, 2)).toEqual([1, 100]);
-    expect(harness.worker.currentHandlePid).toBe(0);
-    expectScratchTailUntouched(harness);
-  });
-
-  it("refuses shared source storage before constructing a retained program handle", () => {
-    const harness = makeScratchHarness();
-    const prepare = vi.fn();
-    harness.kernelExports.kernel_spawn_exec_target_prepare_handle = prepare;
-    expect(harness.worker.spawnHostExecTargetPrepare(1, 100, { bytes: new Uint8Array(new SharedArrayBuffer(8)), name: "current-preparer" })).toBe(-EINVAL);
-    expect(prepare).not.toHaveBeenCalled();
-  });
-
-  it("does not invoke target preparation when the kernel entry gate is busy", () => {
-    const harness = makeScratchHarness();
-    const prepare = vi.fn();
-    harness.kernelExports.kernel_spawn_exec_target_prepare_handle = prepare;
-    harness.kernelExports.kernel_exec_target_size = () => {
-      expect(() => harness.worker.spawnHostExecTargetPrepare(1, 100, {
-        bytes: Uint8Array.of(0, 97, 115, 109), name: "current-preparer",
-      })).toThrow(/cannot run while kernel_exec_target_size is active/);
-      return 0n;
-    };
-    expect(harness.worker.execTargetSize(100, 1)).toBe(0n);
-    expect(prepare).not.toHaveBeenCalled();
-  });
-
-  it("normalizes a genuine typed-array span without consulting subclass getters or iterators", () => {
-    const harness = makeScratchHarness();
-    const prepare = vi.fn(() => 71);
-    harness.kernelExports.kernel_spawn_exec_target_prepare_handle = prepare;
-    class HostileBytes extends Uint8Array {}
-    const bytes = new HostileBytes([0, 97, 115, 109]);
-    Object.defineProperties(bytes, {
-      buffer: { get: () => new SharedArrayBuffer(8) },
-      byteLength: { get: () => Number.MAX_SAFE_INTEGER },
-      [Symbol.iterator]: { value: () => { throw new Error("unexpected iterator"); } },
-    });
-    expect(harness.worker.spawnHostExecTargetPrepare(1, 100, { bytes, name: "current-preparer" })).toBe(71);
-    expect(prepare).toHaveBeenCalledOnce();
-  });
-});
-
 describe("kernel-owned file publication rename", () => {
   it.each([4, 8] as const)("lends both paths through checked %i-byte scratch pointers", (width) => {
     const harness = makeScratchHarness(width);
@@ -1308,98 +931,6 @@ describe("filesystem inspection admission", () => {
 });
 
 describe("kernel scratch transfer capacity regressions", () => {
-  it("requires export cancellation before starting a plan and never reenters a failed native export", () => {
-    const missing = makeScratchHarness(4, ["kernel_rootfs_export_container_cancel"]);
-    const firstRead = vi.fn(() => 0);
-    missing.kernelExports.kernel_rootfs_export_container_read = firstRead;
-    expect(() => missing.worker.rootfsExportContainerVisit(() => {})).toThrow(/errno 38/);
-    expect(firstRead).not.toHaveBeenCalled();
-    const fatal = makeScratchHarness();
-    fatal.kernelExports.kernel_rootfs_export_container_read = () => { throw new Error("native export trapped"); };
-    expect(() => fatal.worker.rootfsExportContainerVisit(() => {})).toThrow();
-    expect(fatal.kernelExports.kernel_rootfs_export_container_cancel).not.toHaveBeenCalled();
-  });
-
-  it.each([4, 8] as const)("keeps owned export chunks independent and borrowed export payload backing constant for width %s", width => {
-    const harness = makeScratchHarness(width);
-    const read = vi.fn((offset: number, _high: number, pointer: number | bigint) => {
-      const count = offset === 0 ? 3 : offset === 3 ? 5 : offset === 8 ? 2 : 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), count).fill(offset + 1);
-      return count;
-    });
-    harness.kernelExports.kernel_rootfs_export_container_read = read;
-    const retained: Uint8Array[] = [];
-    expect(harness.worker.rootfsExportContainerVisit((_offset, bytes) => { retained.push(bytes); })).toBe(10);
-    expect(retained.map(bytes => [...bytes])).toEqual([Array(3).fill(1), Array(5).fill(4), Array(2).fill(9)]);
-    expect(new Set(retained.map(bytes => bytes.buffer)).size).toBe(3);
-    const buffers = new Set<ArrayBufferLike>();
-    const copied: number[][] = [];
-    expect(harness.worker.rootfsExportContainerVisitBorrowed((_offset, bytes) => {
-      expect(bytes.buffer).not.toBe(harness.kernelMemory.buffer);
-      buffers.add(bytes.buffer);
-      copied.push([...bytes]);
-    })).toBe(10);
-    expect(buffers.size).toBe(1);
-    expect(copied).toEqual([Array(3).fill(1), Array(5).fill(4), Array(2).fill(9)]);
-    expect([...harness.worker.rootfsExportContainerRead()]).toEqual([...Array(3).fill(1), ...Array(5).fill(4), ...Array(2).fill(9)]);
-    expect(harness.kernelExports.kernel_rootfs_export_container_cancel).not.toHaveBeenCalled();
-  });
-
-  it.each([4, 8] as const)("rejects asynchronous borrowed sinks and permits retry after synchronous sink failure for width %s", width => {
-    const harness = makeScratchHarness(width);
-    harness.kernelExports.kernel_rootfs_export_container_read = (offset: number, _high: number, pointer: number | bigint) => {
-      if (offset !== 0) return 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), 4).fill(0x39);
-      return 4;
-    };
-    expect(() => harness.worker.rootfsExportContainerVisitBorrowed(() => Promise.resolve())).toThrow(/synchronously/);
-    const failure = new Error("file sink failed");
-    try {
-      harness.worker.rootfsExportContainerVisitBorrowed(() => { throw failure; });
-      expect.unreachable("sink failure must propagate");
-    } catch (error) { expect(error).toBe(failure); }
-    expect(harness.worker.rootfsExportContainerVisitBorrowed(() => {})).toBe(4);
-    expect(harness.kernelExports.kernel_rootfs_export_container_cancel).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([4, 8] as const)("contains a detached borrowed sink without poisoning the kernel and advances transferred owned chunks for width %s", width => {
-    const harness = makeScratchHarness(width);
-    const read = vi.fn((offset: number, _high: number, pointer: number | bigint) => {
-      if (offset >= 8) return 0;
-      new Uint8Array(harness.kernelMemory.buffer, Number(pointer), 4).fill(offset + 1);
-      return 4;
-    });
-    harness.kernelExports.kernel_rootfs_export_container_read = read;
-    const detach = (_offset: number, bytes: Uint8Array) => {
-      const backing = bytes.buffer as ArrayBuffer;
-      structuredClone(backing, { transfer: [backing] });
-    };
-    expect(() => harness.worker.rootfsExportContainerVisitBorrowed(detach)).toThrow(/detached/);
-    expect(read).toHaveBeenCalledOnce();
-    expect(harness.worker.rootfsExportContainerVisitBorrowed(() => {})).toBe(8);
-    const owned = vi.fn(detach);
-    expect(harness.worker.rootfsExportContainerVisit(owned)).toBe(8);
-    expect(owned).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([4, 8] as const)("preserves rootfs export errno in transported messages for pointer width %s", (width) => {
-    for (const errno of [ENOMEM, EIO, 28]) {
-      const harness = makeScratchHarness(width);
-      const read = vi.fn(() => -errno);
-      harness.kernelExports.kernel_rootfs_export_container_read = read;
-      const sink = vi.fn();
-      let failure: unknown;
-      try {
-        harness.worker.rootfsExportContainerVisit(sink);
-      } catch (error) {
-        failure = error;
-      }
-      expect(failure).toMatchObject({ errno, message: `rootfs export image failed at byte 0 (errno ${errno})` });
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(sink).not.toHaveBeenCalled();
-      expect(harness.kernelExports.kernel_rootfs_export_container_cancel).toHaveBeenCalledOnce();
-    }
-  });
   it("binds allocator authority to the same shared kernel memory", () => {
     const kernelMemory = sharedMemory(2);
     const instance = createKernelScratchTestInstance(
@@ -1798,37 +1329,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     expect(
       harness.kernelBytes.slice(harness.scratchOffset, harness.scratchEnd),
     ).toEqual(scratchBefore);
-    expectScratchTailUntouched(harness);
-  });
-
-  it("rolls back an unpublished mmap when process memory cannot grow and returns ENOMEM", () => {
-    const harness = makeScratchHarness(4);
-    prepareGenericSyscallHarness(harness, 4);
-    const address = harness.processBytes.byteLength;
-    const original = harness.processBytes.slice(0, 32);
-    const calls: number[] = [];
-    harness.handleChannel.mockImplementation((pointer: number | bigint) => {
-      const channel = new DataView(harness.kernelMemory.buffer, Number(pointer));
-      const syscall = channel.getUint32(CH_SYSCALL, true);
-      calls.push(syscall);
-      if (syscall === ABI_SYSCALLS.Mmap) {
-        channel.setBigInt64(CH_RETURN, BigInt(address), true);
-      } else {
-        expect(syscall).toBe(ABI_SYSCALLS.Munmap);
-        expect(channel.getBigInt64(CH_ARGS, true)).toBe(BigInt(address));
-        expect(channel.getBigInt64(CH_ARGS + CH_ARG_SIZE, true)).toBe(65536n);
-        channel.setBigInt64(CH_RETURN, 0n, true);
-      }
-      channel.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    writeChannelSyscall(harness, ABI_SYSCALLS.Mmap, [0n, 65536n, 3n, 0x22n, -1n, 0n]);
-    dispatchScratchBoundarySyscall(harness);
-    expect(calls).toEqual([ABI_SYSCALLS.Mmap, ABI_SYSCALLS.Munmap]);
-    expect(harness.completeChannel).toHaveBeenCalledTimes(1);
-    expect(harness.completeChannel.mock.calls[0].slice(4, 6)).toEqual([-1, ENOMEM]);
-    expect(harness.channel.memory.buffer.byteLength).toBe(address);
-    expect(harness.processBytes.slice(0, 32)).toEqual(original);
     expectScratchTailUntouched(harness);
   });
 

@@ -86,10 +86,15 @@ interface MethodInfo extends ScopeScan {
 const ROOT_INGRESS_METHODS = new Map([
   ["#runImmediateKernelEntry", 1],
   ["#runOrDeferKernelEntry", 1],
+  // Same canonical construction as #runOrDeferKernelEntry, in run-or-reject
+  // mode: it never retains the operation, so callers may retry it.
+  ["#runKernelEntryNowOrReject", 1],
   ["#runOrDeferChannelKernelEntry", 2],
   ["#runOrDeferAllocatedCloneCompletionKernelEntry", 2],
   ["#runOrDeferAllocatedForkCompletionKernelEntry", 2],
   ["#runOrDeferPendingChildCompletionKernelEntry", 2],
+  // One immediate entry with the request's process as the current one.
+  ["#execRequestEntry", 2],
   // This private constructor supplies the facade to an operation while the
   // canonical gate callback still owns its scope. Its call sites are checked
   // separately below; it cannot open an entry from an arbitrary caller.
@@ -551,6 +556,7 @@ export function auditKernelEntryContext(
   };
   const canonicalConstructionOwners = new Map([
     ["CentralizedKernelWorker.#runOrDeferKernelEntry", "runOrDeferVoidIngress"],
+    ["CentralizedKernelWorker.#runKernelEntryNowOrReject", "runOrDeferVoidIngress"],
     ["CentralizedKernelWorker.#runImmediateKernelEntry", "runImmediateVoidIngress"],
     ["CentralizedKernelWorker.#runOrDeferAllocatedCloneCompletionKernelEntry", "runOrDeferVoidIngress"],
     ["CentralizedKernelWorker.#runOrDeferAllocatedForkCompletionKernelEntry", "runOrDeferVoidIngress"],

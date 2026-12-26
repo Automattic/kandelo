@@ -1,0 +1,1 @@
+**Shared libraries with optional functions load.** A `.so` can declare a function weak (`__attribute__((weak))`) and check whether the program has it. The loader refused such a library when nothing defined the function. It now leaves the function unset, so the library's own check works.

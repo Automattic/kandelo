@@ -35,41 +35,6 @@ const OPTIONAL_BINARY_VFS_URLS = {
   ...import.meta.glob("../../../../binaries/programs/wasm32/web-stack-vfs.kandelo-disk", { query: "?url", import: "default" }),
   ...import.meta.glob("../../../../local-binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
   ...import.meta.glob("../../../../binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
-
-  ...import.meta.glob(
-    "../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
-  ...import.meta.glob(
-    "../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-    { query: "?url", import: "default" },
-  ),
 } as OptionalBinaryImporters;
 
 const OPTIONAL_BINARY_PRODUCTS: Record<
@@ -78,35 +43,6 @@ const OPTIONAL_BINARY_PRODUCTS: Record<
 > = {
   "browser-web-stack": { label: "web-stack-vfs.kandelo-disk", relPaths: ["../../../../local-binaries/programs/wasm32/web-stack-vfs.kandelo-disk", "../../../../binaries/programs/wasm32/web-stack-vfs.kandelo-disk"] },
   "browser-wordpress-family": { label: "wordpress-family-vfs.kandelo-disk", relPaths: ["../../../../local-binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", "../../../../binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk"] },
-  "browser-redis": { label: "redis-vfs.kandelo-disk", relPaths: ["../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", "../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk"] },
-  "browser-nginx": {
-    label: "nginx-vfs.kandelo-disk",
-    relPaths: [
-      "../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-      "../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
-    ],
-  },
-  "browser-nginx-php": {
-    label: "nginx-php-vfs.kandelo-disk",
-    relPaths: [
-      "../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-      "../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
-    ],
-  },
-  "browser-nginx-python": {
-    label: "nginx-python-vfs.kandelo-disk",
-    relPaths: [
-      "../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-      "../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
-    ],
-  },
-  "browser-ruby-todo": {
-    label: "ruby-todo-vfs.kandelo-disk",
-    relPaths: [
-      "../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-      "../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
-    ],
-  },
 };
 
 const OPTIONAL_DEMO_PRODUCTS: Record<string, OptionalDemoVfsImage> = {

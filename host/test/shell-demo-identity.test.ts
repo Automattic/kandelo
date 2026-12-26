@@ -5,7 +5,7 @@ import { tryResolveBinary } from "../src/binary-resolver";
 // inside it. Presence in a BUILT image is guarded separately, by
 // tests/package-system/source-rootfs-shell-bridge.test.ts.
 import { registerShellProfileScripts } from "../../images/vfs/scripts/shell-lazy-archives";
-import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
@@ -57,7 +57,7 @@ printf '%s\\n' \
       // The kernel owns `/`: the image these scripts were written into is
       // what it boots, rather than a host filesystem mounted beside it.
       rootfsImage: await rootfs.saveImage(),
-      onKernelReady: (kernel, pid) => kernel.setCwd(pid, "/home/maker"),
+      cwd: "/home/maker",
       timeout: 20_000,
     });
 
@@ -104,7 +104,7 @@ printf '%s\\n' \
       // The kernel owns `/`: the image these scripts were written into is
       // what it boots, rather than a host filesystem mounted beside it.
       rootfsImage: await rootfs.saveImage(),
-      onKernelReady: (kernel, pid) => kernel.setCwd(pid, "/home/maker"),
+      cwd: "/home/maker",
       timeout: 20_000,
     });
 
@@ -172,7 +172,7 @@ printf 'before=%s\\nafter=%s\\n' "$before" "$after"`,
       // The kernel owns `/`: the image these scripts were written into is
       // what it boots, rather than a host filesystem mounted beside it.
       rootfsImage: await rootfs.saveImage(),
-      onKernelReady: (kernel, pid) => kernel.setCwd(pid, "/root"),
+      cwd: "/root",
       timeout: 20_000,
     });
 

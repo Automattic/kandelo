@@ -92,7 +92,7 @@ test("runtime and static evidence are required only for workloads that consume t
   assert.deepEqual(
     benchmarkInputEvidenceFlags({
       host: "node",
-      suiteFilter: "erlang-ring",
+      suiteFilter: "retired-suite",
       suites: RUNNABLE_BENCHMARK_SUITES,
     }),
     { required: false, used: false },
@@ -151,9 +151,13 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/file-throughput.wasm",
     "benchmarks/wasm/syscall-latency.wasm",
     "benchmarks/wasm/blocking-wait.wasm",
+    "benchmarks/wasm/ipc-latency.wasm",
   ]);
   assert.deepEqual(usedPaths("node", "stdin-throughput"), [
     "benchmarks/wasm/stdin-throughput.wasm",
+  ]);
+  assert.deepEqual(usedPaths("node", "input-delivery"), [
+    "benchmarks/wasm/input-delivery.wasm",
   ]);
   assert.deepEqual(usedPaths("node", "process-lifecycle"), [
     "benchmarks/wasm/hello.wasm",
@@ -165,12 +169,18 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/spawn-bench.wasm",
   ]);
+  assert.deepEqual(usedPaths("node", "go-runtime"), [
+    "benchmarks/wasm/go-bench.wasm",
+  ]);
+  assert.ok(usedPaths("browser", "go-runtime").includes("benchmarks/wasm/go-bench.wasm"));
   assert.deepEqual(usedPaths("browser", "process-lifecycle"), [
     "benchmarks/wasm/pipe-throughput.wasm",
     "benchmarks/wasm/file-throughput.wasm",
     "benchmarks/wasm/syscall-latency.wasm",
     "benchmarks/wasm/blocking-wait.wasm",
+    "benchmarks/wasm/ipc-latency.wasm",
     "benchmarks/wasm/stdin-throughput.wasm",
+    "benchmarks/wasm/input-delivery.wasm",
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/fork-bench.wasm",
     "benchmarks/wasm/clone-bench.wasm",
@@ -296,6 +306,7 @@ test("browser static evidence matches the benchmark page's top-level Wasm import
     .sort();
   const browserEvidence = BENCHMARK_STATIC_ARTIFACTS
     .filter((artifact) => artifact.hosts?.includes("browser") ?? true)
+    .filter((artifact) => !artifact.browserOnDemand)
     .map((artifact) => artifact.path)
     .sort();
 

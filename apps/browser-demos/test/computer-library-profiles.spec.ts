@@ -148,13 +148,13 @@ test("Library groups images, creates named computers and changes a computer's bo
   expect(errors).toEqual([]);
 });
 
-test("a disk-backed shell computer installs a newly selected Doom profile's assets and can return to shell without losing files", async ({ page }) => {
+test("a disk-backed shell computer can play Doom and return to shell without losing files", async ({ page }) => {
   test.setTimeout(420_000);
   page.setDefaultTimeout(20_000);
   await page.goto(await machineUrl(page, "shell"));
   await ready(page);
   const id = new URL(page.url()).searchParams.get("computer")!;
-  await runTerminalCommand(page, "test ! -f /usr/share/doom/doom1.wad; printf 'game-profile\\n' > /home/projects/game-note; sync; printf 'GAME_NOTE_SAVED\\n'", "GAME_NOTE_SAVED");
+  await runTerminalCommand(page, "printf 'game-profile\\n' > /home/projects/game-note; sync; printf 'GAME_NOTE_SAVED\\n'", "GAME_NOTE_SAVED");
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await bootStoredComputer(page, id, "doom");
   expect(new URL(page.url()).searchParams.get("computer")).toBe(id);
@@ -172,7 +172,7 @@ test("a disk-backed shell computer installs a newly selected Doom profile's asse
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await bootStoredComputer(page, id, "shell");
   await ready(page);
-  await runTerminalCommand(page, "test \"$(cat /home/projects/game-note)\" = game-profile; test -s /usr/share/doom/doom1.wad; printf 'GAME_RETURN_PRESERVED\\n'", "GAME_RETURN_PRESERVED");
+  await runTerminalCommand(page, "test \"$(cat /home/projects/game-note)\" = game-profile; printf 'GAME_RETURN_PRESERVED\\n'", "GAME_RETURN_PRESERVED");
 });
 
 test("Library creates a working WordPress MariaDB computer from its image card", async ({ page }, testInfo) => {

@@ -160,7 +160,7 @@ test("guest loader identifies the required format for incompatible plugins", asy
     expect(result).toMatchObject({
       exitCode: 14,
       stdout: "",
-      stderr: `rebuild as a ${wasm64 ? "wasm64" : "wasm32"} Kandelo loader v1 side module: ${path}\n`,
+      stderr: `rebuild as a ${wasm64 ? "wasm64" : "wasm32"} Kandelo side module: ${path}\n`,
       hostDiagnostics: [],
     });
   }

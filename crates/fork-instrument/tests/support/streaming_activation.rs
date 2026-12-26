@@ -97,6 +97,7 @@ impl FunctionTransform for ActivationModule {
                     output_bytes: limit,
                     ..Default::default()
                 },
+                None,
             )
         } else if let Some(tails) = self.tails.get(&body.function) {
             tails.emit_function(body, &mut self.runtime, limit)
@@ -276,6 +277,9 @@ pub fn emit_catch_fixture(
         result_block,
         scalar_codecs: shared.then_some(pair),
         boundary: None,
+        on_demand: false,
+        in_place_type: None,
+        capture_end: None,
     };
     let mut transform = ActivationModule {
         runtime,

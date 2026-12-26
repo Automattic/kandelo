@@ -60,9 +60,10 @@ describe("Kandelo exchange (Node host)", () => {
     async () => {
       let out = "";
       let err = "";
-      // The test program is the consumer, so no agent races it.
+      // The agent file mounts the exchange. Activation is off, so the kernel
+      // never starts it and the test program is the only consumer.
       const host = new NodeKernelHost({
-        rootfsImage: await KandeloImageFs.create().saveImage(),
+        rootfsImage: await imageWithAgent(helloWasm),
         exchange: { activation: "off" },
         onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
@@ -84,10 +85,15 @@ describe("Kandelo exchange (Node host)", () => {
         );
 
         const received: { output: ExchangeOutput; text: string }[] = [];
+        // Holds the outputs until the guest is done. Releasing one enters the
+        // kernel, which would also deliver any report the kernel had missed.
+        let guestDone!: () => void;
+        const held = new Promise<void>((resolve) => (guestDone = resolve));
         host.exchange.onOutput(
           async (output) => {
             const text = await new Response(output.read()).text().catch((error: Error) => `ERROR ${error.message}`);
             received.push({ output, text });
+            await held;
           },
           { signal: listening.signal },
         );
@@ -117,6 +123,7 @@ describe("Kandelo exchange (Node host)", () => {
         ]);
 
         const settlement = await batch.settled;
+        guestDone();
         expect(settlement, log()).toEqual({ outcome: "removed", status: "done" });
         await batch.released;
         expect(await exit, log()).toBe(0);
@@ -175,6 +182,20 @@ describe("Kandelo exchange (Node host)", () => {
     }
   }, 60_000);
 
+  it("refuses an offer at once on an image without the agent, with activation off too", async () => {
+    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(), exchange: { activation: "off" } });
+    try {
+      await host.init();
+      await expect(
+        host.exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }]),
+      ).rejects.toSatisfy(
+        (error) => error instanceof ExchangeOfferError && error.reason === "unavailable",
+      );
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
+
   it("refuses a malformed offer without harming the machine", async () => {
     const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(), exchange: { activation: "off" } });
     try {
@@ -203,17 +224,23 @@ describe("Kandelo exchange (Node host)", () => {
         const states: string[] = [];
         const unsubscribe = host.exchange.onConsumer((state) => states.push(state.state));
         const outputs: string[] = [];
+        // Holds the output until the guest is done, as above.
+        let guestDone!: () => void;
+        const held = new Promise<void>((resolve) => (guestDone = resolve));
         host.exchange.onOutput(
           async (output) => {
             const text = await new Response(output.read()).text().catch((error: Error) => `ERROR ${error.message}`);
             outputs.push(`${output.name}=${text}`);
+            await held;
           },
           { signal: listening.signal },
         );
         // Nothing consumes until the kernel activates the agent (here the
         // test consumer, installed at the agent path).
         const batch = await host.exchange.offer([{ name: "note.txt", source: new Blob(["on demand"]) }]);
-        expect(await batch.settled).toEqual({ outcome: "removed", status: "done" });
+        const settlement = await batch.settled;
+        guestDone();
+        expect(settlement).toEqual({ outcome: "removed", status: "done" });
         await waitFor(() => outputs.length === 1, "the agent's output", 20_000,
           () => `states ${states.join(",")} stats ${JSON.stringify(host.exchange.stats())}`);
         expect(outputs).toEqual(["upper-note.txt=ON DEMAND"]);

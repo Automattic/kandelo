@@ -1,4 +1,6 @@
+import { isSyscallSubmitModuleExport } from "./syscall-submit";
 import { isForkExceptionReraiseImport } from "./fork-exception-provider";
+import type { ProgramBytes } from "./program-bytes";
 import type { TrapImportFailure } from "./process-import-failure";
 import {
   FORK_TABLES_GC_TRANSIT_GET,
@@ -459,6 +461,14 @@ export class ForkHostImportWorkerRuntime {
       // code, so there is no host exception to normalize.
       return localImplementation;
     }
+    if (isSyscallSubmitModuleExport(localImplementation)) {
+      // WHY: as for the transit functions above. The syscall submit module
+      // (host/src/syscall-submit.ts) is Wasm that runs no host code, and it
+      // carries every syscall: a wrapper would put JavaScript on that path.
+      // A grouped program's reaches host code only for the channel, behind
+      // the grouped import guard.
+      return localImplementation;
+    }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {
       // WHY: wrapping creates a JavaScript host function. The JS embedding
       // rejects v128/exnref (and has no continuation-reference conversion),
@@ -479,7 +489,7 @@ export class ForkHostImportWorkerRuntime {
    * Dynamic-linker Proxies call routeFunction at property resolution.
    */
   routeImportObject(
-    programBytes: ArrayBuffer,
+    programBytes: ProgramBytes,
     imports: WebAssembly.Imports,
     functionImports = readWasmFunctionImports(programBytes),
   ): WebAssembly.Imports {

@@ -1,9 +1,14 @@
 import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
+import type { SyscallSubmitModules } from "./syscall-submit";
+import type { LibraryImage } from "./library-image";
+import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
+import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
+import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
-import type { ThreadTlsAllocation } from "./thread-allocator";
+import type { ThreadTlsAllocation } from "./thread-slots";
 import type { WasmIndirectCallTrap } from "./trap-signals";
 import type {
   ForkHostImportWorkerInit,
@@ -29,7 +34,24 @@ export const EXEC_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retireme
 /** Host-only unwind after Rust already committed exit; never issue SYS_EXIT. */
 export const EXIT_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exit;
 
+/**
+ * In-thread kernel: sent to a spare Worker as soon as it starts, before any
+ * init message, so it can instantiate its kernel instance while it waits
+ * (`prepareDirectKernel`). A Worker may receive at most one, and the init
+ * that follows does not depend on it.
+ */
+export interface DirectPrepareMessage {
+  type: "direct_prepare";
+  preparation: DirectKernelPreparation;
+}
+
+export function isDirectPrepareMessage(value: unknown): value is DirectPrepareMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === "direct_prepare";
+}
+
 export type HostToWorkerMessage =
+  | DirectPrepareMessage
   | CentralizedWorkerInitMessage
   | CentralizedThreadInitMessage
   | WorkerTerminateMessage
@@ -42,13 +64,51 @@ export type HostToWorkerMessage =
  */
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
+  /**
+   * In-thread kernel: the kernel module, its shared memory and
+   * this Worker's thread descriptor. Present only with a `direct-entry`
+   * kernel.
+   */
+  direct?: DirectKernelAttachment;
+  /**
+   * The kernel's compiled syscall submit modules (host/src/syscall-submit.ts).
+   * Every Worker receives both and instantiates the one of its program's
+   * width. Grouped address spaces submit in JavaScript and leave them unused.
+   */
+  syscallSubmit: SyscallSubmitModules;
+  /**
+   * The kernel worker's status buffer for its fork resume generator Worker
+   * (`ForkResumeServiceHost.status`). A Worker running an on-demand fork
+   * program connects to the generator at its first need
+   * (`fork_resume_connect`) and reads here whether the generator failed
+   * while it waits; other Workers leave it unused.
+   */
+  forkResumeStatus: SharedArrayBuffer;
+  /**
+   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
+   * The retirement checks rewriter, on an engine that needs it
+   * (`CentralizedKernelWorker.retirementChecksModule`): the Worker adds
+   * checks to the modules it compiles itself (`retirement-checks.ts`).
+   */
+  retirementChecks?: WebAssembly.Module;
+  /**
+   * Resume modules other Workers running this program compiled, by stack
+   * shape, from the kernel worker's cache (`CentralizedKernelWorker
+   * #forkResumeModules`). A fork child resuming its parent's stack finds the
+   * module here and need not ask the generator.
+   */
+  forkResumeModules?: readonly ForkResumeModuleEntry[];
+  /** Compiled libraries the process may map. Its threads get the same ones,
+   * because the loader state they share names a library by its image. */
+  libraries?: readonly LibraryImage[];
   type: "centralized_init";
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   /** Per-image startup arbitration for ordinary exec replacements. */
   startupPermit?: Int32Array;
-  /** User program bytes (compiled with channel_syscall.c — no kernel imports) */
-  programBytes: ArrayBuffer;
+  /** User program bytes (compiled with channel_syscall.c — no kernel imports).
+   * Shared, not copied, for kernel-admitted images; see program-bytes.ts. */
+  programBytes: SharedArrayBuffer;
   /** Template key for the original program from the owning kernel worker's cache. */
   programTemplateId?: Uint8Array;
   /** Pre-compiled WebAssembly module (avoids recompilation in web workers) */
@@ -154,12 +214,36 @@ export interface CentralizedWorkerInitMessage {
  */
 export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
+  /** As in `CentralizedWorkerInitMessage`. */
+  libraries?: readonly LibraryImage[];
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
+  /**
+   * In-thread kernel: what this thread's Worker needs to run its
+   * own kernel instance, under an owner id of its own. Present only with a
+   * `direct-entry` kernel.
+   */
+  direct?: DirectKernelAttachment;
+  /**
+   * The kernel's compiled syscall submit modules (host/src/syscall-submit.ts).
+   * Every Worker receives both and instantiates the one of its program's
+   * width. Grouped address spaces submit in JavaScript and leave them unused.
+   */
+  syscallSubmit: SyscallSubmitModules;
+  /**
+   * The kernel worker's fork resume generator status buffer. A pthread of an
+   * on-demand fork program that forks resumes through the kernel's
+   * generator, as the process's main Worker does; other threads leave it
+   * unused.
+   */
+  forkResumeStatus: SharedArrayBuffer;
+  /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] As in
+   * {@link CentralizedWorkerInitMessage}. */
+  retirementChecks?: WebAssembly.Module;
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
-  programBytes: ArrayBuffer;
+  programBytes: SharedArrayBuffer;
   /** Template key for the original program before any thread-specific patch. */
   programTemplateId?: Uint8Array;
   programModule?: WebAssembly.Module;
@@ -196,6 +280,35 @@ export interface WorkerTerminateMessage {
   type: "terminate";
 }
 
+/**
+ * Ends a spare Worker that no launch took. It is the spare's first and only
+ * message; the entry answers with {@link SpareWorkerRetiredMessage} from its
+ * event loop and closes. Only the browser adapter and entry exchange these,
+ * before any launch owns the Worker, so neither belongs to the launch
+ * message unions above and below (worker-adapter-browser.ts).
+ */
+export interface SpareWorkerRetireMessage {
+  type: "spare_retire";
+}
+
+/** A retiring spare's answer: its entry has loaded and it is closing. */
+export interface SpareWorkerRetiredMessage {
+  type: "spare_retired";
+}
+
+export const SPARE_WORKER_RETIRE: SpareWorkerRetireMessage = Object.freeze({ type: "spare_retire" });
+export const SPARE_WORKER_RETIRED: SpareWorkerRetiredMessage = Object.freeze({ type: "spare_retired" });
+
+export function isSpareWorkerRetireMessage(value: unknown): value is SpareWorkerRetireMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === SPARE_WORKER_RETIRE.type;
+}
+
+export function isSpareWorkerRetiredMessage(value: unknown): value is SpareWorkerRetiredMessage {
+  return typeof value === "object" && value !== null
+    && (value as { type?: unknown }).type === SPARE_WORKER_RETIRED.type;
+}
+
 // --- Worker → Host messages ---
 
 export type WorkerToHostMessage =
@@ -210,7 +323,11 @@ export type WorkerToHostMessage =
   | ExecRequestMessage
   | ExecCompleteMessage
   | VmInterruptTimerMessage
-  | ForkHostImportWakeMessage;
+  | ForkHostImportWakeMessage
+  | ForkResumeModuleMessage
+  | LibraryCompiledMessage
+  | LibraryRequestedMessage
+  | ForkResumeConnectMessage;
 
 export interface WorkerReadyMessage {
   type: "ready";
@@ -286,6 +403,32 @@ export interface VmInterruptTimerMessage {
   timedOutPtr: number;
   vmInterruptPtr: number;
   seconds: number;
+}
+
+/**
+ * A resume module this Worker compiled for its program, which the kernel
+ * worker keeps for the program's later launches (fork children first).
+ */
+export interface ForkResumeModuleMessage {
+  type: "fork_resume_module";
+  pid: number;
+  shape: string;
+  module: WebAssembly.Module;
+}
+
+/** A library a program in a memory group opened. The kernel worker compiles
+ * its translation for later programs. */
+export interface LibraryRequestedMessage {
+  type: "library_requested";
+  path: string;
+}
+
+/** A library this Worker compiled, for the kernel worker to share. */
+export interface LibraryCompiledMessage {
+  type: "library_compiled";
+  /** The file libc read, in the machine's namespace. */
+  path: string;
+  image: LibraryImage;
 }
 
 export interface ForkHostImportWakeMessage {

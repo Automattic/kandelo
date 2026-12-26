@@ -1,0 +1,38 @@
+id = "WEBKIT-WORKER-OVERDUE-TIMER-STALL"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit"]
+summary = "A dedicated worker that has been idle past one of its engine's timers runs the first message it gets and then ignores its messages for one second"
+reports = "human-only"
+
+# The page judges itself: at least half of its idle workers must answer a
+# first message at once and a second one, posted 20 ms later, after 800 ms or
+# more. Beside them, the same workers with a 250 ms no-op timer must answer
+# promptly, and a worker kept busy on purpose must answer late. Chromium and
+# Firefox are controls, run by hand with the driver (see entry.md).
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 60
+
+# Playwright webkit-2405, repro.html through driver.mjs.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-22
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the known-limitation section for this defect, what the workaround costs, and the link to this entry."
+
+[[sites_without_tags]]
+path = "docs/in-thread-kernel.md"
+note = "Prose: why launches through the Worker supervisor met this defect, and the link to this entry."

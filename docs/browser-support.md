@@ -65,6 +65,84 @@ set them directly; its first activation may require a reload. An insecure
 remote HTTP origin cannot be repaired by that service worker. See
 [Directory-scoped production hosting](#directory-scoped-production-hosting).
 
+## Service worker and storage setup failures
+
+Before boot, Kandelo must register its service worker and store data for the
+page's origin. When either fails, the app names the cause it can verify and
+shows the browser's original error under **Technical details**. A failure
+that has nothing to do with the service worker or storage keeps its own
+message; if storage also refuses writes, the storage report appears below it.
+
+A browser's registration rejection rarely names its cause. Firefox 162
+rejects with "encountered an error during installation" both when the
+origin's storage group is full and when the script answers HTTP 404, so the
+diagnosis never interprets that text. It gathers independent evidence
+(`web-libs/kandelo-session/src/browser-setup-diagnosis.ts`):
+
+| Failure | What the page detects | How it is reported |
+|---|---|---|
+| Insecure origin (for example a LAN address over HTTP) | `window.isSecureContext` is false | Confirmed |
+| Service workers turned off (private window, setting, policy or extension) | `navigator.serviceWorker` is missing on a secure page; which of these did it is not detectable | Confirmed that the API is missing; the reason is not claimed |
+| Script fetch failure | The page fetches the script itself: network error, non-2xx status or non-JavaScript type | Confirmed |
+| Site data blocked | Opening IndexedDB throws `SecurityError` | Confirmed |
+| Storage full | A 1 MiB incompressible IndexedDB write is refused with `QuotaExceededError` | Likely, when only the probe failed; confirmed when the failure itself was a quota error |
+| Storage not working (for example damaged site data) | The write probe fails with an error other than `SecurityError` or `QuotaExceededError`, such as `UnknownError` | Likely; the screens say Kandelo cannot repair it and that clearing site data removes every saved computer |
+| Origin private file system refused | `navigator.storage.getDirectory()` fails (WebKit's ephemeral storage, which Safari uses for private windows, does this) | Confirmed that it is refused; whether this is a private window is not claimed |
+| Cross-origin isolation still off | `window.crossOriginIsolated` is false after Kandelo's worker took control and the page reloaded; the page also reports whether it runs in a frame | Likely; a framed page is told to open in its own tab, otherwise the reason (extension, security software, browser setting) is not claimed |
+| Worker too slow to take control | Setup stopped waiting while Kandelo's worker was still installing, waiting or activating, or was active without controlling the page | Confirmed, with the state the worker was in |
+| Nearly full | This origin's reported usage is at least 90% of its reported quota | Likely |
+
+Anything else is reported as an unknown cause, with every check's result.
+
+Two cases recover without a screen. When another script (an older
+deployment, or another app on the same address) is registered at Kandelo's
+scope, `register()` returns while that worker is still active and Kandelo's
+is installing; setup waits for Kandelo's worker to take over instead of
+failing. A forced reload (Shift+Reload) loads the page without any worker,
+and an already active worker does not claim pages again by itself, so setup
+asks it to (`claim-clients`). The first case was observed in Chromium 160,
+Firefox 162 and WebKit 27.2. The forced reload was observed in Chromium
+only; Playwright cannot force one in Firefox or WebKit.
+
+**Storage grouping differs by engine.** Firefox's quota manager groups
+origins by site: every port and scheme of an IP address such as `127.0.0.1`
+shares one limit, and a domain shares it with its other subdomains.
+Chromium and WebKit give each origin (scheme, host and port) its own quota.
+In Firefox, `navigator.storage.estimate()` reports the group's limit but
+only this origin's usage, so an origin whose sibling ports filled the group
+can report 0 bytes used. The write probe, not the estimate, detects a full
+group. A full Firefox group stops a new service worker from installing.
+Chromium still installs one into a full origin, but OPFS, Cache Storage and
+IndexedDB writes fail. These observations come from Firefox 162, Chromium
+160 and WebKit 27.2 under Playwright, with Firefox constrained by
+`dom.quotaManager.temporaryStorage.fixedLimit` and Chromium by the DevTools
+`Storage.overrideQuotaForOrigin` command. The DevTools override does not
+change the quota that `estimate()` reports.
+
+**Preflight.** On a page that Kandelo's service worker does not yet control,
+the app runs the write probe before boot, because the browser is about to
+store the worker's script. A controlled page reads only the estimate, so
+ordinary loads write no probe. A refused write, blocked storage, or usage at
+or above 90% of the quota shows a warning first; the visitor can free space
+or choose **Start Kandelo anyway**.
+
+**Freeing space.** The warning and failure screens list this origin's saved
+computers (through the computer library, which refuses to delete a computer
+open in another tab), cached lazy downloads, unfinished image exports and
+experimental persistent storage, with sizes
+(`web-libs/kandelo-session/src/browser-storage-inventory.ts`). Each deletion
+needs an explicit confirmation that names what will be lost; experimental
+persistent storage is listed but not deletable here. Another origin's data,
+including a sibling port in Firefox's group, is visible only from that
+origin or the browser's site data settings, which the screens explain. For
+loopback development addresses, the screens link the other loopback
+hostname (`localhost` for `127.0.0.1`, and the reverse); it has separate,
+initially empty storage.
+
+Playwright cannot lower WebKit's quota, so the WebKit test covers the
+refused origin private file system instead of a full quota
+(`apps/browser-demos/test/storage-setup-failure.spec.ts`).
+
 ## Architecture
 
 The kernel runs in a dedicated web worker, freeing the main thread for UI rendering and coordination only. The main thread uses `BrowserKernel` as a thin proxy that communicates with the kernel worker via `postMessage`.
@@ -92,7 +170,8 @@ Service Worker ──MessagePort──> Kernel Worker       │
 | `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
 | Browser kernel worker entry | `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
 | `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
-| Process Workers | Sub-workers of kernel worker | One per process, communicates via SharedArrayBuffer + Atomics |
+| Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
+| Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
 | Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
 
@@ -141,8 +220,9 @@ Native Safari has not been checked for this reproduction.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,
-  `writeFileToVfs`, and `unlinkFileFromVfs`). The owning worker performs those
-  through kernel exports (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
+  `writeFileToVfs`, `prepareVfsDirectory`, and `unlinkFileFromVfs`). The owning
+  worker performs those through kernel exports (`kernel_rootfs_read_file`,
+  `kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
   `kernel_rootfs_unlink_file`), so live guests see the change and the main
   thread never touches filesystem state. On both hosts, `writeFileToVfs` also
   asks Rust to sync rootfs persistence after the final positioned chunk and
@@ -178,8 +258,8 @@ Native Safari has not been checked for this reproduction.
   A quiescent machine can return durable root-image bytes through
   `BrowserKernel.exportRootfsImage()`. The worker rejects export while a guest
   process or teardown is live, serializes it against the same staging and lazy
-  materialization RPCs, and returns the image the kernel streams of its live
-  `/` (`kernel_rootfs_export_container_read`). Scratch mounts and `/dev/shm`
+  materialization RPCs, and returns the image the kernel writes of its live
+  `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
   `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an
   empty OPFS file while processes stay alive. Kandelo names the download
@@ -315,13 +395,9 @@ pipe pair.
 - POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 machine-to-machine networking
 - Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
 - IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
-- `LocalVirtualNetwork` attaches multiple browser Kandelo machines to virtual IPv4 addresses in one browser session
+- `LocalVirtualNetwork` gives Kandelo machines virtual IPv4 addresses on a shared link; in the browser, network sessions carry that link between computers over WebRTC (see [network sessions](#purpose-checked-browser-peer-connections))
 - A page can use `BrowserKernel.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
-- The network lab at `/pages/network/` is intended to run GNU Netcat (`nc`)
-  and `curl` against those virtual sockets. Its current browser verification is
-  deferred by the multi-kernel scheduling limitation documented below; the
-  equivalent packaged-netcat virtual-network path remains covered on Node.js.
 - Service worker cookie jar for session persistence (WordPress)
 - HTTPS response streaming applies backpressure when the guest stops reading.
   The TLS bridge keeps a bounded queue of unread records so a large response
@@ -395,8 +471,11 @@ pipe pair.
   see it locally regardless: that also writes it to standard error.
 - The Kandelo page creates temporary, resizable, OPFS-backed computers with
   the KIFS v3 transaction journal by default. A new computer starts with at
-  least 1 GiB of logical capacity.
-  Existing computers reopen their saved filesystem format.
+  least 1 GiB of logical capacity. A downloaded KIFS v3 image becomes the disk
+  itself, so the filesystem is written to browser storage once
+  ([files](persistence-durability.md#a-library-computers-files)).
+  Computers from before KIFS v3
+  [are not opened](persistence-durability.md#computers-from-an-earlier-version).
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
   The app shows this warning when you choose to save a computer: in the
@@ -411,321 +490,86 @@ pipe pair.
   reload, without downloading its starting image again. **New computer** inside
   **Library** offers **Temporary** (default) and **Saved on this device**; Library
   reopens, renames, keeps, and deletes computers. Both retention modes use the
-  same live journal and bounded caches, not manual snapshots. See
+  same kind of disk, not manual snapshots. See
   [Computer library and retention](#computer-library-and-retention).
   The OPFS adapter reports a quota error when Chromium returns its
   unsigned no-space value from a positioned write.
   [Runtime reproduction](../tests/runtime-workarounds/CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT/entry.md)
-- The explicit experimental persistence controls remain available for
-  storage experiments. Their default mode is fixed-overwrite:
-  `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
-  `-`). Confirming the warning freezes that computer's composed base image
-  in OPFS and boots the existing kernel journal with the same name. Reloading
-  with the same image URL, profile, and name reuses the exact saved bytes;
-  a mismatched identity or damaged image fails boot instead of resetting it.
-  The OPFS manifest checks image length and per-MiB chunk digests, plus a
-  SHA-256 for saved lazy-asset transport metadata. The page refuses
-  boot-link inputs and scripts in this mode, rather than auto-running a
-  URL-supplied script against saved state. The default fixed-overwrite mode is
-  a developer smoke path, not a general persistent computer: only overwrites
-  inside existing regular image files persist; create, append, truncate,
-  rename, and metadata changes are unsupported. Restoring a newly saved custom
-  image does not re-fetch its
-  VFS source; the OPFS manifest also retains lazy-asset transport metadata.
-  Older manifests may re-fetch the source. Scoped Pages products authenticate
-  their compressed source digest while staging into OPFS. The app, kernel, and
-  lazy assets can still need
-  the network, so this is not an offline computer. There is no per-computer
-  reset or upgrade UI; clearing site data removes this origin's machines
-  and other site data. A newly composed base image is streamed into OPFS in
-  acknowledged 1 MiB chunks and published only by the current boot. Direct
-  VFS URLs and scoped Pages products stage source bytes incrementally in OPFS;
-  staging is capped at 64 GiB, independently of the roughly 1 GiB limit on
-  legacy in-memory image decoding and of the browser's available OPFS quota.
-  This is a transport safety bound, not a promise that the browser can store
-  or boot every image below it.
-  Positioned composition uses the staging limit, not the legacy resident
-  decoding limit. Decoded container bytes and the filesystem's logical block
-  ceiling are separate quantities: container framing may extend beyond a
-  fully sized filesystem body. Resident-image profiles still limit both
-  quantities independently. The Rust parser validates the filesystem and
-  supplies its authoritative ceiling. Cross-origin relays can impose smaller
-  response limits independently of persistence; same-origin image hosting
-  does not pass through that relay.
-  Zstd decoding uses at most a 16 MiB window. The image writer reads that
-  source through positioned calls rather than an image-sized staging buffer.
-  A restored image is read from OPFS in positioned pages with a
-  bounded 4 MiB cache, recycling the actual page backings rather than merely
-  dropping their map entries; boot reuses one 1 MiB digest window without a
-  whole-image JavaScript buffer.
-  A separate low-level checked-base API is now under integration:
-  `BrowserKernel.initFromOpfsImage({ persistentImageBinding })` accepts an
-  expected header identity and explicit data/index cache page counts. The
-  Rust reader validates the recorded CRC32C policy and checks
-  demanded blocks before returning their bytes; normal reopen does not scan
-  the entire base. Its host transport has no hashing or LRU, only one reusable
-  64 KiB ordinary OPFS bounce buffer. Real OPFS worker-restart tests pass
-  on Chromium, Firefox and WebKit, including journal replay and
-  wrong-root refusal without changing the journal. These are desktop-engine
-  tests, not actual-phone performance measurements. The source composer publishes this format through version 6 computer manifests.
-  CRC32C checks accidental damage; it does not cryptographically bind payload
-  content. The opt-in SHA-256 policy (`experimentalPersistenceIntegrity=sha256`)
-  was removed; a computer saved with it is refused when opened, and the URL
-  parameter is an error.
-  Small-image source integration tests cover composition, journal writes,
-  publication and reopening in all three engines.
-  The frozen WordPress checkpoint still uses its earlier whole-image checks
-  and 4 MiB host cache; a rebuilt application checkpoint remains outstanding.
-  The positioned Rust image module can now stream a new checked base directly
-  to a worker-owned OPFS handle, with separate write/readback progress.
-  Browser tests cover aborting unresolved input/progress callbacks, and kernel restart against
-  that output. The page wraps the worker's closed-output receipt in an atomic
-  saved-computer publication; normal reopen checks only the small header
-  before the kernel performs demand verification. Low-level raw VFSI image exports retain whole-image transport checks.
-  Common image/journal/index/compaction reads
-  reuse one cleared 64 KiB ordinary transport window. Larger requests still
-  allocate temporary buffers and are not covered by that fixed-window claim.
-  File export uses one factory-owned ordinary chunk destination rather than
-  accumulating payload-sized garbage; buffered exports retain owned chunks.
-  Snapshot/digest metadata and aggregate process memory still need admission
-  and measurement. The 256 KiB dirty-block cache holds
-  unsynced writes; `fsync`, `fdatasync`, eviction, and graceful
-  destroy flush it. Once initialized, a persistent browser kernel retains its
-  exclusive journal Web Lock until the worker acknowledges storage closure and
+- `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
+  `-`) saves a computer under a name instead of in the Library. It is for
+  storage experiments and shows a warning first. The disk is the same as a
+  Library computer's: it is made of the image once, and every kind of file
+  change is kept. Opening the same URL again opens the disk. The page refuses
+  boot-link inputs and scripts with this parameter, rather than auto-running a
+  URL-supplied script against saved state. `experimentalPersistenceMode` may
+  only be `resizable`, which is also the default, and
+  `experimentalPersistenceIntegrity=sha256` is an error. There is no
+  per-computer reset; clearing site data removes this origin's machines and
+  other site data. To try it, launch a computer from the gallery, append
+  `&experimentalPersistence=<new-name>` to its URL and confirm the warning.
+- Source images are staged in OPFS while they download. Scoped Pages products
+  authenticate their compressed source digest there. Staging is capped at
+  64 GiB, independently of the roughly 1 GiB limit on in-memory image decoding
+  and of the browser's available OPFS quota. This is a transport safety bound,
+  not a promise that the browser can store or boot every image below it.
+  Cross-origin relays can impose smaller response limits; same-origin image
+  hosting does not pass through that relay. Zstd decoding uses at most a
+  16 MiB window. The app, the kernel and files that load on demand can still
+  need the network, so a saved computer is not an offline computer.
+- CRC32C checks find accidental damage in a disk; they do not
+  cryptographically bind its content. See
+  [durability coverage](persistence-durability.md#release-acceptance-map).
+- `fsync`, `fdatasync` and graceful destroy flush a disk. Browser termination
+  loses unsynced writes without changing what was synced, and an abrupt crash
+  can do the same.
+- Once initialized, a persistent browser kernel retains its
+  exclusive Web Lock until the worker acknowledges storage closure and
   terminates; a timed-out destroy retains the lock until the tab closes.
-  Normal persistence has no manual checkpoint action. Image creation and
-  low-level export report bounded byte progress for writing and verification;
-  unmeasured stages remain indeterminate. Automatic compaction retains its
-  journal ownership, verification and generation-publication checks.
   The page also leases the computer name across boot and kernel lifetime and
   passes that lease into BrowserKernel. Low-level callers can acquire the same
   computer lock by naming the computer. BrowserKernel refuses persistent boot
-  without a computer name or claimed page lease; callers that misname the
-  computer can still fork it across different journal names.
-  Larger guest writes are split into cache-sized chunks and
-  may return a short count after a later writeback failure. Browser termination
-  loses unsynced writes without changing
-  the last durable image; an abrupt crash can do the same. Image capacity,
-  runtime memory, and OPFS quota are distinct limits. Resizable creation returns
-  `ENOSPC` when the image's inode table is full. Unlinked files retain their
-  inode slots and remain charged in logical block statistics until their last
-  descriptor or shared mapping closes. Rust computes the composed block
-  footprint with bounded scratch rather than building a snapshot or a
-  file-sized list of allocated blocks for each statistics query. It includes
-  sparse pointer trees, packed directory records, and deferred-file metadata;
-  image loading preserves shared hard-link identities after checkpoints.
-  Embedded files now load through a positioned Rust allocation cursor with
-  three 4 KiB pointer-page slots. Dense and sparse files retain only a density
-  flag and scalar allocation count, not a per-data-block map. Recovery derives
-  composed counts before publishing replayed state; writes charge accepted
-  prefixes, and truncation precomputes the retained count before committing.
-  Cold statistics and namespace space checks use those scalars without image
-  reads. Export streams sparse allocations into the writer without temporary
-  output lists. Pointer pages retain compact arithmetic runs and fall back to
-  one 4 KiB page for fragmented or out-of-order entries; total pointer-page,
-  content-extent, namespace, and recovery budgets remain unfinished.
-  Shutdown also drains any live compaction task before closing journal/index
-  handles, so post-activation cleanup cannot leave it closing a retired
-  generation. Unacknowledged shutdown still retains the browser writer lease.
-  The current activation-control candidate also records which journal
-  generation became writable, separately from its immutable seal. Strict
-  recovery refuses a damaged activated generation instead of silently opening
-  an older retained journal. Source controls are repaired before target
-  mutation, and an unconfirmed activation synchronously stops kernel entry.
-  Checkpoint 1.18 includes these changes and remains under broader application
-  acceptance; checkpoint 1.17 is unchanged. Older unreleased ABI 51 prototype
-  hosts that ignore these records are
-  unsupported writers/downgrade targets. See the
-  [activation contract](architecture.md#filesystem) and
-  [durability coverage](persistence-durability.md#release-acceptance-map).
-  Persistent machines on both hosts allow up to 30 seconds for graceful
-  shutdown, including queued synchronous storage work, live compaction and
-  retirement, process teardown and final sync. This is a bounded wait, not a
+  without a computer name or claimed page lease.
+- Image capacity, runtime memory, and OPFS quota are distinct limits. Memory
+  limits report `ENOMEM`, a full disk `ENOSPC`, and growth past the per-file
+  size limit `EFBIG` before it accepts the growth.
+  [What the kernel charges to which budget](architecture.md#the-in-kernel-root-filesystem)
+- Persistent machines on both hosts allow up to 30 seconds for graceful
+  shutdown, including queued synchronous storage work, compaction, process
+  teardown and final sync. This is a bounded wait, not a
   durability acknowledgement: timeout still forces worker-realm termination
   and preserves unconfirmed browser ownership. Nonpersistent machines retain
-  their shorter existing deadlines. Storage sync failures remain errors even
+  their shorter deadlines. Storage sync failures remain errors even
   when the worker acknowledges shutdown.
-  Browser writer ownership is marked unproven before persistent initialization
+- Browser writer ownership is marked unproven before persistent initialization
   is dispatched, not just after `ready`. A settled `init_error` from the
-  exact current Worker now permits the bounded storage-close handshake
-  before readiness. Raw image and generation handles enter an ownership
-  ledger before validation or publication; failed closes remain unproven
-  even if generation cleanup logs their error. Already-admitted OPFS
-  snapshot operations drain before final closure, including handle
-  acquisition still pending when shutdown starts. Only acknowledged
+  exact current Worker permits the bounded storage-close handshake
+  before readiness. Only acknowledged
   storage closure followed by successful realm termination releases the
   leases. Fatal/transport failures, unknown initialization state and
   missing, rejected or malformed acknowledgements remain fail-closed;
   termination alone is not storage-close proof. Such an unconfirmed
   computer remains locked in the page until the tab closes.
-  `SDEF` metadata loading uses positioned reads of at most 4 KiB and an 8 MiB
-  charged model/field budget instead of allocating the declared section body.
-  The image writer admits deferred descriptions before creating output inodes;
-  `ENOMEM` identifies this memory policy, separately from disk `ENOSPC` and
-  malformed-input `EINVAL`. The budget does not bound namespace clones,
-  allocator overhead, other metadata carriers, or aggregate process peaks.
-  Rootfs directory loading borrows names from one 4 KiB Rust cursor and retains
-  ancestor positions rather than collecting/sorting whole listings or queuing
-  sibling paths. Node and all three engines accept a 10,241-node positioned
-  fixture through this path. Live namespace size, depth-dependent scratch,
-  publication-policy listings and whole-process peaks still need budgets;
-  this is not an aggregate memory-ceiling guarantee.
-  Post-load FIFO registration also streams borrowed namespace paths and skips
-  FIFO-free trees. Reset removes registrations by the backing pipe's rootfs
-  device identity rather than walking the tree, preserving foreign-mount
-  FIFOs and open endpoints while removing unreachable rootfs aliases. Idle
-  named FIFOs have no data buffer. An I/O open fallibly reserves its 64 KiB
-  buffer against the kernel's shared ordinary I/O admission pool before
-  publishing any endpoint/rendezvous; failure reports `ENOMEM` without leaking
-  an fd or false peer. Last I/O close releases buffer memory even while names
-  or `O_PATH` references remain; fork and in-flight descriptors retain it.
-  These volatile buffers do not consume logical disk blocks or survive a
-  reboot. Registry metadata, other pipe/socket buffers and pipe-table backing
-  also retain ordinary I/O credits; reset is not guaranteed allocation-free.
-  A real guest now creates 1,024 FIFO markers under a 64 MiB kernel ceiling,
-  reaches named-buffer `ENOMEM`, reclaims capacity despite a surviving
-  path-only fd, and verifies every FIFO after strict reboot and a base-only
-  checkpoint boot on all three engines. These checks use persistent profiles;
-  they are not whole-process memory or current WordPress-image acceptance.
-  Rust reserves inode and reclamation-vector capacity before persistent
-  creation commits its journal, and before replay changes the base tree.
-  Arena reservation errors report `ENOMEM`; logical inode exhaustion remains
-  `ENOSPC`. Final inode release needs no free-index-vector growth. Both hosts
-  now configure a shared Rust modeled metadata budget before loading the root
-  image: `rootfsMetadataBytes` defaults to the smaller of 64 MiB and one eighth
-  of the kernel ceiling, with smaller explicit limits allowed. Retained arena
-  capacities, owned names and variable metadata are charged; temporary work
-  has separate two-times-resident headroom. An admission failure reports
-  `ENOMEM` without a misleading format-rebuild hint or stale-generation
-  fallback. This does not yet bound all journal/recovery/FIFO resources or
-  whole-process memory. A new real-guest workflow passes on all three engines
-  with persistent profiles: a 512 MiB logical image, 64 MiB kernel ceiling and
-  64 KiB metadata budget, admission failure, reclamation, strict recovery at
-  the same budget, smaller-budget refusal without journal changes, and
-  checkpoint recovery. This is not arbitrary namespace or whole-process memory
-  acceptance; the broader current-ABI product-image release run remains open.
-  A Node integration test mounts a dense file larger
-  than 32 GiB, writes and syncs its tail through a guest, then strictly recovers
-  that change under a 64 MiB kernel ceiling. This is not a 32 GiB browser
-  installation or export result, nor an aggregate process-memory bound.
-  Sparse write reservations and partial-tail truncation now query the image's
-  positioned pointer metadata; Rust merges those allocations with indexed,
-  tail, and dirty journal blocks without collecting a base list for the query.
-  A source-read error refuses the mutation without changing its live or durable
-  state, while a fully truncated/fenced base is not read. Rust recovery and
-  export receive the existing image byte reader explicitly; no reader is
-  stored on an inode, and the host gains no new filesystem policy.
-  Rust's append-only image writer now synthesizes inode/block bitmap slices
-  from scalar allocation-prefix counts rather than retaining growing bitmap
-  buffers. This changes neither the on-disk format nor logical capacity.
-  Pointer pages, namespaces, inode metadata, and snapshot planning still need
-  their separate budgets; implicit bitmaps are not a complete export bound.
-  Ordinary writes enforce logical block capacity before accepting each
-  cache-sized chunk, including sparse data and indirect-pointer allocations.
-  They allow overwriting allocated blocks when full and return an accepted
-  prefix or `ENOSPC` for writes that need more space. This includes holes
-  inside fixed-overwrite files. Namespace transactions preflight packed
-  directory changes, new inode content, and final-reference reclamation before
-  publishing their journal records; the cached total changes only after the
-  live namespace update succeeds. Partial truncation preserves sparse holes
-  instead of allocating zero-filled blocks. On Node and all three browser
-  engines, mapped `msync`, `fsync`, and `fdatasync` now report logical `ENOSPC`,
-  preserve pending data, and succeed after another descriptor reclaims space;
-  the guest checks sparse bytes beyond 9 GiB after journal reboot and
-  checkpoint. Persistent verified reads preserve deferred descriptions rather
-  than embedding cached content in the next checkpoint. Rust bounds retained
-  verified data to four 1 MiB chunks and chunk-hash tables to 8 MiB across
-  64 files. Persistent ZIP reads now use positioned directory indexes and
-  incremental DEFLATE decoding instead of whole-archive/member buffers. Raw
-  archive verification has its own 8 MiB hash-table and four 1 MiB chunk budgets;
-  directory indexes retain at most 4 MiB across 64 archives, with two bounded
-  incremental readers. Backward seeks outside decoder checkpoints can require
-  prefix decoding again. Closed-asset bundles, URI/namespace metadata, recovery,
-  and export still need aggregate budgets. Cold verification reads the complete
-  file, and evicting its hash table requires verification again. A 96 MiB
-  verified deferred file now survives read, strict reboot, and checkpoint under
-  a 64 MiB kernel ceiling
-  and an 8 MiB logical disk on Node and all three browser engines; host buffers
-  are outside that kernel ceiling. Broader persistence acceptance remains
-  unfinished. Stored and compressed 96 MiB archive members also survive guest
-  reads, strict journal recovery, checkpoint export, and checkpoint boot under
-  the 64 MiB kernel ceiling on Node and all three browser engines. This does
-  not measure whole-process peak memory or prove compressed random-read
-  performance. Persistent deferred downloads now stream into disposable OPFS
-  byte storage, with one download active and at most 64 KiB per storage call.
-  Node uses an unlinked temporary file. Browser ownership locks preserve live
-  caches while later opens reclaim abandoned stores after worker termination;
-  shutdown cancels pending downloads before draining admitted process creators
-  and removes its cache. This lets blocked lazy exec work release its creator
-  token before the normal dirty-file sync. Every deferred transfer, persistent
-  or not, fails with `ETIMEDOUT` after 30 seconds without received bytes;
-  empty chunks and retries do not renew that deadline. Transport preparation
-  (Node's repository path resolution) runs before that deadline starts, under
-  its own 10-minute ceiling. Inspection, prepared exec, and spawn wait for a
-  fetch in flight to settle rather than timing it themselves, so healthy
-  downloads and preparations longer than 30 seconds succeed. Cancellation
-  releases the queue even if a custom fetcher ignores
-  its signal; late responses cannot write or become readable. It cannot force
-  that fetcher to release resources it owns or interrupt synchronous work.
-  The 96 MiB fixture
-  now uses a streaming server instead of a whole-file closed asset. Cached
-  transport is not an offline recovery source, and its quota is separate from
-  logical disk space. Aggregate metadata bounds and workload performance
-  remain unfinished. KIFS's per-file size limit
-  returns `EFBIG` before accepting unrepresentable growth; writes crossing
-  the limit return the accepted prefix. Persistent checkpoints preserve the
-  mounted block and inode capacities and refuse an overcommitted snapshot
-  with `ENOSPC` rather than growing the disk. A 772 MiB decoded image
-  boots under the constrained 768 MiB kernel ceiling in browser tests; this
-  does not make mutable POSIX persistence complete.
-  Browser quota or eviction can remove OPFS data. If the entire
-  computer's OPFS state disappears, its name is
-  treated as new; this mode cannot detect a complete eviction. Do not use
-  valuable data. For experimental namespace and metadata persistence, a new
-  computer may opt into `?experimentalPersistence=<name>&experimentalPersistenceMode=resizable`.
-  The mode is part of the saved computer identity, so changing modes under an
-  existing name fails closed; use a different name rather than attempting an
-  in-place migration. ABI 51 real-page tests on Chromium, Firefox, and WebKit
-  boot the shell, create and sync an image-backed file, reload from OPFS,
-  append and sync it, and verify it after another reload. They also boot
-  WordPress SQLite and WordPress MariaDB, publish a post and upload a PNG,
-  then recover without the source VFS route and verify both the post and
-  uploaded bytes. Chromium
-  crashes and relaunches the browser process immediately after the upload;
-  Firefox and WebKit reload the page. A separate
-  Chromium real-shell test crashes the browser process after `sync`, relaunches
-  the same profile without the source VFS route, and reads the saved file. To
-  try this manually, launch the shell, WordPress SQLite, or WordPress MariaDB
-  from the gallery, then append
-  `&experimentalPersistence=<new-name>&experimentalPersistenceMode=resizable`
-  to that machine URL and confirm the warning before writing. Keep the same
-  URL and browser profile to reopen it. This remains experimental: OPFS can
-  be evicted, full-process crash recovery has only narrow Chromium shell and
-  WordPress coverage, power-loss recovery is unproven, and valuable data must
-  not be entrusted to it.
-- `OpfsFileSystem` — Origin Private File System for browser persistence. Its
-  worker assigns session-scoped inode tokens to regular files and uses
-  `FileSystemHandle.isSameEntry()` to unify simultaneous opens. Tokens remain
-  stable for live handles across supported rename and unlink; unlink followed
-  by recreation is a different identity. Device and inode cross the OPFS
-  channel as exact unsigned 64-bit integers. A browser that lacks the required
-  identity or move primitive reports the unsupported boundary rather than
-  substituting a pathname identity. The OPFS proxy owns namespace mutation for
-  its origin during a session and sweeps its hidden unlink-while-open orphan
-  directory at startup; running multiple independent proxy workers against the
-  same origin concurrently is not a supported coherence model. Regular-file
-  `fsync()` calls the browser's file-handle `flush()` operation. Directory
-  `fsync()` succeeds after already-completed directory operations because the
-  File System API exposes no directory flush primitive; it is not an
-  additional crash-durability barrier.
+- Files that load on demand stream into disposable OPFS byte storage, at most
+  64 KiB per storage call. Browser ownership locks preserve live caches while
+  later opens reclaim abandoned stores after worker termination. Every
+  transfer fails with `ETIMEDOUT` after 30 seconds without received bytes.
+  That storage is not an offline recovery source, and its quota is separate
+  from logical disk space. See
+  [the in-kernel root filesystem](architecture.md#the-in-kernel-root-filesystem).
+- Browser quota or eviction can remove OPFS data. If the entire
+  computer's OPFS state disappears, a computer named in the URL is
+  treated as new; this mode cannot detect a complete eviction. Real-page tests
+  on Chromium, Firefox and WebKit boot the shell and WordPress, save files,
+  posts and uploads, and verify them after a reload; Chromium also crashes and
+  relaunches the browser process. Recovery from power loss is unproven, so do
+  not entrust valuable data to a saved computer.
 - `DeviceFileSystem` — `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx`
-- Stable-identity regular files, including OPFS regular files on supported
-  browsers, can be shared across process memories through the host mapping
-  cache, but updates become visible at syscall boundaries rather than
+- Regular files with a stable identity can be shared across process memories
+  through the host mapping cache, but updates become visible at syscall boundaries rather than
   immediately on direct loads/stores. Cross-process futex waits/wakes remain
   unsupported; see [architecture.md](architecture.md#shared-mapping-coherence).
 - Advisory locking uses `host_fstat` on the live open handle and the same
-  backend-qualified identity. If a filesystem backend cannot provide a stable,
+  identity. If a host cannot provide a stable,
   exact identity, locking fails truthfully with `ENOLCK`; it never falls back
   to hashing the remembered path.
 
@@ -832,8 +676,8 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   buffer on each tick. Browser consumers use the framebuffer handle rather
   than `getProcessMemory()`.
 - `host/src/framebuffer/canvas-renderer.ts::attachCanvas(canvas, registry, pid, opts)` is the consumer-side renderer.
-- Keyboard input: the demo page maps focused browser `KeyboardEvent` values to Linux input keycodes, encodes them as MEDIUMRAW bytes, and feeds them through `appendStdinData(pid, …)`; fbDOOM-style software decodes those bytes from the tty. Ctrl+Shift+Esc is reserved as the host escape from keyboard capture.
-- The same keys also reach the machine keyboard device `/dev/input/event0` as evdev key events while the framebuffer canvas holds focus, as every key reaches both the console and evdev on Linux. That lets a program bind `/dev/fb0` without a terminal: the retro ROM exchange handler starts the emulator with stdin on `/dev/null`, and the emulator then reads `/dev/input/event0`. A program reads one source, never both, or it sees every key twice; the retro emulators read their terminal when they have one. Images that declare `evdev-input` already feed evdev from their display surface; for other images the shell attaches the evdev source scoped to the KMS canvas and the focused framebuffer canvas (`apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`).
+- Keyboard input: while the canvas holds focus, the page reports each `keydown` and `keyup` to the kernel as the browser named it (`host/src/input/browser-input-source.ts`). The kernel turns it into a key code (`crates/runtime-core/src/input/keyboard.rs`) and gives it both to `/dev/input/event0` and to the terminal of the program that owns `/dev/fb0`. What the terminal gets depends on the mode the program chose with `KDSKBMODE`: characters by default, key codes in `K_MEDIUMRAW`, which Doom, Quake, DOSBox Pure and the retro emulators ask for. Ctrl+Shift+Esc is reserved as the host escape from keyboard capture.
+- A program can bind `/dev/fb0` without a terminal: the retro ROM exchange handler starts the emulator with stdin on `/dev/null`, and the emulator then reads `/dev/input/event0`. A program reads one source, never both, or it sees every key twice. Images that declare `evdev-input` capture keys over their display surface; for other images the shell captures them over the KMS canvas and the focused framebuffer canvas (`apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`).
 - Limitations: `fork` does not auto-bind the child; multi-buffering / vsync via
   `FBIOPAN_DISPLAY` is a no-op. Device/CRTC-owned surfaces, per-handle rights,
   serialized presentation, and multi-writer/compositor ownership remain
@@ -936,16 +780,15 @@ so a loaded machine can push Firefox under the floor. The follow-ups that widen
 the margin are translator loop hoisting and lower syscall latency.
 
 ### Mouse input (`/dev/input/mice`)
-- Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
-- **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
-- Browser `deltaY` is positive-down; the demo inverts it before injection so the kernel queue holds canonical PS/2 (positive-up) deltas.
-- Browser `MouseEvent.button` (0=L, 1=M, 2=R) is mapped to PS/2 button bits (bit0=L, bit1=R, bit2=M). Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
+- The page reports pointer events as they are (`host/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
+- **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). A framebuffer program gets mouse motion only while the lock is held. Press `Esc` to release the lock.
+- Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
 - Single-owner device (one process can hold `/dev/input/mice` open at a time; second open from another pid returns `EBUSY`).
 
-The machine's evdev keyboard source remembers the code delivered for each
-held key and forwards its release even when focus has moved to browser UI.
-Window blur and source shutdown release delivered keys, modifiers, and owned
-pointer buttons; queued paste keys are discarded. A modifier-click reconciles
+The kernel remembers the key code delivered for each held key, so its release
+is delivered even when focus has moved to browser UI. Window blur and source
+shutdown release delivered keys, modifiers, and owned pointer buttons; keys
+held back behind a paste are discarded. A modifier-click reconciles
 the keyboard state before the display forwards its button press. The Modeset
 pane releases both PS/2 and evdev buttons on pointer cancellation, lost pointer
 capture, window blur, and input teardown, retaining the last absolute position.
@@ -1030,10 +873,9 @@ speaker and microphone settings are never changed by the test policy.
 - **Audio demand is a separate signal from audio state.** Every machine gets a
   PCM transport at kernel ready, so the sink's state (`unprepared`,
   `suspended`, `running`, `error`, …) says nothing about whether anything in
-  the machine wants audio. The kernel already publishes demand in the shared
-  control header: a guest `open()` of `/dev/dsp` bumps the monotonic
-  `generation` and leaves `state` non-closed, while the host's transport claim
-  touches neither. `KernelHost.getAudioActivity()` /
+  the machine wants audio. The kernel reports each change of the device's state
+  to the host, and the first one is the demand: the device is closed until a
+  guest opens `/dev/dsp`. `KernelHost.getAudioActivity()` /
   `subscribeAudioActivity()` report that, latched for the machine's lifetime,
   and the browser app shows its audio warning only when demand is set — so a
   shell machine stays silent while a machine that has opened the device still
@@ -1042,8 +884,7 @@ speaker and microphone settings are never changed by the test policy.
   The current candidate does not attach a worklet to that transport at ready
   when no guest has opened the device. A trusted resume primes and resumes the
   shared audio context synchronously without exposing kernel memory. Native
-  demand then binds the normal worklet to the same already activated context;
-  the existing 500 ms activity sample runs independently of UI subscriptions.
+  demand then binds the normal worklet to the same already activated context.
   Explicit `prepareAudio()` still prepares the sink immediately. Shutdown
   stops automatic demand admission and suspends a primed, unused context
   without inventing a worklet detach acknowledgement. Actual attached
@@ -1074,13 +915,10 @@ speaker and microphone settings are never changed by the test policy.
 - Capture, duplex, `mmap` and OSS `/dev/mixer` devices are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
   `ENOTSUP`, so browser software does not discover a fake recording device.
 
-Node uses the same transport and state transitions. Its default headless sink
-advances the consumer position from elapsed wall-clock time at the configured
-sample rate and emits consumed bytes to an optional observer; it never drains
-the queue instantaneously or keeps a second PCM copy. Running ticks follow the
-negotiated fragment duration, preserve fractional-frame drift, and use 10 ms
-idle polling. Applications therefore see the same write and SDL callback
-pacing even when no physical Node audio device is attached.
+Node plays the sound to nowhere. The kernel itself advances the consumer
+position with elapsed time, one 256-frame period at a time, so
+applications see the same write and SDL callback pacing even when no physical
+audio device is attached. It never drains the queue at once.
 
 ## Browser Demos
 
@@ -1141,7 +979,7 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | mariadb-test | MariaDB + mysqltest | dinit + spawn | Playwright-driven mysql-test runner |
 | benchmark | (per-suite) | legacy spawn | Micro-benchmarks + WordPress + Erlang ring |
 | network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo machines and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
-| doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is **fetched at page load** from a commit-pinned CDN URL (SHA-256 verified, Cache API cached); no IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
+| doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via the terminal + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is a deferred file of the image: the kernel fetches it from a commit-pinned CDN URL when the game first opens it, and checks its size and SHA-256. No IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
 | sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display machine, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
 | modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
 | scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
@@ -1150,8 +988,8 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
-- **`kernel.boot`** — `kernelOwnedFs: true`, exec the language interpreter as the first user process.
-- **dinit** — `kernelOwnedFs: true`, exec dinit as the first user process (PID 100), which brings up the per-demo service tree; PID 1 remains synthetic.
+- **`kernel.boot`** — exec the language interpreter as the first user process.
+- **dinit** — exec dinit as the first user process (PID 100), which brings up the per-demo service tree; PID 1 remains synthetic.
 - **dinit + spawn** — dinit boots the supervised services; the page spawns transient binaries (e.g. mysqltest) via `kernel.spawn()`.
 - **spawn** — the page calls `kernel.spawn(programBytes, argv)` for each binary on a booted machine, and the Rust kernel allocates the PID before the worker launches it.
 
@@ -1459,7 +1297,7 @@ one command,
 `/usr/bin/omarchydesktop`, which starts a `dbus-daemon` session bus
 and the compositor, waits for both sockets and the compositor's Hyprland
 IPC socket, then starts **Quickshell 0.3.2** on the image's `shell.qml`.
-Nothing is staged by the page.
+The launcher uses maker's private `/run/user/1000` for all three socket paths.
 
 The desktop comes up bare: wallpaper and bar, no windows. As in Omarchy,
 the diamond at the bar's far left opens the Omarchy menu on click, so the
@@ -1474,7 +1312,7 @@ serves: **hyprland-global-shortcuts-v1**, so a `bind = ALT, G,
 global, quickshell:launcher` line in the compositor's config fires the
 shortcut the shell registered under that name (the shell never sees the
 key, only the press and release); the **Hyprland IPC** socket pair at
-`/tmp/hypr/wlcompositor/` — `j/`-prefixed JSON queries and the
+`$XDG_RUNTIME_DIR/hypr/wlcompositor/` — `j/`-prefixed JSON queries and the
 `event>>data` stream — for workspaces, the focused window, `dispatch exec`
 and `dispatch theme`; and **ext-session-lock-v1** and
 **ext-idle-notify-v1** for the lock screen and the idle monitor. The
@@ -1872,7 +1710,7 @@ It gives queued samples time to play before resetting a stalled stream at
 close. The `sdl-dsp-test` package and host audio integration suite exercise
 the SDL2 and SDL3 `dsp` backends. The suite also runs SDL_mixer 2.8.2's
 unmodified `playwave` example
-against deterministic WAVs and compares the Node sink's consumed PCM exactly.
+against deterministic WAVs and compares the PCM that the kernel plays exactly.
 Browser output remains a manual audible check because the production
 AudioWorklet intentionally exposes transport cursors, not rendered samples.
 
@@ -2002,8 +1840,8 @@ check nonzero audio output from all six games, source controls and streaming,
 pointer tracking, and repeated machine switching in Chromium, Firefox, and
 Playwright WebKit. They require no desktop-control permission. The full native
 Safari repeated-switch follow-up remains incomplete. Audio-only programs can
-disable both graphics and window modules through `conf.lua` and use Node's
-paced headless audio sink; graphical games require an OpenGL ES context that
+disable both graphics and window modules through `conf.lua` and play in real
+time on Node; graphical games require an OpenGL ES context that
 Node does not provide. Older binaries may still be silent. Browser playback
 requires user activation. SDL2 KMSDRM has no system cursor themes; SNKRX keeps the
 default pointer when its optional hand cursor is unavailable. Cursor sizing
@@ -2312,8 +2150,7 @@ VFS image, boot profile, Saved/Temporary retention and integrity-check policy.
 Future storage implementations must use distinct format identifiers and an
 explicitly supported open path; unknown identifiers fail without replacing
 the computer's files. There is no format selector or conversion in this PR.
-The identifier does not replace the existing binary image, manifest or
-journal format/version checks.
+The identifier does not replace the version checks of the disk itself.
 
 Library marks the active entry **Current computer** in either layout, with an
 accent border and a disabled **Delete** button. Its hover message asks
@@ -2380,10 +2217,9 @@ The download/decompression overlay disappears when both operations have
 completed, releasing keyboard interaction so boot output is visible. Active
 image opening and teardown still block interaction; incomplete
 decompression and errors are not hidden by a completed download.
-Initial persistent-image writing and readback verification also supply typed
-byte progress. Syslog updates one row per phase and boot, including a progress
-bar while running. Show raw log retains all original diagnostic updates;
-warnings and failures are not hidden by row coalescing.
+Syslog keeps one row per phase and boot, with a
+bar while it runs. Show raw log lists each phase's start and end; warnings and
+failures are not hidden by row coalescing.
 
 #### Arbitrary guest websites
 
@@ -2437,9 +2273,11 @@ modified to add the command; create a computer from the rebuilt image to get it.
 
 Image download, decompression and OPFS-open reporting attach scalar progress
 metadata to log records: a boot-scoped operation ID, label, completed/total
-counters when known, unit and status. Syslog updates each operation's display
-row in place. Active operations with no total use an indeterminate bar;
-completion or failure retires that bar. Error diagnostics remain visible,
+counters when known, unit and status. The log records an operation when it
+starts and when it completes or fails; the byte counts between them go only to
+the progress overlay. Syslog shows both records as one row, with an
+indeterminate bar while the operation runs; completion or failure retires that
+bar. Error diagnostics remain visible,
 including when the same operation subsequently reports another update.
 **Show raw log** restores every retained record in chronological order within
 the existing bounded history. Ordinary kernel messages are not parsed for
@@ -2659,8 +2497,8 @@ use the existing Rust-owned persistent filesystem and journal; no manual
 save or checkpoint action is required. Named filesystem checkpoint/restore
 is [future work](future-improvements.md#filesystem-checkpoints-and-restore).
 A saved computer URL names a local UUID, not an image template or a
-shareable copy of its files. Reload reopens that UUID's recorded image/profile
-and journal. Missing or damaged metadata fails explicitly rather than silently
+shareable copy of its files. Reload reopens that UUID's recorded profile
+and disk. Missing or damaged metadata fails explicitly rather than silently
 creating a replacement computer. Gallery/share links select a starting image
 and omit the current local computer ID; they do not share saved changes.
 Opening an image/template URL creates another computer; bookmark the resulting
@@ -2682,11 +2520,9 @@ still protect these files for the operation's lifetime. These are internal
 host storage paths, not guest filesystem paths or an origin-isolation boundary.
 
 Internals → Config reports the successfully mounted filesystem's backend,
-storage-format identifier, OPFS directory, base file/generation/size, checking
-policy, and journal namespace. Its root mount source names OPFS storage rather
+storage-format identifier, KIFS version, OPFS directory and journal namespace. Its root mount source names OPFS storage rather
 than the original download URL. Retention and eviction protection come from
-the computer library; a temporary computer can still be OPFS-backed. The base
-file size is not logical disk capacity or total browser storage usage.
+the computer library; a temporary computer can still be OPFS-backed.
 
 The filesystem memory table reads `/proc/kandelo/fs_memory` from Rust. Its
 values are **admission credits**, not measured resident RAM or disk bytes.
@@ -2699,25 +2535,30 @@ The browser storage layout is:
 
 ```text
 kandelo/computers/<UUID>/
-  computer.json          # versioned name, storage format, descriptor, retention, timestamps
+  computer.json          # versioned name, storage format, descriptor, retention, timestamps, on-demand file addresses
   retained/             # empty retention marker, removed to begin deletion
   provisioning/         # removed before the initialized filesystem runs guests
-  filesystem/           # immutable base, journal, generations, control files
+  filesystem/           # disk, redo journal, control files
   scratch/              # disposable deferred-download spools
 ```
 
 Managed persistence names and their underlying files use the `computer-<UUID>`
-prefix; replacement journals retain that prefix. This prototype starts fresh
+prefix. This prototype starts fresh
 in `kandelo/computers/`. Earlier `kandelo/machines/` directories and their
 `machine.json` records are not read, migrated, or deleted, including by
 temporary-computer cleanup. Open the app root to create a new computer; an old
 saved-computer URL does not silently substitute a new computer.
 
 Source staging files stay in the owning computer's filesystem directory.
-Replacement journals retain that computer's namespace.
 The explicit experimental-name interface continues to use its own existing
 directory; those experiments are not imported into Library. Directories provide
 organization, not browser-origin security isolation.
+
+`BrowserComputerStore.replaceLocalImage` writes a new local disk image for a
+computer that boots one, creates `provisioning/` again, and deletes
+`filesystem/`, so the next boot initializes a new filesystem from the new
+image and every file of the old one is gone. It refuses while the computer
+runs in another tab.
 
 **Temporary** computers are also OPFS-backed: their filesystem capacity need
 not fit in memory. They survive reload and become eligible for deletion after
@@ -2749,6 +2590,14 @@ visible boot-log warning, not a reason to refuse a readable saved filesystem.
 Boot links carrying inputs/scripts retain their existing
 memory-backed boot path: the disk-backed initializer does not yet accept those
 inputs. Protected candidate/evidence boots also remain outside Library.
+
+A failed boot reports the error's name, its causes and, where the browser
+provides one, its stack in the boot log. Progress and teardown lines keep the
+name and causes on one line. Names matter because WebKit reports most OPFS
+backend failures as `UnknownError` with a generic "unknown transient reason"
+message and an empty stack, while a quota denial is `QuotaExceededError`.
+Because that error has no stack, the scratch-spool create and remove steps also
+name the storage step a `DOMException` interrupted.
 
 
 The Kandelo app at `/pages/kandelo/` keeps the running machine as the primary
@@ -3029,8 +2878,7 @@ Experimental persistent computers instead use `p-<64 lowercase hex digits>`:
 native SHA-256 derives the name from a versioned domain, deployment scope,
 and persistent computer name. This small identity digest is unrelated to the
 filesystem's CRC32C checks. The same saved
-computer retains its public URL across ordinary reloads and journal-generation
-changes; a different computer or deployment has a different route. The route
+computer retains its public URL across ordinary reloads and compaction; a different computer or deployment has a different route. The route
 does not boot an offline computer, transfer OPFS data, or make the computer
 available outside this browser origin/profile. A full kernel boot still
 creates a fresh session and empty cookie jar; login continuity is separate.
@@ -3223,7 +3071,7 @@ layers. Product-derived package roots are not copied into either consumer
 registry. This prevents a product from placing itself on Pages and prevents
 Pages or tests from becoming competing software dependency authorities.
 
-Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. The format (a `VFSI` container holding a KIFS tree plus `SDEF`/`KLZY` sections describing deferred files) is read and written only by Rust: the kernel reads it (`crates/runtime-core/src/rootfs.rs`) and the image writer (`crates/runtime-core/src/kandelo_image_write.rs`) produces it.
+Browser demos use pre-built **VFS images** — binary snapshots of a filesystem tree containing all runtime files, directory structure, configs, and symlinks needed by a demo. At runtime the kernel parses the image in place and serves it as `/`, replacing what would otherwise be hundreds or thousands of individual file creation operations. An image is a KIFS v3 volume. Only Rust reads and writes it: the kernel loads it (`crates/runtime-core/src/rootfs.rs`), and `rootfs::export_volume` writes the volume for the image tools and for a running computer.
 
 ### How it works
 
@@ -3253,6 +3101,12 @@ Abandoned-source cleanup leaves files whose OPFS handles are still open
 for a later pass. A failed source deletion retains its ownership lock;
 neither case authorizes another boot to remove a busy source file.
 Reopening a saved computer reports an OPFS restore rather than a download.
+
+The kernel's workers start loading their code while the image downloads
+(`PreparedKernelWorkers`). A new Library computer's staged source then becomes
+its disk: the page renames the file, and the kernel checks it, installs it and
+mounts it. The page then reads the machine from the mounted disk. It does not
+use the composer, and it changes no file of the image.
 
 1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
    (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
@@ -3290,7 +3144,10 @@ resolves it under the lazy-asset directory the page passes
 - In a production deployment that directory is the authenticated asset
   group. `scripts/build-local-vfs-asset-group.ts` opens each shipped image,
   lists its lazy entries, and stages exactly those bodies, checked by size
-  and SHA-256.
+  and SHA-256. The `extraLazyMembers` option of `buildLocalVfsAssetGroup`
+  names more paths under the binaries root to stage. A page that composes
+  its images in the browser needs it, because no shipped image references
+  the lazy bodies of those images.
 - On the Vite dev server it is the `@kandelo-lazy/` route
   (`apps/browser-demos/vite/dev-lazy-assets.ts`). The route passes the
   member path to the same binary resolver the Node host uses for lazy
@@ -3337,10 +3194,12 @@ the browser retained a cache entry or that the asset will work offline.
 Binaries the browser app imports directly (`@binaries/...`) are the other
 consumer. The Node CLI's literal `optionalBinary` built-ins are consumers
 too, including each alternative entry point. Each must be an output of a package in
-`packages/sets/local-supported.toml`;
-`scripts/check-browser-binary-supply.ts` enforces this, and
-`tests/package-system/browser-binary-supply.test.ts` runs it in CI. A
-default `./run.sh local-build` selects the owners of those host demands beside
+`packages/sets/local-supported.toml`.
+`scripts/check-browser-binary-supply.ts` finds those files, and the
+local-build engine refuses one that no supported package produces;
+`./run.sh local-build --plan` and
+`tests/package-system/browser-binary-supply.test.ts` check it without
+building. A default `./run.sh local-build` selects the owners of those host demands beside
 the active products. After every supported-tree build the engine also
 checks the published projection: each host program demand, the kernel, rootfs
 and image-writer artifacts, and every lazy body each product image
@@ -3353,33 +3212,31 @@ Machine-booting Playwright specs treat a missing image the same way.
 declares, and any Vite error overlay fails the spec with its message. Only a
 product outside the supported set is skipped as optional content.
 
-Kandelo opens saved OPFS computers in their activated filesystem format.
 Internals → Config shows the KIFS version reported by the mounted root.
-The upgraded development shell gets at least 1 GiB of sparse logical space.
-Custom volumes retain their declared capacity when an explicit host
-upgrade is requested. Subsequent boots inspect the checked-image header and the small
-activation records, then open the selected volume directly. Staging requires
-origin storage for the live data and metadata while the old generation
-is still present. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
+A new saved computer gets at least 1 GiB of sparse logical space. Later boots
+read the small activation records, then open the volume they name. Compaction
+requires origin storage for the live data and metadata while the old generation
+is still present. See [computers from an earlier version](persistence-durability.md#computers-from-an-earlier-version).
 
-The legacy image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
+The image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
 copy that shell and add their own application tree use a separate 768 MiB
 profile: the image writer accounts free data bytes and free inodes
 separately against the declared ceiling, so merely having free data space
-does not guarantee that another file can be created. `saveShellDerivedVfsImage()` rejects a product build
-unless at least 64 MiB of data blocks and 8,192 inode slots remain after its
-immutable contents are written. This makes runtime allocation space a checked
-artifact contract instead of allowing an image to build successfully and then
-fail with `ENOSPC` during normal browser initialization. The shared save helper
-also preserves the shell's ABI and exact package-shell composition while
-rebinding the exact shell artifact as the derived product's direct base and
-replacing its builder id and capacity. It validates the inherited experimental
-terminal-session declaration and requires
-the serialized artifact's encoded growth ceiling and capacity metadata to equal
-the 768 MiB product profile. A future product that intentionally needs a larger
-reviewed profile must pass that exact ceiling explicitly rather than silently
-drifting from its browser consumer; an override cannot select a smaller
-profile. Host-tree copies fail the build on any read or VFS write error.
+does not guarantee that another file can be created. `cargo xtask vfs-image
+build --base <shell> --shell-derived` (`tools/xtask/src/vfs_image_build/derived.rs`)
+rejects a product build unless at least 64 MiB of data blocks and 8,192 inode
+slots remain after its immutable contents are written. This makes runtime
+allocation space a checked artifact contract instead of allowing an image to
+build successfully and then fail with `ENOSPC` during normal browser
+initialization. The composer also preserves the shell's ABI and exact
+package-shell composition while rebinding the exact shell artifact as the
+derived product's direct base and replacing its builder id and capacity. It
+validates the inherited experimental terminal-session declaration and
+requires the serialized artifact's encoded growth ceiling and capacity
+metadata to equal the 768 MiB product profile. A future product that
+intentionally needs a larger reviewed profile must pass that exact ceiling
+explicitly rather than silently drifting from its browser consumer; an
+override cannot select a smaller profile. Host-tree copies fail the build on any read or VFS write error.
 Intentional omissions are declared through the copy helper's `exclude` option,
 and every unexcluded symlink must be preserved explicitly or the build fails.
 
@@ -3578,20 +3435,22 @@ preferences with the image instead of hardcoding them in the page loader.
 }
 ```
 
-The tracked JSON file **is** the artifact. A VFS build script never
-constructs this object in TypeScript: it calls `writeTrackedDemoConfig(fs,
-"packages/registry/<image>/<name>-demo.json")` from
-`images/vfs/scripts/tracked-demo-config.ts`, which copies the reviewed file
-byte-for-byte to `/etc/kandelo/demo.json`. Every tracked source is listed in
-`TRACKED_DEMO_CONFIG_SOURCES` in that same module, and
+The tracked JSON file **is** the artifact. No build step constructs this
+object: the image's manifest installs it with
+`/etc/kandelo/demo.json f 0644 src=packages/registry/<image>/<name>-demo.json`,
+and the image builder copies the reviewed file byte-for-byte. Every tracked
+source is listed in `TRACKED_DEMO_CONFIG_SOURCES` in
+`images/vfs/scripts/tracked-demo-config.ts`, and
 `scripts/check-image-demo-config.ts` validates all of them and
 byte-compares each single-source image's baked copy against its tracked
 source. Images without
 this file still boot with Kandelo's generic presentation defaults, but the
 Kandelo app does not carry demo-specific presentation fallbacks.
-Any extra files needed by an image-declared `init.shellCommand` can be
-declared in `assets`; the loader stages those paths generically and hash-verifies them when
-`sha256` is provided.
+A profile that needs a large file from the web should declare it in the image as
+a [deferred file](#deferred-files-from-the-web). A profile can also list files
+in `assets`, for an image that was built without them. The page installs those
+on the running computer's disk before init at each boot, checks them when
+`sha256` is provided, and keeps a file that is already there.
 
 The schema is PROFILE-ONLY. `version`, `defaultProfile`, and `profiles` are
 the only top-level keys; every machine block below belongs to a
@@ -3982,6 +3841,41 @@ button groups, an editable shell script, and optional companion HTML:
 }
 ```
 
+#### Deferred files from the web
+
+An image can hold a file's name, size and SHA-256 without its bytes. The kernel
+fetches the bytes when a program first opens the file and checks both values.
+Reading does not copy the bytes to the computer's disk: after the computer
+starts again, the next open asks for them again, and the browser's HTTP cache
+may answer. First-party shells use this for Doom's
+`doom1.wad`, Quake's `quake106.zip` and the FFmpeg sample video
+(`images/vfs/manifests/shell/shell.kandelo-manifest`), with the address of the
+publisher. An `https://` address is an external one: it is not part of the
+image's group of files to deploy, and the browser fetches it through the CORS
+proxy. `test -f` is therefore true before the download, and opening the file
+without a network fails with `EIO`. Keeping the bytes across restarts is
+[future work](future-improvements.md#keep-downloaded-deferred-files-across-restarts).
+
+#### Values that the host passes at each boot
+
+An image is the same on every device. What depends on the device goes into
+init's environment at each boot and is not stored on the disk, so each boot can
+have another value. The page passes one:
+
+| Variable | Meaning | Image default |
+|---|---|---|
+| `KANDELO_PREFORK_WORKERS` | How many processes a service that starts them all at once may start: 6, or 4 on a phone or tablet | 6 |
+
+The images' `/etc/php-fpm.conf` reads it as
+`pm.max_children = ${KANDELO_PREFORK_WORKERS:-6}`. PHP-FPM started by hand from
+a shell gets the default.
+
+The public address of a WordPress site needs no such value. The images'
+`wp-config.php` and `kandelo-url.php` plugin take it from each request's
+`X-Forwarded-Host`, `X-Forwarded-Prefix` and `X-Forwarded-Proto`, which the
+service worker sets. A client that connects directly sends none of them, and
+gets the site at the root of the address that it asked for.
+
 ### Experimental image-owned terminal sessions
 
 An image selects its terminal program with the strict experimental file
@@ -4009,8 +3903,9 @@ An image selects its terminal program with the strict experimental file
 This file completely replaces `/etc/kandelo/shell.json`; the browser neither
 reads the old path nor supplies a fallback shell. The experimental name is an
 intentional warning that this image-facing session-supervision contract is not
-stable. A missing, malformed, oversized, or unsupported declaration fails
-loudly.
+stable. A malformed, oversized, or unsupported declaration fails loudly. An
+image without the file has no terminal: the machine boots, the terminal
+surface stays unavailable, and no program starts on a terminal.
 
 The loader parses the declaration from the fully staged VFS image, rejects
 unknown fields, bounds the document, paths, arguments, and guest IDs, requires
@@ -4047,9 +3942,6 @@ For local browser artifacts, force a rebuild with `./run.sh rebuild <target>`.
 
 | Demo | Image | Build command | What's inside |
 |------|-------|--------------|---------------|
-| Python (legacy opt-in) | `python-vfs.kandelo-disk` | `bash packages/registry/python-vfs/build-python-vfs.sh` | ABI-bound CPython interpreter, complete stdlib, license, aliases, and demo metadata |
-| Erlang (legacy opt-in) | `erlang-vfs.kandelo-disk` | `bash packages/registry/erlang-vfs/build-erlang-vfs.sh` | ABI-bound BEAM emulator, relocatable core OTP tree, executable helpers, and boot files |
-| Perl | `perl.kandelo-disk` | `bash images/vfs/scripts/build-perl-vfs-image.sh` | Perl stdlib |
 | Shell | `shell.kandelo-disk` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
 | WordPress | `wordpress.kandelo-disk` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
 | LAMP | `lamp.kandelo-disk` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
@@ -4165,9 +4057,8 @@ Shell-derived packages consume that resolved image as a declared dependency.
 Their builders preserve capacity, ABI identity, package-backed lazy transports
 and seals, and record the exact shell digest and byte count in their own
 metadata. A revision bump on the shell therefore changes the cache key of
-`nginx-vfs`, `nginx-php-vfs`, `nginx-python-vfs`, `lamp`, and `wordpress`
-through the
-normal dependency graph.
+`web-stack-vfs`, `lamp`, and `wordpress` (and through them
+`wordpress-family-vfs`) through the normal dependency graph.
 
 Hosted GitHub Pages publication is disabled, and package activation does not
 dispatch a deployment. The normal `run.sh browser` path and pull-request browser suite
@@ -4187,9 +4078,8 @@ lazy formats do not gain compatibility shims.
 2. Create `images/vfs/scripts/build-<name>-vfs-image.sh` — shell wrapper that runs the TypeScript script
 3. If the image is consumed by Kandelo, add a tracked
    `packages/registry/<image>/<name>-demo.json`, list it in
-   `TRACKED_DEMO_CONFIG_SOURCES`, and bake it with
-   `writeTrackedDemoConfig(fs, "<that path>")` from
-   `images/vfs/scripts/tracked-demo-config.ts`
+   `TRACKED_DEMO_CONFIG_SOURCES`, and install it from the image's manifest
+   with `/etc/kandelo/demo.json f 0644 src=<that path>`
 4. If the image is consumed by the Kandelo UI, expose it through a gallery
    manifest, preset, or direct `vfs` URL so the UI can fetch the `.kandelo-disk`
    image and boot it; the UI reads presentation metadata from the image with
@@ -4394,7 +4284,7 @@ cause, and a byte-bound failure ends the transfer with `EFBIG`. No oversized
 bytes reach the kernel. Because an oversized response may be an earlier build
 held in the browser's HTTP cache (lazy URLs carry no version), the kernel
 resolves it once more with `cache: "reload"`; if that response is oversized
-too, the failure is terminal for that machine's transport slot.
+too, the failure is final for that machine.
 
 If one prefix retains a stale worker, unregister only that exact registration
 from a page on the same origin, then reload that prefix:
@@ -4466,7 +4356,8 @@ binding-free static edge that would still evaluate the stripped entry.
 
 Optional php, SQLite, and benchmark inputs still depend on ambient build
 outputs and are therefore rejected under SourceOnly; the supported root build
-inputs are `main`, `kandelo`, and `network`.
+inputs are `main`, `kandelo`, `program-compatibility-test`, and
+`program-policy-test`.
 The configured SourceOnly root remains the only external filesystem root in
 Vite's allow list, and direct `/@fs/` requests for its members remain forbidden.
 Other pathname resolver APIs validate the named file and artifact policy
@@ -4500,18 +4391,6 @@ them, and flips complete on the kernel worker's timer vblanks.
 
 ### SharedArrayBuffer restrictions
 Chrome rejects SharedArrayBuffer-backed views in `TextDecoder.decode()` and `crypto.getRandomValues()`. Always copy to a temporary non-shared buffer first.
-
-### Network lab multi-kernel completion
-
-The `/pages/network/` demo currently has a browser-worker scheduling
-regression when two independent kernel instances run GNU Netcat concurrently.
-The UDP payload is delivered through `LocalVirtualNetwork` and appears in the
-receiver's stdout, but both process workers can stop making progress before
-exit; the subsequent TCP and curl scenarios therefore do not start. The
-Playwright scenario is marked as an explicit expected gap until the browser
-multi-kernel completion path is fixed. Node.js virtual-network tests continue
-to exercise packaged Netcat UDP and TCP traffic, so this limitation does not
-claim that browser completion is working based on Node-only evidence.
 
 ### No external raw sockets
 Browser sandboxing prevents Kandelo from listening on real network ports or opening raw TCP/UDP sockets to arbitrary external peers. Local loopback sockets and `LocalVirtualNetwork` listeners are virtual sockets inside the browser session, so Kandelo machines can still communicate with each other using POSIX UDP/TCP. Browser-facing HTTP server demos use a service worker to intercept HTTP requests and inject them as kernel TCP connections via the connection pump.
@@ -4575,9 +4454,7 @@ computer this computer's network address. A session admits up to 31 joiners;
 the host forwards their traffic in its dedicated kernel worker, and the panel
 lists the computers and addresses the worker reports. Booting another machine
 or leaving ends this computer's part in the session, and a host leaving ends
-it for everyone, with the reason shown. The bare `/pages/peer-network/` page
-connects machines it boots itself, with the same transport, and exercises it
-with guest `nc` UDP and a PHP/curl HTTP exchange. Multiplayer games use the
+it for everyone, with the reason shown. Multiplayer games use the
 packages' session activities in the Kandelo app instead.
 
 Both use `purpose: "network-activities-v2"` peer connections, including a
@@ -4814,17 +4691,21 @@ synchronously copies the parent's exact current byte length into another fresh
 backing so its observable `memory.size()` and accessible address-space boundary
 match the parent before any asynchronous Worker launch work can yield. Before
 constructing that backing, fork synchronously checks both live capacity and
-the retired-generation count and byte thresholds. Saturated retirement debt
-returns `EAGAIN` without allocating or copying another full address space; an
-asynchronous pre-copy wait would let another parent thread invalidate the
-fork-time snapshot.
+the retired-generation count and byte thresholds. When retired generations
+fill those thresholds, the forking thread stays parked in `fork` and waits
+for room, then checks its parent generation and copies with no yield in
+between; waiting between the check and the copy would let another parent
+thread invalidate the fork-time snapshot. Fork, exec and spawn reach `EAGAIN`
+only when admission cannot recover by a deadline; see
+[Process memory reclamation](#process-memory-reclamation).
 
 Browser `Worker.terminate()` is not treated as proof that a Worker stopped
 touching shared memory. Cooperative exit and exec publish an exact terminal
 message after worker-main returns. Forced paths drop host aliases without ever
 recycling the backing. Whole-kernel destroy terminates nested process/thread
-Workers before terminating the containing kernel Worker realm, which is the
-final fallback for incomplete graceful detach.
+Workers before terminating the kernel Worker realm and the Worker supervisor
+realm that contains them, which is the final fallback for incomplete
+graceful detach.
 
 Teardown first wakes blocked Workers into a cooperative exit instead of
 terminating them while they wait. `Worker.terminate()` on a Worker blocked
@@ -4836,12 +4717,6 @@ rechecked. The mechanism is described in
 the evidence, the standalone reproductions and the removal criteria are in
 the registry entry
 [`JSC-TERMINATE-ATOMICS-WAIT-LEAK`](../tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/entry.md).
-
-The browser host also retains a historical Node relaunch delay for process
-Workers with unproven retirement. An exact terminal acknowledgment releases
-the delay for that generation. See the
-[suspected Chromium teardown issue](../tests/runtime-workarounds/CHROMIUM-NODE-WORKER-SETTLE/entry.md).
-
 
 Audio and framebuffer presentation use independent bounded shared buffers.
 A view into kernel or guest memory retains the full address space, even when
@@ -4886,11 +4761,68 @@ a disposable Worker and returns transferable bytes.
 `maxProcessMemoryBytes` is a sampled allocation-admission budget, not a hard
 aggregate growth cap: direct `WebAssembly.Memory.grow()` has no JavaScript
 callback, so the next process allocation is where the allocator observes and
-rejects an over-budget live set. A short retirement threshold similarly pauses
-new churn after it is crossed, but an already-grown generation or simultaneous
-exits can exceed it. JavaScript cannot hard-bound native backing that the
-browser engine has not reclaimed. Garbage-collection observations and bounded,
-coalesced ordinary-allocation pressure are diagnostic/reclamation aids only.
+rejects an over-budget live set.
+
+### Process memory reclamation
+
+No JavaScript API frees a `WebAssembly.Memory`. When a process exits or
+execs, Kandelo drops every reference to its memory at an exact retirement
+fence, but the engine releases the backing only when its garbage collector
+runs, and nothing can request that or learn promptly that it happened. A
+build that starts and ends hundreds of processes a second therefore leaves
+retired but uncollected memories behind, and each still holds resident
+pages, address space or, on WebKit, reservation pool. Kandelo compensates
+in three ways. All three depend on timing, which is a platform shortcoming,
+not a guarantee: no engine promises when it collects. The kernel decides about
+the first and the third, for Node and browsers alike.
+
+- **A turnover pace.** Each retired memory counts against new process
+  memory for 50 ms, and new process memory waits while 16 retired memories
+  or 256 MiB are counted, so a burst of exits delays the next allocations
+  until the oldest retirements age out. It is not a limit on concurrent
+  processes. On Node, a
+  `make -j18` workload of about 9,000 short processes peaked at 3.4–3.8 GiB
+  of RSS with the pace and 4.6–5.6 GiB without it; the waits added up to
+  3–5% of the jobs' time, none longer than 50 ms.
+- **Collection pressure.** After a retirement, the kernel worker allocates
+  one 4 MiB `ArrayBuffer`, coalesced across bursts, which leads V8 and
+  SpiderMonkey to collect sooner. Without it the same Node workload was
+  OOM-killed in a 6 GiB container within 9 seconds, paced or not.
+- **Retrying engine refusals.** WebKit charges every memory's declared
+  maximum against a fixed pool (about 38 GiB on macOS, about 6 GiB on iOS)
+  and refuses construction with `RangeError: Out of memory` while live plus
+  uncollected memories fill it. Chromium refuses past about 125 memories per
+  renderer and Firefox past 999, though neither was seen refusing under
+  churn. On WebKit the browser host builds each memory in a disposable
+  Worker realm; when that is refused, it tries once more in the kernel
+  worker, where construction makes the engine collect what that realm has
+  dropped. That second try cannot free a memory that an ended process's
+  Worker still holds while it is destroyed. If construction is still refused
+  while retired memories await collection, Kandelo waits for the next
+  observed collection or 50 ms and tries again, for up to 5 seconds, on
+  every host. On macOS WebKit with 4 GiB of the pool free, a program that
+  starts 200 others in turn met such refusals, and each cleared within
+  0.4 seconds. Firefox's refusal is the thrown string `"out of memory"` and
+  is recognized the same way.
+
+These shape how a process-memory failure reaches the guest:
+
+| Condition | `fork`, `exec`, `posix_spawn` |
+|---|---|
+| Pace full | Waits, up to 250 ms |
+| Pace still full at its deadline | `EAGAIN` |
+| Engine refuses while retired memory awaits collection, or a program is ending | Retries, up to 5 s |
+| Engine still refusing at that deadline | `EAGAIN` |
+| Engine refuses with neither | `ENOMEM` at once: the live processes alone fill the engine's limit |
+| `maxProcessMemoryBytes` exhausted while a program is ending | Waits until it fits or no program is ending any more |
+| `maxProcessMemoryBytes` exhausted by live processes | `ENOMEM` |
+
+Ownership never depends on collection: every generation gets a fresh memory
+that is never reused, and timing decides only when a waiting allocation
+proceeds. FinalizationRegistry observations end a refusal wait early when
+they arrive, but nothing waits for them. Measurements:
+[process-memory retirement admission](measurements/2026-12-14-process-memory-retirement-admission.md)
+and [retirement RSS](measurements/2026-07-28-process-memory-retirement-rss.md).
 
 ### JavaScriptCore garbage collection and blocked workers
 
@@ -4959,9 +4891,12 @@ before its mitigation), and the WebKit cases of
 `apps/browser-demos/test/php-web-image-cli.spec.ts` passed 9 of 9.
 
 **Workaround.** On JavaScriptCore each syscall wait is bounded at 100 ms.
-After a timeout the glue calls the host import `kernel.kernel_heap_safepoint`
-(ABI 52), which allocates a small `ArrayBuffer` and keeps waiting on the same
-request. Under this hypothesis the allocation gives the VM an allocation
+After a timeout the waiter calls the host's heap safepoint, which allocates a
+small `ArrayBuffer` and keeps waiting on the same request. The waiter is the
+host's syscall submit module for current wasm32 and wasm64 programs (its
+bounded exports import the safepoint), and the program's own glue for
+programs linked before `kandelo.syscall-submit.v1` (the
+`kernel.kernel_heap_safepoint` import, ABI 52). Under this hypothesis the allocation gives the VM an allocation
 slow path at which it finishes the handed-off collection and releases its
 helpers, so a blocked process is expected to hold a collection for at most
 one interval instead of indefinitely. The kernel's answer, and the
@@ -4969,8 +4904,23 @@ syscall's blocking and errno semantics, are unchanged; the timeout is not
 visible to the program. V8 and SpiderMonkey are not known to need
 safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
-host import lives in `host/src/heap-safepoint.ts`; the bounded wait is in
-`libc/glue/channel_syscall.c`.
+host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
+`crates/syscall-submit`. It keeps its newest allocation with `keepReachable`
+(`host/src/keep-reachable.ts`), because a production bundle drops an
+allocation that nothing reads.
+A syscall the in-thread kernel runs in the process's own Worker (see
+[the in-thread kernel](in-thread-kernel.md)) can also sleep: a pipe
+read with no data, a futex wait, or a wait for the kernel lock. Those waits
+are inside the kernel instance, and they are bounded the same way, through
+the kernel import `host_heap_safepoint`.
+
+A program that waits with its own `memory.atomic.wait32` gets no safepoint,
+and the kernel cannot interrupt it either. A language runtime ported to
+Kandelo must sleep through futex(2) or libc's locks. Go's runtime and Zig's
+standard library were changed to do so
+([Go](../sdk/go/patches/0032-runtime-Park-Kandelo-threads-in-the-kernel-futex.patch),
+[Zig](../sdk/zig/0003-stdlib-musl.patch)); before that, idle Zig threads
+stopped the whole machine during some `zig build` runs on WebKit.
 
 The cost on JavaScriptCore is one wakeup per blocked thread per 100 ms. A
 standalone reproduction (24 workers that start a collection and then block)
@@ -5005,19 +4955,49 @@ until something else happened in the kernel Worker. With no other activity
 it never returned. The syscall round-trip benchmark, a loop of `getpid` and
 `pread` with nothing else running, hung in 8 of 32 WebKit runs.
 
-**Workaround.** On WebKit browsers the kernel Worker keeps a repeating
-10 ms timer with an empty callback while any process is registered
+WebKit fixed this on its main branch in December 2026
+([bug 325822](https://bugs.webkit.org/show_bug.cgi?id=325822)); no public
+Safari release branch had the fix on 2026-12-22.
+
+**Workaround.** On WebKit browsers the kernel Worker runs a no-op timer while
+a guest thread could send it a request
 (`host/src/wait-async-delivery-bound.ts`). Each time it fires, the Worker's
 event loop takes a turn and delivers a stranded wake. The loss still
 happens, roughly once in a million syscalls in that benchmark, and then
-costs up to about 10 ms instead of an unbounded wait. An idle kernel Worker
-wakes 100 times a second for it, which measured 0.37% of one core on an
-Apple M3 Max. With the timer the benchmark completed 36 of 36 runs, with no
-measurable change in syscall latency. Other engines get no timer.
+costs up to about 10 ms instead of an unbounded wait. The delay is 10 ms
+while guests make requests, and grows to at most 500 ms while they do not.
+The timer stops when every guest thread waits for the kernel, as when a shell
+sits at its prompt, because no request can arrive then. Other engines get no
+timer.
 
-The OPFS proxy worker (`host/src/vfs/opfs-worker.ts`) waits for its
-requests the same way and has no such bound. Whether it meets the defect
-has not been tested.
+### WebKit idle workers ignore messages for a second
+
+This is a confirmed WebKit defect with a tagged workaround in the host
+runtime, recorded in the runtime workaround registry as
+[`WEBKIT-WORKER-OVERDUE-TIMER-STALL`](../tests/runtime-workarounds/WEBKIT-WORKER-OVERDUE-TIMER-STALL/entry.md)
+(evidence, standalone reproduction, draft report). A dedicated worker that
+has allocated memory and then been idle for more than about a second runs the
+first message it gets, and does not look at the next one until a second
+later. Chromium and Firefox do not show it. Native Safari has not been
+tested; the reproduction ran on Playwright's WebKit 27.2.
+
+With the in-thread kernel on, starting a process or a thread takes several
+messages between Workers that sit idle between launches. On a machine that
+had been idle, each `fork`, `exec`, `posix_spawn` and `pthread_create`
+therefore took one second longer. With it off, a launch is usually one
+message and rarely met the defect (1 of 24 measured).
+
+**Workaround.** On WebKit browsers every long-lived Worker that waits in its
+event loop takes a few extra turns of it after each activity, from no-op
+timers (`host/src/worker-event-loop-turns.ts`). They let the engine's own
+timers run before one is a second overdue, which is what starts the stall.
+The first turn comes after 250 ms and each later delay doubles; after eleven
+turns, about eight and a half minutes, an idle Worker has no such timer until
+its next activity. Without the turns, the four operations took about 1,020 ms
+on a machine idle for 1.5 to 15 s, and the first `fork` up to 3 s. With them,
+and up to 45 s idle, they took 10 to 50 ms, the first `fork` up to 174 ms.
+Other engines take no such turns. Whether WebKit delays these timers in a
+hidden page, which could bring the pause back there, has not been measured.
 
 ### WebKit page-process crash while creating TextDecoders
 
@@ -5110,6 +5090,30 @@ deleted that code, so the workaround is retired; [`CHROMIUM-WEBGL-FINISH-RETURNS
 reproduction and its history. The kgpu GPU worker does not rely on `finish()`: a submission retires
 when a WebGL fence placed after it signals
 ([architecture](architecture.md#retirement-on-gpu-completion)).
+
+### Chromium before 160 keeps a terminated kernel Worker
+
+Chrome stable 158.0.8127.108 and Playwright's Chromium 159.0.8154.6 can
+leave a dedicated Worker alive after `terminate()` when that Worker ended
+one of its own nested Workers shortly before, within about 300 ms in
+measurements on macOS. The leaked Worker runs no more JavaScript and does
+not answer DevTools, but its thread and memory stay until the page
+closes. A standalone page with no Kandelo code reproduces it: an outer
+module Worker starts short-lived nested module Workers, terminates them,
+and is then terminated by the page. It leaked 8 to 17 of 40 outer Workers
+on those builds, and none on Playwright's Chromium 160.0.8195.19, Chrome
+Canary 161.0.8205.0, WebKit 27.2 or (beyond rare listing noise) Firefox.
+
+Kandelo meets it when a computer is switched away: the kernel Worker's
+destroy ends the machine's process Workers, and the page then terminates
+the kernel Worker. Sway's bar starts `date` and `sleep` every second, so a
+Sway computer usually has process Workers ending at that moment, and the
+old kernel Worker sometimes survives the switch on affected Chrome
+versions. Kandelo does not work around it: no web API reports when a
+nested Worker's termination has finished, so a workaround could only wait
+a guessed time. The Chromium 160 and 161 development builds above do not
+reproduce it; a released Chrome 160 has not been checked yet. The test
+suite runs on Playwright's Chromium 160.
 
 ### GLSL ES100 preprocessing and function-body scopes
 
@@ -5246,13 +5250,82 @@ Firefox run them clean.
 Every Kandelo pthread binds one instance to its process memory in its own
 worker, and the rest of the process keeps growing that memory, so an
 exiting thread used to crash the tab. On WebKit only (detected from the
-user agent), process and thread workers now keep every instance bound to
-process memory until the worker ends, and an exited thread's idle worker is
-terminated with its process at exit, exec, forced termination or destroy.
-Its slot is still reclaimed when the thread exits, and workers are never
-reused. The cost is one idle worker per thread a process has created, held
-until that process ends. Chromium, Firefox and Node.js terminate thread
-workers as soon as the thread exits.
+user agent), process and thread workers keep every instance bound to
+process or kernel memory until their program ends, then have those
+instances collected, keeping the memories alive, before the worker may be
+ended. The collection usually takes a few milliseconds, and the process's
+exit does not wait for it. Workers are never reused. Chromium, Firefox and
+Node.js terminate thread workers as soon as the thread exits.
+
+### WebKit threads that start with an old memory size
+
+This is a confirmed WebKit defect in Safari 27.3.1, fixed upstream but not in
+a released Safari, recorded in the runtime workaround registry as
+[`JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/entry.md).
+When one thread grows a shared `WebAssembly.Memory` while another creates an
+instance on it, the new instance can keep the old size. Its loads and stores
+work, but `memory.size` is too small and optimized `memory.copy` and
+`memory.fill` trap on valid addresses. A program that started a thread while
+another thread mapped memory could therefore die with SIGSEGV.
+
+On WebKit only, the host compares the memory's size before and after it
+creates an instance for a pthread, a side module or a forked child, and
+creates the instance again if the memory grew meanwhile. A side module's
+start function runs once, in the instance that is kept. Programs need no
+rebuild. The Node host does the same under Bun, whose engine has the defect
+too.
+
+### WebKit code that keeps an old memory size across an atomic load
+
+This is a confirmed WebKit defect in Safari 27.3.1 and Bun 1.5.0, not fixed
+upstream, recorded in the runtime workaround registry as
+[`JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS`](../tests/runtime-workarounds/JSC-OMG-REUSES-MEMORY-SIZE-ACROSS-ATOMICS/entry.md).
+A function that reads the memory size itself
+(`__builtin_wasm_memory_size`) and then spins on an atomic until another
+thread has mapped memory can trap when it fills or copies into that memory,
+or read the old size again. The program then dies with SIGSEGV. Loads and
+stores work, and an old size never lets an invalid access through. Programs
+that use `malloc` and `mmap` and never read the memory size are not affected,
+and no package built for Kandelo is known to be. There is no workaround in
+Kandelo. A program can read the size with `__builtin_wasm_memory_grow(0, 0)`
+or wait on a condition variable instead of spinning.
+
+### WebKit grid item shrinking after an absolutely positioned child
+
+This is a confirmed WebKit defect, recorded in the runtime workaround
+registry as
+[`WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK`](../tests/runtime-workarounds/WEBKIT-GRID-ITEM-ABSPOS-INSERT-SHRINK/entry.md).
+In a grid with a definite height and an explicit column template, a grid
+item that is a flex container fills its stretched row until an absolutely
+positioned child is added to it. Playwright's WebKit 27.2 then lays the
+item out at its content height, still inside the full-height row, and
+keeps that size until something else changes its layout. A standalone page
+with no Kandelo code reproduces it; Chromium and Firefox keep the item at
+the row's height.
+
+The computer view met it when a KMS display booted. The KMS pane is
+measured while hidden, in an absolutely positioned slot inside the primary
+surface, so it can report its size to the kernel before the machine's
+command picks a video mode. On WebKit the surface shrank as that slot was
+added, and the kernel was first told a display about three quarters of the
+real height. The computer view's workspace is now a flex column rather
+than a one-cell grid, so no browser lays it out through the defect.
+
+### Firefox slow WebAssembly exceptions in large programs
+
+In Firefox, throwing a WebAssembly exception takes longer the more
+exception handlers the program contains, even handlers that never run. For
+every frame an exception passes, Firefox searches the module's handlers
+one by one. A standalone, self-judging reproduction is recorded as
+[`FIREFOX-WASM-HANDLER-LINEAR-SEARCH`](../tests/runtime-workarounds/FIREFOX-WASM-HANDLER-LINEAR-SEARCH/entry.md):
+a throw through 11 frames on released Firefox 161.0.1 on macOS takes 22 to
+35 µs with no other handlers in the module and 414 to 479 µs with 100,000.
+Chromium and WebKit stay under 1 µs. Programs that throw often, such as
+Ruby code that creates many fibers, start slowly and speed up as Firefox
+recompiles the functions they use. Results are correct. There is no
+workaround. Mozilla tracks the cause as
+[bug 1966536](https://bugzilla.mozilla.org/show_bug.cgi?id=1966536). Linux
+and Windows have not been checked.
 
 ### Firefox crash when a Worker ends a starting classic Worker
 
@@ -5299,10 +5372,7 @@ exhausts it: the worker reports the engine's stack overflow and the process
 dies with SIGSEGV (status 139). Large compilers hit this first, for example
 Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
 and the guest D compiler's semantic passes when `dub` builds a package. The
-guest Zig compiler reaches it on WebKit when `zig build` compiles the build
-runner: `zig build-exe` and the programs it links run on every engine, but
-`zig build` exits with status 139 there. The linker's stack size and
-Kandelo's memory profiles do not change it.
+linker's stack size and Kandelo's memory profiles do not change it.
 
 Playwright WebKit gives far less depth than Chromium, and how much depends
 on which tier runs the code. Depth reached by small recursive functions, one
@@ -5338,6 +5408,23 @@ three cold WebKit runs
 ([sdk/d/README.md](../sdk/d/README.md#dub-and-ldc-inside-a-guest)). A first
 run of deeper recursion in a large program can still overflow on WebKit;
 that is the current boundary.
+
+A program can go deeper by continuing on another thread, because each thread is
+a Worker with an engine stack of its own. The guest Zig compiler does this.
+`zig build` compiles a build runner whose 75-branch `else if` chain nests
+about 150 bodies in each compiler pass, and it used to exit with status 139 on
+WebKit. The overflow came at 121 nested bodies in semantic analysis (about
+2.8 KB per frame in the baseline tier) and, with that frame made smaller, at
+81 in a later pass whose optimizing-tier frames were about 6 KB. Those passes
+now continue on a helper thread after 48 and 24 nested bodies
+([the patch](../sdk/zig/guest/0003-continue-nested-code-on-other-threads.patch)).
+Two limits remain on Playwright WebKit 27.2 (2026-12-24):
+
+- Zig's parser and AstGen still use one stack. A 150-branch `else if` chain
+  compiled; a 300-branch chain exited with status 139. Chromium compiled 600.
+- The SDK's Clang, which lowers Zig's output, fits only with WebKit's
+  optimizing tier. With that tier turned off through a JavaScriptCore debug
+  option, Zig finished compiling the build runner and Clang then overflowed.
 
 Whether any of this is a WebKit defect rather than a design choice is not
 established. The WebAssembly specification sets no minimum depth, and no
@@ -5460,6 +5547,7 @@ earlier grouped bitmap relay (`kmsAttachBitmapRelay`) and its display worker;
 [`FIREFOX-BITMAP-PORT-STARTUP`](../tests/runtime-workarounds/FIREFOX-BITMAP-PORT-STARTUP/entry.md)
 keeps the history of its startup workaround.
 
-The shell's group has a 512 MiB backing ceiling without an additional small
+The shell's group has a 1 GiB backing ceiling (512 MiB on iPhone and iPad),
+shared by every program on the KMS display, without an additional small
 process/task quota. Embedders can supply explicit count quotas; kernel
 metadata, backing allocation and host workers remain finite resources.

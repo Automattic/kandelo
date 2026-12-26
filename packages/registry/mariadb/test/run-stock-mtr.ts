@@ -16,8 +16,6 @@ async function main(): Promise<number> {
   const host = new NodeKernelHost({
     rootfsImage: readFileSync(stockImage),
     experimentalResizablePersistencePath: join(scratch, "stock-mariadb-volume"),
-    kifsUpgradeProfile: "development",
-    journalEnabled: false,
     offlineEgressLink: true,
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),

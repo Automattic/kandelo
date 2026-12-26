@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   createCentralizedKernelWorkerTestDouble,
@@ -15,11 +15,6 @@ import {
 } from "./support/kernel-shared-mapping-stub";
 
 const KERNEL_EXPORT_NAMES = [
-  "kernel_ipc_shm_read_chunk",
-  "kernel_ipc_shm_record_mapping_for_process",
-  "kernel_ipc_shmat_for_process",
-  "kernel_ipc_shmdt_addr_for_process",
-  "kernel_ipc_shmdt_for_process",
   ...SYSV_MIRROR_EXPORT_NAMES,
 ] as const;
 
@@ -28,7 +23,6 @@ interface TestProcessRegistration {
   readonly memory: WebAssembly.Memory;
   readonly channels: readonly unknown[];
   readonly ptrWidth: 4 | 8;
-  readonly explicitMaxAddr: boolean;
 }
 
 interface TestSharedMapping {
@@ -36,17 +30,10 @@ interface TestSharedMapping {
   readonly fileOffset: number;
   readonly len: number;
   readonly writable: boolean;
-  readonly backingKind: "anonymous" | "file";
+  readonly backingKind: "file";
   readonly backingKey: string;
   readonly snapshot: Uint8Array;
   readonly seenVersion: number;
-}
-
-interface TestAnonymousBacking {
-  readonly key: string;
-  readonly bytes: Uint8Array;
-  refCount: number;
-  version: number;
 }
 
 interface TestFileBacking {
@@ -61,10 +48,18 @@ interface TestFileBacking {
   version: number;
 }
 
+/** A clean one-page backing of a host-mounted file, already in the cache. */
+function fileBacking(key: string, handle: number, size: number, byte: number): TestFileBacking {
+  return {
+    key, handle, writable: true, size, sizeValid: true,
+    pages: new Map([[0, new Uint8Array(4096).fill(byte, 0, size)]]),
+    dirtyPages: new Set(), refCount: 1, version: 0,
+  };
+}
+
 interface SharedInheritanceState {
   processes: Map<number, TestProcessRegistration>;
   sharedMappings: Map<number, Map<number, TestSharedMapping>>;
-  anonymousSharedBackings: Map<string, TestAnonymousBacking>;
   sharedMmapBackings: Map<string, TestFileBacking>;
   /**
    * Cached set of pids holding kernel-owned shared mappings. The table itself
@@ -104,7 +99,6 @@ function processRegistration(
     memory,
     channels: [],
     ptrWidth: 4,
-    explicitMaxAddr: true,
   };
 }
 
@@ -128,11 +122,6 @@ function makeHarness(
 ): InheritanceHarness {
   const sysv = createKernelSharedMappingStub(options.sysv);
   const implementations: Record<string, unknown> = {
-    kernel_ipc_shm_read_chunk: () => 0,
-    kernel_ipc_shm_record_mapping_for_process: () => 0,
-    kernel_ipc_shmat_for_process: () => -1,
-    kernel_ipc_shmdt_addr_for_process: () => 0,
-    kernel_ipc_shmdt_for_process: () => 0,
     ...sysv.exports,
     ...options.implementations,
   };
@@ -150,7 +139,6 @@ function makeHarness(
   const state: SharedInheritanceState = {
     processes: new Map(),
     sharedMappings: new Map(),
-    anonymousSharedBackings: new Map(),
     sharedMmapBackings: new Map(),
     kernelSharedMappingPids: new Set<number>(),
   };
@@ -286,8 +274,6 @@ describe("shared-memory inheritance entry authority", () => {
       processRegistration(childPid, originalMemory);
     const reentrantErrors: unknown[] = [];
     let harness!: InheritanceHarness;
-    const shmat = vi.fn(() => length);
-    const shmdt = vi.fn(() => 0);
     const io = {
       read: (
         _handle: number,
@@ -305,13 +291,7 @@ describe("shared-memory inheritance entry authority", () => {
         return count;
       },
     } as unknown as Partial<PlatformIO>;
-    harness = makeHarness({
-      io,
-      implementations: {
-        kernel_ipc_shmat_for_process: shmat,
-        kernel_ipc_shmdt_for_process: shmdt,
-      },
-    });
+    harness = makeHarness({ io });
     const backing: TestFileBacking = {
       key: backingKey,
       handle: 8,
@@ -345,8 +325,6 @@ describe("shared-memory inheritance entry authority", () => {
 
     expect(reentrantErrors).toHaveLength(1);
     expect(reentrantErrors[0]).toBeInstanceOf(KernelReentrantEntryError);
-    expect(shmat).not.toHaveBeenCalled();
-    expect(shmdt).not.toHaveBeenCalled();
     // Validation runs before the kernel is entered at all, so the SysV
     // transaction never starts.
     expect(harness.sysv.calls).toEqual([]);
@@ -489,35 +467,29 @@ describe("shared-memory inheritance entry authority", () => {
   it("leaves no child state and a reusable generation when SysV inheritance is refused", async () => {
     const parentPid = 51;
     const childPid = 52;
-    const anonymousAddr = 0x1000;
+    const fileAddr = 0x1000;
     const firstSysvAddr = 0x2000;
     const secondSysvAddr = 0x3000;
     const size = 16;
-    const backingKey = "anon:test";
-    const anonymousBytes = new Uint8Array(size).fill(0x31);
+    const backingKey = "file:test";
     const childMemory = processMemory();
     new Uint8Array(childMemory.buffer).fill(0x77);
     const harness = makeHarness({
       sysv: { fail: { kernel_shared_mapping_inherit: -12 } },
     });
-    const backing: TestAnonymousBacking = {
-      key: backingKey,
-      bytes: anonymousBytes,
-      refCount: 1,
-      version: 0,
-    };
+    const backing = fileBacking(backingKey, 10, size, 0x31);
     harness.state.processes.set(
       childPid,
       processRegistration(childPid, childMemory),
     );
-    harness.state.anonymousSharedBackings.set(backingKey, backing);
+    harness.state.sharedMmapBackings.set(backingKey, backing);
     harness.state.sharedMappings.set(parentPid, new Map([
-      [anonymousAddr, {
+      [fileAddr, {
         fd: -1,
         fileOffset: 0,
         len: size,
         writable: true,
-        backingKind: "anonymous",
+        backingKind: "file",
         backingKey,
         snapshot: new Uint8Array(size),
         seenVersion: 0,
@@ -536,12 +508,12 @@ describe("shared-memory inheritance entry authority", () => {
         args: [parentPid, childPid, BigInt(childMemory.buffer.byteLength)],
       },
     ]);
-    // The anonymous half must not have published either: a refused SysV
+    // The host's file half must not have published either: a refused kernel
     // transaction aborts the whole inheritance, not just its own half.
     expect(backing.refCount).toBe(1);
     expect(harness.state.sharedMappings.has(childPid)).toBe(false);
     expect(harness.sysv.count(childPid)).toBe(0);
-    expect(new Uint8Array(childMemory.buffer)[anonymousAddr]).toBe(0x77);
+    expect(new Uint8Array(childMemory.buffer)[fileAddr]).toBe(0x77);
     expect(new Uint8Array(childMemory.buffer)[firstSysvAddr]).toBe(0x77);
 
     // Expected errno rollback leaves the generation reusable.
@@ -560,7 +532,7 @@ describe("shared-memory inheritance entry authority", () => {
     expect(backing.refCount).toBe(2);
     expect(harness.state.sharedMappings.get(childPid)?.size).toBe(1);
     expect(harness.sysv.count(childPid)).toBe(2);
-    expect(new Uint8Array(childMemory.buffer)[anonymousAddr]).toBe(0x31);
+    expect(new Uint8Array(childMemory.buffer)[fileAddr]).toBe(0x31);
   });
 
   it("restores bytes and prior refcounts if host publication fails mid-retain", () => {
@@ -572,18 +544,9 @@ describe("shared-memory inheritance entry authority", () => {
     const childMemory = processMemory();
     new Uint8Array(childMemory.buffer).fill(0x66);
     const harness = makeHarness();
-    const firstBacking: TestAnonymousBacking = {
-      key: "anon:first",
-      bytes: new Uint8Array(size).fill(0x11),
-      refCount: 1,
-      version: 0,
-    };
+    const firstBacking = fileBacking("file:first", 10, size, 0x11);
     let secondRefCount = 1;
-    const secondBacking = {
-      key: "anon:second",
-      bytes: new Uint8Array(size).fill(0x22),
-      version: 0,
-    } as TestAnonymousBacking;
+    const secondBacking = fileBacking("file:second", 11, size, 0x22);
     Object.defineProperty(secondBacking, "refCount", {
       configurable: false,
       enumerable: true,
@@ -596,20 +559,14 @@ describe("shared-memory inheritance entry authority", () => {
       childPid,
       processRegistration(childPid, childMemory),
     );
-    harness.state.anonymousSharedBackings.set(
-      firstBacking.key,
-      firstBacking,
-    );
-    harness.state.anonymousSharedBackings.set(
-      secondBacking.key,
-      secondBacking,
-    );
-    const mapping = (backing: TestAnonymousBacking): TestSharedMapping => ({
+    harness.state.sharedMmapBackings.set(firstBacking.key, firstBacking);
+    harness.state.sharedMmapBackings.set(secondBacking.key, secondBacking);
+    const mapping = (backing: TestFileBacking): TestSharedMapping => ({
       fd: -1,
       fileOffset: 0,
       len: size,
       writable: true,
-      backingKind: "anonymous",
+      backingKind: "file",
       backingKey: backing.key,
       snapshot: new Uint8Array(size),
       seenVersion: 0,
@@ -639,15 +596,4 @@ describe("shared-memory inheritance entry authority", () => {
     expect(new Uint8Array(childMemory.buffer)[firstAddr]).toBe(0x66);
     expect(new Uint8Array(childMemory.buffer)[secondAddr]).toBe(0x66);
   });
-
-  // The host used to re-check here that a parent SysV address above 4 GiB
-  // could not be narrowed into the kernel's pointer model. That guard is gone
-  // because the case became unconstructible rather than merely unhandled: an
-  // attachment enters the mirror only through
-  // `kernel_shared_mapping_sysv_track`, whose address parameter IS the
-  // kernel's `usize`, and the host's `toKernelPtr` refuses an address it
-  // cannot represent before the export is ever called. A wasm32 kernel's
-  // mirror therefore cannot hold an address a wasm32 kernel cannot name.
-  // The equivalent guard on the shmdt path, which takes an address straight
-  // from the guest, is still exercised in `shared-memory-coherence.test.ts`.
 });

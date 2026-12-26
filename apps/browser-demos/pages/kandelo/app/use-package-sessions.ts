@@ -239,7 +239,9 @@ export function usePackageSessions(
       setProgress(`Preparing ${dependency.title}…`);
       const file = selections[dependency.id]?.file;
       let bytes = file ? new Uint8Array(await file.arrayBuffer()) : await localDependency(host, dependency.path, content);
-      if (!bytes && source?.installedPath) bytes = await localDependency(host, source.installedPath, content);
+      // The image's own copy may still be at its web address, and reading it
+      // would download what the host has offered to send.
+      if (!bytes && source?.installedPath && content.delivery !== "peer") bytes = await localDependency(host, source.installedPath, content);
       if (!bytes && content.delivery === "peer") {
         setProgress(`Receiving ${dependency.title}…`);
         setTransfer({ received: 0, total: content.size });

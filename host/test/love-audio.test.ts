@@ -3,10 +3,10 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
-test("LÖVE headless audio API uses the paced Node device", async () => {
+test("LÖVE headless audio API plays in real time on Node", async () => {
   const root = makeHostScratchTempRoot("love-audio-");
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];

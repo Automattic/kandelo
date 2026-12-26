@@ -5,8 +5,6 @@
 int main(void) {
     int state = open("/state", O_RDWR);
     if (state < 0) return 1;
-    if (open("/created", O_WRONLY | O_CREAT, 0600) >= 0) return 6;
-    if (pwrite(state, "x", 1, 8) >= 0) return 7;
     char count;
     if (pread(state, &count, 1, 0) != 1 || count < '0' || count >= '9') return 2;
     count++;

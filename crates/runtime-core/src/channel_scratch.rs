@@ -16,6 +16,11 @@ use wasm_posix_shared::{
 const SCRATCH_ALIGNMENT: usize = 8;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
+/// Records up to this size are copied to the stack before they are decoded,
+/// larger ones to the heap. It holds every record without a data buffer or a
+/// long path: 64 bytes of header, 12 a span, and at most a `struct stat`.
+const INLINE_RECORD_BYTES: usize = 512;
+
 /// Numeric bounds of the data area in one live kernel channel allocation.
 ///
 /// Keep the allocation capacity beside its address. A pointer being somewhere
@@ -203,14 +208,12 @@ unsafe fn read_u32(pointer: usize, region: ChannelScratchRegion) -> Result<u32, 
 /// [`SyscallArgSize::KernelDereferenced`] — the kernel reads and writes the
 /// caller's memory itself and the host stages nothing for it.
 fn descriptor_is_kernel_dereferenced(syscall: u16, arg_index: u8) -> bool {
-    wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS
-        .iter()
-        .find(|entry| entry.syscall_number == syscall as u32)
-        .is_some_and(|entry| {
-            entry.args.iter().any(|arg| {
-                arg.arg_index == arg_index && arg.size == SyscallArgSize::KernelDereferenced
-            })
-        })
+    wasm_posix_shared::host_abi::request_arg_descriptor(u32::from(syscall)).is_some_and(|entry| {
+        entry
+            .args
+            .iter()
+            .any(|arg| arg.arg_index == arg_index && arg.size == SyscallArgSize::KernelDereferenced)
+    })
 }
 
 unsafe fn descriptor_size(
@@ -628,26 +631,44 @@ pub struct ChannelRecordCopyBack {
     pub len: usize,
 }
 
+/// One entry per output span; a record has at most `MAX_SPANS` spans.
+type CopyBackSpans = crate::InlineList<ChannelRecordCopyBack, { wasm_posix_shared::channel_record::MAX_SPANS }>;
+
+/// Copies a dispatched record's outputs back to their spans.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChannelRecordCopyBackPlan {
-    spans: crate::IoBuffer<ChannelRecordCopyBack>,
-    bytes: crate::IoBuffer<u8>,
+    spans: CopyBackSpans,
+    /// Staging for the outputs of a record with several output spans, where
+    /// one span's destination can overlap another's source. Admitted before
+    /// dispatch, so copying back cannot fail after the syscall's effects.
+    staging: Option<crate::IoBuffer<u8>>,
 }
 
 impl ChannelRecordCopyBackPlan {
-    fn prepare(spans: crate::IoBuffer<ChannelRecordCopyBack>) -> Result<Self, Errno> {
-        let length = spans.iter().try_fold(0usize, |length, span| length.checked_add(span.len).ok_or(Errno::ENOMEM))?;
-        let mut bytes = crate::IoBuffer::try_with_capacity(length)?;
-        bytes.resize(length, 0);
-        Ok(Self { spans, bytes })
+    fn prepare(spans: CopyBackSpans) -> Result<Self, Errno> {
+        let staging = if spans.len() > 1 {
+            let length = spans.iter().try_fold(0usize, |length, span| length.checked_add(span.len).ok_or(Errno::ENOMEM))?;
+            Some(crate::IoBuffer::try_filled(length, 0)?)
+        } else {
+            None
+        };
+        Ok(Self { spans, staging })
     }
 
-    pub unsafe fn apply(mut self) {
+    pub unsafe fn apply(self) {
+        let Some(mut staging) = self.staging else {
+            // At most one output: only its own source and destination can
+            // overlap, which `copy` allows.
+            if let Some(span) = self.spans.first() {
+                unsafe { core::ptr::copy(span.scratch_src as *const u8, span.channel_dest as *mut u8, span.len) };
+            }
+            return;
+        };
         let mut offset = 0;
         for span in &self.spans {
             if span.len != 0 {
                 let source = unsafe { core::slice::from_raw_parts(span.scratch_src as *const u8, span.len) };
-                self.bytes[offset..offset + span.len].copy_from_slice(source);
+                staging[offset..offset + span.len].copy_from_slice(source);
             }
             offset += span.len;
         }
@@ -655,7 +676,7 @@ impl ChannelRecordCopyBackPlan {
         for span in &self.spans {
             if span.len != 0 {
                 let destination = unsafe { core::slice::from_raw_parts_mut(span.channel_dest as *mut u8, span.len) };
-                destination.copy_from_slice(&self.bytes[offset..offset + span.len]);
+                destination.copy_from_slice(&staging[offset..offset + span.len]);
             }
             offset += span.len;
         }
@@ -722,7 +743,7 @@ unsafe fn prepare_select_record(
     }
     let region = dispatch_region;
     let mut args = decoded.scalars;
-    let mut copy_back = crate::IoBuffer::try_with_capacity(decoded.spans.len())?;
+    let mut copy_back = CopyBackSpans::new();
 
     for span in &decoded.spans {
         // Neither select nor pselect6 carries a nested iovec/msghdr span.
@@ -755,13 +776,14 @@ unsafe fn prepare_select_record(
             let original_offset = (span.bytes.as_ptr() as usize)
                 .checked_sub(data_base as usize)
                 .ok_or(Errno::EFAULT)?;
-            copy_back.push(ChannelRecordCopyBack {
+            let output = ChannelRecordCopyBack {
                 channel_dest: region_start
                     .checked_add(original_offset)
                     .ok_or(Errno::EFAULT)?,
                 scratch_src: dest,
                 len: length,
-            });
+            };
+            copy_back.try_push(output).map_err(|_| Errno::EINVAL)?;
         }
     }
 
@@ -851,14 +873,21 @@ pub unsafe fn prepare_channel_record(
 
     // Read-once: copy the record out before touching it, so the decoder and
     // the layout below observe an immutable snapshot.
-    let data = match crate::IoBuffer::copy_from(
-        unsafe { core::slice::from_raw_parts(region_start as *const u8, record_len) },
-    ) {
-        Ok(data) => data,
-        Err(error) => return Some(Err(error)),
+    let record = unsafe { core::slice::from_raw_parts(region_start as *const u8, record_len) };
+    let inline = crate::InlineList::<u8, INLINE_RECORD_BYTES>::copy_from(record);
+    let owned;
+    let data: &[u8] = match &inline {
+        Some(copy) => copy,
+        None => {
+            owned = match crate::IoBuffer::copy_from(record) {
+                Ok(copy) => copy,
+                Err(error) => return Some(Err(error)),
+            };
+            &owned
+        }
     };
 
-    let decoded = match decode(&data, record_len) {
+    let decoded = match decode(data, record_len) {
         Ok(decoded) => decoded,
         // A malformed record is a truthful failure, never a silent success.
         Err(crate::channel_record_decode::DecodeError::Memory) => return Some(Err(Errno::ENOMEM)),
@@ -889,10 +918,7 @@ pub unsafe fn prepare_channel_record(
     // with the absolute scratch addresses their spans are laid at, exactly as
     // the host rewrites `CH_ARGS + argIndex*ARG_SIZE`.
     let mut args = decoded.scalars;
-    let mut copy_back = match crate::IoBuffer::try_with_capacity(decoded.spans.len()) {
-        Ok(copy_back) => copy_back,
-        Err(error) => return Some(Err(error)),
-    };
+    let mut copy_back = CopyBackSpans::new();
     let mut cursor = region_start;
     let record_region = match ChannelScratchRegion::new(region_start, record_len) {
         Ok(record_region) => record_region,
@@ -966,11 +992,14 @@ pub unsafe fn prepare_channel_record(
             // The span's original offset within the data region is where a
             // record-path caller reads its output back.
             let original_offset = span.bytes.as_ptr() as usize - data.as_ptr() as usize;
-            copy_back.push(ChannelRecordCopyBack {
+            let output = ChannelRecordCopyBack {
                 channel_dest: region_start + original_offset,
                 scratch_src: dest,
                 len: length,
-            });
+            };
+            if copy_back.try_push(output).is_err() {
+                return Some(Err(Errno::EINVAL));
+            }
         }
 
         // Advance with the same 8-byte alignment the host copy-in and the
@@ -1062,14 +1091,14 @@ mod tests {
             ChannelRecordCopyBack { scratch_src: start + 6, channel_dest: start, len: 6 },
             ChannelRecordCopyBack { scratch_src: 0, channel_dest: 0, len: 0 },
         ];
-        let owned = crate::IoBuffer::copy_from(&spans).unwrap();
+        let outputs = || CopyBackSpans::copy_from(&spans).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            assert!(matches!(ChannelRecordCopyBackPlan::prepare(owned), Err(Errno::ENOMEM)));
+            assert!(matches!(ChannelRecordCopyBackPlan::prepare(outputs()), Err(Errno::ENOMEM)));
         }
         assert_eq!(storage, original);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        let plan = ChannelRecordCopyBackPlan::prepare(crate::IoBuffer::copy_from(&spans).unwrap()).unwrap();
+        let plan = ChannelRecordCopyBackPlan::prepare(outputs()).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             unsafe { plan.apply(); }
@@ -1619,6 +1648,43 @@ mod tests {
         assert!(prep.copy_back.is_empty());
         // The payload was copied into the scratch layout at the rewritten addr.
         assert_eq!(&data[0..5], b"hello");
+    }
+
+    /// A record up to `INLINE_RECORD_BYTES` with one output needs no kernel
+    /// memory; a longer one is copied to the heap, and is refused with
+    /// `ENOMEM`, before dispatch, when the I/O budget cannot hold the copy.
+    /// Either way the caller's bytes come back at the span's offset.
+    #[test]
+    fn records_are_prepared_the_same_on_either_side_of_the_inline_size() {
+        let overhead = RECORD_HEADER_BYTES + SPAN_DESCRIPTOR_BYTES;
+        for (payload_len, inline) in [(INLINE_RECORD_BYTES - overhead, true), (INLINE_RECORD_BYTES - overhead + 1, false)] {
+            let payload: alloc::vec::Vec<u8> = (0..payload_len).map(|i| i as u8).collect();
+            let span = RecSpan { kind: SPAN_KIND_IN_OUT_PTR, arg_index: 1, payload: payload.clone() };
+            let mut data = build_record(4, RECORD_ABI, [0, 0, payload_len as i64, 0, 0, 0], &[span], REC_CAP);
+            let start = data.as_mut_ptr() as usize;
+            let region = ChannelScratchRegion::new(start, REC_CAP).unwrap();
+            {
+                let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
+                let untouched = data.clone();
+                match unsafe { prepare_channel_record(region) } {
+                    Some(Ok(_)) => assert!(inline, "a {payload_len}-byte payload needed no memory"),
+                    Some(Err(errno)) => {
+                        assert!(!inline && errno == Errno::ENOMEM, "{payload_len}: {errno:?}");
+                        assert_eq!(data, untouched, "a refused record is left as it was");
+                    }
+                    None => panic!("the record was not recognized"),
+                }
+                data.copy_from_slice(&untouched);
+            }
+            let prep = unsafe { prepare_channel_record(region) }.unwrap().unwrap();
+            assert_eq!(prep.args[1], start as i64);
+            assert_eq!(&data[..payload_len], &payload[..], "the payload is laid at the start of scratch");
+            // The syscall changes its buffer; the plan carries that back.
+            data[0] = 0xEE;
+            unsafe { prep.copy_back.apply() };
+            assert_eq!(data[overhead], 0xEE);
+            assert_eq!(&data[overhead + 1..overhead + payload_len], &payload[1..]);
+        }
     }
 
     #[test]

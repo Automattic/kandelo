@@ -1,0 +1,326 @@
+# Purpose: teach golang.org/x/sys/unix's generators to produce the
+#   kandelo/wasm32 files.
+#   - unix/mksyscall.go: a -kandelo mode that converts each argument to
+#     one int64 channel word and calls kandeloSyscall6 or
+#     kandeloRawSyscall6 (package syscall, linknamed by the port).
+#   - unix/mkerrors.sh: includes_Kandelo, selected when GOOS=kandelo,
+#     and use of the selected uname for the include set.
+#   - unix/mksysnum_kandelo.sh: read the syscall numbers from the C
+#     library's <sys/syscall.h>, resolving musl's alias definitions.
+#   - unix/mkpost.go: name musl's termios speed fields Ispeed and Ospeed,
+#     and give Timespec the whole 64-bit tv_nsec the kernel reads
+#     (WasmTimespec, crates/shared/src/lib.rs).
+#   - unix/mkall.sh: a kandelo_wasm32 case running the above with
+#     Kandelo's C compiler and Go toolchain.
+# Reason: upstream x/sys has no GOOS=kandelo port; Go programs that
+#   import golang.org/x/sys/unix (skopeo through containers/storage,
+#   logrus, grpc and others) fail with undefined unix.* symbols.
+# Justification: x/sys generates each port from its C library's headers
+#   and runs its helpers on the target. The kandelo case does the same
+#   with wasm32posix-cc, `go tool cgo -godefs`, and a GORUN that runs
+#   mkerrors' string-table program inside a Kandelo kernel
+#   (scripts/kandelo-go-x-sys.sh). The generated files are derived at
+#   build time from the sysroot and are not checked in.
+# Exit: drop when upstream x/sys carries a kandelo port.
+diff --git a/unix/mkall.sh b/unix/mkall.sh
+index f6ddee1a..32136285 100755
+--- a/unix/mkall.sh
++++ b/unix/mkall.sh
+@@ -18,6 +18,7 @@ zsysctl="zsysctl_$GOOSARCH.go"
+ mksysnum=
+ mktypes=
+ mkasm=
++mkpost="go run mkpost.go"
+ run="sh"
+ cmd=""
+ 
+@@ -201,6 +202,17 @@ openbsd_riscv64)
+ 	# API consistent across platforms.
+ 	mktypes="GOARCH=$GOARCH go tool cgo -godefs -- -fsigned-char"
+ 	;;
++kandelo_wasm32)
++	# CC must be Kandelo's C compiler (wasm32posix-cc), and go must be
++	# Kandelo's Go toolchain, whose cgo reads Wasm debug information.
++	# GORUN must run a Kandelo program, for mkerrors.sh's string table.
++	# The generators themselves run on the development machine.
++	mkerrors="$mkerrors"
++	mksyscall="GOOS_TARGET=$GOOS GOOS= GOARCH= go run mksyscall.go -kandelo"
++	mksysnum="./mksysnum_kandelo.sh"
++	mktypes="go tool cgo -godefs"
++	mkpost="GOOS_TARGET=$GOOS GOARCH_TARGET=$GOARCH GOOS= GOARCH= go run mkpost.go"
++	;;
+ solaris_amd64)
+ 	mksyscall="go run mksyscall_solaris.go"
+ 	mkerrors="$mkerrors -m64"
+@@ -245,6 +257,6 @@ esac
+ 	esac
+ 	if [ -n "$mksysctl" ]; then echo "$mksysctl |gofmt >$zsysctl"; fi
+ 	if [ -n "$mksysnum" ]; then echo "$mksysnum |gofmt >zsysnum_$GOOSARCH.go"; fi
+-	if [ -n "$mktypes" ]; then echo "$mktypes types_$GOOS.go | go run mkpost.go > ztypes_$GOOSARCH.go"; fi
++	if [ -n "$mktypes" ]; then echo "$mktypes types_$GOOS.go | $mkpost > ztypes_$GOOSARCH.go"; fi
+ 	if [ -n "$mkasm" ]; then echo "$mkasm $GOOS $GOARCH"; fi
+ ) | $run
+diff --git a/unix/mkerrors.sh b/unix/mkerrors.sh
+index e95eecd5..75b97d3f 100755
+--- a/unix/mkerrors.sh
++++ b/unix/mkerrors.sh
+@@ -35,6 +35,11 @@ if [[ "$GOOS" = "solaris" ]]; then
+ fi
+ 
+ uname=$(uname)
++if [[ "$GOOS" = "kandelo" ]]; then
++	# Kandelo is generated on a development machine with Kandelo's C
++	# compiler, whose headers describe the guest rather than the host.
++	uname=Kandelo
++fi
+ 
+ includes_AIX='
+ #include <net/if.h>
+@@ -150,6 +155,43 @@ includes_FreeBSD='
+ #endif
+ '
+ 
++includes_Kandelo='
++#define _GNU_SOURCE
++#include <sys/types.h>
++#include <sys/epoll.h>
++#include <sys/eventfd.h>
++#include <sys/file.h>
++#include <sys/inotify.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/mount.h>
++#include <sys/resource.h>
++#include <sys/select.h>
++#include <sys/signalfd.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/time.h>
++#include <sys/timerfd.h>
++#include <sys/uio.h>
++#include <sys/un.h>
++#include <sys/utsname.h>
++#include <sys/wait.h>
++#include <sys/xattr.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <poll.h>
++#include <sched.h>
++#include <signal.h>
++#include <termios.h>
++#include <time.h>
++#include <unistd.h>
++'
++
+ includes_Linux='
+ #define _LARGEFILE_SOURCE
+ #define _LARGEFILE64_SOURCE
+@@ -470,7 +512,7 @@ ccflags="$@"
+ 	echo package unix
+ 	echo
+ 	echo '/*'
+-	indirect="includes_$(uname)"
++	indirect="includes_$uname"
+ 	echo "${!indirect} $includes"
+ 	echo '*/'
+ 	echo 'import "C"'
+diff --git a/unix/mkpost.go b/unix/mkpost.go
+index 226c7bff..96a3fe70 100644
+--- a/unix/mkpost.go
++++ b/unix/mkpost.go
+@@ -118,6 +118,23 @@ func main() {
+ 		}
+ 	}
+ 
++	if goos == "kandelo" {
++		// musl names the termios speed fields __c_ispeed and __c_ospeed.
++		// Export them as Ispeed and Ospeed, the names Linux's Termios uses.
++		// The Kandelo kernel reads and writes tv_nsec as a whole 64-bit
++		// word (WasmTimespec in the Kandelo repository's
++		// crates/shared/src/lib.rs), and package syscall's Timespec has
++		// an int64 Nsec. musl declares a 32-bit long followed by
++		// padding. Declare the 64-bit field the kernel uses.
++		timespecRegex := regexp.MustCompile(`(type Timespec struct {\s+Sec\s+int64\s+Nsec\s+)int32\s+Pad_cgo_0\s+\[4\]byte\s+}`)
++		b = timespecRegex.ReplaceAll(b, []byte("${1}int64\n}"))
++
++		termiosSpeedRegex := regexp.MustCompile(`X__c_(i|o)speed`)
++		b = termiosSpeedRegex.ReplaceAllFunc(b, func(in []byte) []byte {
++			return append([]byte{in[5] - 'a' + 'A'}, "speed"...)
++		})
++	}
++
+ 	if goos == "linux" && goarch != "riscv64" {
+ 		// The RISCV_HWPROBE_ constants are only defined on Linux for riscv64
+ 		hwprobeConstRexexp := regexp.MustCompile(`const\s+\(\s+RISCV_HWPROBE_[^\)]+\)`)
+diff --git a/unix/mksyscall.go b/unix/mksyscall.go
+index 53d2c661..3b217874 100644
+--- a/unix/mksyscall.go
++++ b/unix/mksyscall.go
+@@ -40,7 +40,8 @@ var (
+ 	openbsd   = flag.Bool("openbsd", false, "openbsd")
+ 	netbsd    = flag.Bool("netbsd", false, "netbsd")
+ 	dragonfly = flag.Bool("dragonfly", false, "dragonfly")
+-	arm       = flag.Bool("arm", false, "arm") // 64-bit value should use (even, odd)-pair
++	arm       = flag.Bool("arm", false, "arm")         // 64-bit value should use (even, odd)-pair
++	kandelo   = flag.Bool("kandelo", false, "kandelo") // one int64 channel word per argument
+ 	tags      = flag.String("tags", "", "build tags")
+ 	filename  = flag.String("output", "", "output file name (standard output if omitted)")
+ 
+@@ -196,6 +197,42 @@ func main() {
+ 			n := 0
+ 			for _, param := range in {
+ 				p := parseParam(param)
++				if *kandelo {
++					// Each argument fills one int64 word of Kandelo's
++					// syscall channel, converted as C converts it:
++					// pointers and unsigned values zero-extend, signed
++					// values sign-extend, and 64-bit values pass whole.
++					// A kernel that splits a 64-bit value across two
++					// words needs a hand-written wrapper instead.
++					switch {
++					case regexpPointer.FindStringSubmatch(p.Type) != nil:
++						args = append(args, "int64(uintptr(unsafe.Pointer("+p.Name+")))")
++					case p.Type == "unsafe.Pointer":
++						args = append(args, "int64(uintptr("+p.Name+"))")
++					case p.Type == "string":
++						if errvar == "" {
++							fmt.Fprintf(os.Stderr, "%s:%s uses string arguments, but has no error return\n", path, funct)
++							os.Exit(1)
++						}
++						text += fmt.Sprintf("\tvar _p%d *byte\n", n)
++						text += fmt.Sprintf("\t_p%d, %s = BytePtrFromString(%s)\n", n, errvar, p.Name)
++						text += fmt.Sprintf("\tif %s != nil {\n\t\treturn\n\t}\n", errvar)
++						args = append(args, fmt.Sprintf("int64(uintptr(unsafe.Pointer(_p%d)))", n))
++						n++
++					case regexpSlice.FindStringSubmatch(p.Type) != nil:
++						text += fmt.Sprintf("\tvar _p%d unsafe.Pointer\n", n)
++						text += fmt.Sprintf("\tif len(%s) > 0 {\n\t\t_p%d = unsafe.Pointer(&%s[0])\n\t}", p.Name, n, p.Name)
++						text += fmt.Sprintf(" else {\n\t\t_p%d = unsafe.Pointer(&_zero)\n\t}\n", n)
++						args = append(args, fmt.Sprintf("int64(uintptr(_p%d))", n), fmt.Sprintf("int64(len(%s))", p.Name))
++						n++
++					case p.Type == "bool":
++						fmt.Fprintf(os.Stderr, "%s:%s bool arguments are not supported\n", path, funct)
++						os.Exit(1)
++					default:
++						args = append(args, fmt.Sprintf("int64(%s)", p.Name))
++					}
++					continue
++				}
+ 				if regexpPointer.FindStringSubmatch(p.Type) != nil {
+ 					args = append(args, "uintptr(unsafe.Pointer("+p.Name+"))")
+ 				} else if p.Type == "string" && errvar != "" {
+@@ -258,7 +295,19 @@ func main() {
+ 
+ 			// Determine which form to use; pad args with zeros.
+ 			asm := "Syscall"
+-			if nonblock != nil {
++			if *kandelo {
++				asm = "kandeloSyscall6"
++				if nonblock != nil {
++					asm = "kandeloRawSyscall6"
++				}
++				if len(args) > 6 {
++					fmt.Fprintf(os.Stderr, "%s:%s too many arguments to system call\n", path, funct)
++					os.Exit(1)
++				}
++				for len(args) < 6 {
++					args = append(args, "0")
++				}
++			} else if nonblock != nil {
+ 				if errvar == "" && goos == "linux" {
+ 					asm = "RawSyscallNoError"
+ 				} else {
+@@ -269,7 +318,9 @@ func main() {
+ 					asm = "SyscallNoError"
+ 				}
+ 			}
+-			if len(args) <= 3 {
++			if *kandelo {
++				// Already padded to the channel's six words.
++			} else if len(args) <= 3 {
+ 				for len(args) < 3 {
+ 					args = append(args, "0")
+ 				}
+@@ -354,6 +405,28 @@ func main() {
+ 					body += fmt.Sprintf("\t%s = %s(%s)\n", p.Name, p.Type, reg)
+ 				}
+ 			}
++			if *kandelo {
++				// kandeloSyscall6 returns the kernel's 64-bit result
++				// and errno; a second result register does not exist.
++				if ret[1] != "_" {
++					fmt.Fprintf(os.Stderr, "%s:%s has more than one result\n", path, funct)
++					os.Exit(1)
++				}
++				if ret[0] == "_" && ret[2] == "_" {
++					text += fmt.Sprintf("\t%s\n", call)
++				} else {
++					text += fmt.Sprintf("\t%s, %s := %s\n", ret[0], ret[2], call)
++				}
++				text += body
++				if doErrno {
++					text += "\tif e1 != 0 {\n"
++					text += "\t\terr = errnoErr(syscall.Errno(e1))\n"
++					text += "\t}\n"
++				}
++				text += "\treturn\n"
++				text += "}\n\n"
++				continue
++			}
+ 			if ret[0] == "_" && ret[1] == "_" && ret[2] == "_" {
+ 				text += fmt.Sprintf("\t%s\n", call)
+ 			} else {
+diff --git a/unix/mksysnum_kandelo.sh b/unix/mksysnum_kandelo.sh
+new file mode 100755
+index 00000000..1479ea63
+--- /dev/null
++++ b/unix/mksysnum_kandelo.sh
+@@ -0,0 +1,43 @@
++#!/usr/bin/env bash
++# Copyright 2026 The Go Authors. All rights reserved.
++# Use of this source code is governed by a BSD-style
++# license that can be found in the LICENSE file.
++
++# Generate Kandelo's system call numbers from the SYS_* macros in its C
++# library's <sys/syscall.h>, which is generated from the kernel's own table.
++# Some SYS_* names, such as SYS_getdents64, are aliases of __NR_* numbers.
++
++set -euo pipefail
++unset LANG
++export LC_ALL=C
++
++CC=${CC:-cc}
++
++echo "// mksysnum_kandelo.sh $*"
++echo '// Code generated by the command above; see README.md. DO NOT EDIT.'
++echo
++echo "//go:build ${GOARCH} && ${GOOS}"
++echo
++echo 'package unix'
++echo
++echo 'const ('
++echo '#include <sys/syscall.h>' | $CC -x c - -E -dM "$@" |
++	awk '
++		$1 != "#define" { next }
++		$2 ~ /^__NR_[a-z0-9_]+$/ && $3 ~ /^[0-9]+$/ { nr[$2] = $3; next }
++		$2 ~ /^SYS_[a-z0-9_]+$/ { sys[$2] = $3 }
++		END {
++			for (name in sys) {
++				value = sys[name]
++				if (value in nr)
++					value = nr[value]
++				if (value !~ /^[0-9]+$/) {
++					print "unresolved " name " = " sys[name] > "/dev/stderr"
++					exit 1
++				}
++				printf("\t%s = %s\n", toupper(name), value)
++			}
++		}
++	' |
++	sort -t= -k2,2n -k1,1
++echo ')'

@@ -1,6 +1,0 @@
-The standalone resolver bundle contains no third-party components.
-
-It bundled fflate and fzstd while the resolver decompressed and parsed VFS
-images itself. The resolver stopped parsing images (the kernel owns that
-check), so esbuild no longer pulls either library into the bundle, and their
-notices were removed with them.

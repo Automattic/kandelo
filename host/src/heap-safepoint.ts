@@ -28,6 +28,9 @@
  * collection and blocked workers".
  */
 
+import { keepReachable } from "./keep-reachable";
+import { isJavaScriptCoreRuntime } from "./user-agent";
+
 /** Bound between safepoints while a JavaScriptCore process is blocked. */
 export const HEAP_SAFEPOINT_INTERVAL_NS = 100_000_000n;
 
@@ -36,22 +39,19 @@ export const HEAP_SAFEPOINT_UNBOUNDED = -1n;
 
 /**
  * Whether this engine keeps heap access while a worker is blocked in a
- * synchronous atomic wait. Only JavaScriptCore does; it identifies itself as
- * Safari (Chromium and Firefox advertise "Safari" too, but also their own
- * tokens) or as Bun.
+ * synchronous atomic wait. Only JavaScriptCore does.
  */
 export function engineHoldsHeapAccessWhileWaiting(
   userAgent: string | undefined,
 ): boolean {
-  if (userAgent === undefined) return false;
-  if (/\bBun\//.test(userAgent)) return true;
-  return /Safari/.test(userAgent)
-    && !/Chrome|Chromium|Android|Firefox/.test(userAgent);
+  return isJavaScriptCoreRuntime(userAgent);
 }
 
-// Keep the newest allocation reachable so an optimizing compiler cannot
-// remove it; it is replaced at the next safepoint.
-let safepointAllocation: ArrayBuffer | undefined;
+/**
+ * Keeps the newest allocation reachable so that neither a bundler nor an
+ * optimizing compiler can remove it; the next safepoint replaces it.
+ */
+export const HEAP_SAFEPOINT_SLOT = "heap-safepoint";
 
 /**
  * Build the `kernel_heap_safepoint` import for one process or thread image.
@@ -64,12 +64,7 @@ export function createHeapSafepointImport(
     ? HEAP_SAFEPOINT_INTERVAL_NS
     : HEAP_SAFEPOINT_UNBOUNDED;
   return () => {
-    safepointAllocation = new ArrayBuffer(8);
+    keepReachable(HEAP_SAFEPOINT_SLOT, new ArrayBuffer(8));
     return bound;
   };
-}
-
-/** @internal The newest safepoint allocation, for tests. */
-export function lastHeapSafepointAllocationForTest(): ArrayBuffer | undefined {
-  return safepointAllocation;
 }

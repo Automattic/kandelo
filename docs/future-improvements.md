@@ -247,6 +247,18 @@ replacement.
 
 ## Kernel
 
+### Serve system-wide process and memory figures
+
+`sysinfo()` fails with `ENOSYS`, and procfs serves no `/proc/stat`,
+`/proc/meminfo`, `/proc/uptime`, `/proc/loadavg` or `/proc/sys`.
+`/proc/<pid>/maps` lists only part of a process's mappings, and the user
+and system times `wait4()` reports for a child can exceed its wall time.
+So the toybox package does not ship `top`, `uptime`, `free`, `vmstat`,
+`w`, `pmap`, `time` or `sysctl`, which would print zeros or wrong figures,
+or fail. Serve these from kernel-owned state, then add those applets to
+`packages/registry/toybox`. `setpriority()` also changes only the calling
+process, so `renice -p` on any other process fails with `ESRCH`.
+
 ### Define generic noexec mount policy before exposing it
 
 The source/prepared-image exec audit confirms that the current mount-flag
@@ -467,14 +479,6 @@ listed path or a claim that existing admission limits bound total memory.
   when they can directly return an owned promise. Preserve synchronous
   activation/error semantics and terminal late-completion checks; do not use
   presumed engine optimization of dead locals as the release proof.
-- **Guest-address versus kernel-memory growth.** The channel `mmap` dispatcher
-  and `kernel_brk` still call `ensure_memory_covers`, which grows memory index
-  zero of the kernel module, while the host separately grows the process's
-  memory. Audit the remaining direct-call assumptions before removing this
-  legacy coupling. A guest address is not a kernel allocation requirement;
-  test ordinary and fixed maps, remap, brk, direct import paths and failure
-  rollback with separate kernel/process page measurements. No memory saving
-  or performance improvement is established by this source observation alone.
 - **Stage VM growth before authoritative mutation.** The storage-mapping
   work adds rollback for nonfixed `mmap` when process-memory growth fails.
   Audit `brk` and `mremap` for the same ordering: a host allocation failure
@@ -568,7 +572,7 @@ become a new prerequisite for delivering the persistent demo.
 
 The storage-specific implementation and regression examples are
 `host/src/storage-close-ledger.ts`, `host/test/storage-close-ledger.test.ts`
-and `apps/browser-demos/test/fixed-rootfs-persistence.spec.ts`. Use them as
+and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 
@@ -816,43 +820,31 @@ size are zero-filled or discarded instead of raising Linux `SIGBUS`, and
 writers outside Kandelo's direct file syscall paths do not invalidate
 cached pages.
 
-**Files:** `host/src/kernel-worker.ts`, `host/src/vfs/opfs-worker.ts`,
-`host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
+**Files:** `host/src/kernel-worker.ts`, `host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
-### Re-evaluate the Linux-specificity of the VT keyboard input path
+### Decide how a program should ask for key presses and releases
 
-The framebuffer keyboard path is Linux-shaped end to end so that
-Linux-VT software such as fbDOOM runs unmodified. The host encodes key
-events as single-byte Linux console MEDIUMRAW (`byte = keycode`, bit 7
-set on release) in `host/src/framebuffer/browser-controls.ts`, the
-kernel carries those bytes opaquely, and the guest decodes them. The
-kernel also answers three Linux-VT keyboard ioctls
-(`KDGKBTYPE`/`KDGKBMODE`/`KDSKBMODE`) on the process's terminal fd as
-compatibility stubs: they report a Linux VT keyboard with sensible
-defaults and treat mode changes as a no-op, without translating the
-byte stream.
+A game needs to know when a key goes down and when it comes up. POSIX
+terminals only carry characters, so Kandelo offers two interfaces that
+came from Linux: the keyboard modes of a virtual terminal (`KDSKBMODE` in
+`<sys/kd.h>`), and evdev (`/dev/input/event0`). The modes used to report
+success and do nothing; since host adapter 98 they work.
 
-This is deliberate Linux-observable compatibility at a non-POSIX
-boundary — VT keyboard input has no POSIX equivalent — but it has not
-been evaluated as a long-term contract. Revisit whether the MEDIUMRAW
-encoding and the VT-ioctl stubs are the model we want, whether they
-should sit behind an explicitly documented input-device boundary, and
-what the correct behavior is for non-VT consumers. Any change must keep
-existing Linux-VT guests working and preserve Node/browser parity.
+Nobody has decided that the terminal modes are the model Kandelo wants for
+the long term. They apply only while a program of that terminal owns
+`/dev/fb0`, their key codes are Linux's, and evdev already gives the same
+information without touching the terminal. FreeBSD's console has the same
+request with a key code mode of its own (`K_CODE` in `<sys/kbio.h>`).
 
-A Firefox Doom save/quit regression also observed a released MEDIUMRAW key
-byte (`0xc4`, F10 release) reaching the restored interactive shell and prefixing
-its next command after Doom exited on the key press. The fixture clears the
-pending input line with Ctrl+U before probing that shell's exit status. Audit
-display-owner transitions and outstanding key releases so a frame's input
-cannot become command-line bytes after termios restoration. This observation
-does not establish a browser defect and is separate from filesystem durability.
+Decide whether to keep the modes as a supported interface, or only for
+programs whose own source asks for them, as fbDOOM's does. In the second
+case, move our own frontends for TyrQuake, DOSBox Pure and the retro
+emulators off them.
 
-**Files:** `crates/runtime-core/src/syscalls.rs` (VT keyboard ioctls),
-`host/src/framebuffer/browser-controls.ts`
-(`encodeLinuxMediumRawKeyCode`), `crates/shared/src/ioctl_contract.rs`,
-`docs/posix-status.md`
+**Files:** `crates/runtime-core/src/input/console.rs`,
+`crates/runtime-core/src/syscalls.rs` (the keyboard ioctls),
+`packages/registry/{tyrquake,dosbox-pure,retro-emulators}`
 
 ### Fix the three UDP routing defects behind both hosts' expected failures
 
@@ -1203,6 +1195,37 @@ remove preview's intentional proxy support or equate a directory hash audit
 with an HTTP-response audit. This is test/deployment fidelity work, not a
 filesystem durability guarantee.
 
+### Keep downloaded deferred files across restarts
+
+A deferred file's bytes are downloaded when a program first opens the file, and
+are not kept on the computer's disk. In a production build the service worker
+usually keeps the files that come from Kandelo's own deployment, such as
+programs. It does not keep files with an `https://` address on another site. In
+the shell image these are Doom's `doom1.wad`, Quake's `quake106.zip` and the
+FFmpeg sample video. After a restart they are downloaded again unless the
+browser's HTTP cache has them, and offline the open fails with `EIO`. The page
+used to copy these three onto a new computer's disk, so they worked offline
+after a restart. The maintainer accepted that loss on 2026-12-25, to be
+followed up here.
+
+Solve it for all deferred files, not for these three, and not by having the
+page write to the disk again. Designs to compare:
+
+- The service worker also keeps files from other sites. This is the smallest
+  change and all computers share one copy, but the browser may evict it, and an
+  exported disk still needs the network. The image's SHA-256 can be the key.
+- The kernel stores the verified bytes in the computer's own disk after the
+  first complete download. The file is then an ordinary file: it is exported
+  with the disk, and uses the disk's free space.
+
+Either way, a full disk or a full browser quota must not fail the read that
+caused the download. The test is to open a file, restart the computer offline
+and open it again, in all three browsers.
+
+**Files:** `apps/browser-demos/public/service-worker.js`,
+`crates/runtime-core/src/kifs_v3/`, `host/src/vfs/deferred-fetch.ts`,
+`images/vfs/manifests/shell/shell.kandelo-manifest`
+
 ### Investigate the WebKit fbDOOM WAD-drop failure
 The test that is now `apps/browser-demos/test/kandelo-doom-exchange.spec.ts`
 "dropping a WAD on the framebuffer loads it" failed in WebKit in three of three local runs on
@@ -1345,9 +1368,27 @@ The kernel has full PTY support (PR #181), and browser UI surfaces should use xt
 
 Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. Not yet investigated. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
 
-**Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `host/src/kernel-worker.ts` (syscall trace events)
+**Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/kernel-worker.ts` (trace drain)
 
 ## Package artifacts
+
+### Verify Kandelo bottles' build attestations
+
+**Revisit:** the [CI base image](ci-base-image.md) sets
+`HOMEBREW_NO_VERIFY_ATTESTATIONS=1` in the guest's `brew.env` as a
+temporary measure. `brew test-bot --only-formulae` sets
+`HOMEBREW_VERIFY_ATTESTATIONS` for homebrew/core (kandelo-dev/homebrew-core
+on Kandelo), and Homebrew then installs `gh` from homebrew/core and checks
+every bottle it pours against Homebrew's build attestations. Kandelo has
+no `gh` formula, and its bottles are not attested, so CI could not install
+any formula's dependencies. With the setting, CI pours bottles without
+checking where they came from.
+
+Remove the setting once Kandelo's bottles carry build-provenance
+attestations from kandelo-dev/homebrew-core's workflows, `gh` is available
+in the guest (a `gh` formula), and Homebrew accepts kandelo-dev's
+attestations for Kandelo's homebrew/core. The last is a change to the
+Homebrew fork and is discussed with the maintainer first.
 
 ### Restore external software gallery support
 
@@ -1450,8 +1491,7 @@ read and used. (The kernel enforces the parent-directory permission check
 on its own filesystems, so the store fails at `mkdir` rather than at the
 file.) The same applies to
 the WordPress and LAMP images, whose build deliberately does not prewarm
-`wp-config.php` (the host rewrites it at boot); PHP recompiles it on every
-request. The fix belongs in the image builders: give the cache tree
+`wp-config.php`; PHP recompiles it on every request. The fix belongs in the image builders: give the cache tree
 the ownership and mode the runtime writer needs, as the WordPress builder
 already does for its database directory.
 
@@ -1638,22 +1678,6 @@ configuration file.
 **Files:** `tools/xtask/src/build_deps.rs` (`create_build_work_root`),
 Rust package build scripts
 
-### Move the Rust toolchain to an LLVM 23 nightly
-
-The C/C++ toolchain is LLVM 23.1.3, while Rust stays on
-`nightly-2026-04-27` with LLVM 22.1.2, and the guest `rust-llvm` (22.1.2)
-and `rustc` packages match that nightly. Moving Rust to an LLVM 23 nightly
-is a separate change: rebase `sdk/rust/std-kandelo.patch` and
-`sdk/rust/libc-kandelo.patch` onto the new nightly, and move the guest
-`rust-llvm` and `rustc` packages to the matching fork. LLVM 23's own CMake
-build defaults to precompiled headers, which change KandeloCallTypes
-compiler facts (see "Known gap: precompiled headers" in
-`docs/sdk-guide.md`). The `clang` package turns them off; a `rust-llvm`
-built from LLVM 23 sources needs the same.
-
-**Files:** `rust-toolchain.toml`, `sdk/rust/`,
-`packages/registry/rust-llvm/`, `packages/registry/rustc/`
-
 ### Share one C++ runtime per process across side modules
 
 Upstream LLVM expects one C++ runtime per process: a single
@@ -1717,7 +1741,8 @@ hoisting the per-access page check out of loops.
 
 A kgpu computer's footprint is close to develop's grouped one, but
 grouping itself costs memory, most of all on WebKit. Candidates: size
-WebKit's 512 MiB group backing to the workload, right-size the GPU
+WebKit's group backing (1 GiB on a Mac, 512 MiB on iPhone and iPad) to the
+workload, right-size the GPU
 worker and its executor, and defer the app page's own machine (about
 180 MiB).
 
@@ -1792,7 +1817,7 @@ reproduction that the runtime-workarounds suite runs.
 
 1. Collect the inputs `wasm-opt` sees in real builds: raw links of programs
    that do not fork (`wasm32posix-cc ... --no-wasm-opt`), instrumenter
-   output before its own pass (`wasm-fork-instrument IN -o OUT
+   output before its own pass (`wasm-fork-instrument IN -o OUT --resume replay
    --post-optimize none`; to capture links from a package build, set
    `WASM_POSIX_FORK_INSTRUMENT` to a wrapper that copies its input before
    running the real tool), and installed binaries. Use at least the
@@ -2157,7 +2182,12 @@ target. An implementation on the SDK's guest-local continuation provider
 exists. It stays in `sdk/d/ldc-1.43.0-kandelo.patch` behind the opt-in
 `KandeloFibers` version, which is off by default
 ([sdk/d/README.md](../sdk/d/README.md#fibers)). It was turned off because
-of its cost, not because it was wrong.
+of its cost, not because it was wrong. We are open to supporting D fibers,
+and an opt-in version looks like modest work (see the first step below).
+
+**Who is affected.** D programs that use `Fiber`, `Generator` or a library
+built on them, such as vibe.d. We know of nothing Kandelo ships that is
+waiting for this.
 
 **The challenge.** Wasm has no portable way to switch stacks, so a fiber
 suspends the way a fork does. The instrumenter
@@ -2175,6 +2205,9 @@ create a fiber. The guest D compiler is one example:
 - No fiber is used anywhere in LDC's sources.
 - The rewrite took ldc2's code section from 28.8 MB to 53.6 MB, and the
   optimized binary was 49.3 MB instead of 25.2 MB (ldc2 on LLVM 21).
+  That was with the code that rebuilds each stack in the program. The
+  default [on-demand resume](fork-instrumentation.md#on-demand-resume)
+  leaves that code out; ldc2 has not been measured with it.
 - Its larger frames made the DMD frontend overflow WebKit's first-tier Wasm
   stack in the first in-guest DUB compile (exit 139, 2026-11-25). The same
   compiler without the rewrite passed three cold WebKit runs.
@@ -2194,12 +2227,10 @@ fiber, carries a small patch that parses a whole recipe up front instead
   nothing reachable from the program's roots can start a continuation.
   Without facts, reachability through vtables is as coarse as the suspend
   analysis itself, so this mostly depends on the facts above.
-- **Opt in per program at link time.** Link the continuation provider, and
-  with it the rewrite, only into programs that ask for fibers. Programs that
-  don't would get a fiber stand-in that fails with a clear diagnostic when
-  used. This follows the precedent of `-lkandelo-ucontext-unsupported`
-  ([sdk-guide.md](sdk-guide.md#opt-in-libraries-for-unsupported-apis)). It is
-  cheap, but it moves the choice to every program's build.
+- **Opt in per program.** Ship a second build of DRuntime and Phobos with
+  `KandeloFibers` on, and an option that selects it. Programs that don't ask
+  keep today's libraries and pay nothing, ldc2 included. The cost is a larger
+  D download and a choice in every program's build.
 - **Engine stack switching.** The WebAssembly stack-switching proposal would
   give each fiber its own engine stack and need no rewrite at all. That waits
   until Chromium, Firefox and WebKit all ship it.
@@ -2208,6 +2239,14 @@ Spilling activations off the engine stack
 ([fork-instrumentation.md](fork-instrumentation.md#possible-future-work-spilling-activations-off-the-engine-stack))
 would remove the WebKit overflow, but not the code size.
 
+**Possible first step.** The opt-in version, because it needs no compiler
+work. Build the second set of libraries and run `sdk/d/test/fibers.d` on
+Node, since the continuation provider has changed how it resumes fibers
+since D's were turned off. Then add the option to `sdk/d/build-program.sh`,
+and to ldc2 and DUB inside Kandelo. Measure the size and switching speed of
+a program that opts in, and check a large one on WebKit, where ldc2 ran out
+of stack. Fibers without opting in need the compiler facts.
+
 **Done when:** a D program that uses fibers builds and passes
 `sdk/d/test/fibers.d` on Node, Chromium, Firefox and WebKit. A program that
 links Phobos but creates no fiber must also pay no rewrite cost; the guest
@@ -2215,6 +2254,50 @@ ldc2 compile on a cold WebKit run is the check.
 
 **Files:** `sdk/d/ldc-1.43.0-kandelo.patch` (`KandeloFibers`),
 `sdk/kandelo/continuation/`, `crates/fork-instrument/`
+
+### Let fibers move between threads
+
+A paused fiber (a [guest-local continuation](../sdk/kandelo/continuation/README.md))
+can only be resumed or destroyed on the pthread that last ran it. On any
+other, both calls return `-1` with `EXDEV`. A fiber that has not started yet
+can start on any pthread. This is a known limitation that we are open to
+lifting, not a decision against it.
+
+**Who is affected.** We know of nothing Kandelo ships that needs this. Ruby
+and PHP keep each fiber on one thread. Go and Rust `async` move paused tasks
+between threads, but keep them in ordinary memory instead of using this
+library. It would matter to runtimes that give each task its own stack and
+spread the tasks over several threads: Julia, C++ libraries such as bRPC's
+bthread, and D programs that call `Fiber.allowMigration()` once
+[D has fibers](#support-d-fibers-without-instrumenting-whole-programs).
+
+**What is already in place.** A paused fiber's frames and its stack are in
+the process's shared memory, which every thread can read. Resume code is
+looked up separately in each Wasm instance, and a `fork` or `vfork` child,
+which is a new instance, can already resume a fiber its parent paused.
+
+**The challenge.** Each pthread is its own Wasm instance:
+- **References.** Function, exception and garbage-collected references
+  cannot be stored in linear memory. A saved frame holds an index into a
+  table of the instance that paused it, which means nothing in another one.
+  `fork` converts references into a form another instance can rebuild, but
+  only the instance that owns them can do that.
+- **Thread-local variables.** Compiled code may keep the address of a
+  thread-local variable, such as `errno`, across a pause. After a move it
+  would go on using the old thread's copy. Native fibers have the same
+  problem, so a program has to say that it is safe.
+
+**Possible first step.** Let a program opt in for each fiber, move only
+fibers whose saved frames hold no references, and keep returning `EXDEV`
+for the rest. Convert references later, if a real program needs it.
+
+**Done when:** a fiber that opted in pauses on one pthread and resumes on
+another on Node, Chromium, Firefox and WebKit, including with a loaded
+library's functions on its stack. One that did not opt in, or that holds a
+reference, still fails with `EXDEV` and can resume on its own thread.
+
+**Files:** `sdk/kandelo/continuation/`, `crates/fork-instrument/`,
+`host/test/local-continuation.test.ts`
 
 ### Provide the missing complex-multiply and `__int128` conversion builtins
 
@@ -2340,18 +2423,18 @@ Today's host test coverage is asymmetric: `host/test/*.test.ts` runs 56 vitest f
 
 Real-browser regressions land here repeatedly because the Node vitest suite is the de-facto fast feedback loop, and Playwright tests are slow and often `@slow`-tagged in CI. The dual-host-parity requirement (`CLAUDE.md` -> *Two hosts: Browser AND Node.js*) is enforced by review prompts, not by tests - which has already failed twice (PRs #388 and #410 shipped Node-only fixes that broke browser behavior with no test signal).
 
-The structural fix is to stand up `@vitest/browser` (Vitest's official browser provider, Playwright or WebdriverIO transport) so the existing `host/test/*.test.ts` suite can re-run inside a real Chromium. Each test that doesn't depend on Node-only APIs (worker_threads, fs from Node, etc.) becomes free dual-host coverage. The tests that *do* hit Node-only APIs would either be tagged `@node-only` or refactored against the host abstractions (`PlatformIO`, `WorkerAdapter`) so they pass through `BrowserWorkerAdapter` + `VirtualPlatformIO` in browser mode.
+The structural fix is to stand up `@vitest/browser` (Vitest's official browser provider, Playwright or WebdriverIO transport) so the existing `host/test/*.test.ts` suite can re-run inside a real Chromium. Each test that doesn't depend on Node-only APIs (worker_threads, fs from Node, etc.) becomes free dual-host coverage. The tests that *do* hit Node-only APIs would either be tagged `@node-only` or refactored against the host abstractions (`PlatformIO`, `WorkerAdapter`) so they pass through `BrowserWorkerAdapter` in browser mode.
 
 Approximate scope:
 
 - `host/vitest.config.ts`: add a `browser` workspace project (Vitest 3.x supports per-project provider config).
 - Per-test audit: most fork/exec/pipe/socket tests should run unchanged once `node:fs`/`node:worker_threads` imports are routed through host adapters. File-resolution helpers (e.g., `tryResolveBinary`, `centralized-test-helper.ts`) need a browser-side equivalent that fetches `.wasm` via `import.meta.glob` or a vite-served URL.
-- CI: a new job under `prepare-merge.yml` / `staging-build.yml`'s `test-gate` runs the browser vitest project. Should run in headless Chromium against pre-built kernel + fixtures, not require a full demo page.
+- CI: a new daily validation job runs the browser vitest project. Should run in headless Chromium against pre-built kernel + fixtures, not require a full demo page.
 - Migration is incremental: light up the browser project, run it with `--bail=0`, audit failures, tag genuinely Node-only tests, refactor the rest.
 
 End state: a regression that shows up only on the browser host (signal delivery race, worker exit message wiring, dlopen GOT handling) fails a vitest test in the same PR, not a Playwright demo or a user-reported `./run.sh browser` failure.
 
-**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/src/worker-adapter-browser.ts`, `.github/workflows/prepare-merge.yml`, `.github/workflows/staging-build.yml`.
+**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/src/worker-adapter-browser.ts`.
 
 **Related:** `CLAUDE.md` § *Two hosts: Browser AND Node.js — DUAL-HOST PARITY IS LOAD-BEARING*; PR #388 (brk-base) and PR #410 (a_crash trap) as the failure-mode precedents this would close.
 

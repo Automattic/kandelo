@@ -59,6 +59,17 @@ impl AllocatedTaskId {
 /// framebuffer region, or exits.
 pub static FB0_OWNER: AtomicI32 = AtomicI32::new(-1);
 
+/// What a request a host observed on one image's channel means now. See
+/// [`ProcessTable::image_request`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRequest {
+    /// The channel belongs to the process's current image.
+    Current,
+    /// Exec replaced the image. The host answers the request with the exec
+    /// retirement marker, which ends the old thread without SYS_EXIT.
+    ExecRetired,
+}
+
 /// Table of all processes managed by the kernel.
 ///
 /// Each process is identified by its pid. The current pid/tid pair is a
@@ -87,6 +98,7 @@ pub struct ProcessTable {
     exec_controls: crate::exec_control::Controls,
     root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
+    program_control: crate::program_control::ProgramControl,
     /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
     /// Held here because its submissions pin memory-group storage, which
     /// this table also owns.
@@ -776,6 +788,9 @@ impl ProcessTable {
         Ok(Some(pid))
     }
 
+    pub fn program_control(&mut self) -> &mut crate::program_control::ProgramControl {
+        &mut self.program_control
+    }
     pub(crate) fn retirement_controls(&mut self) -> &mut crate::retirement_control::Controls { &mut self.retirement_controls }
     pub(crate) fn root_controls(&mut self) -> &mut crate::root_control::Roots { &mut self.root_controls }
     pub(crate) fn exec_controls_ref(&self) -> &crate::exec_control::Controls { &self.exec_controls }
@@ -1050,6 +1065,7 @@ impl ProcessTable {
             exec_controls: crate::exec_control::Controls::new(),
             root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
+            program_control: crate::program_control::ProgramControl::new(),
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,
@@ -1662,6 +1678,19 @@ impl ProcessTable {
         }
     }
 
+    /// Put what the user typed into a terminal, through its line discipline.
+    /// A character such as Ctrl-C signals the foreground process group.
+    pub fn write_pty_input(&mut self, pty_idx: usize, bytes: &[u8]) -> Result<(), Errno> {
+        let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::ENOENT)?;
+        for &byte in bytes {
+            let Some(signum) = pty.process_master_input(byte) else { continue };
+            if let Ok(group @ 1..) = u32::try_from(pty.terminal.foreground_pgid) {
+                self.signal_pty_foreground_group(group, signum);
+            }
+        }
+        Ok(())
+    }
+
     /// Host terminal resize uses the same storage and group routing as ioctl.
     /// The host's rows/cols-only interface historically clears pixel sizes but
     /// signals only when the cell dimensions change; retain that contract.
@@ -1847,7 +1876,9 @@ impl ProcessTable {
         }
     }
 
-    #[cfg(test)]
+    /// Read the machine lock manager: the in-thread kernel asks whether a
+    /// lock request would wait before running it (`direct.rs`).
+    #[cfg(any(test, feature = "direct-entry"))]
     pub fn advisory_locks(&self) -> &AdvisoryLockManager {
         &self.advisory_locks
     }
@@ -1892,7 +1923,7 @@ impl ProcessTable {
         caller_tid: u32,
         mode: wasm_posix_shared::fork_contract::Mode,
     ) -> Result<u32, Errno> {
-        let (serialized_parent, caller_blocked, caller_alt_stack, caller_handler_depth, mut dri_mappings, memory_group) = {
+        let (serialized_parent, caller_blocked, caller_alt_stack, caller_handler_depth, caller_handler_frames, mut dri_mappings, memory_group) = {
             let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
             if parent.prepared_exec_targets.has_retiring() {
                 return Err(Errno::EBUSY);
@@ -1936,6 +1967,7 @@ impl ProcessTable {
                 parent.blocked_for(caller_tid),
                 parent.thread_signals(caller_tid).ok_or(Errno::ESRCH)?.alt_stack.clone(),
                 parent.caught_handler_depth_for(caller_tid),
+                parent.thread_signals(caller_tid).ok_or(Errno::ESRCH)?.handler_frames.clone(),
                 mappings,
                 memory_group,
             )
@@ -1999,7 +2031,12 @@ impl ProcessTable {
         child.signals.blocked = caller_blocked;
         child.main_thread_signals.alt_stack = caller_alt_stack;
         child.caught_handler_depth = caller_handler_depth;
+        // A child forked inside a handler returns from it too, and its
+        // rt_sigreturn restores the mask the parent's delivery recorded.
+        child.main_thread_signals.handler_frames = caller_handler_frames;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        child.thread_slots =
+            self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.thread_slots.for_child();
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
         }
@@ -2355,7 +2392,7 @@ impl ProcessTable {
         tls_ptr: usize,
         ctid_ptr: usize,
     ) -> Result<u32, Errno> {
-        let (inherited_blocked, group_parent, psync_head) = {
+        let (inherited_blocked, group_parent, psync_head, inherited_name) = {
             let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
             if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
                 return Err(Errno::ESRCH);
@@ -2379,7 +2416,9 @@ impl ProcessTable {
                 None
             };
             let psync_head = process.psync_admitted.then(crate::psync::HeldHead::try_new).transpose()?;
-            (process.blocked_for(caller_tid), group_parent, psync_head)
+            // Linux's clone copies the creating task's comm.
+            let name = *process.task_name(caller_tid).ok_or(Errno::ESRCH)?;
+            (process.blocked_for(caller_tid), group_parent, psync_head, name)
         };
         self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?.prepare_thread()?;
         let task_id = self.allocate_task_id()?;
@@ -2392,6 +2431,7 @@ impl ProcessTable {
         let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
         thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
+        thread_info.name = inherited_name;
         Ok(tid)
     }
 
@@ -2409,6 +2449,24 @@ impl ProcessTable {
             .filter(|process| process.state != ProcessState::Limbo)
             .map(|process| process.exec_generation)
             .ok_or(Errno::ESRCH)
+    }
+
+    /// Decide what a request published on a channel of image `generation`
+    /// of `pid` means now.
+    ///
+    /// Exec keeps the pid and starts a new image generation. The old
+    /// image's threads keep running until each next enters the kernel, so
+    /// a request can arrive from the old image after the commit, not only
+    /// from threads already blocked at it. No such request may run against
+    /// the new image. Every one gets the answer a Linux thread gets when
+    /// another thread of its process execs: the thread ends.
+    pub fn image_request(&self, pid: u32, generation: u64) -> Result<ImageRequest, Errno> {
+        let current = self.exec_generation(pid)?;
+        match generation.cmp(&current) {
+            core::cmp::Ordering::Equal => Ok(ImageRequest::Current),
+            core::cmp::Ordering::Less => Ok(ImageRequest::ExecRetired),
+            core::cmp::Ordering::Greater => Err(Errno::ESRCH),
+        }
     }
 
     /// Iterate live, ordinary processes from newest to oldest identity.
@@ -3470,6 +3528,22 @@ mod wait_tests {
     }
 
     #[test]
+    fn a_fork_child_keeps_the_layout_and_thread_limits_and_starts_without_slots() {
+        use crate::thread_slots::SlotUse::Thread;
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let proc = table.get_mut(pid).unwrap();
+        proc.memory.set_max_addr(3000 * 65536);
+        proc.thread_slots.configure(1, 100, 16).unwrap();
+        proc.thread_slots.take(&mut proc.memory, Thread, 1).unwrap();
+        let child = table.fork_process_for_caller(pid, pid).unwrap();
+        let child = table.get_mut(child).unwrap();
+        assert_eq!(child.memory.layout_metadata().max_addr, 3000 * 65536);
+        assert!(child.thread_slots.take(&mut child.memory, Thread, 1).is_ok());
+        assert_eq!(child.thread_slots.take(&mut child.memory, Thread, 2), Err(Errno::EAGAIN));
+    }
+
+    #[test]
     fn fork_and_vfork_children_inherit_the_parent_pointer_width() {
         use wasm_posix_shared::fork_contract::Mode;
 
@@ -3726,6 +3800,27 @@ mod wait_tests {
         assert!(table.reap_process(1).is_none());
         assert!(table.get(1).is_some());
         assert_eq!(table.create_process(), Ok(first_pid + 1));
+    }
+
+    // Linux's clone copies the creating task's comm: a thread starts with
+    // the name of the thread that created it, not always the leader's.
+    #[test]
+    fn a_new_thread_starts_with_its_creators_name() {
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let named = |name: &[u8]| {
+            let mut buf = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+            buf[..name.len()].copy_from_slice(name);
+            buf
+        };
+        table.get_mut(pid).unwrap().thread_name = named(b"node");
+        let worker = table.create_thread(pid, pid, 0, 0, 0).unwrap();
+        assert_eq!(table.get(pid).unwrap().task_name(worker), Some(&named(b"node")));
+        *table.get_mut(pid).unwrap().task_name_mut(worker).unwrap() = named(b"pool");
+        let grandchild = table.create_thread(pid, worker, 0, 0, 0).unwrap();
+        let process = table.get(pid).unwrap();
+        assert_eq!(process.task_name(grandchild), Some(&named(b"pool")));
+        assert_eq!(process.task_name(pid), Some(&named(b"node")));
     }
 
     #[test]
@@ -4140,6 +4235,24 @@ mod tests {
         assert_eq!(table.exec_generation(pid), Err(Errno::ESRCH));
         assert_eq!(table.exec_generation(u32::MAX), Err(Errno::ESRCH));
         assert_eq!(table.get(pid).unwrap().exec_generation, u64::MAX);
+    }
+
+    #[test]
+    fn image_request_retires_every_image_exec_replaced() {
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        table.get_mut(pid).unwrap().exec_generation = 3;
+        assert_eq!(table.image_request(pid, 3), Ok(ImageRequest::Current));
+        assert_eq!(table.image_request(pid, 2), Ok(ImageRequest::ExecRetired));
+        assert_eq!(table.image_request(pid, 0), Ok(ImageRequest::ExecRetired));
+        // An exited process keeps its image identity until it is reaped.
+        table.get_mut(pid).unwrap().state = ProcessState::Exited;
+        assert_eq!(table.image_request(pid, 2), Ok(ImageRequest::ExecRetired));
+        // No image of this process has a later generation.
+        assert_eq!(table.image_request(pid, 4), Err(Errno::ESRCH));
+        assert_eq!(table.image_request(u32::MAX, 0), Err(Errno::ESRCH));
+        table.get_mut(pid).unwrap().state = ProcessState::Limbo;
+        assert_eq!(table.image_request(pid, 2), Err(Errno::ESRCH));
     }
 
     struct ResizeFixture {

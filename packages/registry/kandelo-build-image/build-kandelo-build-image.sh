@@ -33,7 +33,6 @@ EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
         ROOTFS_BINARIES_DIR="$WORK_DIR/rootfs-binaries" \
         ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
         ROOTFS_STAGE_RESOLVER_BINARIES=1 \
-        ROOTFS_SEALED_BUILD=1 \
         bash "$REPO_ROOT/scripts/build-rootfs.sh" --default-install eager
 )
 [ -f "$EAGER_ROOTFS" ] || { echo "ERROR: eager rootfs not produced" >&2; exit 1; }
@@ -43,4 +42,4 @@ VFS="$OUT_DIR/kandelo-build-image.kandelo-disk"
     'images/vfs/manifests/build-image.kandelo-manifest#*' images/rootfs \
     --base "$EAGER_ROOTFS" --eager-overlay --created-by build-kandelo-build-image \
     --resolver-artifacts --compress -o "$VFS"
-node --import tsx scripts/check-image-layout.ts --build-reader "$VFS"
+"$WASM_POSIX_XTASK_BIN" vfs-image check-layout --general-purpose "$VFS"

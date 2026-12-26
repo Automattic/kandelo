@@ -20,38 +20,51 @@ The tool also lowers guest-local continuations when a linked input carries
 private `__kandelo_local_continuation_*` exports. Those exports identify
 the dispatcher, suspend function, and guest-owned frame providers. The tool
 consumes the exports, lowers suspension up to the dispatcher, and restores
-the selected linear stack pointer on resume. How it lowers depends on
-whether the program can fork:
+the selected linear stack pointer on resume.
 
-- A main program that imports the fork entry (`kernel.kernel_fork`) and
-  links the SDK provider is instrumented once, for fork and continuations
-  together. A pre-pass rewrites the provider's trapping placeholders into
-  ordinary code: `dispatch_v2` becomes the stack switch described below and
-  calls a private `enter_v3(record, entry, argument, resume)` that runs the
-  entry, and the typed tables that hold references saved by a suspended
-  continuation are added, with their codecs, as module tables and globals.
-  The fork pass then instruments the union of the fork and suspend
-  closures. A capture-kind global, set by the controls that start an unwind
-  or rewind, sends saved frames to the host's fork transport or to the
-  provider. The call from `dispatch_v2` to `enter_v3` is where a local
-  capture stops; a fork capture continues through it. So `fork()` inside a
-  running continuation saves the dispatcher like any other frame, and the
-  forked child can suspend and resume that continuation again. Because the
-  reference tables belong to the fork pass's input, the fork pass captures
-  them like any source table, and a child can resume a continuation that
-  was suspended holding a reference. When a fork sink (see
-  [Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
-  stack, the fork closure is not pruned to sinks, because a continuation
-  running there can still suspend to a dispatcher above the sink.
-- Any other module keeps the local-only lowering and then passes the result
-  to the ordinary fork analysis. This covers a program that cannot fork
-  (the fork pass copies it unchanged, so each function is still
-  instrumented once and it carries no fork runtime), a side module, and the
-  raw link protocol, whose hand-written `dispatch` catches the capture's
-  exception tag itself and so cannot let a fork capture pass through.
+One transform serves fork and continuations. A program that can fork is
+instrumented once, for both together. A pre-pass rewrites the provider's trapping placeholders into ordinary code:
+`dispatch_v2` becomes the stack switch described below and calls a private
+`enter_v3(record, entry, argument, resume)` that runs the entry, and the
+typed tables that hold references saved by a suspended continuation are
+added, with their codecs, as module tables and globals. The fork pass then
+instruments the union of the fork and suspend closures. A capture-kind
+global, set by the controls that start an unwind or rewind, sends saved
+frames to the host's fork transport or to the provider. The call from
+`dispatch_v2` to `enter_v3` is where a local capture stops; a fork capture
+continues through it. It sets the shadow-stack window's base to zero, which
+means no window, because the frames that remain are on another stack; the
+rewind restores the window. So `fork()` inside a running continuation saves
+the dispatcher like any other frame, and the forked child can suspend and
+resume that continuation again. Fork copies the reference tables, so a child
+can resume a continuation that was suspended holding a reference. Those
+tables are private to their instance: unlike the program's own tables, a
+change to one is not published to the process's other threads, whose
+instances allocate their own slots. When a fork sink (see
+[Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
+stack, the fork closure is not pruned to sinks, because a continuation
+running there can still suspend to a dispatcher above the sink.
+
+A program that uses continuations but does not import the fork entry
+(`kernel.kernel_fork`) or map side modules takes the same path without the
+fork parts (`streaming/pipeline/continuations.rs`). Only its suspend closure
+is instrumented. It gets none of the fork controls, imports or metadata, and
+no module state, reference recipes or thread entries, because those copy an
+instance into a child or keep threads' tables alike when one loads a
+library. Saved frames go straight to the provider, and the exception that
+ends a capture has a tag of the module's own. Neither stack-switch function
+saves a frame, so the outermost saved frame is the entry's, or none when the
+entry suspends in a tail call. A program that maps side modules but cannot
+fork keeps the fork parts, because its threads need them.
+
+The package installer and links inside Kandelo instrument a program for its
+continuations even when it can do neither. A side module that
+carries the provider is refused: each of its instances would need its own
+provider state, and a suspend could cross modules that do not share it. Link
+the provider into the main program only.
 
 Compiler facts and source offsets describe the original input and are
-discarded for either rewrite.
+discarded by the pre-pass.
 
 The wasm32 SDK continuation provider supplies the active record through
 pthread TLS and owns the saved activation payloads in guest memory. The
@@ -117,6 +130,13 @@ shared kernel-host-only metadata into every instrumented package's cache key.
 - Missing instrumentation is a build/runtime error, not an optional feature
   loss. A fork-using program without complete `wpk_fork_*` exports cannot
   resume the child at the fork call site.
+- The SDK runs the instrumenter where nothing else would. A link inside
+  Kandelo, or one the build machine runs for a guest (SDK tool delegation),
+  instruments a fork-capable executable with the CLI's defaults through the
+  same library pipeline (`fork_instrument::pipeline`), so its output is the
+  bytes `wasm-fork-instrument` would write. The build machine's own links
+  leave instrumentation to `install_local_binary`. See
+  [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs).
 - Every value needed after replay must be either activation-owned bytes in the
   linked continuation or the output of a versioned deterministic
   reconstruction recipe in the fresh child. Module globals and tables are
@@ -372,9 +392,10 @@ A 2,000-level fixture runs with precise frame tracking on a 256 KiB calling
 thread stack.
 Work includes state copies and fixed-point revisits; its default is a generous
 runaway-analysis check. Aggregate passes allow sixteen trillion units, leaving
-room for nested specialization while a caller's allowance is reserved. Both
-allowances scale down on narrower hosts while preserving that headroom.
-Increasing them allocates no memory.
+room for nested specialization while a caller's allowance is reserved. Work
+is counted in 64 bits, so both allowances are the same on every host: the
+wasm32 instrumenter inside `kandelo-cc` in the guest allows as much as a
+64-bit build. Increasing them allocates no memory.
 Set `WPK_FORK_PROGRESS=1` for native phase timings and periodic analysis-function
 counters on stderr. Local work-limit errors include the original function and
 the requested, remaining and allowed work.
@@ -471,8 +492,13 @@ and emitted separately with the normal continuation machinery. Its only user
 locals are the i32 transaction token and entry; its frame is 24 bytes on both
 pointer widths. All three checkpoint sites and the indirect initializer call
 use frozen transports. The initializer transport reconciles the process table
-before normal or private resume routing. The generated driver gets a resume
-catalog entry after the original activation entries. Callers must seed the
+before normal or private resume routing. In replay output the generated driver
+gets a resume catalog entry after the original activation entries. In
+on-demand output it gets a resume map entry instead, at that same ordinal, so
+a fork inside an initializer of a program that imports the historical
+`__wasm_dlopen` resumes the driver through generated code like any other
+frame; the driver is emitted as a helper body, and helper bodies are placed
+for the resume map as source bodies are. Callers must seed the
 original loader imports and enable conservative external dispatch in the
 original closure, then include this generated activation in resume planning.
 Raw protocol emission alone does not claim fork capability.
@@ -765,8 +791,9 @@ memory and a mutable pointer-width `__stack_pointer` are available. User scalar
 fields remain first, and the spill tail stays contiguous for bulk frame I/O.
 Scratch values have no physical Wasm locals; one base and one temporary per
 scalar type serve their loads/stores. Reserve/release/reseed and bulk save/
-restore primitives support both pointer widths. The native activation wrapper
-installs cleanup for normal, escaping-exception and tail exits; modern source
+restore primitives support both pointer widths. For a frame with scratch, the
+native activation wrapper installs cleanup for normal, escaping-exception and
+tail exits; modern source
 catch landings reseed scratch before entering user handlers. Discover the frame
 environment and source type catalog once per module, then discard each local
 frame plan.
@@ -936,8 +963,9 @@ and production module-state integration are described below.
 
 `NativeActivationPlan` and `emit_native_activation` now compose the dispatcher
 with linked-frame scalar capture/restore, a function-wide private-tag catch,
-live allocation-failure restart and a typed common exit. An outer exception
-reference boundary releases scratch before propagating escaping exceptions.
+live allocation-failure restart and a typed common exit. In a frame with
+shadow-stack scratch, an outer exception reference boundary releases it before
+propagating escaping exceptions. Other frames have no such boundary.
 Scalar frame I/O can use the shared codecs or inline loads/stores; scratch
 payloads use bulk frame copies before commit and after restore. Planning
 extensions reserve wrapper temporaries before the local layout freezes.
@@ -958,7 +986,8 @@ ones or retaining all function-local route plans.
 
 `TailTransferPlan` consumes selected original tail points from the control
 closure. Local direct tails keep their lexical target; imported, indirect and
-reference tails become `return_call` to the matching frozen unwind transport.
+reference tails, and a tail call to the continuations' suspend function,
+become `return_call` to the matching frozen unwind transport.
 The plan can be rebuilt against the read-only frozen catalog during emission.
 Transparent tail-only bodies preserve their original locals and need no
 activation frame. In a rewritten activation, the capture wrapper releases
@@ -966,6 +995,13 @@ virtual-spill scratch before every emitted tail transfer while preserving its
 argument stack and tail return. Default planning limits are 64 MiB of
 conservatively accounted metadata and 104,857,600 work units per function;
 function emission has its separate output limit.
+
+Replay finds no frame for a function whose last call before the capture was
+a tail call. It calls that function again from its start, so what the
+function did before the tail call happens twice, and it traps if the
+function can also save a frame at another call. On-demand resume calls the
+leaf directly and has neither problem. The SDK's compiler emits tail calls
+only with `-mtail-call`.
 
 `FrozenReferenceKinds` maps final heap types to frozen reference codec classes
 once per module. `NativeReferenceIo` plans per-function reference save/restore
@@ -1299,8 +1335,13 @@ call paid for it, whether or not the program forked.
 Resume slots are process-wide. A transport in one module may resume a thunk
 another module exported, so the host mirrors each activation's thunks into
 every activation's exported table at the same slot. The resume table is not
-guest state: it is outside table tracking and module-state capture, and each
-fresh Worker fills it from the resume catalogs. Programs instrumented before
+guest state: it is outside table tracking and module-state capture. Each
+fresh Worker reserves slots from the resume catalogs and fills a slot when
+replay first selects its function, before the peek returns it. Reading a
+funcref out of a table makes the engine create a JavaScript function, and V8
+gives each one an entry in a dispatch table that the whole embedding process
+shares, so filling every slot of a large program in every Worker exhausted
+that table. Programs instrumented before
 this interface import the `env` tables and peek instead, and both hosts
 still run them; a module never mixes the two forms.
 
@@ -1413,24 +1454,19 @@ context as well as the buffer:
   `wpk_fork_rewind_begin` around the pthread function, using
   a dynamically mapped root chunk. `channelOffset - FORK_BUF_SIZE` now stores
   only the active root address used by the kernel-worker fork handoff.
-- `handleFork` passes one `ForkLaunchRequest` through the host `onFork`
-  callback. Its discriminated continuation context always carries the exact
-  linked-frame anchor. For pthread forks it additionally carries `fnPtr`,
-  `argPtr`, and the caller's slot range. Node and browser hosts copy that
-  authority into the child init message rather than deriving an address from
-  the child channel layout.
-- The same context carries the caller's exact dynamic pthread slot range
-  (`slotStart`, `slotLen`). After the kernel clones the child process state,
-  the host calls `kernel_reserve_host_region_at(childPid, slotStart, slotLen)`
-  so the child retains only the calling thread's copied TLS/fork-save/channel
-  pages.
+- The kernel reads that address when the thread asks to fork and tells the
+  host (`kernel_fork_launch`), with the start routine and argument it has kept
+  since `clone`. The hosts copy both into the child init message rather than
+  deriving an address from the child channel layout.
+- The kernel keeps the calling thread's slot in the child's address space, so
+  the child retains only that thread's copied TLS/fork-save/channel pages.
 - A fork child created from a pthread enters the saved pthread function from the
   indirect-function table instead of `_start`, then starts REWIND from the
   thread's copied buffer. `_start` is not in that call chain and cannot reach
   the saved fork site.
 - That pthread entry function, argument, and buffer remain the child's
   continuation root until `exec` replaces the process image. If the child
-  forks again first, the host propagates the same root and buffer to the
+  forks again first, the kernel propagates the same root and buffer to the
   grandchild; launching the grandchild at `_start` or rewinding the main-thread
   buffer would replay a call chain that was never saved.
 
@@ -1626,10 +1662,12 @@ control state even though its ordinary guest loads and stores address the
 borrowed bytes. Broad conformance, pristine upstream CRuby selection,
 and real resident-memory growth remain release gates
 rather than properties inferred from component tests. A sibling-delivered
-fatal signal against a compute-running borrower is tested separately: because
-no browser Worker API provides an exact quiescence fence in that state, every
-host contains the complete shared address space instead of resuming the
-parent unsafely.
+fatal signal against a compute-running borrower is tested separately. No
+Worker API says when such a thread has stopped, so a host ends the parent with
+the child instead of resuming it in memory that the child may still write.
+JavaScriptCore is the exception: programs carry retirement checks there
+(`crates/retirement-checks`), so the child leaves its loop, says so, and the
+parent goes on.
 
 ## Save buffer format
 
@@ -1683,10 +1721,9 @@ parsing semantics are unchanged.
 After sealing a vfork capture, the process Worker sums the aligned
 `fixed_prefix_size` values for exactly the active activations. The reference
 transaction separately reports the page-rounded scratch-capacity high-water
-observed while the same generated codecs encoded the graph. Host-intercepted
-`SYS_VFORK` carries those values in arguments 0 and 1. The centralized host
+observed while the same generated codecs encoded the graph. `SYS_VFORK` carries those values in arguments 0 and 1. The kernel
 accepts at most one control slot: 61,440 prefix bytes and one 65,536-byte
-scratch page. It returns `EAGAIN` before `kernel_fork_process` when either does
+scratch page. It returns `EAGAIN` before it makes the child when either does
 not fit. This is host transaction metadata, not a new linked-frame field, and
 the admitted storage remains host-reserved rather than a copied child address
 space.
@@ -1952,7 +1989,16 @@ sections:
   Both copies share the frame layout, call ordinals, unwind handler, and exit
   cleanup. Selection depends on the linked input and applies on every host.
 - **One unwind catch per function.** Each function's body sits in a single
-  `try_table` that catches the private unwind tag; the handler calls
+  `try_table` that catches the private unwind tag. Only a function with
+  shadow-stack scratch gets a second, outer `try_table`, which catches every
+  exception to release the scratch and rethrows it. Handlers are not free:
+  SpiderMonkey finds the handler for each Wasm frame an exception passes by
+  scanning the handler list of the frame's code block in order, and the
+  baseline tier compiles the whole module into one block. An extra handler
+  therefore lengthens the scan for every frame, including frames without a
+  handler (measured in
+  [`FIREFOX-WASM-HANDLER-LINEAR-SEARCH`](../tests/runtime-workarounds/FIREFOX-WASM-HANDLER-LINEAR-SEARCH/entry.md)).
+  The unwind handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to
   the postamble or the abort restart. A function with two or more
   fork-reaching call sites records each call's static index in one i32 local
@@ -1998,30 +2044,106 @@ the previous implementation; its emitter-attribution diagnostic was removed
 with that backend.
 
 
+## How a program resumes after a fork
+
+An instrumented program saves its call stack when it forks. Two modes
+resume it, chosen with `--resume`:
+
+- **On demand**, the default. The program carries only the code that saves
+  its stack, and a map. When a stack has to be resumed, Kandelo generates
+  the code that continues it ([On-demand resume](#on-demand-resume)).
+- **Replay** (`--resume replay`). Every function that can be on a forking
+  stack also carries code that re-enters it from a saved frame, behind a
+  check at each call. That code runs in normal execution too, so programs
+  are larger and most run slower; the measurements are in the
+  [design](plans/2026-12-18-on-demand-fork-resume-design.md). It remains
+  for a program that needs legacy exception handling on the fork path,
+  which on-demand mode refuses, for one that must run `wasm-opt` after
+  instrumentation, and for comparing the two.
+
+A program and the libraries it loads must use the same mode if a fork can
+have both on the stack. A stack that mixes them fails its resume with an
+error that names the modules.
+
+Sections of this document that describe preambles, gates, resume thunks or
+rewinding describe replay mode.
+
 ## Optimization around instrumentation
 
-A fork-using program goes through Binaryen's `wasm-opt` once or twice:
+A fork-using program goes through Binaryen's `wasm-opt` at most twice:
 
-1. **Before instrumentation, only if the recipe asks.** The SDK holds
+1. **Before instrumentation, only if the package asks.** The SDK holds
    clang's post-link `wasm-opt` back for a fork-capable module and leaves
    it as `wasm-ld` wrote it, so the compiler facts still describe the
    linked functions (see "Links" in the
-   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). Some
-   recipes (CPython, Git's `git-remote-http`, PHP, Vim) run their own
-   `wasm-opt -O2` before instrumenting. A recipe can also use a
+   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). A
+   package can request the pass with a
    [fork optimization profile](package-management.md#fork-optimization-profiles)
-   to request the pre-pass through the installer. The instrumenter drops
-   the original call-type and source-location sections before this pass and
-   uses the full fork closure. Inlining can erase the source-level patterns
-   that the sink analysis uses. Inlining, dead-function removal and
-   identical-function merging shrink the call graph the instrumenter has
-   to cover. Quickshell's raw link has 108,860 functions on the fork path;
-   after `wasm-opt -O2` it has 51,960.
-2. **After instrumentation.** The CLI runs
+   (`pre`). Prefer that to a `wasm-opt` call in the recipe. The profile
+   drops the compiler facts, which would describe the wrong code, and any
+   DWARF, which keeps Binaryen from inlining and merging functions. The
+   [analysis without facts](#fork-sinks-and-compiler-facts) then plans from
+   the rewritten code.
+2. **After instrumentation, only in replay mode.** The CLI runs
    `wasm-opt -Os --skip-pass=constraint-analysis` over its own output
    (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
    simplifies the dispatch and frame code the transform adds, merges or
    removes generated helpers, and drops runtime imports nothing calls.
+   On-demand output is final as the instrumenter writes it: its resume map
+   names exact offsets in the code, so the CLI refuses any
+   `--post-optimize` level other than `none`. A program whose package asks
+   for no pre-pass therefore ships its code as the linker wrote it.
+
+**Leave the pre-pass off unless a measurement of the program favors it.** This
+rule covers programs that can fork. A program that cannot fork has no compiler
+facts to lose, and the SDK optimizes it when it links, also when it is
+instrumented because it can load modules ("Links" in the
+[SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)): grep,
+gzip, zstd and jq are 6% to 11% smaller with it and run within about 1% of the
+same speed. The exception is a program that uses guest-local
+continuations: it is instrumented too, so the SDK leaves it as `wasm-ld` wrote
+it.
+
+For a program that can fork, leaving the pass off usually costs a little size
+and gains a little speed. For one that depends on its compiler facts, it also
+saves a lot of size. Measured on demand on 2026-12-22, from `-O2` first to the
+link as the linker wrote it (negative means smaller or faster without the
+pass):
+
+| program | instrumented functions | size | zstd size | run time |
+|---|---|---|---|---|
+| git | 4,411 → 25 | −31.6% | −28.2% | −5.6% |
+| gawk | 610 → 767 | +1.0% | −1.7% | −4.6% |
+| perl | 2,766 → 3,604 | +4.3% | +0.9% | −4.1% |
+| python | 7,903 → 9,743 | +2.9% | −1.0% | −2.6% |
+| bash | 1,447 → 1,932 | +3.6% | +0.4% | −2.3% |
+| vim | 3,514 → 4,410 | +2.0% | −0.6% | −2.0% |
+| SpiderMonkey's `js` | 16,904 → 27,731 | +8.9% | −0.1% | −1.6% |
+| find | 1 → 3 | +7.1% | +4.6% | −1.0% |
+| php | 21,233 → 23,345 | +1.9% | −0.7% | +0.6% |
+| git-remote-http | 2 → 4 | +8.8% | +4.5% | +1.1% |
+
+Run time is the geometric mean over Node.js, Chromium, Firefox and WebKit of
+one workload per program that does not measure forking (git-remote-http
+without WebKit). Treat differences of about 1% as noise. SpiderMonkey's `js`
+was measured again on 2026-12-24. Fork speed was measured for three programs:
+without the pass, CPython's first fork is 9% faster, Vim's forks do not
+change, and PHP's repeated forks are 5% slower.
+
+**Why the pass makes programs slower is not known.** The times are
+measurements, not an effect we can explain, so measure again after a Binaryen
+or browser engine update instead of assuming they still hold.
+
+One package output asks for the pass: Git's `git-remote-http`, which needs
+almost no instrumentation either way and is 8% smaller with it.
+
+PHP asked for it until its fibers began to use guest-local continuations. The
+pass cannot run on such a program: `wasm-opt` would inline the placeholders
+that instrumentation replaces, so `--pre-optimize` refuses it.
+
+A large C++ program is the other case worth measuring, because the pass
+merges many of its functions: Quickshell's raw link has 108,860 functions on
+the full fork closure, and after `wasm-opt -O2` it has 51,960.
 
 `xtask audit-fork-optimization` compares one package output across
 optimization profiles. Capture the raw link and the input that the recipe
@@ -2039,8 +2161,9 @@ cargo run -q -p xtask --target "$host_target" -- audit-fork-optimization \
 The new directory contains the resolver's output declaration, input hashes,
 plan reports, final binaries and a `summary.tsv` with plan source, binding
 count, instrumented function count, boundary count and final bytes. The
-candidates use the raw link with final `Os`, `O2` or `Oz`, or a shared
-pre-`O2` or pre-`Oz` pass with final `Os`. The audit also runs any
+candidates instrument the raw link, a pre-`O2` build and a pre-`Oz` build on
+demand, and in replay mode the raw link with final `Os` or `O2` and the
+pre-`O2` build with final `Os`. The audit also runs any
 declared [program workloads](profiling.md#program-workloads) that cover
 the output. Test promising variants with the relevant runtime workload
 before selecting a package profile.
@@ -2057,7 +2180,8 @@ worthwhile size or speed win on Kandelo's programs. The skip is to be revisited,
 and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
 The table below was measured before Kandelo moved to Binaryen 133.
 
-Measured on code-section size (static, captured links, 2026-10-02):
+Measured in replay mode on code-section size (static, captured links,
+2026-10-02):
 
 | program | wasm-opt → instrument | + wasm-opt after | instrument → wasm-opt |
 |---|---|---|---|
@@ -2076,16 +2200,7 @@ function of the unoptimized graph gets instrumented, and wasm-opt does not
 recover that afterwards. On C programs the difference is small; on Qt
 programs it is large.
 
-In a matched ABI 56 build of Vim 9.1.0900 at `c2a3365cf` with Binaryen
-133, the recipe's `-O2` pre-pass followed by instrumentation and final
-`-Os` gave a 5,133,557-byte module with 3,496 instrumented functions.
-Instrumentation of the same raw link bound compiler facts to 5,733 of
-5,736 functions and instrumented 4,374. The facts-first module was
-5,148,560 bytes with final `-Os` and 5,165,049 bytes with final `-O2`.
-Vim explicitly uses `--no-facts` after pre-optimization to select analysis
-of that rewritten input.
-
-Why a pass after instrumentation is safe:
+Why a pass after replay instrumentation is safe:
 
 - The transform is expressed in ordinary Wasm semantics plus calls to the
   `__wpk_fork_*` imports. wasm-opt preserves the module's observable
@@ -2113,9 +2228,267 @@ Why a pass after instrumentation is safe:
   them. On Quickshell (2026-10-06) the names were 10.3 MB of a 40.6 MB file,
   and `-Os` saved another 0.4 MB over `-O2`. `--keep-names` keeps the names
   for debugging, so traps and profiles show function names.
-- A missing or failing `wasm-opt` is an error. `--post-optimize none`
-  exists to inspect the transform's raw output; shipped artifacts do not use
-  it.
+- A missing or failing `wasm-opt` is an error in replay mode.
+  `--post-optimize none` exists to inspect replay's raw output; shipped
+  replay artifacts do not use it.
+
+On-demand output drops the name section too, unless `--keep-names` is given.
+
+### On-demand resume
+
+`--resume on-demand`, the default, emits capture code only: no replay preamble, gates,
+landing dispatch, frame-restore helpers or resume thunks, and its call
+helpers make the call without a replay branch. Nothing re-enters a
+function, so the body keeps its own control flow inside one `block` and one
+`try_table`, its returns stay returns, and the save follows it. A saved
+frame leaves through a helper shared by every function with the same result
+types, which unwinds to the caller or, when frame storage ran out at this
+frame, resumes it in place (below). Only a function with shadow-stack
+scratch needs more, to release the scratch on every way out. The program
+imports its
+frame storage from the
+[`kandelo.fork-resume.v1`](program-extensions.md#fork-resume-version-1)
+extension and none of the replay frame imports. The output carries the
+capability bit
+`WPK_FORK_CAP_ON_DEMAND_RESUME`, a `kandelo.wpk_fork.resume_map` section
+that tells `crates/fork-resume` how to generate the code that resumes saved
+frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
+frame payload, which a forking process reads without copying the map. It
+has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
+host takes no replay resume-table slots for it. It exports every global,
+table, memory and tag by index plus `__wpk_fork_resume_functions`, a table
+of the functions generated code can call: what the activation bodies call
+or reference and what the map names, listed in the map in index order. The
+instrumenter narrows the table to that list from the bodies it finally
+writes, so each instance holds about half of bash's functions and a third
+of CPython's. It also adds three
+memory accessors (load i32, load i64 and copy), which the resume map names.
+Generated code reaches program memory only through them and the bodies it
+copies, never with loads or stores of its own. The resume map
+names where each call that can fork ends in the instrumented code, so the mode
+runs no post-optimizer and refuses any `--post-optimize` level other than
+`none`.
+
+The code that puts a frame's operands back on the stack is the instrumenter's
+own, and the generator copies it. The map does not say where it starts,
+because the generator can tell: the instrumenter keeps no value on the operand
+stack across such a call, so the code starts at the last instruction before
+the call that finds none of the enclosing construct's operands there
+(`crates/fork-resume/src/landing.rs`). The instrumenter applies the same rule
+to its finished output and fails the build where it does not find the place
+the instrumenter wrote. Shared-memory translation keeps the rule true, because
+it turns each access into a call that takes and returns the same values.
+A module whose map is written this way imports
+[`kandelo.resume-map.v1`](program-extensions.md#resume-map-version-1).
+A library that never reaches fork is still instrumented, because a fork
+copies its state; its header and map are present and list no activations.
+
+Shared-memory translation (`wasm32posix-shared-memory`, which derives a
+package's grouped variant from the instrumented executable) rewrites every
+body, shifts defined function indices past its growth import and appends
+functions. It records where each source instruction lands and writes the
+resume map again for its output. Translated bodies also call the
+translator's access wrappers, so it lists the callable functions again
+from the output's bodies, narrows `__wpk_fork_resume_functions` to them,
+and exports the globals it adds under the resume export names. It rewrites the accessors' memory accesses like any other
+source code, so generated code in a grouped process addresses memory through
+the group's translation without either the generator or the host knowing
+about groups (`crates/shared-memory-instrument/src/resume.rs`). An
+on-demand side module's translation (`--side-module`) carries its map the
+same way. On-demand mode does not support legacy exception handling on the
+fork path.
+
+[Guest-local continuations](../sdk/kandelo/continuation) resume on demand
+too, one function at a time. A resume brings back only the innermost saved
+function, and each of its callers when control returns to it, so a switch
+costs the same however deep the stack is. The unit is one saved call site,
+not one stack: each (activation, call) pair gets one generated function in
+the table `__kandelo_continuation_sites`, which the program owns. It takes
+the results of the call it stopped at, or an exception that call threw:
+
+1. It restores its frame from the node at the cursor global and calls the
+   provider's `restored`, which frees the node.
+2. It continues after the call with those results, or throws the exception
+   there, so the function's own handlers and destructors run.
+3. When the function returns or throws, it calls the provider's `leave`,
+   which points the cursor at the caller's node and returns the caller's
+   table slot, and tail-calls that slot with the results or the exception.
+   With no caller left it returns, or throws, to the dispatcher.
+
+A function that suspends again is saved on top of the callers still saved
+from before, which are not touched. A tail call in the original function
+becomes an ordinary call, whose result step 3 then hands on. Two kinds of
+exception pass through without bringing callers back: the unwind of a
+capture, whose callers stay saved, and a JavaScript exception, with which
+the host ends a process. The second is recognized by `WebAssembly.JSTag`;
+an engine without it does bring the callers back.
+
+A fork in a resumed function saves only the functions that are running. The
+callers still saved are in memory, which the child has a copy of. The child
+resumes its fork frames as one chain of calls, as above, and the outermost
+of them on the continuation's stack ends as in step 3.
+
+Before a resume the provider writes each saved frame's table slot into its
+node. It maps the sites it has seen to their slots, and asks the host only
+for new ones
+([`kandelo.continuation-resume.v3`](program-extensions.md#continuation-resume-version-3)),
+so once its sites are known a switch runs no host code, and engines optimize
+a site's function across every stack it appears in. The map is in memory,
+but its address is in a wasm global: it describes one instance's table. A
+forked child, a vfork child and a new pthread are new instances with an
+empty table, so each starts its own map, and a vfork child leaves the one in
+its parent's memory alone. References are different: a frame saves one as an
+index into its instance's own table, and no instance can hand a reference to
+another. A vfork child can resume a continuation that holds one, but in
+either mode the provider ends the child with `SIGABRT` when a continuation
+suspends in it holding a reference, and the parent finds that continuation
+finished.
+
+Functions of `dlopen`ed side modules can be on a continuation's stack when it
+suspends. A side module that resumes on demand imports the program's
+continuation storage beside the host's fork storage
+([`kandelo.continuation-library.v1`](program-extensions.md#continuation-library-version-1)),
+and one global that every module of the process shares, the capture kind, says
+which one a frame goes to. A saved site is therefore a (module instance, call)
+pair, and the host generates its function against that instance's exports. The
+functions of all modules sit in the program's one table, so the outermost
+frame, or any other, may be a module's. A continuation that holds a frame of a
+module that was since closed with `dlclose` must not resume, as a thread must
+not return into an unmapped library. The host ends the process with an error
+if it has yet to generate that frame's function; otherwise the function runs
+against memory the module no longer owns.
+
+This needs both modules to resume on demand. If the program or the side module
+was built with `--resume replay`, or the program was instrumented before
+`kandelo.continuation-resume.v3`, the module's frames can go only to the
+host's fork storage, which only a fork opens. The host refuses the first such
+frame and ends the process with an error naming the module
+(`forkOnlyFrameStorage`). The module's functions may still run between
+suspends. An uninstrumented module would leave the suspended stack without a
+trace, so `dlopen` refuses one in a program that has continuations. Only a
+program built with `--resume replay` before `kandelo.continuation-resume.v3`
+does not say that it has them.
+
+Programs built before `kandelo.continuation-resume.v2` carry a resume map
+that asks for the earlier code, in which every saved function comes back at
+once, each calling the next. The generator still produces it.
+
+When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
+the process keeps running, as in replay mode, but without replaying. The
+host keeps room for one more frame at the end of the active chunk: the
+node header plus the largest payload, which the resume header records
+and the generator checks against the map. If the next chunk cannot be mapped, the frame being saved takes
+that room and `reserve` returns its payload address with bit 0 set. The
+frame saves and commits as usual, then calls
+`__kandelo_fork_resume_in_place_v1`. The host seals the capture as an
+aborted fork, restores the program's globals, generates continuations for
+the committed chain with this frame outermost, and stores the entry in the
+one-slot table `__kandelo_fork_resume_in_place`. The frame calls the entry
+through that table and returns what it returns. The table call keeps a
+JavaScript frame off the resumed stack and works for any result type. The
+leaf returns `-ENOMEM`, and the frames above the failing one never unwound,
+so they return normally.
+
+[Fork sinks](#fork-sinks-and-compiler-facts) work the same way. The sink
+analysis runs in both modes. A sink saves and commits its frame, then calls
+the same import, and the host, finding storage intact, forks
+(`completeCapturedFork`) instead of failing the capture. In the parent
+the entry resumes the sink and the frames below it, the leaf returns the
+child's pid, and the sink returns to its uninstrumented callers. A child
+whose outermost frame is a sink starts at that frame's generated code, and
+if the sink returns, the host fails the process, as replay's
+`wpk_fork_resume_sink` does, because the frames above it were never
+captured. On-demand output lists its sinks in `kandelo.wpk_fork.boundaries`
+for that check and exports no `wpk_fork_resume_sink`.
+
+The kernel carries the generator as a Wasm module (host adapter 62). The
+process Worker keeps the program bytes for the process's lifetime, and the
+generator reads them through an imported function: the sections before
+the code and the body sizes to index the program, and then only the bodies
+of the functions on each saved stack. The map holds no body offsets,
+because the sizes give them. Its memory does not grow with the program's
+code, and indexing reads only the windows that hold body sizes. After a
+fork the Worker hands it the saved frames, outermost first. It compiles
+the module the generator returns, instantiates it against the program with
+a cursor at the outermost frame's node, and calls its entry, the outermost
+frame's continuation. Each continuation reads its payload from the node at
+the cursor and moves the cursor along the node's link to the next frame
+inward, so resuming reads the committed chain where capture left it and
+never maps memory: a parent resumes after a successful fork even when its
+address space is full. Each continuation restores the locals its function
+still reads and calls the next frame's continuation directly, so the resumed
+stack is a real chain of engine frames. The innermost calls a leaf that
+returns the fork result, in the child, in the parent and after a failed
+fork alike (`host/src/fork-on-demand-resume.ts`). Memory64 programs resume the
+same way: the accessors, node links and cursors are 64-bit, and generated
+code addresses memory with the program's pointer type. A pthread that forks
+resumes the same way in its own Worker, with its start function as the
+outermost frame, and so does the child, whose only thread it is: when the
+start function returns, the child exits with status 0. A thread Worker's
+generator reads the program's original bytes, because the thread variant
+blanks the constructor body and so moves every code offset after it. A
+vfork child resumes from the parked parent's frames without consuming
+them, and the parent resumes from the same frames after the child's exec
+or _exit.
+
+A stack may cross dlopened side modules built with `--resume on-demand`:
+the program calls into a library, which forks or calls back into the
+program, which forks. Each module instance is an activation with its own
+frame storage, so the journal records which instance committed each frame.
+The Worker keeps each on-demand instance's module, bytes and exports while
+it is loaded (`ForkResumePrograms`). One generated module resumes the whole
+stack: it numbers the stack's programs by first appearance, imports each
+one's functions and resume entities from `program.<k>`, and walks each
+program's chain with its own cursor, `resume.cursor.<k>` (a global of the
+program's pointer type), so a frame in a
+library calls the next frame in the main program directly, and the
+reverse. Stack shapes name programs by content: the main program by its
+fork template ID and a side module by the SHA-256 of its bytes, so a shape
+means the same in every Worker of the kernel, and modules for stacks that
+cross a library are shared like any other. Two instances of the same bytes
+on one stack are still two programs of it, each with its own chain and
+cursor. `dlclose` drops the Worker's modules for stacks that cross the
+library. A stack that crosses both replay and on-demand activations fails
+its resume loudly, because neither kind can resume the other's frames.
+
+One generator serves the whole kernel, in its own Worker
+(`host/src/fork-resume-service.ts`), so generating never delays another
+process's syscalls. A process or thread Worker connects at its first need:
+it hands one end of a new `MessageChannel` and a small shared response
+buffer to the kernel worker, which starts the generator Worker if none
+runs and passes them on. A Worker that needs a module posts its stack and
+waits on the buffer, as it waits for a syscall; the generator answers with
+the module, or first asks for a program it does not hold, which the
+Worker then sends (a main program is the kernel's shared image, so this
+copies nothing). A module declares only the types its code and imports use,
+with the recursion groups they belong to and refer to: a program has
+hundreds, and an engine reads every one a module declares. A forking parent also posts its stack when it seals its
+capture, before the fork syscall, without waiting, so the generator works
+while the child's Worker starts and keeps the bytes for the parent's own
+resume and the child's. If the generator Worker dies, waiting Workers fail
+their resume loudly, and the next connection starts a new one.
+
+The generator runs on a private memory whose declared maximum is 64 MiB
+plus 4 bytes per resume-map byte of the programs it has indexed (about
+65 MiB for bash, 67 MiB for CPython), up to 512 MiB, and holds at most 16
+programs; past either limit it drops the least recently used. A process
+Worker keeps compiled resume modules by stack shape (the 16 most recently
+used) and asks the generator only at a resume whose shape it lacks.
+Workers report the modules they compile to the kernel worker, which seeds
+each later launch of the same program with them, so a later fork child
+resuming a known stack never waits. JavaScriptCore charges declared
+maxima at construction, so the host's reservation budget counts the
+kernel's one generator (`forkResumeGeneratorMaxPages` in
+`host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
+covers generating for function bodies up to about 300 KB; a larger body
+makes the generator trap, and the requesting Worker reports the trap with
+the generator's memory use.
+
+The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
+part of the program digest. Package installation and the hosts accept it
+only beside the `kandelo.fork-resume.v1` declaration, so replay and
+on-demand programs install and run side by side. See the
+[design](plans/2026-12-18-on-demand-fork-resume-design.md).
 
 Package installation determines side-module roles from the exact Wasm
 custom sections. A `dylink.0` string in executable data, such as LLVM's
@@ -2455,11 +2828,16 @@ representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
 - `funcref` values use an activation-scoped immutable function catalog.
-  Each registry snapshots the instrumenter's fixed function ordinals on
-  activation registration. Fork capture, replay, peer-table checkpoints and
-  short table patches share that snapshot. Registration and removal require
-  an idle registry. The inverse index is built on the first non-null encode
-  after a membership change. Unregister and clear release the snapshots.
+  Each registry keeps each activation's catalog table, indexed by the
+  instrumenter's fixed function ordinals, from activation registration.
+  Fork capture, replay, peer-table checkpoints and short table patches
+  share those tables. Replay reads one entry when it decodes it. The
+  inverse index, which reads every entry, is built on the first non-null
+  encode after a membership change, so only a Worker that captures or
+  journals pays for it: reading an entry makes the engine create a
+  JavaScript function, and V8 gives each one an entry in a dispatch table
+  that the whole embedding process shares. Registration and removal
+  require an idle registry. Unregister and clear release the tables.
   [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
 - static references use the fresh instance's static-root catalog;
 - concrete and abstract GC references use versioned typed struct/array/i31
@@ -2645,7 +3023,14 @@ The analysis resolves each `call_indirect` in one of two ways.
   would then describe the wrong functions. A mismatch or a missing hash
   prints one line and falls back to the analysis without facts.
 - **Without facts**, call sites match by Wasm signature (plus the musl
-  registry, parameter and constant-slot refinements).
+  registry, parameter and constant-slot refinements). In rewritten code,
+  the musl registry and thread-cancellation refinements are off. They take
+  a function that is missing by name, such as `pthread_atfork` or
+  `pthread_cancel`, as proof that nothing registers a callback or cancels a
+  thread. That holds only in the code the linker wrote: `wasm-opt` can
+  inline the function into its caller and remove it, and a callback that
+  forks would be missed. The instrumenter counts code as the linker's only
+  when `kandelo.calltypes.code-sha256` matches it.
 
 Facts are bound to functions without a linker map. Objects keep their order
 on both sides, so each module function is matched, in index order, to a
@@ -2987,8 +3372,8 @@ is a stress-fixture result rather than a general package-size estimate.
 
 Performance comparisons must use the fork-heavy benchmark suites with
 `npx tsx benchmarks/run.ts --rounds=3` on both the Node.js and browser hosts.
-The suites that exercise fork meaningfully are `wordpress`, `erlang-ring`,
-and `process-lifecycle`. Do not infer a regression percentage from the
+The suites that exercise fork meaningfully are `wordpress` and
+`process-lifecycle`. Do not infer a regression percentage from the
 structural costs above.
 
 For the concrete numbers landed by the Phase 7 rollout PR, see Task 15 of

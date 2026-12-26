@@ -135,20 +135,3 @@ export function channelResultKind(syscallNr: number): ChannelResultKind {
   return CHANNEL_RESULT_CONTRACTS[syscallNr]
     ?? CHANNEL_RESULT_DEFAULT_KIND;
 }
-
-export function checkedChannelScalarNumber(
-  value: ChannelScalarValue,
-  field: string,
-): number {
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value)) {
-      throw new RangeError(`${field} is not a safe integer`);
-    }
-    return value;
-  }
-  const narrowed = Number(value);
-  if (!Number.isSafeInteger(narrowed) || BigInt(narrowed) !== value) {
-    throw new RangeError(`${field} cannot be represented exactly`);
-  }
-  return narrowed;
-}

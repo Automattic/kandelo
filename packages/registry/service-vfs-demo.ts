@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { NodeKernelHost } from "../../host/src/node-kernel-host";
 import { findRepoRoot, tryResolveBinary } from "../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsFile } from "../../host/src/vfs/image-helpers";
+import { ensureDirRecursive, writeVfsFile } from "../../images/vfs/lib/image-helpers";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
 
 export const SERVICE_DEMO_ENV = [
@@ -15,7 +15,7 @@ export const SERVICE_DEMO_ENV = [
 ];
 
 export interface ServiceVfsImageRef {
-  /** Resolver path, for example `programs/nginx-vfs.kandelo-disk`. */
+  /** Resolver path, for example `programs/web-stack-vfs.kandelo-disk`. */
   relPath: string;
   /** Fallback filename under apps/browser-demos/public for local builds. */
   publicFile: string;
@@ -67,7 +67,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   });
   await host.init();
 
-  const argv = ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl"];
+  const argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl"];
   if (options.target) argv.push(options.target);
 
   // WHY: dinit belongs to the imported image. Resolve it through the
@@ -117,8 +117,11 @@ export function readVfsText(fs: KandeloImageFs, path: string): string {
   return new TextDecoder().decode(readVfsBytes(fs, path));
 }
 
-export function rewriteNginxListenPort(fs: KandeloImageFs, port: number): void {
-  const path = "/etc/nginx/nginx.conf";
+export function rewriteNginxListenPort(
+  fs: KandeloImageFs,
+  port: number,
+  path = "/etc/nginx/nginx.conf",
+): void {
   const conf = readVfsText(fs, path);
   const updated = conf.replace(/listen\s+8080\b/g, `listen ${port}`);
   writeVfsFile(fs, path, updated);
@@ -151,36 +154,9 @@ export function removeServiceLogfiles(fs: KandeloImageFs, services: string[]): v
 
 export function configureWordPressRuntime(
   fs: KandeloImageFs,
-  options: { port: number; freshSqliteDatabase?: boolean; phpFpmWorkers?: number },
+  options: { port: number; freshSqliteDatabase?: boolean },
 ): void {
   rewriteNginxListenPort(fs, options.port);
-
-  try {
-    const phpFpmConf = readVfsText(fs, "/etc/php-fpm.conf")
-      .replace(/pm\.max_children\s*=\s*\d+/, `pm.max_children = ${options.phpFpmWorkers ?? 6}`);
-    writeVfsFile(fs, "/etc/php-fpm.conf", phpFpmConf);
-  } catch {
-    // Not every service image has PHP-FPM.
-  }
-
-  try {
-    const wpConfig = readVfsText(fs, "/etc/wp-config-template.php")
-      .replaceAll("@@APP_PATH@@", "/")
-      .replaceAll("@@PROTO@@", "http");
-    writeVfsFile(fs, "/srv/www/html/wp-config.php", wpConfig);
-  } catch {
-    // Not every web service image has WordPress.
-  }
-
-  try {
-    writeVfsFile(
-      fs,
-      "/etc/wp-config-init.sh",
-      "echo \"wp-config-init: APP_PATH=${WP_APP_PATH:-/} PROTO=${WP_PROTO:-http}\"\n",
-    );
-  } catch {
-    // Not every web service image has wp-config-init.
-  }
 
   if (options.freshSqliteDatabase) {
     try {
@@ -192,7 +168,6 @@ export function configureWordPressRuntime(
 
   ensureDirRecursive(fs, "/var/cache/opcache");
   removeServiceLogfiles(fs, [
-    "wp-config-init",
     "smtp-capture",
     "mariadb-bootstrap",
     "mariadb",

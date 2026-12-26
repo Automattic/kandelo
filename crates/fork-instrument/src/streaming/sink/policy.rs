@@ -86,11 +86,13 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
             "timer_create",
             "__timer_create",
         ];
-        if !writers.iter().any(|name| {
-            named(program, name, true)
-                .iter()
-                .any(|f| !program.functions[*f as usize].imported)
-        }) {
+        if policy.linked_code
+            && !writers.iter().any(|name| {
+                named(program, name, true)
+                    .iter()
+                    .any(|f| !program.functions[*f as usize].imported)
+            })
+        {
             for name in [
                 "__syscall_cp_check",
                 "__syscall_cp_cancel_preflight",
@@ -109,7 +111,9 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
                 }
             }
         }
-        output.registries(limits.ir)?;
+        if policy.linked_code {
+            output.registries(limits.ir)?;
+        }
         output.cleanup()?;
         if program.store.calls_ready.get() {
             program.store.charge_work(1)?;

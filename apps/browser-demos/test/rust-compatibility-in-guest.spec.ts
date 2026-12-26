@@ -51,7 +51,7 @@ test("guest Rust checks native rebuilds, doctests, process isolation, threads an
       const [{ BrowserKernel }, { exerciseRustNativeCompatibility }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 8 });
+      const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-compatibility-${crypto.randomUUID()}`;
       try {
         await host.initFromImage({

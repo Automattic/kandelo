@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computerUrl, galleryItemUrl } from "./url-state";
-import { browserComputerStorageName, browserComputerIdForStorageName, browserJournalBelongsToComputer } from "../../../../host/src/browser-computer-storage";
+import { browserComputerStorageName, browserComputerIdForStorageName } from "../../../../host/src/browser-computer-storage";
 
 const id = "11111111-1111-4111-8111-111111111111";
 
@@ -20,14 +20,7 @@ test("template links never reopen or reveal the current local computer", () => {
   assert.equal(url.hash, "");
 });
 
-test("replacement journals stay inside their owning machine namespace", () => {
-  const name = browserComputerStorageName(id);
-  const replacement = `${name}_j-${crypto.randomUUID()}`;
-  assert.equal(browserComputerIdForStorageName(name), id);
-  assert.equal(browserComputerIdForStorageName(replacement), id);
-  assert.equal(browserJournalBelongsToComputer(name, replacement), true);
-  assert.equal(browserJournalBelongsToComputer(name, `j-${crypto.randomUUID()}`), false);
-  assert.equal(browserJournalBelongsToComputer(browserComputerStorageName(crypto.randomUUID()), replacement), false);
-  assert.throws(() => browserComputerStorageName("../other"));
-  assert.equal(browserComputerIdForStorageName(`${name}_other`), null);
+test("a storage name belongs to one computer", () => {
+  assert.equal(browserComputerIdForStorageName(browserComputerStorageName(id)), id);
+  assert.equal(browserComputerIdForStorageName(`machine-${id}`), null);
 });

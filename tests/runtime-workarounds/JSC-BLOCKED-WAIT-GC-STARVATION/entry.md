@@ -40,11 +40,14 @@ blocked workers".
 
 ## Workaround and its cost
 
-On JSC each syscall wait is bounded at 100 ms. After a timeout the glue
-(`libc/glue/channel_syscall.c`) calls the host import
-`kernel.kernel_heap_safepoint` (ABI 52, `host/src/heap-safepoint.ts`), which
+On JSC each syscall wait is bounded at 100 ms. After a timeout the waiter
+calls the host's heap safepoint (`host/src/heap-safepoint.ts`), which
 allocates a small `ArrayBuffer`, giving the VM an allocation slow path, and
-keeps waiting on the same request. The syscall's result, blocking and errno
+keeps waiting on the same request. For current wasm32 and wasm64 programs
+the waiter is the syscall submit module (`crates/syscall-submit`): the host
+picks its bounded exports on JSC, and they import the safepoint. Programs
+linked before `kandelo.syscall-submit.v1` wait in their own glue and call the
+process import `kernel.kernel_heap_safepoint` (ABI 52). The syscall's result, blocking and errno
 semantics do not change. V8 and SpiderMonkey get a negative bound on the
 first timeout and wait without a timeout from then on.
 
@@ -56,9 +59,27 @@ The ordinary JavaScript channel helper remains unchanged. This closes a
 policy omission in the new grouped IPC path; desktop stress validation is
 still required and no outside-engine cause is established by that change.
 
+The in-thread kernel (`docs/in-thread-kernel.md`) waits inside the kernel
+instance rather than the submit module: a direct syscall that sleeps (a pipe
+read with no data, a futex wait) and a thread waiting for the contended
+kernel lock, the kernel Worker included, all wait in `KernelFutex::wait`
+(`crates/kernel/src/wasm_api/direct.rs`). It uses the same first bound and
+calls the kernel import `host_heap_safepoint`, which the kernel Worker
+(`host/src/kernel.ts`) and every in-thread instance
+(`host/src/direct/direct-kernel-instance.ts`) serve with the same safepoint.
+No such wait holds the kernel lock.
+
+Until 2026-12-24 production bundles (seen with Vite 8.4.4) did not allocate
+at a safepoint: the allocation was stored in a variable only a test read, so
+the bundler removed both, which leaves mode D of the table below. The
+development server, which the browser suites use, kept it. `keepReachable`
+(`host/src/keep-reachable.ts`) now holds the allocation;
+`host/test/keep-reachable.test.ts` checks a bundle.
+
 Cost: one wakeup per blocked thread per 100 ms on JSC; a new required
 process import, so an ABI bump (51) and a rebuild of every program; the
-glue's wait loop is more complex. The import's declaration in
+waits are more complex, and the submit module has bounded and unbounded
+variants of each export. The import's declaration in
 `crates/shared/src/lib.rs` (`HEAP_SAFEPOINT_PROCESS_IMPORT`) is a further
 site; it is described by the ABI version comment there but carries no tag.
 
@@ -79,6 +100,16 @@ A stack sample of a hung run showed all six helpers in `drainFromShared` of
 four terminated workers in `~VM` → `Heap::lastChanceToFinalize`, the thread
 creating a new `WebAssembly.Memory` in `tryCreate` → `collectSync` →
 `waitForCollection`, and about 26 workers in `waitSyncImpl`.
+
+A guest wait that skips the safepoint brings the hang back. Zig's standard
+library parked idle threads in its own unbounded `memory.atomic.wait32`. On
+Playwright WebKit 27.2 (`webkit-2405`, macOS 27.3, 2026-12-24), 2 of 3
+parallel `zig build` runs stopped for good. One-second samples of both page
+processes showed the same picture: all six helpers in `drainFromShared`, the
+kernel Worker in `Heap::waitForCollection` under `WebAssembly.Memory`
+construction, and three Zig threads in that wait. Every other blocked guest
+thread was still waking for its safepoint. Zig now sleeps in the kernel's
+futex (`sdk/zig/0003-stdlib-musl.patch`).
 
 The standalone page `repro/repro.html` (24 workers that start a collection
 and then block; see its header for the modes), sampled 3 s after the

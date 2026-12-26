@@ -16,7 +16,7 @@ import {
   ForkReplayGateCoordinator,
   observeForkReplayWorker,
 } from "../../../../host/src/fork-replay-gate";
-import { NodePlatformIO } from "../../../../host/src/platform/node";
+import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
 import { TestProcessReferenceOwners } from "../../../../host/test/process-reference-owner-helper";
 import type {
@@ -185,6 +185,7 @@ describe.skipIf(!nginxWasmPath)(
 
             const childInitData: CentralizedWorkerInitMessage = {
               type: "centralized_init",
+              syscallSubmit: kw.syscallSubmitModule(),
               pid: childPid,
               programBytes,
               memory: childMemory,
@@ -241,7 +242,6 @@ describe.skipIf(!nginxWasmPath)(
               throw error;
             }
           },
-          onExec: async () => -38,
           onExit: (pid, status) => {
             // WHY: onExit runs as a protocol-publication effect. Its kernel
             // capability is revoked while the entry gate drains that effect
@@ -279,6 +279,7 @@ describe.skipIf(!nginxWasmPath)(
 
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        syscallSubmit: kw.syscallSubmitModule(),
         pid: masterPid,
         programBytes,
         memory,

@@ -19,7 +19,7 @@ fn body<'a>(scan: &Scan<'a>, function: u32) -> Option<FunctionBody<'a>> {
 pub(super) fn discover(
     scan: &Scan<'_>,
     metadata: &mut usize,
-    work: &mut usize,
+    work: &mut crate::limits::Work,
 ) -> Result<Option<u32>> {
     let Some(start) = scan.start.and_then(|index| body(scan, index)) else {
         return Ok(None);
