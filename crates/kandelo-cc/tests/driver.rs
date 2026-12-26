@@ -204,6 +204,11 @@ fn every_shared_link_builds_a_library_that_programs_link_against() {
     let fixed = build(&["-shared", "a.c", "-fkandelo-link-default=static", "-o", "liba.so"]);
     assert!(has(&fixed, "-Wl,--kandelo-link-default=static"));
 
+    // A library that only links to another has no object file to tell the
+    // linker which features it uses.
+    let forwards = build(&["-shared", "-Wl,-soname,libb.so", "liba.so.1", "-o", "libb.so"]);
+    assert_eq!(forwards[index_of(&forwards, "--extra-features=atomics,bulk-memory").unwrap() - 1], "-Xlinker");
+
     let option = "-fkandelo-shared-libraries";
     let compact = build(&[option, "-shared", "a.c", "-o", "liba.so"]);
     assert!(has(&compact, "-fPIC") && !has(&compact, option));
