@@ -56,6 +56,11 @@
 #   symbols from its dynamic symbol index, so it needs no Wasm exports for
 #   them, and its name from the kandelo.soname section, which Writer.cpp
 #   writes for -soname. A library named twice is linked once.
+#   When two libraries have a symbol, the first one's is used.
+# - SymbolTable.cpp: handle a call that declares a library's function with
+#   another type as a call to a function in an object is handled: warn, and
+#   trap if the call is made. wasm-ld makes it an error, which fails every
+#   check of Autoconf and CMake for a function in a shared library.
 # - Writer.cpp, InputChunks.cpp, InputChunks.h: split
 #   __wasm_apply_data_relocs into functions of about 64 KiB. One function
 #   for all of a large library's pointers exceeded wasm-fork-instrument's
@@ -1215,6 +1220,92 @@
      // If we are not reporting undefined symbols that we don't actualy
      // parse the shared library symbol table.
      f->parse();
+@@ -411,8 +415,9 @@ Symbol *SymbolTable::addSharedTag(StringRef name, uint32_t flags,
+     return s;
+   }
+ 
+-  // Shared symbols should never replace locally-defined ones
+-  if (s->isDefined())
++  // Shared symbols should never replace locally-defined ones, or those of an
++  // earlier library.
++  if (s->isDefined() || s->isShared())
+     return s;
+ 
+   // undefined existing sym
+@@ -449,8 +454,9 @@ Symbol *SymbolTable::addSharedFunction(StringRef name, uint32_t flags,
+     return s;
+   }
+ 
+-  // Shared symbols should never replace locally-defined ones
+-  if (s->isDefined())
++  // Shared symbols should never replace locally-defined ones, or those of an
++  // earlier library.
++  if (s->isDefined() || s->isShared())
+     return s;
+ 
+   LLVM_DEBUG(dbgs() << "resolving existing undefined symbol: " << s->getName()
+@@ -462,7 +468,14 @@ Symbol *SymbolTable::addSharedFunction(StringRef name, uint32_t flags,
+ 
+   if (checkSig && !signatureMatches(existingFunction, sig)) {
+     if (ctx.arg.shlibSigCheck) {
+-      reportFunctionSignatureMismatch(name, existingFunction, sig, file);
++      // As for a function defined in an object: the library's is the one
++      // definition, and calls with another signature reach a stub that traps
++      // (see handleSymbolVariants).
++      Symbol *variant;
++      getFunctionVariant(s, sig, file, &variant);
++      replaceSym(variant);
++      replace(name, variant);
++      return variant;
+     } else {
+       // With --no-shlib-sigcheck we ignore the signature of the function as
+       // defined by the shared library and instead use the signature as
+@@ -487,8 +500,9 @@ Symbol *SymbolTable::addSharedData(StringRef name, uint32_t flags,
+     return s;
+   }
+ 
+-  // Shared symbols should never replace locally-defined ones
+-  if (s->isDefined())
++  // Shared symbols should never replace locally-defined ones, or those of an
++  // earlier library.
++  if (s->isDefined() || s->isShared())
+     return s;
+ 
+   checkDataType(s, file);
+@@ -740,14 +754,8 @@ Symbol *SymbolTable::addUndefinedFunction(StringRef name,
+       existingFunction->signature = sig;
+     auto *existingUndefined = dyn_cast<UndefinedFunction>(existingFunction);
+     if (isCalledDirectly && !signatureMatches(existingFunction, sig)) {
+-      if (existingFunction->isShared()) {
+-        // Special handling for when the existing function is a shared symbol
+-        if (ctx.arg.shlibSigCheck) {
+-          reportFunctionSignatureMismatch(name, existingFunction, sig, file);
+-        } else {
+-          existingFunction->signature = sig;
+-        }
+-      }
++      if (existingFunction->isShared() && !ctx.arg.shlibSigCheck)
++        existingFunction->signature = sig;
+       // If the existing undefined functions is not called directly then let
+       // this one take precedence.  Otherwise the existing function is either
+       // directly called or defined, in which case we need a function variant.
+@@ -1135,12 +1143,15 @@ void SymbolTable::handleSymbolVariants() {
+ #endif
+ 
+     // Find the one definition.
+-    DefinedFunction *defined = nullptr;
++    FunctionSymbol *defined = nullptr;
+     for (auto *symbol : variants) {
+       if (auto f = dyn_cast<DefinedFunction>(symbol)) {
+         defined = f;
+         break;
+       }
++      // A shared library's, unless the output has its own.
++      if (auto f = dyn_cast<SharedFunctionSymbol>(symbol))
++        defined = f;
+     }
+ 
+     // If there are no definitions, and the undefined symbols disagree on
 --- a/lld/wasm/Symbols.cpp
 +++ b/lld/wasm/Symbols.cpp
 @@ -218,6 +218,9 @@ bool Symbol::isExported() const {

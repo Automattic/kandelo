@@ -455,6 +455,9 @@ main: error while loading shared libraries: symbol not found: greet
 - Libraries cannot depend on each other in a cycle.
 - `-Wl,--version-script` hides the symbols the script lists as `local`, but
   Wasm has no symbol versions, so the version names mean nothing.
+- A call that declares a library's function with another type links with a
+  warning, as for a function in a static library, and stops the program if it
+  is made. The checks of Autoconf and CMake declare functions that way.
 - `-Wl,--no-undefined` and `-Wl,-z,defs` check nothing: a symbol that no
   library has is reported when the program is linked or started.
 
