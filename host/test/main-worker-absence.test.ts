@@ -7,7 +7,7 @@ import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
 import { CHILD, programRuntimeFixture } from "./support/program-runtime-fixture";
 
-type Mode = "dead" | "stale" | "deferred" | "started" | "constructor-failure";
+type Mode = "dead" | "stale" | "started" | "constructor-failure";
 
 /** A fork or vfork through the real program runtime, on a host where ending a
  * Worker proves that it stopped (Node) or does not (browsers). */
@@ -24,7 +24,7 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
   });
   parentStarted = true;
   h.runtime.observe();
-  h.answers.start = mode === "constructor-failure" ? "started" : mode;
+  h.answers.start = mode === "constructor-failure" || mode === "started" ? "running" : mode;
   let generation: any;
   const admit = h.runtime.observations.admit.bind(h.runtime.observations);
   h.runtime.observations.admit = (pid, info, id) => { generation = info; return admit(pid, info, id); };
@@ -35,7 +35,7 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
     mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
   }
   return {
-    pending, generation, createWorker, cancel: h.cancel, processes: h.runtime.images,
+    pending, generation, createWorker, processes: h.runtime.images,
     get events(): ProcessGenerationEventData[] {
       return h.messages.flatMap((message) => message.type === "process_generation_event" ? [message.event] : []);
     },
@@ -83,20 +83,6 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       } finally {await r.cleanup();}
     });
 
-    for (const vfork of [false, true]) it(`${vfork ? "vfork" : "fork"} deferred cancellation seals main absence before retiring its lease`, async () => {
-      const r = await mainLaunch(host, width, vfork, "deferred");
-      try {
-        r.cancel();
-        expect(await r.pending).toBe(12);
-        expect(r.createWorker).not.toHaveBeenCalled();
-        expect(r.generation.workerAbsence?.proven).toBe(true);
-        expect(r.generation.workerQuiescence.settled).toBe(false);
-        expect(r.generation.execRetirement.settled).toBe(false);
-        expect(r.events.at(-1)).toMatchObject({kind: "retired", mainAbsent: true, mainFence: "missing", leaseDisposition: "quiescent"});
-        expect(r.generation.worker.start()).toBe(false);
-      } finally {await r.cleanup();}
-    });
-
     it("attempted main without an ACK stays forced after native termination", async () => {
       const r = await mainLaunch(host, width, false, "started");
       try {
@@ -105,22 +91,6 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         expect(r.generation.workerAbsence?.proven).toBe(false);
         expect(r.generation.workerQuiescence.settled).toBe(false);
         expect(r.events.at(-1)).toMatchObject({kind: "retired", mainAbsent: false, mainFence: "missing", leaseDisposition: "forced"});
-      } finally {await r.cleanup();}
-    });
-
-    it("an old cancelled main cannot mutate a replacement generation at the same PID", async () => {
-      const r = await mainLaunch(host, width, false, "deferred");
-      try {
-        const replacement: any = {memory: new WebAssembly.Memory({initial: 1}), worker: new MockWorkerHandle(),
-          workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence()};
-        r.processes.set(CHILD, replacement); r.cancel();
-        expect(await r.pending).toBe(12);
-        expect(r.processes.get(CHILD)).toBe(replacement);
-        expect(replacement.workerQuiescence.settled).toBe(false);
-        expect(replacement.execRetirement.settled).toBe(false);
-        expect(r.generation.workerAbsence?.proven).toBe(true);
-        expect(r.events.at(-1)).toMatchObject({kind: "retired", registration: "superseded", mainAbsent: true, mainFence: "missing"});
-        expect(r.generation.worker.start()).toBe(false); expect(r.createWorker).not.toHaveBeenCalled();
       } finally {await r.cleanup();}
     });
 

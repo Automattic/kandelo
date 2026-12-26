@@ -33,7 +33,7 @@ const CHANNEL = 2 * 65536;
  * Only a Node Worker that the engine ended is known to have stopped. */
 async function actualCloneRetirementControl(
   host: "node" | "browser", ptrWidth: 4 | 8,
-  disposition: "stale" | "deferred" | "started-stale" | "constructor-failure" | "termination-failure" | "started",
+  disposition: "stale" | "dead" | "constructor-failure" | "started",
   factory?: () => WorkerHandle,
   /** When another thread's exec replaces the program. */
   execDuring?: "clone" | "clone attachment",
@@ -59,7 +59,7 @@ async function actualCloneRetirementControl(
   const settleRetiredChannelListeners = vi.fn(async () => {});
   let observeLaunch!: () => void;
   const launched = new Promise<void>(resolve => { observeLaunch = resolve; });
-  let start!: () => void, cancel!: () => void, admitted!: ThreadWorker;
+  let admitted!: ThreadWorker;
   const originalAdmission = observations.threadAdmitted.bind(observations);
   observations.threadAdmitted = (generation, thread) => {
     admitted = thread as ThreadWorker; originalAdmission(generation, thread);
@@ -87,29 +87,18 @@ async function actualCloneRetirementControl(
     releaseDirectThread() {},
     // This fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
-    startProcessWorkerWhenRunnable(_pid, _memory, launch, stop) {
-      start = launch;
-      cancel = stop;
-      observeLaunch();
-      if (disposition === "started-stale" || disposition === "termination-failure" || disposition === "started") {
-        launch();
-        return disposition === "started" ? "started" : "stale";
-      }
-      if (disposition === "constructor-failure") {
-        launch();
-        throw Error("constructor must throw");
-      }
-      return disposition;
+    workerMayStart() {
+      // The launch acts on the answer before the next macrotask.
+      setTimeout(observeLaunch);
+      return disposition === "stale" || disposition === "dead" ? disposition : "running";
     },
     settleRetiredChannelListeners,
     finalizeThreadExit,
-    failDeferredCloneLaunch: () => true,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "releaseDirectThread" |
-    "startProcessWorkerWhenRunnable" | "settleRetiredChannelListeners" | "finalizeThreadExit" |
-    "failDeferredCloneLaunch"
+    "workerMayStart" | "settleRetiredChannelListeners" | "finalizeThreadExit"
   >);
   const intentionallyTerminated = new WeakSet<object>();
   const diagnostics: HostDiagnostic[] = [];
@@ -154,7 +143,7 @@ async function actualCloneRetirementControl(
   } as ThreadChannelAttachment);
   return { pending, launched, info, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
     attachThreadChannel, finalizeThreadExit, diagnostics,
-    get admitted() { return admitted; }, start: () => start(), cancel: () => cancel(),
+    get admitted() { return admitted; },
     /** End the process. It has no main Worker here; only its thread counts. */
     async retire(exec = false): Promise<boolean> {
       let exact: boolean;
@@ -185,51 +174,40 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.threads.all()).toEqual([]);
     expect(r.settleRetiredChannelListeners).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, CHANNEL);
     expect(r.admitted.worker.start()).toBe(false);
-    r.start(); expect(r.createWorker).not.toHaveBeenCalled();
     await r.retire();
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
   });
 
-  it(`${host} actual deferred clone cancellation seals before a later continue (${ptrWidth})`, async () => {
-    const r = await actualCloneRetirementControl(host, ptrWidth, "deferred");
-    await r.launched;
+  it.each([false, true])(`${host} actual clone of a process that ended gets no Worker (${ptrWidth}, exec=%s)`, async (exec) => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "dead");
+    await r.pending; await r.admitted.termination;
     expect(r.createWorker).not.toHaveBeenCalled();
-    r.cancel(); await r.pending; await r.admitted.termination;
     expect(r.slots.size).toBe(0);
     expect(r.admitted.workerAbsence?.proven).toBe(true);
-    r.start(); expect(r.createWorker).not.toHaveBeenCalled();
     expect(r.admitted.workerQuiescence.settled).toBe(false);
-    await r.retire();
+    expect(r.admitted.execRetirement.settled).toBe(false);
+    expect(r.admitted.worker.start()).toBe(false);
+    expect(await r.retire(exec)).toBe(true);
+    expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
+      threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
   });
 
-  it.each(["started-stale", "constructor-failure", "termination-failure"] as const)(
-    `${host} actual clone %s cannot be reported as absence (${ptrWidth})`, async mode => {
-      const r = await actualCloneRetirementControl(host, ptrWidth, mode, mode === "constructor-failure"
-        ? () => { throw Error("published then threw"); }
-        : mode === "termination-failure" ? () => {
-            const backing = new MockWorkerAdapter().createWorker({});
-            vi.spyOn(backing, "terminate").mockRejectedValue(Error("native termination failed"));
-            return backing;
-          } : undefined);
-      await expect(r.pending).rejects.toThrow(mode === "constructor-failure" ? "published then threw" : "changed generation");
-      await r.admitted.termination;
-      expect(r.createWorker).toHaveBeenCalledOnce();
-      expect(r.admitted.workerAbsence?.proven ?? false).toBe(false);
-      expect(r.admitted.workerQuiescence.settled).toBe(false);
-      expect(r.admitted.execRetirement.settled).toBe(false);
-      if (host === "browser" || mode !== "started-stale") {
-        // Its memory is not used again, and the program still counts it.
-        expect(r.slots.size).toBe(1);
-        expect(r.threads.of(41)).toContain(r.admitted);
-      } else {
-        expect(r.slots.size).toBe(0);
-        expect(r.threads.of(41)).toEqual([]);
-      }
-      // Node joined the Worker that was started; nothing else proves an end.
-      expect(await r.retire()).toBe(host === "node" && mode === "started-stale"); expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 0, absentThreads: 0, threadFences: "missing" });
-    },
-  );
+  it(`${host} actual clone whose Worker the engine refused cannot be reported as absence (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "constructor-failure",
+      () => { throw Error("published then threw"); });
+    await expect(r.pending).rejects.toThrow("published then threw");
+    await r.admitted.termination;
+    expect(r.createWorker).toHaveBeenCalledOnce();
+    expect(r.admitted.workerAbsence?.proven ?? false).toBe(false);
+    expect(r.admitted.workerQuiescence.settled).toBe(false);
+    expect(r.admitted.execRetirement.settled).toBe(false);
+    // Its memory is not used again, and the program still counts it.
+    expect(r.slots.size).toBe(1);
+    expect(r.threads.of(41)).toContain(r.admitted);
+    expect(await r.retire()).toBe(false);
+    expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 0, absentThreads: 0, threadFences: "missing" });
+  });
 
   it(`${host} actual clone listener accepts a real Worker terminal ACK without absence (${ptrWidth})`, async () => {
     let realm!: Worker;
@@ -254,20 +232,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       await r.retire(); expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 1, absentThreads: 0,
         threadFences: "acknowledged", leaseDisposition: "quiescent" });
     } finally { await realm?.terminate(); }
-  });
-
-  it.each([false, true])(`${host} actual batch seals a deferred clone without forging exec or memory ACKs (${ptrWidth}, exec=%s)`, async requireExec => {
-    const r = await actualCloneRetirementControl(host, ptrWidth, "deferred");
-    await r.launched;
-    expect(await r.retire(requireExec)).toBe(true);
-    await r.pending;
-    expect(r.createWorker).not.toHaveBeenCalled();
-    expect(r.admitted.workerAbsence.proven).toBe(true);
-    expect(r.admitted.workerQuiescence.settled).toBe(false);
-    expect(r.admitted.execRetirement.settled).toBe(false);
-    r.start(); expect(r.createWorker).not.toHaveBeenCalled();
-    expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
-      threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
   });
 
   it(`${host} actual batch cancels a starting pthread until its realm acknowledges retirement (${ptrWidth})`, async () => {

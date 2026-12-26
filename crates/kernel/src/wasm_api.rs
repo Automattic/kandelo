@@ -5274,20 +5274,6 @@ pub extern "C" fn kernel_reap_exited_child(parent_pid: u32, child_pid: u32) -> i
     reap_process_and_cleanup(child_pid)
 }
 
-/// Check whether SIGCHLD stop/continue notifications are suppressed.
-/// SA_NOCLDSTOP never suppresses the wait status record itself.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_has_sa_nocldstop(pid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => {
-            let action = proc.signals.get_action(wasm_posix_shared::signal::SIGCHLD);
-            i32::from(action.flags & wasm_posix_shared::signal::SA_NOCLDSTOP != 0)
-        }
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
 /// Find a thread of `pid` that currently has `signum` unblocked. Returns
 /// a positive TID (the process PID for the main thread, allocated TIDs for
 /// worker threads), 0 if no thread accepts it, or -ESRCH if the process
@@ -16676,7 +16662,14 @@ fn decide_child_wait(
 /// every wait4/waitid -- so a wait can never report an exit whose SIGCHLD the
 /// parent has not been sent. A reap here marks the children changed, so a
 /// waiter parked on the reaped child is then decided ECHILD.
+///
+/// Stops and continues are announced here too, for the same reason.
 fn announce_exits() {
+    for notice in crate::wait_park::take_stop_notices() {
+        if !crate::wait_child::announce_stop(unsafe { &mut *PROCESS_TABLE.0.get() }, notice) {
+            crate::wait_park::note_child_stopped(notice);
+        }
+    }
     let notices = crate::wait_park::take_exit_notices();
     if notices.is_empty() {
         return;
@@ -17138,7 +17131,6 @@ fn settle_retry_waits() {
 /// - The park is the authority. The completion being decided belongs to
 ///   the task's one live park; a channel the host retired (exit, exec,
 ///   teardown) has no park, because those paths retire it here first.
-///   Stopped is the kernel's own process state, which the host mirrors.
 /// - Shared memory. A process with any `MAP_SHARED` mapping or SysV
 ///   attachment or a mapped DRI buffer needs the host's coherence step at
 ///   the syscall boundary, so it takes the queued path.
@@ -17226,6 +17218,49 @@ fn settle_signal_waits() {
             .report(&mut host, task, &taken)
             .unwrap_or_else(|error| -(error as i32));
         crate::wait_park::with(|p| p.finish_signal_waiter(id, pid, tid, value));
+    }
+}
+
+/// Whether `pid` is stopped, so that none of its threads may go on. Threads of
+/// a memory group are held by their own completion protocol.
+fn is_stopped(pid: u32) -> bool {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    table.get(pid).is_some_and(|proc| proc.state == crate::process::ProcessState::Stopped)
+        && matches!(table.process_memory_group(pid), Ok(None))
+}
+
+/// Thread `tid` of `pid` has a request in its channel, or a result that it does
+/// not know of yet. Returns 0 if it may go on, and otherwise the generation of
+/// a wait that ends when its process goes on (`FLAG_CONTINUED`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let live = table.get(pid).is_some_and(|proc| proc.is_live_explicit_tid(tid));
+    if !live || !is_stopped(pid) {
+        return 0;
+    }
+    crate::wait_park::with(|parks| parks.hold(pid, tid)) as i64
+}
+
+/// Let the held threads of every process go on that was continued. What signals
+/// did meanwhile comes first, for all of its threads: one of them can end the
+/// process or stop it again.
+fn settle_stopped() {
+    let held = crate::wait_park::with(|parks| parks.held());
+    for &(pid, tid) in &held {
+        if is_stopped(pid) {
+            continue;
+        }
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        let Some((proc, locks)) = table.process_and_advisory_locks(pid) else { continue };
+        // A thread that ended is not held any more.
+        let _ = crate::signal::deliver_pending_signals_for_tid_with_locks(proc, locks, &mut WasmHostIO, tid);
+    }
+    for (pid, _) in held {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        if table.get(pid).is_some_and(|proc| proc.state == crate::process::ProcessState::Running) {
+            crate::wait_park::with(|parks| parks.let_go(pid));
+        }
     }
 }
 
@@ -18360,11 +18395,21 @@ pub extern "C" fn kernel_drain_wakeup_events(
 /// Settle every parked wait, exactly as a drain would, and report how many
 /// wake records are queued without draining them. The host calls this after
 /// each syscall and leases scratch for `kernel_drain_wakeup_events` only when
-/// the count is nonzero.
+/// the count is nonzero. `SETTLED_STOPPED` is added while a process is stopped,
+/// so that the host asks `kernel_hold_if_stopped` only then.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_settle_wakeup_events() -> u32 {
     settle_wakeup_sources();
-    crate::wakeup::pending()
+    let mut settled = crate::wakeup::pending();
+    if crate::wakeup::maybe_stopped() {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        let stopped = table.iter().any(|proc| proc.state == crate::process::ProcessState::Stopped);
+        crate::wakeup::set_maybe_stopped(stopped);
+        if stopped {
+            settled |= wasm_posix_shared::wakeup_event_wire::SETTLED_STOPPED;
+        }
+    }
+    settled
 }
 
 /// Note one syscall the host is about to run from a channel, with the
@@ -18528,6 +18573,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     if syscalls::timerfd_fire_due(&mut WasmHostIO) {
         crate::wakeup::push_timer_expired();
     }
+    settle_stopped();
     settle_child_waits();
     settle_signal_waits();
     release_orphaned_ofd_locks();
@@ -18560,7 +18606,7 @@ pub extern "C" fn kernel_drain_wait_completions(
         };
         // An interrupted sleep's `rem` is stored now, before the host can
         // publish the result the guest will read it beside.
-        parks.drain(out, max_records, now, &mut |pid, addr, bytes| {
+        parks.drain(out, max_records, now, &is_stopped, &mut |pid, addr, bytes| {
             WasmHostIO.proc_write_bytes(pid as i32, addr, bytes) == 0
         }) as i32
     });

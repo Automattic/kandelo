@@ -474,7 +474,7 @@ describe("kernel-owned shared-mapping boundary failures", () => {
       (h.kw as any).materializePreparedChannelCompletion(channel, prepared);
       expect(observed).toEqual([0x6d]);
       expect(new Uint8Array(channel.memory.buffer)[ptr]).toBe(0x7e);
-      (h.kw as any).publishOrParkChannelCompletion(channel, prepared);
+      (h.kw as any).publishPreparedChannelCompletion(channel, prepared);
       const view = new DataView(channel.memory.buffer);
       expect(view.getBigInt64(CH_RETURN, true)).toBe(BigInt(result < 0 ? -5 : 1));
       expect(view.getUint32(CH_ERRNO, true)).toBe(result < 0 ? 5 : 0);

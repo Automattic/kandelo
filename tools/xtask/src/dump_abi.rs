@@ -3106,8 +3106,9 @@ fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n}} as const;\n\n",
-        shared::wakeup_event_wire::IDX_FENCE_READY
+        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\n\n",
+        shared::wakeup_event_wire::IDX_FENCE_READY,
+        shared::wakeup_event_wire::SETTLED_STOPPED
     ));
     out.push_str(&render_ts_wait_completion_wire());
     out.push_str("export const POLL_EVENTS = {\n");
@@ -5710,6 +5711,7 @@ fn wakeup_event_wire() -> Value {
         "reserved_indices": {
             "fenceReady": shared::wakeup_event_wire::IDX_FENCE_READY,
         },
+        "settled_stopped": shared::wakeup_event_wire::SETTLED_STOPPED,
     })
 }
 
@@ -5773,6 +5775,7 @@ fn wait_completion_wire() -> Value {
             "suppressRestart": wire::FLAG_SUPPRESS_RESTART,
             "cancelled": wire::FLAG_CANCELLED,
             "published": wire::FLAG_PUBLISHED,
+            "continued": wire::FLAG_CONTINUED,
         },
     })
 }
@@ -5802,10 +5805,11 @@ fn render_ts_wait_completion_wire() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAIT_COMPLETION_FLAGS = {{\n  suppressRestart: {},\n  cancelled: {},\n  published: {},\n}} as const;\n\n",
+        "export const WAIT_COMPLETION_FLAGS = {{\n  suppressRestart: {},\n  cancelled: {},\n  published: {},\n  continued: {},\n}} as const;\n\n",
         wire::FLAG_SUPPRESS_RESTART,
         wire::FLAG_CANCELLED,
-        wire::FLAG_PUBLISHED
+        wire::FLAG_PUBLISHED,
+        wire::FLAG_CONTINUED
     ));
     out
 }
@@ -11895,7 +11899,6 @@ mod tests {
             "export const WAKE_PROCESS_STOPPED = 16 as const;",
             "export const WAKE_PROCESS_CONTINUED = 32 as const;",
             "\"kernel_get_process_state\"",
-            "\"kernel_has_sa_nocldstop\"",
             "\"kernel_process_secure_exec\"",
         ] {
             assert!(

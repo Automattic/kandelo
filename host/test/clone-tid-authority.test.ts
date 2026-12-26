@@ -704,11 +704,10 @@ describe("clone teardown ownership", () => {
     try {
       h.dispatch(cloneArgs());
       wakeOriginal(h);
-      const terminal = readCloneCompletion(h.channel);
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
       expect(onClone).not.toHaveBeenCalled();
       expect(parentTid(h)).toBe(0);
-      expect(readCloneCompletion(h.channel)).toEqual(terminal);
+      expect(readCloneCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: 4 });
       expect(consoleError).not.toHaveBeenCalled();
     } finally { consoleError.mockRestore(); }
   });
