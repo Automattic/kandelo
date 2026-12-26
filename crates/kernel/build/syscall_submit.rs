@@ -19,18 +19,16 @@
 //! function), data or element segments (written at instantiation), a start
 //! function, tables, or any instruction that reads or writes a global (a
 //! stack pointer or TLS base). The linker still defines an unused
-//! `__stack_pointer`, and rustc exports the linker's immutable `__heap_base`
-//! and `__data_end` from every wasm link; nothing reads them. Imports and the
-//! submit exports must be exactly `wasm_posix_shared::syscall_submit`'s, and
-//! the memory import must accept every program memory of its width.
+//! `__stack_pointer`; nothing reads it. The build exports the linker's
+//! immutable `__data_end` for this check alone. Imports and the submit
+//! exports must be exactly `wasm_posix_shared::syscall_submit`'s, and the
+//! memory import must accept every program memory of its width.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use wasm_posix_shared::syscall_submit as contract;
 use wasmparser::{
     CompositeInnerType, ExternalKind, FuncType, Operator, Parser, Payload, TypeRef, ValType,
 };
-
-const LINKER_CONSTANTS: [&str; 2] = ["__heap_base", "__data_end"];
 
 /// The program memory width a module serves.
 #[derive(Clone, Copy)]
@@ -86,6 +84,8 @@ const RUSTFLAGS: &[&str] = &[
     "-Clink-arg=--shared-memory",
     "-Clink-arg=-zstack-size=0",
     "-Clink-arg=--initial-memory=65536",
+    // Read by `check`: the end of the module's statics, which must be 0.
+    "-Clink-arg=--export=__data_end",
 ];
 
 pub fn build(workspace: &Path, out_dir: &Path, width: Width) -> PathBuf {
@@ -223,12 +223,8 @@ fn check(bytes: &[u8], width: Width) -> Result<(), String> {
             Payload::ExportSection(section) => {
                 for export in section {
                     let export = export.map_err(|error| error.to_string())?;
-                    if export.kind == ExternalKind::Global
-                        && LINKER_CONSTANTS.contains(&export.name)
-                    {
-                        if export.name == "__data_end" {
-                            data_end = Some(export.index);
-                        }
+                    if export.kind == ExternalKind::Global && export.name == "__data_end" {
+                        data_end = Some(export.index);
                         continue;
                     }
                     if export.kind != ExternalKind::Func {

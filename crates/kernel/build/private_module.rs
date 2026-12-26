@@ -23,8 +23,6 @@ use std::process::Command;
 use wasm_posix_shared::{abi, retirement::module as rewriter};
 use wasmparser::{CompositeInnerType, ExternalKind, FuncType, Parser, Payload, TypeRef, ValType};
 
-const LINKER_CONSTANTS: [&str; 2] = ["__heap_base", "__data_end"];
-
 /// A module to build, and its declared interface. All functions take and
 /// return i32, and every import comes from `import_module`.
 pub struct Module {
@@ -235,11 +233,6 @@ fn check(bytes: &[u8], module: &Module) -> Result<(), String> {
             Payload::ExportSection(section) => {
                 for export in section {
                     let export = export.map_err(|error| error.to_string())?;
-                    if export.kind == ExternalKind::Global
-                        && LINKER_CONSTANTS.contains(&export.name)
-                    {
-                        continue;
-                    }
                     if export.kind != ExternalKind::Func {
                         return Err(format!("export {} is not a function", export.name));
                     }

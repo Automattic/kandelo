@@ -1690,22 +1690,6 @@ configuration file.
 **Files:** `tools/xtask/src/build_deps.rs` (`create_build_work_root`),
 Rust package build scripts
 
-### Move the Rust toolchain to an LLVM 23 nightly
-
-The C/C++ toolchain is LLVM 23.1.3, while Rust stays on
-`nightly-2026-04-27` with LLVM 22.1.2, and the guest `rust-llvm` (22.1.2)
-and `rustc` packages match that nightly. Moving Rust to an LLVM 23 nightly
-is a separate change: rebase `sdk/rust/std-kandelo.patch` and
-`sdk/rust/libc-kandelo.patch` onto the new nightly, and move the guest
-`rust-llvm` and `rustc` packages to the matching fork. LLVM 23's own CMake
-build defaults to precompiled headers, which change KandeloCallTypes
-compiler facts (see "Known gap: precompiled headers" in
-`docs/sdk-guide.md`). The `clang` package turns them off; a `rust-llvm`
-built from LLVM 23 sources needs the same.
-
-**Files:** `rust-toolchain.toml`, `sdk/rust/`,
-`packages/registry/rust-llvm/`, `packages/registry/rustc/`
-
 ### Share one C++ runtime per process across side modules
 
 Upstream LLVM expects one C++ runtime per process: a single

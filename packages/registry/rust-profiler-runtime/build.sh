@@ -10,7 +10,7 @@ source "$repo/sdk/activate.sh"
 
 # An internal Rust runtime must have the compiler's actual metadata version.
 # rust-src is supplied by the same pinned, immutable dev-shell toolchain.
-expected_commit=ca9a134e0985765ded9cfdde4030a5df4db7e2bd
+expected_commit=09a4ad6b65feb4e363c5625faf96a1e53db026b5
 actual_commit="$(rustc -vV | sed -n 's/^commit-hash: //p')"
 if [ "$actual_commit" != "$expected_commit" ]; then
   echo "rust-profiler-runtime requires the SDK compiler $expected_commit; found $actual_commit" >&2
@@ -60,16 +60,16 @@ awk '
   END { exit (!count || count != widths || bad) }
 ' "$work/archive-headers.txt"
 
-# profiler_builtins is upstream's no_core profiler_runtime crate. Building
-# it by the installed target NAME preserves the target identity without a
-# dependency on any std/core build, or on the large guest compiler package.
+# profiler_builtins links core, and rustc accepts it only beside the exact
+# core it was compiled against. Compile it against the std the guest compiler
+# ships, selected by the installed target NAME to keep the target identity.
 # The static runtime is bundled into the rlib through normal rustc linking.
 # Rust metadata records the compiler work directory and the wrapper source.
 # Give both stable paths so independent resolver invocations agree.
 private_sysroot="$work/rust-sysroot"
 target_lib="lib/rustlib/wasm32-unknown-kandelo-std"
-mkdir -p "$private_sysroot/$target_lib/lib"
-cp "$repo/sdk/rust/wasm32-unknown-kandelo-std.json" "$private_sysroot/$target_lib/target.json"
+python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" \
+  "${WASM_POSIX_DEP_RUSTC_DIR:?missing guest compiler and its std}/rust-std.zip" "$private_sysroot"
 rustc --sysroot "$private_sysroot" -Zunstable-options \
   --target wasm32-unknown-kandelo-std --crate-name profiler_builtins \
   --crate-type rlib --edition=2024 -Copt-level=3 -Cpanic=abort \

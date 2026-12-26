@@ -18,7 +18,7 @@ static LAST_ADDRESS_SPACE_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_ANONYMOUS_OBJECT_ID: AtomicU64 = AtomicU64::new(0);
 
 fn next_identity(sequence: &AtomicU64) -> Option<u64> {
-    sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    sequence.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .ok().map(|previous| previous + 1)
 }
 

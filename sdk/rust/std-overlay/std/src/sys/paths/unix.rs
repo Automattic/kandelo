@@ -6,7 +6,7 @@ use libc::{c_char, c_int, c_void};
 
 use crate::ffi::{CStr, OsStr, OsString};
 use crate::os::unix::prelude::*;
-use crate::path::{self, PathBuf};
+use crate::path::{self, Path, PathBuf};
 use crate::sys::helpers::run_path_with_cstr;
 use crate::sys::pal::cvt;
 use crate::{fmt, io, iter, mem, ptr, slice, str};
@@ -47,7 +47,7 @@ pub fn getcwd() -> io::Result<PathBuf> {
 
 #[cfg(target_os = "espidf")]
 pub fn chdir(_p: &path::Path) -> io::Result<()> {
-    crate::sys::pal::unsupported::unsupported()
+    crate::sys::pal::unsupported()
 }
 
 #[cfg(not(target_os = "espidf"))]
@@ -74,6 +74,28 @@ pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
     }
 
     unparsed.as_bytes().split(is_separator).map(into_pathbuf)
+}
+
+pub type SplitPathsRef<'a> = iter::Map<
+    slice::Split<'a, u8, impl FnMut(&u8) -> bool + 'static>,
+    impl FnMut(&[u8]) -> &'_ Path + 'static,
+>;
+
+pub fn split_paths_ref(unparsed: &OsStr) -> Option<SplitPathsRef<'_>> {
+    #[define_opaque(SplitPathsRef)]
+    fn split_paths_ref(unparsed: &OsStr) -> SplitPathsRef<'_> {
+        fn is_separator(&b: &u8) -> bool {
+            b == PATH_SEPARATOR
+        }
+
+        fn into_path(part: &[u8]) -> &Path {
+            Path::new(OsStr::from_bytes(part))
+        }
+
+        unparsed.as_bytes().split(is_separator).map(into_path)
+    }
+
+    Some(split_paths_ref(unparsed))
 }
 
 #[derive(Debug)]
@@ -231,24 +253,14 @@ pub fn current_exe() -> io::Result<PathBuf> {
 
 #[cfg(target_os = "openbsd")]
 pub fn current_exe() -> io::Result<PathBuf> {
+    let mut path = vec![0u8; libc::PATH_MAX as usize];
     unsafe {
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROC_ARGS, libc::getpid(), libc::KERN_PROC_ARGV];
-        let mib = mib.as_mut_ptr();
-        let mut argv_len = 0;
-        cvt(libc::sysctl(mib, 4, ptr::null_mut(), &mut argv_len, ptr::null_mut(), 0))?;
-        let mut argv = Vec::<*const libc::c_char>::with_capacity(argv_len as usize);
-        cvt(libc::sysctl(mib, 4, argv.as_mut_ptr() as *mut _, &mut argv_len, ptr::null_mut(), 0))?;
-        argv.set_len(argv_len as usize);
-        if argv[0].is_null() {
-            return Err(io::const_error!(io::ErrorKind::Uncategorized, "no current exe available"));
-        }
-        let argv0 = CStr::from_ptr(argv[0]).to_bytes();
-        if argv0[0] == b'.' || argv0.iter().any(|b| *b == b'/') {
-            crate::fs::canonicalize(OsStr::from_bytes(argv0))
-        } else {
-            Ok(PathBuf::from(OsStr::from_bytes(argv0)))
-        }
+        cvt(libc::getexecpath(path.as_mut_ptr().cast(), path.len()))?;
+        // SAFETY: getexecpath(3) NUL-terminates the buffer on success.
+        let len = CStr::from_ptr(path.as_ptr().cast()).count_bytes();
+        path.truncate(len);
     }
+    Ok(PathBuf::from(OsString::from_vec(path)))
 }
 
 #[cfg(any(
@@ -272,10 +284,10 @@ pub fn current_exe() -> io::Result<PathBuf> {
     }
 }
 
-#[cfg(target_os = "nto")]
+#[cfg(any(target_os = "nto", target_os = "qnx"))]
 pub fn current_exe() -> io::Result<PathBuf> {
     let mut e = crate::fs::read("/proc/self/exefile")?;
-    // Current versions of QNX Neutrino provide a null-terminated path.
+    // Current versions of QNX SDP provide a null-terminated path.
     // Ensure the trailing null byte is not returned here.
     if let Some(0) = e.last() {
         e.pop();
@@ -375,7 +387,7 @@ pub fn current_exe() -> io::Result<PathBuf> {
 
 #[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "vita"))]
 pub fn current_exe() -> io::Result<PathBuf> {
-    crate::sys::pal::unsupported::unsupported()
+    crate::sys::pal::unsupported()
 }
 
 #[cfg(target_os = "fuchsia")]
@@ -396,7 +408,7 @@ pub fn current_exe() -> io::Result<PathBuf> {
     if !path.is_absolute() { getcwd().map(|cwd| cwd.join(path)) } else { Ok(path) }
 }
 
-#[cfg(all(target_vendor = "apple", not(miri)))]
+#[cfg(target_vendor = "apple")]
 fn darwin_temp_dir() -> PathBuf {
     crate::sys::pal::conf::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, Some(64))
         .map(PathBuf::from)
@@ -410,7 +422,7 @@ fn darwin_temp_dir() -> PathBuf {
 pub fn temp_dir() -> PathBuf {
     crate::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| {
         cfg_select! {
-            all(target_vendor = "apple", not(miri)) => darwin_temp_dir(),
+            target_vendor = "apple" => darwin_temp_dir(),
             target_os = "android" => PathBuf::from("/data/local/tmp"),
             _ => PathBuf::from("/tmp"),
         }

@@ -742,7 +742,7 @@ pub fn initial_preparation_inspected(
 // for another file version. A signed i64 carries them to the host.
 pub(crate) fn allocate_exec_content_id() -> Option<NonZeroU64> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
         (id < i64::MAX as u64).then_some(id + 1)
     }).ok().and_then(NonZeroU64::new)
 }

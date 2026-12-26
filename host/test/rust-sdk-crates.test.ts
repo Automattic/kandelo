@@ -33,19 +33,19 @@ describe.skipIf(!hasToolchain())("Rust registry crates through the SDK's ports",
 
   it("leaves the project's Cargo.lock unchanged", () => {
     expect(demo.lockAfter).toBe(demo.lockBefore);
-    expect(demo.lockBefore).toContain('name = "libc"\nversion = "0.2.191"');
+    expect(demo.lockBefore).toContain('name = "libc"\nversion = "0.2.192"');
   });
 
   it("names the ports on stderr, in ports.txt and in cargo tree", () => {
     expect(demo.buildLog).toMatch(
-      /^Kandelo: using the SDK's port of libc 0\.2\.185 for Cargo\.lock's 0\.2\.191 \(\S+\/libc-kandelo\)$/m);
+      /^Kandelo: using the SDK's port of libc 0\.2\.191 for Cargo\.lock's 0\.2\.192 \(\S+\/libc-kandelo\)$/m);
     expect(demo.buildLog).toMatch(
       /^Kandelo: using the SDK's port of psm 0\.1\.32 \(crates\.io source patched by \S+\/sdk\/rust\/crate-patches\/psm-0\.1\.32\.patch\)$/m);
     expect(demo.buildLog).toMatch(/^Kandelo: ports listed in \S+\/kandelo-sdk-crates\/ports\.txt$/m);
-    expect(demo.record).toMatch(/^libc\t0\.2\.191\t0\.2\.185\t\S+\/libc-kandelo\t-$/m);
+    expect(demo.record).toMatch(/^libc\t0\.2\.192\t0\.2\.191\t\S+\/libc-kandelo\t-$/m);
     expect(demo.record).toMatch(/^psm\t0\.1\.32\t0\.1\.32\t\S+\/psm-0\.1\.32\.patch\t[0-9a-f]{64}$/m);
     const tree = demo.cargo(["tree", "--locked"]);
-    expect(tree.stdout).toMatch(/libc v0\.2\.185 \(\S+\/libc-kandelo\)/);
+    expect(tree.stdout).toMatch(/libc v0\.2\.191 \(\S+\/libc-kandelo\)/);
     expect(tree.stdout).toMatch(/psm v0\.1\.32 \(\S+\/kandelo-sdk-crates\/psm-0\.1\.32\)/);
     expect(demo.cargo(["build", "--release", "--locked", "-q"]).stderr).not.toContain("Kandelo:");
   });

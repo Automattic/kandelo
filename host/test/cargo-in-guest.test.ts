@@ -42,7 +42,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     try {
       host = new NodeKernelHost(options);
       await host.init(Uint8Array.from(kernel!).buffer);
-      expect((await cargo("-vV")).stdout).toContain("cargo 1.97.0-nightly");
+      expect((await cargo("-vV")).stdout).toContain("cargo 1.102.0-nightly");
       expect((await cargo("metadata", "--offline", "--format-version=1")).stdout).toContain('"name":"message"');
       await cargo("check", "--offline");
       expect((await cargo("run", "--offline", "-j1", "-p", "cargo-hello")).stdout).toContain(cargoProjectOutput);

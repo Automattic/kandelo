@@ -17,7 +17,7 @@ const PRIVATE = `${PROJECT}/target/kandelo-sdk-crates`;
 
 /** What the guest's Cargo says on stderr when it uses the ports. */
 export const RUST_CRATE_PORT_NOTICES = [
-  `Kandelo: using the SDK's port of libc 0.2.185 for Cargo.lock's 0.2.191 (${PORTS}/libc)`,
+  `Kandelo: using the SDK's port of libc 0.2.191 for Cargo.lock's 0.2.192 (${PORTS}/libc)`,
   `Kandelo: using the SDK's port of psm 0.1.21 (crates.io source patched by ${PORTS}/patches/psm-0.1.21.patch)`,
   `Kandelo: ports listed in ${PRIVATE}/ports.txt`,
   "Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead",
@@ -25,7 +25,7 @@ export const RUST_CRATE_PORT_NOTICES = [
 
 /**
  * Build the rust-crate-port-fixtures project with the guest's Cargo: its
- * Cargo.lock selects registry libc 0.2.191 and psm 0.1.21, which the SDK's
+ * Cargo.lock selects registry libc 0.2.192 and psm 0.1.21, which the SDK's
  * Cargo entry point replaces with its Kandelo ports from a private lockfile
  * (crates/kandelo-rustc/src/sdk_crates.rs). The project's Cargo.lock must not
  * change; the build names the ports on stderr and in ports.txt, and
@@ -65,18 +65,18 @@ export async function exerciseRustCratePorts(host: GuestHost, env: string[]) {
 
 /** The rows ports.txt must hold, without the psm patch's digest. */
 export const RUST_CRATE_PORT_RECORD = [
-  `libc\t0.2.191\t0.2.185\t${PORTS}/libc\t-\n`,
+  `libc\t0.2.192\t0.2.191\t${PORTS}/libc\t-\n`,
   `psm\t0.1.21\t0.1.21\t${PORTS}/patches/psm-0.1.21.patch\t`,
 ];
 
 /** What `cargo tree` shows for the ported crates. */
 export const RUST_CRATE_PORT_TREE = [
-  `libc v0.2.185 (${PORTS}/libc)`,
+  `libc v0.2.191 (${PORTS}/libc)`,
   `psm v0.1.21 (${PRIVATE}/psm-0.1.21)`,
 ];
 
 /** The files a crate-port fixture ZIP must hold. */
 export const RUST_CRATE_PORT_FIXTURE_FILES = [
   "Cargo.lock", "src/main.rs", ".cargo/config.toml",
-  "vendor/libc-0.2.191/Cargo.toml", "vendor/psm-0.1.21/Cargo.toml",
+  "vendor/libc-0.2.192/Cargo.toml", "vendor/psm-0.1.21/Cargo.toml",
 ];

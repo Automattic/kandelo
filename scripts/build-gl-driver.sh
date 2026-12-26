@@ -59,11 +59,12 @@ fi
 # key this computes, or fail it, so xtask runs in a clean Cargo environment.
 #
 # WHY a prepared xtask is preferred: local-build runs this script for many
-# packages at once and names its own xtask in WASM_POSIX_XTASK_BIN. On macOS
-# every `cargo run`, even with nothing to build, deletes and re-creates the
-# shared target/<host>/debug/xtask after taking Cargo's lock, while earlier
-# callers that released the lock may still be starting that file. macOS can
-# then kill the starting process with SIGKILL, which prints nothing.
+# packages at once and names its own xtask in WASM_POSIX_XTASK_BIN. A
+# `cargo run` that rebuilds the shared target/<host>/debug/xtask replaces it
+# after taking Cargo's lock, while earlier callers that released the lock may
+# still be starting that file. macOS can then kill the starting process with
+# SIGKILL, which prints nothing. (Cargo before 1.102 did this on macOS even
+# with nothing to rebuild.)
 gl_input_hash() {
     local host closure ended status=0
     local -a xtask

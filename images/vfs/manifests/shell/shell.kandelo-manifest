@@ -513,7 +513,6 @@ lazy-archive url=kandelo-lazy:programs/wasm32/cmake/cmake-data.zip base=/usr pac
 /etc/profile.d/00-kandelo-shell.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/00-kandelo-shell.sh
 /etc/profile.d/node.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/node.sh package=node-browser-bundle
 /etc/profile.d/man.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/man.sh package=mandoc-browser-bundle
-/etc/profile.d/rust.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/rust.sh package=kandelo-rustc
 
 # @section rust-sdk
 # Generated from the selected components when the complete SDK is present.

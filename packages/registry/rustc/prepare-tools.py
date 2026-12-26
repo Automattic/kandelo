@@ -29,6 +29,7 @@ if count != 1 or tomllib.loads(source)["workspace"]["members"] != members:
 workspace.write_text(source)
 
 tools = [
+    "src/tools/rustdoc",
     "src/librustdoc",
     "src/tools/rustfmt",
     "src/tools/clippy",

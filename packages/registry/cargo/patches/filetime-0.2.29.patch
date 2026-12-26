@@ -1,4 +1,10 @@
-# Use Unix timestamps and the existing utimensat/futimens backend on Kandelo.
+# Purpose: use the Unix backend, through utimensat and futimens, on Kandelo.
+# Reason: filetime treats every WebAssembly target except Emscripten as
+#   having no file times, so setting a time fails.
+# Justification: upstream portability. Kandelo is a Unix target and its
+#   kernel implements both calls. Cargo compares file times to decide what
+#   to rebuild, which the in-guest Cargo tests exercise.
+# Exit: drop when filetime uses its Unix backend for target_os = "kandelo".
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -47,7 +47,7 @@
@@ -12,13 +18,13 @@
      } else {
 --- a/src/unix/mod.rs
 +++ b/src/unix/mod.rs
-@@ -15,7 +15,8 @@
+@@ -17,7 +17,8 @@
          mod utimes;
          mod macos;
          pub use self::macos::*;
 -    } else if #[cfg(any(target_os = "aix",
 +    } else if #[cfg(any(target_os = "kandelo",
 +                        target_os = "aix",
+                         target_os = "nto",
                          target_os = "solaris",
                          target_os = "illumos",
-                         target_os = "emscripten",

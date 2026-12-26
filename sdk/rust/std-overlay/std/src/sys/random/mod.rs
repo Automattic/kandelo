@@ -11,7 +11,7 @@ cfg_select! {
     target_vendor = "apple" => {
         mod apple;
         pub use apple::fill_bytes;
-    // Others, in alphabetical ordering.
+        // Others, in alphabetical ordering.
     }
     any(
         target_os = "dragonfly",
@@ -44,26 +44,22 @@ cfg_select! {
         mod hermit;
         pub use hermit::fill_bytes;
     }
-    // kandelo: Kandelo implements the Linux `getrandom(2)` syscall, so it uses
-    // the plain `getrandom` source. `hashmap_random_keys` comes from the generic
+    // kandelo: Kandelo implements the `getrandom(2)` syscall, so it uses the
+    // plain `getrandom` source. `hashmap_random_keys` comes from the generic
     // fallback below (kandelo is not in that fn's exclusion list).
-    any(target_os = "horizon", target_os = "cygwin", target_os = "kandelo") => {
+    any(
+        target_os = "horizon",
+        target_os = "cygwin",
+        target_os = "redox",
+        target_os = "kandelo",
+    ) => {
         // FIXME(horizon): add arc4random_buf to shim-3ds
         mod getrandom;
         pub use getrandom::fill_bytes;
     }
-    any(
-        target_os = "aix",
-        target_os = "hurd",
-        target_os = "l4re",
-        target_os = "nto",
-    ) => {
+    any(target_os = "aix", target_os = "hurd", target_os = "nto", target_os = "qnx") => {
         mod unix_legacy;
         pub use unix_legacy::fill_bytes;
-    }
-    target_os = "redox" => {
-        mod redox;
-        pub use redox::fill_bytes;
     }
     target_os = "motor" => {
         mod motor;
@@ -109,6 +105,7 @@ cfg_select! {
         all(target_family = "wasm", target_os = "unknown"),
         target_os = "xous",
         target_os = "vexos",
+        target_os = "l4re",
     ) => {
         // FIXME: finally remove std support for wasm32-unknown-unknown
         // FIXME: add random data generation to xous
@@ -125,6 +122,7 @@ cfg_select! {
     all(target_os = "wasi", not(target_env = "p1")),
     target_os = "xous",
     target_os = "vexos",
+    target_os = "l4re",
 )))]
 pub fn hashmap_random_keys() -> (u64, u64) {
     let mut buf = [0; 16];

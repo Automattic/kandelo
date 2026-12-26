@@ -44,7 +44,7 @@ const PROBES: Record<string, string> = {
   fbdoom: "test -x /usr/bin/fbdoom && test -x /usr/bin/doom-launch && echo fbdoom-wrapper-ok",
   cargo: "cargo --version",
   rustc: "/usr/libexec/rustc --version",
-  "kandelo-rustc": '. /etc/profile.d/rust.sh; test "$RUST_LIBC_UNSTABLE_MUSL_V1_2_3" = 1; rustc --print sysroot',
+  "kandelo-rustc": "rustc --print sysroot",
   "dosbox-pure": "dosbox-pure --info; dos-play --list",
   php: "php -n -d extension=gd.so -r 'if (!extension_loaded(\"gd\")) exit(1); echo \"php-gd-ok\", PHP_EOL;'",
   // Reads the kernel's own message ring and writes to the system log. `-r`
@@ -265,8 +265,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toContain("count lines of code");
         expect(stdout).toContain("display file contents in hexadecimal");
       }
-      if (manifest!.packages.includes("cargo")) expect(stdout).toContain("cargo 1.97.0-nightly");
-      if (manifest!.packages.includes("rustc")) expect(stdout).toContain("rustc 1.97.0-nightly");
+      if (manifest!.packages.includes("cargo")) expect(stdout).toContain("cargo 1.102.0-nightly");
+      if (manifest!.packages.includes("rustc")) expect(stdout).toContain("rustc 1.102.0-nightly");
       if (manifest!.packages.includes("kandelo-rustc")) expect(stdout).toContain("/usr");
       if (manifest!.packages.includes("dosbox-pure")) {
         expect(stdout).toContain("CPU: x86 interpreter");
