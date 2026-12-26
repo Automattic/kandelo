@@ -622,6 +622,7 @@ function logArtifacts(artifacts: BenchmarkArtifacts) {
 const SUITE_MODULES: Record<string, string> = {
   "syscall-io": "./suites/syscall-io.js",
   "stdin-throughput": "./suites/stdin-throughput.js",
+  "input-delivery": "./suites/input-delivery.js",
   "process-lifecycle": "./suites/process-lifecycle.js",
   "spawn-scratch": "./suites/spawn-scratch.js",
   "go-runtime": "./suites/go-runtime.js",
