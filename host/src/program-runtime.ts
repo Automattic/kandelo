@@ -7,7 +7,6 @@
  */
 import type { WorkerHandle } from "./worker-adapter";
 import type { DeferredWorkerHandle } from "./deferred-worker-handle";
-import type { PreparedExecLaunchPlan, PreparedExecLaunchRequest } from "./exec-target";
 import { spawnFailureMessage } from "./exec-target";
 import { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
@@ -237,6 +236,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       admit: (operation) => this.creators.acquire(operation).release,
       childStarts: (parentPid, childPid) => this.#announceChild(parentPid, childPid),
       childTakenBack: (childPid) => this.#childTakenBack(childPid),
+      execed: (pid, old) => this.#execed(pid, old),
       exited: (pid, status) => this.exited(pid, status),
       fatal: (error) => platform.fatal(error),
       wantsTestFault: (variable) => platform.wantsTestFault(variable),
@@ -411,16 +411,13 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    | "onFork" | "onExec" | "onGroupedExec" | "onGroupedFork" | "onGroupedClone" | "onLaunch"
+    | "onFork" | "onGroupedFork" | "onGroupedClone" | "onLaunch"
     | "onChildLaunchRolledBack" | "onClone" | "onThreadExit" | "onExit"
   > {
     const { creators } = this;
     const grouped = () => this.#platform.grouped()!;
-    const exec = (request: PreparedExecLaunchRequest) => this.#exec(request);
     return {
       onFork: (request) => this.#fork(request),
-      onExec: exec,
-      onGroupedExec: exec,
       onGroupedFork: (request) => creators.run("a grouped fork Worker", () => {
         this.#announceChild(request.parentPid, request.childPid);
         return grouped().fork(request);
@@ -473,48 +470,21 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     });
   }
 
-  async #exec(request: PreparedExecLaunchRequest): Promise<number | PreparedExecLaunchPlan> {
-    const { pid } = request;
+  /** `pid` execed. The kernel has the new argv by now, so whoever lists
+   * processes reads the new command. */
+  async #execed(pid: number, old: Image | undefined): Promise<void> {
+    // A signal can end the process with the commit; only say `exec` when a new
+    // image runs.
     const { images } = this;
-    const { release } = this.creators.acquire("an exec process Worker");
-    const previousWorker = images.get(pid)?.worker;
-    let plan: number | PreparedExecLaunchPlan;
-    try {
-      plan = await this.#launcher.exec(request);
-    } catch (error) {
-      release();
-      throw error;
+    const kernel = this.#platform.kernel();
+    const image = images.get(pid);
+    const replaced = image !== undefined && image !== old
+      && await retryKernelEntryResultForGeneration(
+        () => images.get(pid) === image && !kernel.isExecHandoffActive(pid),
+        () => kernel.isProcessExecutionActive(pid),
+      ).then((state) => state.status === "current" && state.value);
+    if (replaced || this.#platform.grouped()?.has(pid)) {
+      this.#platform.post({ type: "proc_event", kind: "exec", pid });
     }
-    if (typeof plan === "number") {
-      release();
-      return plan;
-    }
-    const { onCommitFailure, startAfterCommit } = plan;
-    return {
-      onCommitFailure: async (result) => {
-        try { await onCommitFailure(result); } finally { release(); }
-      },
-      startAfterCommit: async () => {
-        try {
-          const result = await startAfterCommit();
-          // The kernel has the new argv by now, so whoever lists processes
-          // reads the new command. A signal death after the commit also gives
-          // 0; only say `exec` when a new image runs.
-          const worker = images.get(pid)?.worker;
-          const kernel = this.#platform.kernel();
-          const replaced = worker !== undefined && worker !== previousWorker
-            && await retryKernelEntryResultForGeneration(
-              () => images.get(pid)?.worker === worker && !kernel.isExecHandoffActive(pid),
-              () => kernel.isProcessExecutionActive(pid),
-            ).then((state) => state.status === "current" && state.value);
-          if (replaced || this.#platform.grouped()?.has(pid)) {
-            this.#platform.post({ type: "proc_event", kind: "exec", pid });
-          }
-          return result;
-        } finally {
-          release();
-        }
-      },
-    };
   }
 }

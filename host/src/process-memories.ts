@@ -27,12 +27,6 @@ export class ProcessMemoryRefusedError extends Error {
   }
 }
 
-/** The negated errno a launch answers when it gets no memory. */
-export function processMemoryRefusal(error: unknown): number {
-  if (error instanceof ProcessMemoryRefusedError) return -error.errno;
-  throw error;
-}
-
 /** The memory of a new program that no Worker runs yet. */
 export interface FreshProcessMemory {
   readonly memory: WebAssembly.Memory;

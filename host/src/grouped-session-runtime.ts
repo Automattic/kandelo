@@ -10,7 +10,8 @@ import { ForkExternrefProcessOwner } from './fork-externref-process-owner';
 import { ForkHostImportOwnerRuntime } from './fork-host-import-runtime';
 import type { GroupReplicaLaunch } from './group-memory-transport';
 import type { WorkerAdapter } from './worker-adapter';
-import { prepareGroupedExecWorker } from './grouped-exec-launch';
+import { startGroupedExecWorker } from './grouped-exec-launch';
+import type { PreparedExecLaunchRequest } from './exec-target';
 import { launchGroupedForkWorker } from './grouped-fork-launch';
 import { launchGroupedThreadWorker } from './grouped-thread-launch';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
@@ -30,7 +31,6 @@ interface Process {
 }
 type ForkRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedFork']>>[0];
 type CloneRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedClone']>>[0];
-type ExecRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedExec']>>[0];
 
 /** The kernel refused a launch into a memory group. `errno` is the kernel's
  * own answer: quota (`EAGAIN`), budget or constructor (`ENOMEM`), a sealed
@@ -278,12 +278,13 @@ export class GroupedSessionRuntime {
     })().catch(error => this.fault(process, error));
     return true;
   }
-  exec(request: ExecRequest): ReturnType<NonNullable<CentralizedKernelCallbacks['onGroupedExec']>> {
+  /** Replace the image of a member with a grouped one that is committed. */
+  async exec(request: PreparedExecLaunchRequest): Promise<void> {
     const { pid } = request;
     const previous = this.processes.get(pid);
-    if (!previous || this.closed || !request.groupedExec) return Promise.resolve(-95);
+    if (!previous || this.closed || !request.groupedExec) throw Error('Grouped exec lost its image during commit');
     const libraries = this.kernel.sharedLibraries.forProgram(request.targetModule, true);
-    return Promise.resolve(prepareGroupedExecWorker({ libraries, kernel: this.kernel, request, previousImage: previous.owner.handle,
+    await startGroupedExecWorker({ libraries, kernel: this.kernel, request, previousImage: previous.owner.handle,
       previousGeneration: previous.owner.generation, externrefs: this.externrefs, imports: this.imports, adapter: this.adapter,
       terminationProvesQuiescence: this.joins,
       isCurrent: owner => this.processes.get(owner.pid)?.owner === owner,
@@ -307,7 +308,7 @@ export class GroupedSessionRuntime {
       onMessage: (message, owner) => { const current = this.processes.get(owner.pid); if (current?.owner === owner) this.message(current, message); },
       onError: (error, owner) => { const current = this.processes.get(owner.pid); if (current?.owner === owner) this.fault(current, error); },
       onExit: (code, owner) => { const current = this.processes.get(owner.pid); if (code && current?.owner === owner) this.fault(current, Error(`Grouped exec Worker exit ${code}`)); },
-    }));
+    });
   }
   /**
    * A member's exec committed to a program with no grouped build: the

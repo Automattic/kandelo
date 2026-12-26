@@ -109,8 +109,7 @@ The Node/browser process entries share a memory-free prepare/ready exchange
 before one backing is transported on the authenticated parent channel. They
 validate the versioned artifact, reject an implicit Wasm start, and bind replica
 controls before initialization. The kernel names the group of every launch
-from the root's exec memory group (`kernel_memory_group_launch_target`,
-`kernel_exec_target_backend`); both public hosts relay a host-launched root's
+from the root's exec memory group (`kernel_memory_group_launch_target`); both public hosts relay a host-launched root's
 `memoryGroup` launch attribute to the kernel and select nothing themselves.
 Ordinary artifacts retain their ordinary backend. Commit owns the executable descriptor and advances generation before
 execution admission reserves its receipt. Grouped-parent `posix_spawn` also
@@ -175,16 +174,14 @@ kernel_remove_process(pid) → 0
 kernel_handle_channel(channel_offset, channel_capacity, pid, retry_token) → result
 kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
 kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
-kernel_exec_request_begin(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → request_token | -errno
+kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
+kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
+kernel_exec_request_caller(pid, request_token) → tid | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
-kernel_exec_request_first(pid, path_ptr, path_len) → request_token | -errno
-kernel_exec_request_resolve(pid, request_token, expected_abi) → opaque_target | -errno
 kernel_exec_request_resolve_image(pid, request_token, path_ptr, path_len) → opaque_target | -errno
-kernel_exec_request_end(pid, request_token) → 0 | -errno
 kernel_exec_target_size(owner_pid, opaque_target) → byte_length | -errno
 kernel_exec_target_read(owner_pid, opaque_target, offset, dst_ptr, dst_capacity) → bytes_read | -errno
 kernel_exec_target_cancel(owner_pid, opaque_target) → 0 | -errno
-kernel_exec_commit(pid, caller_tid, opaque_target) → 0 | -errno
 kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
@@ -2102,12 +2099,11 @@ normal compiled guest and real Foot/Bash validation remain pending.
 
 ### exec()
 
-Every result-bearing target operation runs immediately or refuses a busy
-kernel gate without queueing work. After an asynchronous fetch, compilation,
-or memory allocation, the shared Node/browser launcher retries this temporary
-contention on a later worker turn. A refusal does not allocate or consume a
-token and does not retain a read destination. Successful commit and replacement
-start still run on the same stack; a consumed token is never retried.
+The kernel runs `execve`, `execveat` and the first program of a process as it
+runs `posix_spawn` (below): it parks the caller, finds and judges the program,
+tells the host what to compile and which memory to make, commits it, and says
+when to start it. When a step finds the kernel busy, the host tries it again on
+a later turn.
 
 Executing `/proc/self/fd/N` retains the actual open file description through
 the same path as `execveat(AT_EMPTY_PATH)`, rather than resolving the text
@@ -2138,17 +2134,12 @@ Anonymous host program bytes report their own readonly/nosuid storage view
 (`f_type = 0x4b505247`), not the guest root filesystem or an unimplemented
 host `fstatfs`. That stable view lets source authority be rechecked at commit.
 
-Top-level `programPath` launches also retain their exact executable through
-this pipeline, on Node and browser. The host creates the process and installs
-its requested credentials and working directory before lookup. Rust's normal
-target preparation, bounded reads and admission select the program or its
-single shebang interpreter. The host compiles only those observed bytes.
-`kernel_initial_exec_commit` consumes a process-owned target only for an
-unregistered first generation: no previous executable, syscall channel or
-pending guest spawn may exist. It rechecks execute permission in the current
-credentials and uses ordinary final content revalidation and exec cleanup.
-Commit captures secure-exec state and invokes the actual launch action before
-yielding; a failed launch retires its new process and owned-job registration.
+A top-level `programPath` launch works in the same way, on Node and in
+browsers. The host makes the process, with its credentials and working
+directory, and asks for the program (`kernel_launch_first`). The commit is
+only for a process without a program, a syscall channel or a guest parent that
+waits. If the program cannot start, the process stays until the host has read
+why, and the host then removes it with its owned-job registration.
 
 This does not replace the by-reference `programBytes` launch path. Anonymous
 host-supplied programs still do not copy their whole contents into kernel
@@ -2157,7 +2148,7 @@ separate, unfinished work.
 
 1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
    `argv` and `envp` from the caller's memory once
-   (`kernel_exec_request_begin`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
+   (`kernel_launch_exec`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
    `E2BIG` for the 4 MiB total, the vector caps and the 64 KiB limit on each
    string. The host copies the checked request out
    and never reads the caller's memory for it. The request also has the
@@ -2165,13 +2156,13 @@ separate, unfinished work.
    through a descriptor. That name is for a script's interpreter and for
    messages; it does not authorize the executable, and neither does a host
    program map.
-2. While the old image is live, the host asks the kernel for the program
-   (`kernel_exec_request_resolve`). The kernel checks the exact caller and the
+2. While the old image is live, the kernel finds the program. It checks the
+   exact caller and the
    `execveat()` lookup rules, finds the file from its own process and VFS state,
    checks execute permission, and keeps the open file description (OFD), bytes
    and security metadata as an owner-bound one-shot target. It reads the whole
-   file. `EAGAIN` means that bytes are still arriving: the host waits and asks
-   again, and the kernel goes on from where it stopped.
+   file. When bytes are still arriving, the host waits for them and the kernel
+   goes on from where it stopped.
 3. If the file is a `#!` script, the kernel gives it up, so its set-ID bits are
    never applied, and changes the request to one for the interpreter: `argv`
    becomes the interpreter, the single optional argument, the script's name and
@@ -2181,8 +2172,7 @@ separate, unfinished work.
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
    Asyncify, the expected ABI marker, the fork-instrumentation contract); a
    refusal is `ENOEXEC`. A request that
-   finds no program keeps no file, and the host ends it with
-   `kernel_exec_request_end`.
+   finds no program keeps no file.
 4. The host takes the request's final arguments and, with
    `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
    bytes the kernel holds. It skips the copy when a running or recent program
@@ -2190,20 +2180,16 @@ separate, unfinished work.
    those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), and completes replacement
    `WebAssembly.Memory` allocation/layout preflight before the irreversible
-   transition. Any failure here cancels the retained target with
-   `kernel_exec_target_cancel`, which ends the request too, and returns to the
-   old image.
-5. Still before commit, the host publishes and flushes writable tracked
+   transition. The host reports the errno of any failure here. The kernel then
+   gives up the retained target and its request, and the caller gets the errno
+   in the old image.
+5. Last before the commit, the host publishes and flushes writable tracked
    mappings. A failed flush leaves the old mapping trackers and SysV
    attachments in place. Tracked shared mappings retain a lifetime-stable host
    handle independent of the guest fd, so closing that fd does not prevent
    writeback.
-6. The asynchronous host callback receives target-derived data but no token or
-   commit closure, and returns a bounded replacement-memory launch plan. The
-   shared launcher then invokes
-   `kernel_exec_commit(pid, caller_tid, opaque_target)` synchronously through
-   the same centralized entry and starts the returned postcommit action before
-   yielding. Rust consumes the token,
+6. The kernel commits the program unless the caller or its process ended
+   meanwhile, or another thread's exec came first. It consumes the target,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
    process transition, the request's `argv` and environment included. On the kernel's own filesystems an unchanged file
@@ -2406,7 +2392,7 @@ SIGCHLD, so the kernel reaps them as they exit, as a Linux init does. They
 are the kernel-started Kandelo exchange agent and every orphan adopted as
 described next.
 
-The lifecycle exports (`kernel_exec_commit`, the exit, signal-exit, thread-exit, removal, reap and blocking-retry release
+The lifecycle exports (exit, signal-exit, thread-exit, removal, reap and blocking-retry release
 exports) validate their request and commit it in one synchronous call
 (`crates/kernel/src/lifecycle.rs`). Production GL and DRI run synchronously
 in the kernel worker, and device cleanup reports its real outcome from

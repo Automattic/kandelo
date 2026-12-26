@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { kernelLaunches } from '../support/kernel-launches';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -51,9 +52,10 @@ async function execute() {
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
   const exited = new Promise<number>(resolve => { exitResolve = resolve; });
-  const kernel = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
+  const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
-    onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
+    onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     // The contract: record the kick, never re-enter the kernel from it.
     onKgpuKick: () => { kicks++; },
@@ -99,13 +101,9 @@ async function execute() {
   const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
   await retry(() => kernel.installHostStdinPipe(pid));
   await join(pid);
-  const launched = await kernel.launchInitialPath(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)], [],
-    async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-      await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, { maximumPages: 2048, threads: 8 },
-        kernel.takeCommittedExecSecureExec(pid), true);
-      return 0;
-    } }));
-  if (launched !== 0) throw Error('path commit ' + launched);
+  const found = await launches.first(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)]);
+  await session.launch(pid, found.memoryGroup!, found.targetBytes, found.targetModule, found.argv, found.envp,
+    { maximumPages: 2048, threads: 8 }, found.secureExec, true);
 
   // 1. Create, submit and wait: one kick, then both records in order, then
   //    a Retired completion answers the parked wait.

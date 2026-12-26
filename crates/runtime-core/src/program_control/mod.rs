@@ -27,7 +27,7 @@ mod tests;
 use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
 use ending::{Program, Step};
 use launching::Launch;
-pub use launching::{Backend, Found, LaunchKernel, Order};
+pub use launching::{Backend, Found, LaunchKernel, Order, Place};
 use memory::Memories;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::program_control::{
@@ -99,12 +99,13 @@ impl ProgramControl {
     /// kernel is asked anything. What the host has to do comes with the answer
     /// to its next report.
     pub fn launch(
-        &mut self, kernel: &mut dyn LaunchKernel, caller_pid: u32, caller_tid: u32, begin: impl FnOnce(u64),
+        &mut self, kernel: &mut dyn LaunchKernel, place: Place, caller_pid: u32, caller_tid: u32,
+        begin: impl FnOnce(u64),
     ) {
         let id = KERNEL_PROGRAMS + self.named;
         self.named += 1;
         begin(id);
-        self.launches.insert(id, Launch::new(id, caller_pid, caller_tid));
+        self.launches.insert(id, Launch::new(id, place, caller_pid, caller_tid));
         let mut effects = Vec::new();
         self.advance_launches(kernel, &mut effects);
         self.undelivered.extend(effects);
