@@ -296,7 +296,7 @@ pub struct Parks {
     /// pass that re-polls parked `wait4`/`waitid` callers.
     children_dirty: bool,
     /// Processes whose exit is recorded but not yet announced to the parent
-    /// (SIGCHLD, or the SA_NOCLDWAIT auto-reap); see [`note_child_exited`].
+    /// (SIGCHLD, or the SA_NOCLDWAIT auto-reap); see [`note_process_ended`].
     exit_notices: Vec<u32>,
     /// Stops and continues that are not yet announced to the parent.
     stop_notices: Vec<StopNotice>,
@@ -445,6 +445,12 @@ impl Parks {
     pub(crate) fn owns_task(&self, pid: u32, tid: u32) -> bool {
         self.queue.iter().any(|sleeper| sleeper.pid == pid && sleeper.tid == tid)
             || self.completions.iter().any(|completion| completion.pid == pid && completion.tid == tid)
+    }
+
+    /// Whether a process ended that its parent was not told of yet. That can
+    /// be too early for a child that `posix_spawn` has not returned.
+    pub fn exits_unannounced(&self) -> bool {
+        !self.exit_notices.is_empty()
     }
 
     pub fn pending_completions(&self) -> usize {
@@ -1187,7 +1193,7 @@ impl Parks {
         for wakeup in self.queue.retire_process(pid) {
             self.forget(wakeup);
         }
-        self.completions.retain(|c| c.pid != pid);
+        self.completions.retain(|c| c.pid != pid || c.flags & wire::FLAG_ENDED != 0);
         self.held.retain(|held| held.pid != pid);
         self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
@@ -1431,7 +1437,8 @@ pub fn note_children_changed() {
     with(|p| p.note_children_changed());
 }
 
-/// A process's exit was just recorded. Its parent is told (SIGCHLD, or an
+/// The exit of process `pid`, a child of `parent`, was just recorded. The host
+/// learns of it with the next completions. The parent is told (SIGCHLD, or an
 /// SA_NOCLDWAIT/SIG_IGN auto-reap) by the kernel's next exit-notice pass,
 /// which always runs before any wait is re-decided, so a parent's `wait`
 /// never returns an exit whose SIGCHLD has not been generated (Linux's
@@ -1440,8 +1447,10 @@ pub fn note_children_changed() {
 /// WHY a queue and not an inline signal: the exit is recorded on the child's
 /// `Process`, which has no access to its parent; the pass runs where the
 /// process table is in hand.
-pub fn note_child_exited(pid: u32) {
+pub fn note_process_ended(pid: u32, parent: u32, status: i32) {
     with(|p| {
+        let flags = wire::FLAG_ENDED;
+        p.completions.push_back(Completion { generation: 0, pid, tid: parent, value: status, flags, remainder: None });
         p.exit_notices.push(pid);
         p.children_dirty = true;
     });
@@ -2172,7 +2181,7 @@ mod tests {
     }
 
     #[test]
-    fn process_exit_retires_its_child_waits_without_touching_live_waiters() {
+    fn process_exit_is_reported_and_retires_its_child_waits_without_touching_live_waiters() {
         use crate::wait_child::{ChildWait, P_ALL};
         use wasm_posix_shared::{signal::{SIGKILL, SIGTERM}, wait::WEXITED};
 
@@ -2196,11 +2205,15 @@ mod tests {
                 with(|parks| {
                     assert_eq!(parks.len(), 1);
                     assert!(!parks.cancel_task(42, 42), "dead image has no wait");
-                    assert!(parks.take_completions().is_empty());
                     assert!(parks.cancel_task(7, 7), "live waiter survives");
+                    // The host learns of the end first, also of a process that
+                    // is gone by then.
+                    parks.retire_process(42);
                     let done = parks.take_completions();
-                    assert_eq!(done.len(), 1);
-                    assert_eq!((done[0].generation, done[0].pid), (live, 7));
+                    assert_eq!(done.len(), 2);
+                    let status = signal.map_or(0, |signal| 128 + signal as i32);
+                    assert_eq!((done[0].flags, done[0].pid, done[0].value), (wire::FLAG_ENDED, 42, status));
+                    assert_eq!((done[1].generation, done[1].pid), (live, 7));
                 });
             }
         }

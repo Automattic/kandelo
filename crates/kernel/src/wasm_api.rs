@@ -4162,18 +4162,6 @@ pub extern "C" fn kernel_get_process_exit_signal(pid: u32) -> i32 {
     }
 }
 
-/// Return 1 after host exit acknowledgement, 0 before it, or -ESRCH for an
-/// absent/reaped process. This reads the existing kernel-owned publication
-/// bit; it does not create a host-side lifetime record or publish an exit.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_process_exit_published(pid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.process_exit_published(pid) {
-        Ok(published) => i32::from(published),
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Return the host-visible parent pid for a process, or -ESRCH if absent or
 /// still hidden inside an unpublished spawn transaction.
 #[unsafe(no_mangle)]
@@ -16675,6 +16663,10 @@ fn announce_exits() {
         return;
     }
     let mut deferred = Vec::new();
+    // Its memory is still there, but the process can be reaped from here on.
+    for &pid in &notices {
+        release_shared_of_ended(pid);
+    }
     for child in notices {
         // A default-ignored SIGCHLD is never queued (the generation discards
         // it, `SignalState::raise_internal`), so it cannot linger as a
@@ -16695,9 +16687,20 @@ fn announce_exits() {
     crate::wait_park::requeue_exit_notices(deferred);
 }
 
-/// Revisit child waits if the signal sweep recorded a new stop.
+/// Publish the last stores of process `pid`, which ended, to what it shares, and
+/// give that up.
+fn release_shared_of_ended(pid: u32) {
+    // A file that refuses them keeps its dirty pages, as with any writeback.
+    let _ = kernel_shared_mapping_sync_process(pid, crate::memory::sync_force::FORCED);
+    let released = kernel_shared_mapping_release_process(pid, 0, 1);
+    // It is only gone if its host removed it, which releases all it had.
+    assert!(released == 0 || released == -(Errno::ESRCH as i32), "releasing shared memory of {pid}: {released}");
+}
+
+/// Revisit child waits if the signal sweep recorded a new stop, or an exit.
 fn settle_parks() -> bool {
-    if crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() }) {
+    let stopped = crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() });
+    if stopped || crate::wait_park::with(|parks| parks.exits_unannounced()) {
         settle_child_waits();
     }
     crate::wait_park::with(|parks| parks.pending_completions() != 0)
@@ -18554,6 +18557,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     out_len: u32,
     max_records: u32,
 ) -> i32 {
+    use wasm_posix_shared::wait_completion_wire as wire;
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
@@ -18614,6 +18618,17 @@ pub extern "C" fn kernel_drain_wait_completions(
     // until this returns: release the finished calls' pins first.
     release_completed_retry_bindings();
     release_finished_epoll_waits();
+    for record in out[..drained as usize * wire::RECORD_BYTES].chunks_exact(wire::RECORD_BYTES) {
+        let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+        let pid = word(wire::PID_OFFSET);
+        // A program in a memory group counts until its Workers have stopped.
+        // Its host says so (`kernel_publish_process_exit`).
+        if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0
+            && !matches!(unsafe { &*PROCESS_TABLE.0.get() }.process_memory_group(pid), Ok(Some(_)))
+        {
+            kernel_publish_process_exit(pid);
+        }
+    }
     drained
 }
 

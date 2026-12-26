@@ -39,6 +39,7 @@ import {
   createKernelScratchTestInstance,
 } from "./support/kernel-scratch-instance";
 import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
+import { reportEnds } from "./support/ended-processes";
 
 const SIGCHLD = 17;
 const SIGTERM = 15;
@@ -58,6 +59,8 @@ interface TestChannel {
 interface SignalHarness {
   readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
   readonly implementations: Record<string, unknown>;
+  /** Have the kernel report that a process ended. */
+  readonly end: (pid: number, status: number) => void;
   readonly completeChannel: ReturnType<typeof vi.fn>;
   readonly onExit: ReturnType<typeof vi.fn>;
   readonly onKernelFatal: ReturnType<typeof vi.fn>;
@@ -119,6 +122,8 @@ function createWorkerHarness(
   implementations.kernel_get_parent_pid = () => 0;
   implementations.kernel_dequeue_signal = () => 0;
   implementations.kernel_drain_wakeup_events = () => 0;
+  implementations.kernel_wait_next_timeout_ns = () => -1n;
+  const { end } = reportEnds(implementations, kernelMemory, () => 0);
   implementations.kernel_take_process_timer_cleanup =
     emptyProcessTimerCleanup(kernelMemory);
 
@@ -157,6 +162,7 @@ function createWorkerHarness(
   return {
     worker,
     implementations,
+    end,
     completeChannel,
     onExit,
     onKernelFatal,
@@ -195,7 +201,6 @@ function mutableState(harness: SignalHarness) {
       Array<{ channel: TestChannel; pid: number }>
     >;
     currentHandlePid: number;
-    hostReaped: Set<number>;
   };
 }
 
@@ -441,19 +446,17 @@ describe("signal delivery to a process blocked in accept()", () => {
     let exited = false;
     harness.implementations.kernel_generate_host_signal = () => {
       exited = true;
+      harness.end(pid, 128 + SIGTERM);
       return 0;
     };
     harness.implementations.kernel_get_process_exit_signal = () => {
-      if (!exited) return -1;
-      // A waiting parent may synchronously consume the zombie during host
-      // teardown. Model the kernel's truthful result after that exact reap.
-      return state.hostReaped.has(pid) ? -ESRCH : SIGTERM;
+      // A parent that waited has reaped it.
+      return exited ? -ESRCH : -1;
     };
     harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
 
     harness.worker.testAuthority.sendSignalForTest(pid, SIGTERM);
 
-    expect(state.hostReaped.has(pid)).toBe(true);
     expect(harness.onExit).toHaveBeenCalledWith(pid, 128 + SIGTERM);
     expect(pickSignalTarget).not.toHaveBeenCalled();
   });

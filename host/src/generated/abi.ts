@@ -583,6 +583,7 @@ export const WAIT_COMPLETION_FLAGS = {
   cancelled: 2,
   published: 4,
   continued: 8,
+  ended: 16,
 } as const;
 
 export const POLL_EVENTS = {
@@ -868,7 +869,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 92 as const;
+export const HOST_ADAPTER_VERSION = 93 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -947,7 +948,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_get_fd_path",
   "kernel_get_parent_pid",
   "kernel_get_process_exec_generation",
-  "kernel_get_process_exit_published",
   "kernel_get_process_exit_signal",
   "kernel_get_process_state",
   "kernel_get_socket_timeout_ms",

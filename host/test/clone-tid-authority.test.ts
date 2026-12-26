@@ -26,6 +26,7 @@ import {
 import { installKernelWorkerTestScratch, emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { reportEnds } from "./support/ended-processes";
 
 const PID = 47;
 const KERNEL_TID = 318;
@@ -117,8 +118,6 @@ function makeCloneHarness(
     currentHandlePid: 0,
     activeChannels: [channel],
     channelTids: new Map<string, number>(),
-    execHandoffPids: new Set<number>(),
-    hostReaped: new Set<number>(),
     processes: new Map([[PID, {
       pid: PID,
       execGeneration: 0n,
@@ -133,26 +132,28 @@ function makeCloneHarness(
   );
   const create = threads.kernel_thread_create.getMockImplementation()!;
   threads.kernel_thread_create.mockImplementation((...request) => refusal ? -refusal : create(...request));
+  const kernelExports: Record<string, unknown> = {
+    ...threads,
+    kernel_drain_wakeup_events: vi.fn(() => 0),
+    kernel_get_process_exit_signal: vi.fn(() => -1),
+    kernel_get_process_state: vi.fn(() => 0),
+    kernel_get_process_exec_generation: getExecGeneration,
+    kernel_get_parent_pid: vi.fn(() => 1),
+    kernel_mark_process_failed: markProcessSignaled,
+    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
+    kernel_set_current_tid: vi.fn(() => 0),
+    kernel_thread_exit: notifyThreadExit,
+    kernel_validate_task: vi.fn(() => 0),
+    kernel_wait_next_timeout_ns: () => -1n,
+  };
+  reportEnds(kernelExports, kernelMemory, () => 1);
   installKernelWorkerTestScratch(
     worker as unknown as Record<string, unknown>,
     kernelMemory,
     128,
     pointerWidth,
     {
-      kernelExports: {
-        ...threads,
-        kernel_drain_wakeup_events: vi.fn(() => 0),
-        kernel_get_process_exit_signal: vi.fn(() => -1),
-        kernel_get_process_state: vi.fn(() => 0),
-        kernel_get_process_exec_generation: getExecGeneration,
-        kernel_get_parent_pid: vi.fn(() => 1),
-        kernel_mark_process_failed: markProcessSignaled,
-        kernel_publish_process_exit: vi.fn(() => 0),
-        kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
-        kernel_set_current_tid: vi.fn(() => 0),
-        kernel_thread_exit: notifyThreadExit,
-        kernel_validate_task: vi.fn(() => 0),
-      },
+      kernelExports,
     },
   );
 
@@ -215,8 +216,6 @@ function makeChannelOwnershipHarness() {
     currentHandlePid: 0,
     activeChannels: [mainChannel],
     channelTids: new Map<string, number>(),
-    execHandoffPids: new Set<number>(),
-    hostReaped: new Set<number>(),
     processes: new Map([
       [PID, {
         pid: PID,

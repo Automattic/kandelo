@@ -51,7 +51,6 @@ interface ReadinessState {
       readonly readinessTimeoutMs?: number;
     };
   }>;
-  readonly hostReaped: Set<number>;
   readonly pendingCancels: Set<TestChannel>;
   readonly pendingPollRetries: Map<TestChannel, unknown>;
   readonly pendingSelectRetries: Map<TestChannel, unknown>;

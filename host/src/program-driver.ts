@@ -139,8 +139,9 @@ export class ProgramDriver<Info extends ProgramImage> {
   readonly #endings = new Map<number, Ending<Info>>();
   /** Also remembers images that are gone, so that none ends twice. */
   readonly #byImage = new WeakMap<Info, Ending<Info>>();
-  /** Children the kernel has created whose image is not registered yet. */
-  readonly #launching = new Set<number>();
+  /** Children the kernel has created whose image is not registered yet, with
+   * their exit status if they ended. */
+  readonly #launching = new Map<number, { status?: number; unstarted?: boolean }>();
   readonly #timers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Reports made while effects are being performed. */
   readonly #reports: Uint8Array[] = [];
@@ -206,12 +207,20 @@ export class ProgramDriver<Info extends ProgramImage> {
 
   /**
    * The kernel created child `pid`, whose image will be registered later. A
-   * signal can end it before that. The kernel then reports an exit that
-   * nothing here can end; it is published all the same, or whoever waits
-   * for it waits forever.
+   * signal can end it before that. Its launch then finds out, and either ends
+   * the image or calls `unstarted`.
    */
   launching(pid: number): void {
-    this.#launching.add(pid);
+    this.#launching.set(pid, {});
+  }
+
+  /** Child `pid` gets no image. Its exit is published all the same, now or
+   * when it comes, or whoever waits for it waits forever. */
+  unstarted(pid: number): void {
+    const launching = this.#launching.get(pid);
+    if (launching === undefined) return;
+    launching.unstarted = true;
+    if (launching.status !== undefined) void this.exited(pid, launching.status);
   }
 
   launched(pid: number): void {
@@ -226,10 +235,12 @@ export class ProgramDriver<Info extends ProgramImage> {
     image: Info | undefined = this.#host.current(pid),
   ): Promise<void> {
     if (image === undefined) {
-      if (this.#launching.delete(pid)) {
+      const launching = this.#launching.get(pid);
+      if (launching?.unstarted) {
+        this.#launching.delete(pid);
         this.#host.publishExit(pid, undefined, status);
         this.#host.onDetached(pid);
-      }
+      } else if (launching) launching.status = status;
       return;
     }
     await this.#end(pid, image, reason, { a: REASON.exited, b: status });

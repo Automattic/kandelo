@@ -39,7 +39,7 @@ import { processMetadataText, type ProcessMetadataEntry } from "./process-metada
 import type { ProgramDriver } from "./program-driver";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
-import { hostProcessFailureExitStatus, signalExitStatus } from "./trap-signals";
+import { hostProcessFailureExitStatus } from "./trap-signals";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { WorkerHandle } from "./worker-adapter";
 import type { CentralizedWorkerInitMessage } from "./worker-protocol";
@@ -379,10 +379,11 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     });
   }
 
-  /** Let the Worker run, unless the process ended first. */
+  /** Let the Worker run, unless the process ended first. Resolves to the exit
+   * status then. */
   async #run(
     pid: number, { image, worker, hostImports }: Prepared<Image>, { starting, refused, failed }: StartHooks,
-  ): Promise<"running" | "dead"> {
+  ): Promise<"running" | number> {
     const kernel = this.#kernel;
     const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, image.memory));
     const cancel = () => {
@@ -391,7 +392,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     };
     if (state !== "running") {
       cancel();
-      if (state === "dead") return "dead";
+      if (state !== "stale") return state;
       throw new Error(`Pid ${pid} changed generation before its Worker started`);
     }
     try {
@@ -403,16 +404,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (!failed(error)) kernel.processCouldNotStart(pid);
       return "running";
     }
-    // Its process ended in between, and sealed it.
+    // Its process ended in between, and sealed it. That end has its status.
     cancel();
-    return "dead";
-  }
-
-  /** A child ended before its Worker started. Its parent still waits for it. */
-  async #endedUnstarted(pid: number, image: Image): Promise<void> {
-    const signal = await retryKernelEntryResult(() => this.#kernel.finalizePendingChildTermination(pid));
-    await this.#host.programs.exited(
-      pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", image);
+    return 0;
   }
 
   // ── The first program ─────────────────────────────────────────────────────
@@ -468,7 +462,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       const outcome = await this.#run(pid, prepared, { failed: (error) => { refusal = { error }; return true; } });
       if (refusal) throw refusal.error;
       started = {};
-      if (outcome === "dead") await this.#endedUnstarted(pid, prepared.image);
+      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, prepared.image);
       return pid;
     } catch (error) {
       started.hostImports?.close();
@@ -708,8 +702,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       const outcome = await this.#run(pid, prepared, {
         failed: (error) => host.failStart(pid, worker, "posix_spawn Worker start", error),
       });
-      ended = outcome === "dead";
-      if (ended) await this.#endedUnstarted(pid, image);
+      if (outcome !== "running") {
+        ended = true;
+        await host.programs.exited(pid, outcome, undefined, image);
+      }
     } catch (error) {
       console.error(`[kernel-worker] starting pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
       if (ended) return;
@@ -717,6 +713,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       await host.programs.abandoned(pid, prepared?.image ?? { memory, memoryLease });
       if (externrefs) host.externrefs.releaseGeneration(externrefs);
       host.programs.launching(pid);
+      host.programs.unstarted(pid);
       kernel.processCouldNotStart(pid);
     } finally {
       launch.release?.();
@@ -745,11 +742,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (removed) {
         await host.programs.enterKernel(() => kernel.deactivateProcess(pid));
         host.childTakenBack(pid);
-      } else if (forked?.child) {
-        await this.#endedUnstarted(pid, forked.child.image);
-      } else {
+      } else if (!forked?.child) {
         if (!forked) host.childStarts(parentPid!, pid);
-        await host.programs.enterKernel(() => kernel.finalizePendingChildTermination(pid));
+        host.programs.unstarted(pid);
       }
     } catch (error) {
       console.error(`[kernel-worker] giving up pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
@@ -828,13 +823,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     host.exited(pid, status);
   }
 
-  /** Finish the exec of an image whose Worker the kernel may have refused. */
-  async #handOver(pid: number, prepared: Prepared<Image>, hooks: StartHooks): Promise<"running" | "dead"> {
-    const outcome = await this.#run(pid, prepared, hooks);
-    this.#kernel.finishProcessExecHandoff(pid);
-    return outcome;
-  }
-
   /** Exec of an ordinary program by an ordinary program. */
   async #replace({ pid, old: oldImage, program, fresh }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
@@ -850,19 +838,19 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       externrefs = host.externrefs.replaceGeneration(old.externrefGeneration);
       if (!detached) throw new Error("failed to detach the discarded address space");
       await host.programs.replaced(pid, old, mainLeaves);
-      const signal = await retryKernelEntryResult(() => {
-        const signal = kernel.finalizeExecHandoffTermination(pid);
-        if (signal <= 0) {
+      const ended = await retryKernelEntryResult(() => {
+        const ended = kernel.processExitStatus(pid);
+        if (ended === undefined) {
           kernel.registerProcess(pid, memory, [channelOffset], { preserveProcessState: true, ptrWidth });
         }
-        return signal;
+        return ended;
       });
-      if (signal > 0) {
+      if (ended !== undefined) {
         memoryLease.release();
         released = true;
         host.externrefs.releaseGeneration(externrefs);
         externrefs = undefined;
-        await host.programs.exited(pid, signalExitStatus(signal), "signal", old);
+        await host.programs.exited(pid, ended, undefined, old);
         return;
       }
       registered = true;
@@ -879,14 +867,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       await host.programs.succeeded(pid, old);
       // The Worker of the old image had its own listeners.
       host.listen(worker, pid);
-      const outcome = await this.#handOver(pid, prepared, {
+      const outcome = await this.#run(pid, prepared, {
         failed: (error) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
-      if (outcome === "dead") {
-        const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(pid));
-        await host.programs.exited(
-          pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", image);
-      }
+      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, image);
     } catch (error) {
       prepared?.hostImports.close();
       if (externrefs) host.externrefs.releaseGeneration(externrefs);
@@ -928,15 +912,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
       if (!detached) throw new Error("failed to detach the discarded address space");
       await host.programs.replaced(pid, old, mainLeaves);
-      const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(pid));
-      if (signal > 0) {
-        await host.programs.exited(pid, signalExitStatus(signal), "signal", old);
+      const ended = await retryKernelEntryResult(() => kernel.processExitStatus(pid));
+      if (ended !== undefined) {
+        await host.programs.exited(pid, ended, undefined, old);
         return;
       }
       // The group admits this exact committed image, constructs its backing
       // if this is its first launch, and starts the root Worker.
       await host.grouped()!.launch(pid, memoryGroup, targetBytes, targetModule, argv, envp, kernel.processLimits, secureExec, true, true);
-      kernel.finishProcessExecHandoff(pid);
       await retire();
     } catch (error) {
       // The group filled or was sealed after the decision, or the host
@@ -968,12 +951,12 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       superseded = session.supersede(pid);
       if (!superseded) throw new Error(`Exec pid ${pid} lost its grouped image during commit`);
       const { secureExec } = await kernel.supersedeMemoryGroupImageForExec(pid);
-      const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(pid));
-      if (signal > 0) {
+      const ended = await retryKernelEntryResult(() => kernel.processExitStatus(pid));
+      if (ended !== undefined) {
         // The grouped image retires, and its exit is published, as a group's.
         memoryLease.release();
         superseded.restore();
-        host.exited(pid, signalExitStatus(signal));
+        host.exited(pid, ended);
         return;
       }
       await retryKernelEntryResult(() => kernel.registerProcess(
@@ -991,14 +974,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // its group without touching that.
       await superseded.retire();
       host.listen(worker, pid);
-      const outcome = await this.#handOver(pid, prepared, {
+      const outcome = await this.#run(pid, prepared, {
         failed: (error) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
-      if (outcome === "dead") {
-        const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(pid));
-        await host.programs.exited(
-          pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", image);
-      }
+      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, image);
     } catch (error) {
       prepared?.hostImports.close();
       if (externrefs) host.externrefs.releaseGeneration(externrefs);
@@ -1066,9 +1045,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   /** Whether the child ended while its Worker could not run yet, as a stopped
    * one can. Its parent then waits for it. */
   async #endedOnTheWay({ pid, forked }: KernelLaunch<Image>): Promise<boolean> {
-    if (!forked!.child || await retryKernelEntryResult(() => this.#kernel.isProcessExecutionActive(pid))) return false;
-    await this.#endedUnstarted(pid, forked!.child.image);
-    return true;
+    return forked!.child !== undefined
+      && !await retryKernelEntryResult(() => this.#kernel.isProcessExecutionActive(pid));
   }
 
   /** Give back what the launch of a child made. */
@@ -1131,9 +1109,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
           `Fork child ${pid} Worker could not start: ${formatHostErrorDiagnostic(error)}`, { cause: error })),
         failed: () => true,
       });
-      if (outcome === "dead") {
+      if (outcome !== "running") {
         replay.cancel(new Error(`Fork child ${pid} exited before Worker launch`));
-        await this.#endedUnstarted(pid, image);
+        await host.programs.exited(pid, outcome, undefined, image);
         return true;
       }
       await replay.waitUntilReady();
@@ -1174,7 +1152,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         launch, memory, channelOffset, { ptrWidth, borrowedAddressSpace: true });
       if (!await retryKernelEntryResult(() => kernel.isProcessExecutionActive(pid))) {
         await this.#abandonForked(launch, { memory, memoryLease }, new Error(`Vfork child ${pid} ended`));
-        await retryKernelEntryResult(() => kernel.finalizePendingChildTermination(pid));
+        host.programs.unstarted(pid);
         this.#launches.delete(id);
         host.programs.launchFact({ kind: PROGRAM_CONTROL.facts.returned, program: id, a: 1 });
         return false;
@@ -1217,9 +1195,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         },
         failed: () => true,
       });
-      if (outcome === "dead") {
+      if (outcome !== "running") {
         replay.cancel(new Error(`Vfork child ${pid} exited before Worker launch`));
-        await this.#endedUnstarted(pid, image);
+        await host.programs.exited(pid, outcome, undefined, image);
         return false;
       }
       await replay.waitUntilReady();

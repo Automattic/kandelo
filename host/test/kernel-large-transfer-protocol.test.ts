@@ -244,7 +244,6 @@ function makeTransferHarness(
       channels: [channel],
       ptrWidth: pointerWidth,
     }]]),
-    hostReaped: new Set(),
     sharedMmapBackings: new Map(),
     relistenBatchSize: 64,
     relistenCount: 0,

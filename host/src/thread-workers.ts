@@ -274,7 +274,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     try {
       const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, memory));
       if (state === "stale") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
-      if (state === "dead" || !worker.start()) {
+      if (state !== "running" || !worker.start()) {
         forkHostImports.close();
         void end();
       }

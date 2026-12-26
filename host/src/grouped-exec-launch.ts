@@ -97,7 +97,6 @@ export async function startGroupedExecWorker(options: GroupedExecWorkerOptions):
           { terminationProvesQuiescence: options.terminationProvesQuiescence, retireHostReferences: () => ownership.disposeReferences() }));
         replacement = ownership;
       },
-      finishHandoff: () => kernel.finishProcessExecHandoff(request.pid),
       joinReplacement: async () => {
         // Rust requests this native join only after the exact stop fence.
         // Node terminate() can report 1; the runtime-exit callback must not
