@@ -16,7 +16,6 @@
  * Tests skip when:
  *   - dash + mariadbd binaries aren't built/cached
  *   - cached binaries' `__abi_version` doesn't match the running kernel
- *     (i.e. the binaries-abi-v7 release hasn't been cut + fetched yet)
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";

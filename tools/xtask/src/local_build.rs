@@ -3,7 +3,7 @@ use crate::vfs_products::product_manifest::{
     CatalogWriteMode, VfsArchitectureV1, VfsProductCatalogEntryV1, VfsProductManifestV1,
     parse_product_manifest_bytes, validate_product_catalog_entries, write_or_check_product_catalog,
 };
-use crate::archive_extract_member::rename_no_replace;
+use crate::rename_no_replace::rename_no_replace;
 use crate::build_deps::{
     LocalBuildDisposition, MaterializedProgramMemberV1, PackageNodeReceiptV1,
     ProgramPackageIndex, Registry, ResolvedDependencyGraph, ResolvedDependencyNode,

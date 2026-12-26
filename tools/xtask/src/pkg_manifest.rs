@@ -2644,7 +2644,7 @@ revision = 1
     }
 
     fn provenance_fixture(label: &str) -> (DepsManifest, PathBuf, String) {
-        let dir = overlay_fixture_dir(label, EXAMPLE, None);
+        let dir = package_fixture_dir(label, EXAMPLE);
         write_provenance_build_toml(&dir, &provenance_git_inputs());
         let manifest = DepsManifest::load(&dir.join("package.toml")).unwrap();
         let key = "a".repeat(64);
@@ -2710,7 +2710,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 [license]
 spdx = "BSD-3-Clause"
 "#;
-        let dir = overlay_fixture_dir("source-cache-provenance", source, None);
+        let dir = package_fixture_dir("source-cache-provenance", source);
         write_provenance_build_toml(&dir, &provenance_git_inputs());
         let manifest = DepsManifest::load(&dir.join("package.toml")).unwrap();
         let key = "e".repeat(64);
@@ -2870,7 +2870,7 @@ spdx = "BSD-3-Clause"
 
     #[test]
     fn packages_without_git_inputs_never_get_a_provenance_marker() {
-        let dir = overlay_fixture_dir("cache-provenance-empty", EXAMPLE, None);
+        let dir = package_fixture_dir("cache-provenance-empty", EXAMPLE);
         let manifest = DepsManifest::load(&dir.join("package.toml")).unwrap();
         let key = "d".repeat(64);
         let canonical = dir.join(format!("zlib-cache-{key}"));
@@ -4507,19 +4507,14 @@ wasm = "b/tool.wasm"
         );
     }
 
-    /// Helper for the overlay tests: write `package.toml` and
-    /// (optionally) `package.pr.toml` into a fresh tempdir and return
-    /// the dir.
-    fn overlay_fixture_dir(label: &str, base: &str, overlay: Option<&str>) -> PathBuf {
+    /// Write `package.toml` into a fresh tempdir and return the dir.
+    fn package_fixture_dir(label: &str, base: &str) -> PathBuf {
         let dir = std::env::temp_dir()
-            .join("wpk-xtask-pr-overlay")
+            .join("wpk-xtask-package-fixture")
             .join(format!("{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("package.toml"), base).unwrap();
-        if let Some(o) = overlay {
-            std::fs::write(dir.join("package.pr.toml"), o).unwrap();
-        }
         dir
     }
 
