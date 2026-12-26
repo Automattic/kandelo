@@ -262,11 +262,9 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
   expect(rootResult.forkCounts).toHaveLength(2);
   expect(rootResult.forkCounts.at(-1)).toBe("2");
 
-  const expectedCapacityErrors = runtimeErrors.filter((message) =>
-    /fork worker launch failed: ProcessMemoryRefusedError/.test(message)
-  );
-  expect(expectedCapacityErrors).toHaveLength(2);
-  expect(runtimeErrors).toEqual(expectedCapacityErrors);
+  // The kernel refuses the root program's forks their memory. That is an
+  // ordinary ENOMEM for the program, not an error of the host.
+  expect(runtimeErrors).toEqual([]);
 });
 
 test("Ruby raises SystemStackError when a fiber overflows its stack", async ({
