@@ -1,0 +1,52 @@
+# llvm-objcopy: keep what Kandelo's loader needs when stripping
+#
+# Purpose: `strip` (llvm-objcopy running as strip) keeps a WebAssembly
+# module's `dylink.0` section and its `kandelo.` sections.
+#
+# Reason: `strip` with no options removed every custom section but
+# `metadata.code.*`. In Kandelo these sections hold what the kernel and the
+# loader read to run a file: the libraries it needs, its ABI stamp and its
+# fork data. A stripped program that uses shared libraries failed to start with
+# ENOEXEC, so the shell tried to run it as a script and reported a syntax
+# error. A stripped shared library could not be loaded. OpenLDAP's
+# `make install` strips its programs, as `install -s` does in many projects.
+#
+# Justification: strip removes symbols and debugging data, and leaves a file
+# that runs, on ELF systems and macOS alike: it keeps the dynamic section and
+# the notes there. An option such as --keep-section would have to be passed by
+# every project that calls strip. `name`, `producers` and debug sections are
+# still removed. host/test/clang-in-guest.test.ts strips a program and its library
+# and runs them.
+#
+# Exit: drop the `dylink.0` part when LLVM's llvm-objcopy keeps that section.
+# The `kandelo.` part is Kandelo's own.
+#
+# @suggest-upstream
+#
+# Upstream: llvm-project, tag llvmorg-23.1.3 (LLVM 23.1.3).
+--- a/llvm/lib/ObjCopy/wasm/WasmObjcopy.cpp
++++ b/llvm/lib/ObjCopy/wasm/WasmObjcopy.cpp
+@@ -28,6 +28,13 @@
+ static bool isEngineInterpretedSection(const Section &Sec) {
+   return Sec.SectionType != llvm::wasm::WASM_SEC_CUSTOM ||
+          Sec.Name.starts_with("metadata.code.");
++}
++
++// What a loader reads to run the module: its dynamic-linking information, as
++// an ELF file's dynamic section, and Kandelo's program data.
++static bool isLoaderSection(const Section &Sec) {
++  return Sec.SectionType == llvm::wasm::WASM_SEC_CUSTOM &&
++         (Sec.Name == "dylink.0" || Sec.Name.starts_with("kandelo."));
+ }
+ 
+ static Error dumpSectionToFile(StringRef SecName, StringRef Filename,
+@@ -68,7 +75,8 @@
+ 
+   if (Config.StripAll) {
+     RemovePred = [RemovePred](const Section &Sec) {
+-      return RemovePred(Sec) || !isEngineInterpretedSection(Sec);
++      return RemovePred(Sec) ||
++             !(isEngineInterpretedSection(Sec) || isLoaderSection(Sec));
+     };
+   }
+ 

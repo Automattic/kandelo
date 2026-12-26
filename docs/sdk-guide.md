@@ -1965,8 +1965,10 @@ offsets can be compared with `objdump` output. Object files from `cc -c`
 are not instrumented, so `objdump` reads them completely.
 
 **Stripping.** `strip` (`llvm-objcopy` in strip mode) removes debug, `name`
-and `producers` sections and keeps the `kandelo.*` sections, including the
-`kandelo.abi.contract` stamp; a stripped program loads as before.
+and `producers` sections. It keeps `dylink.0` and the `kandelo.*` sections,
+which name the libraries a file needs and hold its ABI stamp and fork data, so
+a stripped program or shared library loads as before. The build machine's own
+`llvm-strip` removes them; pass it `--strip-debug`.
 `wasm-tools strip` removes every custom section except `name` by default,
 including the ABI stamp and the fork-instrumentation metadata. The kernel
 then runs the program as an unstamped legacy binary, with a warning. Use
