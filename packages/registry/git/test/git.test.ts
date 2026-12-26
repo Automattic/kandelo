@@ -26,9 +26,8 @@ import { FetchNetworkBackend } from "../../../../host/src/networking/fetch-backe
 import { TlsNetworkBackend } from "../../../../host/src/networking/tls-network-backend";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { HostFileSystem } from "../../../../host/src/vfs/host-fs";
+import { HostDirectories } from "../../../../host/src/vfs/host-directories";
 import { NodeTimeProvider } from "../../../../host/src/vfs/time";
-import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 
 const gitBinary = tryResolveBinary("programs/git/git.wasm");
 const gitRemoteHttpBinary = tryResolveBinary(
@@ -54,19 +53,9 @@ const hasGit = !!gitBinary && hasWpkForkExports(gitBinary);
 const hasGitRemoteHttp =
   !!gitRemoteHttpBinary && hasWpkForkExports(gitRemoteHttpBinary);
 
-function createOwnedGuestIo(root: string): VirtualPlatformIO {
+function createOwnedGuestIo(root: string): HostDirectories {
   mkdirSync(root, { recursive: true });
-  // WHY: the random root is exclusively owned by this test for the complete
-  // guest lifetime, so git can append.
-  return new VirtualPlatformIO(
-    [
-      {
-        mountPoint: "/",
-        backend: new HostFileSystem(root),
-      },
-    ],
-    new NodeTimeProvider(),
-  );
+  return new HostDirectories([{ mountPoint: "/", hostPath: root }], new NodeTimeProvider());
 }
 
 // Git config via environment

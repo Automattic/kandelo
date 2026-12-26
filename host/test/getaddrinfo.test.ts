@@ -3,7 +3,7 @@ import { lookup } from "node:dns";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { FetchNetworkBackend } from "../src/networking/fetch-backend";
 import { TcpNetworkBackend } from "../src/networking/tcp-backend";
 

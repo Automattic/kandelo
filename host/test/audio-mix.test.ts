@@ -14,7 +14,7 @@ import {
   readProducerPosition,
   type PcmTransportDescriptor,
 } from "../src/audio/pcm-transport";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { resolveBinary } from "../src/binary-resolver";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";

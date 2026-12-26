@@ -2256,8 +2256,8 @@ fn reject_fixed_persistence_mutation() -> Result<(), Errno> {
 
 /// Registry of *foreign* mount prefixes: the canonical mount points of every
 /// other filesystem still mounted under `/` after the host hands `/` to the
-/// overlay (for example `/var/lib/kandelo-tests/runner` session-seed host mounts and extra
-/// `HostFileSystem` mounts). As the sole `/` authority the overlay would
+/// overlay (for example `/var/lib/kandelo-tests/runner` session-seed trees and extra
+/// host mounts). As the sole `/` authority the overlay would
 /// otherwise greedily claim these sibling paths and shadow the real mount, so
 /// `owns_path` returns false for any path at or under a registered prefix and
 /// the syscall falls through to that mount.

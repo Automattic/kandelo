@@ -3053,8 +3053,8 @@ pub extern "C" fn kernel_set_machine_usage(
 
 /// Register the set of *foreign* mount prefixes still mounted under `/` after
 /// the host hands `/` ownership to the overlay (for example `/var/lib/kandelo-tests/runner`
-/// session-seed host mounts and extra `HostFileSystem` mounts). `ptr..len` is a NUL-separated list of canonical absolute mount
-/// points in kernel Wasm memory. The overlay must not claim paths at or under
+/// session-seed host mounts and extra host mounts). `ptr..len` is a
+/// NUL-separated list of canonical absolute mount points in kernel Wasm memory. The overlay must not claim paths at or under
 /// these prefixes — they belong to a sibling filesystem and must fall through
 /// to the host mount. The host calls this once at boot, after loading the
 /// image and before enabling rootfs authority. Returns the number of
@@ -5558,85 +5558,6 @@ pub extern "C" fn kernel_generate_host_signal(pid: u32, signum: u32) -> i32 {
         );
     }
     0
-}
-
-/// Get the CWD for a specific process.
-///
-/// A zero capacity queries the complete byte length without dereferencing the
-/// pointer. A positive short capacity returns `-ERANGE` without writing.
-/// Otherwise this writes the complete CWD and returns its byte length.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_cwd(pid: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => unsafe {
-            crate::complete_copy::copy_complete_bytes(&proc.cwd, buf_ptr, buf_len)
-        },
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Get the file path for an fd in a specific process.
-/// Used by the host to resolve fexecve fd paths.
-///
-/// The zero-capacity query and complete-or-`ERANGE` copy contract matches
-/// `kernel_get_cwd`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fd_path(pid: u32, fd: i32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    kernel_copy_fd_path(pid, fd, buf_ptr, buf_len, false)
-}
-
-/// Get the directory path for a dirfd in a specific process.
-///
-/// Relative `execveat` and *at-style host lookups must prove that their base
-/// descriptor is a directory before joining its path. This has the same
-/// zero-capacity query and complete-or-`ERANGE` copy contract as
-/// `kernel_get_fd_path`, but returns `-ENOTDIR` for another file type.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_dirfd_path(
-    pid: u32,
-    fd: i32,
-    buf_ptr: *mut u8,
-    buf_len: u32,
-) -> i32 {
-    kernel_copy_fd_path(pid, fd, buf_ptr, buf_len, true)
-}
-
-fn kernel_copy_fd_path(
-    pid: u32,
-    fd: i32,
-    buf_ptr: *mut u8,
-    buf_len: u32,
-    require_directory: bool,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => match proc.fd_table.get(fd) {
-            Ok(entry) => {
-                let ofd_idx = entry.ofd_ref.0;
-                match proc.ofd_table.get(ofd_idx) {
-                    Some(ofd) => {
-                        if require_directory && ofd.file_type != FileType::Directory {
-                            return -(Errno::ENOTDIR as i32);
-                        }
-                        if ofd.path.is_empty() {
-                            return -(Errno::ENOENT as i32);
-                        }
-                        unsafe {
-                            crate::complete_copy::copy_complete_bytes(
-                                &ofd.path,
-                                buf_ptr,
-                                buf_len,
-                            )
-                        }
-                    }
-                    None => -(Errno::EBADF as i32),
-                }
-            }
-            Err(e) => -(e as i32),
-        },
-        None => -(Errno::ESRCH as i32),
-    }
 }
 
 /// Return 1 when `fd` names a live descriptor in `pid`, 0 when it does not,

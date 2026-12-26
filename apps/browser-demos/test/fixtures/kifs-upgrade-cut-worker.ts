@@ -4,7 +4,6 @@ import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
 import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 import { inspectOpfsJournalBinding } from "../../../../host/src/vfs/opfs-journal-binding";
 import { runUpgradeOwner, type OwnerAction, type StorageBoundary } from "../../../../host/test/fixtures/kifs-upgrade-cuts";
 
@@ -33,7 +32,7 @@ self.onmessage = async ({ data }: MessageEvent<{
       const image = await data.base.createSyncAccessHandle();
       const worker = new CentralizedKernelWorker(
         { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 },
-        new VirtualPlatformIO([], new BrowserTimeProvider()),
+        new BrowserTimeProvider(),
       );
       try {
         configureRootfsOverlayFromImage(worker, {

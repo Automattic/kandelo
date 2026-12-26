@@ -3,6 +3,7 @@
 //! smoke fixture and short, single-process build commands, which may have
 //! threads (`tasks`). Reaching any unimplemented import fails the run.
 
+mod directories;
 mod tasks;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,7 +17,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::mem::offset_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -52,7 +53,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -123,6 +124,8 @@ fn main() -> Result<()> {
 struct Startup {
     argv: Vec<Vec<u8>>,
     env: Vec<Vec<u8>>,
+    /// Guest path and directory of this machine.
+    mounts: Vec<(String, PathBuf)>,
 }
 
 impl Startup {
@@ -133,6 +136,7 @@ impl Startup {
                 .context("guest command metadata must be UTF-8")
         });
         let mut env = Vec::new();
+        let mut mounts = Vec::new();
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -145,6 +149,14 @@ impl Startup {
                         "expected --env KEY=VALUE"
                     );
                     env.push(entry.as_bytes().to_vec());
+                }
+                Some("--mount") => {
+                    let entry = args.next().transpose()?.context("missing --mount value")?;
+                    let (path, directory) = entry
+                        .split_once('=')
+                        .filter(|(path, _)| path.len() > 1 && path.starts_with('/'))
+                        .context("expected --mount /GUEST/PATH=DIRECTORY")?;
+                    mounts.push((path.to_owned(), PathBuf::from(directory)));
                 }
                 _ => bail!(USAGE),
             }
@@ -173,7 +185,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env })
+        Ok(Self { argv, env, mounts })
     }
 }
 
@@ -236,6 +248,7 @@ struct KernelHost {
     /// The file behind `PROGRAM_HANDLE`.
     program: Vec<u8>,
     image: Vec<u8>,
+    directories: directories::Directories,
     process: u32,
     clock_start: Instant,
     /// By thread id.
@@ -333,6 +346,7 @@ fn link_kernel(
         },
     )?;
     link_program_file(&mut linker)?;
+    directories::link(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",
@@ -439,14 +453,15 @@ fn link_kernel(
 }
 
 /// Let the kernel read the program this runner starts, which is a file here
-/// and in no file system of the guest.
+/// and in no file system of the guest. Every other handle is one of
+/// `directories`.
 fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
     linker.func_wrap(
         "env",
         "host_fstat",
         |caller: Caller<'_, KernelHost>, handle: i64, out: u32| -> i32 {
             if handle != PROGRAM_HANDLE {
-                return -(Errno::EBADF as i32);
+                return directories::fstat(&caller, handle, out);
             }
             let host = caller.data();
             let mut stat = [0u8; size_of::<WasmStat>()];
@@ -471,7 +486,7 @@ fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
          hi: i32|
          -> i32 {
             if handle != PROGRAM_HANDLE {
-                return -(Errno::EBADF as i32);
+                return directories::pread(&caller, handle, out, len, lo, hi);
             }
             let host = caller.data();
             let start = (i64::from(hi) << 32 | i64::from(lo)) as usize;
@@ -483,13 +498,16 @@ fn link_program_file(linker: &mut Linker<KernelHost>) -> Result<()> {
             }
         },
     )?;
-    linker.func_wrap("env", "host_close", |handle: i64| -> i32 {
-        if handle == PROGRAM_HANDLE {
-            0
-        } else {
-            -(Errno::EBADF as i32)
-        }
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_close",
+        |mut caller: Caller<'_, KernelHost>, handle: i64| -> i32 {
+            if handle == PROGRAM_HANDLE {
+                return 0;
+            }
+            directories::close(&mut caller, handle)
+        },
+    )?;
     Ok(())
 }
 
@@ -540,6 +558,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             guest: None,
             program: guest_bytes,
             image: image.to_vec(),
+            directories: Default::default(),
             process: 0,
             clock_start: Instant::now(),
             task_cpu: BTreeMap::new(),
@@ -582,15 +601,42 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         "load image",
         load.call(&mut store, (length as u32, (length >> 32) as u32))?,
     )?;
+    let scratch = kernel
+        .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
+        .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
+    ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+    let mut prefixes = Vec::new();
+    let mut roots = Vec::new();
+    for (path, directory) in &startup.mounts {
+        let handle = store.data_mut().directories.mount(directory)?;
+        roots.extend(handle.to_le_bytes());
+        for list in [&mut prefixes, &mut roots] {
+            list.extend(path.as_bytes());
+            list.push(0);
+        }
+    }
+    // The paths first: the kernel must not serve them itself.
+    for (name, list) in [
+        ("kernel_rootfs_set_foreign_prefixes", prefixes),
+        ("kernel_rootfs_set_foreign_mount_roots", roots),
+    ] {
+        ensure!(list.len() <= MIN_CHANNEL_SIZE, "too many mounts");
+        write(&kernel_mem, scratch.into(), &list)?;
+        let publish = kernel.get_typed_func::<(u32, u32), i32>(&mut store, name)?;
+        let count = check(
+            name,
+            publish.call(&mut store, (scratch, list.len() as u32))?,
+        )?;
+        ensure!(
+            count as usize == startup.mounts.len(),
+            "{name} took {count} mounts"
+        );
+    }
     let enable = kernel.get_typed_func::<i32, i32>(&mut store, "kernel_set_rootfs_enabled")?;
     check("enable rootfs", enable.call(&mut store, 1)?)?;
     let create = kernel.get_typed_func::<(), i32>(&mut store, "kernel_create_process")?;
     let pid = check("create process", create.call(&mut store, ())?)? as u32;
     store.data_mut().process = pid;
-    let scratch = kernel
-        .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
-        .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
-    ensure!(scratch != 0, "failed to allocate kernel channel scratch");
     // The kernel's syscall submit module supplies the guest's
     // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
     // the guest engine, which runs it on the guest's memory.

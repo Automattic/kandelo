@@ -27,6 +27,7 @@ import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 import type {
   HostFileOffset,
   KernelConfig,
+  HostFiles,
   PlatformIO,
   StatResult,
   StatfsResult,
@@ -765,6 +766,10 @@ export interface KernelCallbacks {
 export class WasmPosixKernel {
   private config: KernelConfig;
   private io: PlatformIO;
+  /** The kernel calls these only below a mount the host published. */
+  get #files(): HostFiles {
+    return this.io as HostFiles;
+  }
   private callbacks: KernelCallbacks;
   #instance: WebAssembly.Instance | null = null;
   #module: WebAssembly.Module | null = null;
@@ -1330,7 +1335,7 @@ export class WasmPosixKernel {
     this.retainedHostFileHandles.delete(handle);
     if (!retained.descriptorClosePending) return 0;
     try {
-      return this.io.close(handle);
+      return this.#files.close(handle);
     } catch (e) {
       return negErrno(e);
     }
@@ -1632,7 +1637,7 @@ export class WasmPosixKernel {
     if (typeof exports?.kernel_rootfs_set_foreign_mount_roots !== "function") {
       return;
     }
-    const roots = this.io.foreignMountRoots();
+    const roots = this.io.foreignMountRoots?.() ?? [];
     if (roots.length === 0) return;
 
     const encoder = new TextEncoder();
@@ -3022,7 +3027,7 @@ export class WasmPosixKernel {
     }
 
     try {
-      return this.io.close(h);
+      return this.#files.close(h);
     } catch (e) {
       return negErrno(e);
     } finally {
@@ -3312,7 +3317,7 @@ export class WasmPosixKernel {
 
     try {
       return publish(
-        this.io.read(h, staged, offset, destinationCapacity),
+        this.#files.read(h, staged, offset, destinationCapacity),
       );
     } catch (e) {
       return negErrno(e);
@@ -3402,8 +3407,8 @@ export class WasmPosixKernel {
     try {
       const dataLength = typedArrayByteLength(data);
       const written = offset === "append"
-        ? this.io.append(h, data, dataLength)
-        : this.io.write(h, data, offset, dataLength);
+        ? this.#files.append(h, data, dataLength)
+        : this.#files.write(h, data, offset, dataLength);
       return Number.isSafeInteger(written)
         && written >= 0
         && written <= dataLength
@@ -3438,7 +3443,7 @@ export class WasmPosixKernel {
     }
 
     try {
-      const stat = this.io.fstat(h);
+      const stat = this.#files.fstat(h);
       this.#writeStatToMemory(destination, stat);
       if (this.fstatHandleCapture) this.fstatHandleCapture.handle = h;
       return 0;
@@ -3525,7 +3530,7 @@ export class WasmPosixKernel {
   ): bigint {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const handle = this.io.openat(Number(dir), name, flags, mode);
+      const handle = this.#files.openat(Number(dir), name, flags, mode);
       // Backends may reuse numeric handles after close. Never let an entry
       // staged for an older iterator leak into a new handle with the same id.
       this.pendingDirectoryEntries.delete(handle);
@@ -3544,7 +3549,7 @@ export class WasmPosixKernel {
   ): number {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const stat = this.io.fstatat(Number(dir), name, flags);
+      const stat = this.#files.fstatat(Number(dir), name, flags);
       this.#writeStatToMemory(destination, stat);
       return 0;
     } catch (e) {
@@ -3561,12 +3566,11 @@ export class WasmPosixKernel {
   ): number {
     try {
       const statsCap = Math.floor(statsDestination.capacity / WASM_STAT_SIZE);
-      if (this.io.lstatComponents === undefined) return NEG_ERRNO_BY_NAME.ENOSYS!;
       // The one import that takes several components: plain names joined by
       // `/`, which `lstatComponents` checks and looks up without following
       // any symlink. See `HostIO::host_lstat_components`.
       const names = this.#readComponentFromMemory(namesPtr, namesLen).split("/");
-      const walk = this.io.lstatComponents(Number(dir), names.slice(0, statsCap));
+      const walk = this.#files.lstatComponents(Number(dir), names.slice(0, statsCap));
       const count = Math.min(walk.stats.length, statsCap);
       const stats = new IntrinsicUint8Array(count * WASM_STAT_SIZE);
       const statsView = new IntrinsicDataView(typedArrayBuffer(stats));
@@ -3597,7 +3601,7 @@ export class WasmPosixKernel {
     mode: number,
   ): number {
     try {
-      this.io.mkdirat(
+      this.#files.mkdirat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         mode,
@@ -3615,7 +3619,7 @@ export class WasmPosixKernel {
     flags: number,
   ): number {
     try {
-      this.io.unlinkat(
+      this.#files.unlinkat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         flags,
@@ -3635,7 +3639,7 @@ export class WasmPosixKernel {
     newLen: number,
   ): number {
     try {
-      this.io.renameat(
+      this.#files.renameat(
         Number(oldDir),
         this.#readComponentFromMemory(oldPtr, oldLen),
         Number(newDir),
@@ -3657,7 +3661,7 @@ export class WasmPosixKernel {
     _flags: number,
   ): number {
     try {
-      this.io.linkat(
+      this.#files.linkat(
         Number(oldDir),
         this.#readComponentFromMemory(oldPtr, oldLen),
         Number(newDir),
@@ -3680,7 +3684,7 @@ export class WasmPosixKernel {
       // The target is opaque data stored verbatim — never a path this host
       // resolves — while `name` is the entry to create.
       const target = this.#readComponentFromMemory(targetPtr, targetLen);
-      this.io.symlinkat(
+      this.#files.symlinkat(
         target,
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
@@ -3699,7 +3703,7 @@ export class WasmPosixKernel {
   ): number {
     try {
       const name = this.#readComponentFromMemory(namePtr, nameLen);
-      const target = this.io.readlinkat(Number(dir), name);
+      const target = this.#files.readlinkat(Number(dir), name);
       const encoded = new TextEncoder().encode(target);
       const n = Math.min(encoded.length, destination.capacity);
       this.#writeKernelBytes(destination, subarrayUint8Array(encoded, 0, n));
@@ -3716,7 +3720,7 @@ export class WasmPosixKernel {
     mode: number,
   ): number {
     try {
-      const recorded = this.io.fchmodat(
+      const recorded = this.#files.fchmodat(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         mode,
@@ -3738,7 +3742,7 @@ export class WasmPosixKernel {
     flags: number,
   ): number {
     try {
-      this.io.utimensatAt(
+      this.#files.utimensatAt(
         Number(dir),
         this.#readComponentFromMemory(namePtr, nameLen),
         Number(atimeSec),
@@ -3766,9 +3770,8 @@ export class WasmPosixKernel {
       });
       return 0;
     }
-    if (!this.io.fstatfs) return -38; // ENOSYS
     try {
-      const statfs = this.io.fstatfs(Number(handle));
+      const statfs = this.#files.fstatfs(Number(handle));
       this.#writeStatfsToMemory(destination, statfs);
       return 0;
     } catch (e) {
@@ -3782,7 +3785,7 @@ export class WasmPosixKernel {
     destination: RustLentKernelDestination,
   ): number {
     try {
-      const value = this.io.fpathconf(Number(handle), name);
+      const value = this.#files.fpathconf(Number(handle), name);
       const bytes = new IntrinsicUint8Array(8);
       dataViewSetBigInt64(
         new IntrinsicDataView(typedArrayBuffer(bytes)),
@@ -3812,7 +3815,7 @@ export class WasmPosixKernel {
       const h = Number(dirHandle);
       let dirEntry = this.pendingDirectoryEntries.get(h);
       if (dirEntry === undefined) {
-        const next = this.io.readdir(h);
+        const next = this.#files.readdir(h);
         if (next === null) return 0; // end of directory
         this.pendingDirectoryEntries.set(h, next);
         dirEntry = next;
@@ -3904,7 +3907,7 @@ export class WasmPosixKernel {
     if (length < 0n) return -22; // EINVAL
     if (length > BigInt(Number.MAX_SAFE_INTEGER)) return -75; // EOVERFLOW
     try {
-      this.io.ftruncate(Number(handle), Number(length));
+      this.#files.ftruncate(Number(handle), Number(length));
       return 0;
     } catch {
       return -1;
@@ -3913,7 +3916,7 @@ export class WasmPosixKernel {
 
   #hostFsync(handle: bigint): number {
     try {
-      this.io.fsync(Number(handle));
+      this.#files.fsync(Number(handle));
       return 0;
     } catch {
       return -1;
@@ -3925,7 +3928,7 @@ export class WasmPosixKernel {
    */
   #hostFchmod(handle: bigint, mode: number): number {
     try {
-      return this.io.fchmod(Number(handle), mode) ? 0 : 1;
+      return this.#files.fchmod(Number(handle), mode) ? 0 : 1;
     } catch (error) {
       return negErrno(error);
     }

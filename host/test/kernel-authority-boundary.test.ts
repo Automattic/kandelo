@@ -219,7 +219,6 @@ describe("kernel authority boundary", () => {
       "installParkedCloneCompletionForTest",
       "probeMqueueNotificationCapacityForTest",
       "processQuiescentEpochForTest",
-      "readKernelOwnedPathForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",
       "replaceTcpScratchForScratchBoundaryTest",

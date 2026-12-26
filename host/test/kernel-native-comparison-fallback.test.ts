@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
 import { createWasmPosixKernelTestHarness, getWasmPosixKernelRuntimeAccess } from "../src/kernel";
-import { VirtualPlatformIO } from "../src/vfs/vfs";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_DATA, CH_ERRNO, CH_RETURN, CH_SYSCALL, CH_TOTAL_SIZE } from "../src/generated/abi";
@@ -21,7 +20,7 @@ describe("normal kernel native-comparison fallback", () => {
     let reads = 0;
     const kernel = createWasmPosixKernelTestHarness({
       config: { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
-      io: new VirtualPlatformIO([], new NodeTimeProvider()),
+      io: new NodeTimeProvider(),
       callbacks: { getProcessMemory: () => processMemory },
       engine: {
         compile: bytes => WebAssembly.compile(bytes),

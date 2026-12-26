@@ -99,18 +99,6 @@ function createFileHarness() {
         ctimeMs: 0,
       };
     }),
-    stat: vi.fn((_path: string) => ({
-      dev: 7,
-      ino: 99,
-      mode: REGULAR_MODE,
-      nlink: 1,
-      uid: 0,
-      gid: 0,
-      size: logicalSize,
-      atimeMs: 0,
-      mtimeMs: 0,
-      ctimeMs: 0,
-    })),
   };
   const kernel = createWasmPosixKernelTestHarness({
     config: {
@@ -123,10 +111,6 @@ function createFileHarness() {
   });
   const retainHostFileHandle = vi.spyOn(kernel, "retainHostFileHandle");
   const releaseHostFileHandle = vi.spyOn(kernel, "releaseHostFileHandle");
-  const fdIdentity = new Map<number, string>([
-    [4, "/dev/shm/php-cache"],
-    [9, "/dev/shm/php-cache"],
-  ]);
   const onFork = vi.fn();
   const processes = new Map(pids.map((pid) => [pid, {
     pid,
@@ -153,15 +137,14 @@ function createFileHarness() {
         : { kind: "error" as const, errno: 9 };
     },
   );
+  // The kernel resolves the path. Every fixture names the one file.
+  const getPathStatForSharedMapping = vi.fn((_channel: unknown, path: Uint8Array) =>
+    new TextDecoder().decode(path) === "/dev/shm/php-cache\0"
+      ? getFdStatForSharedMapping(_channel, 4)
+      : { kind: "error" as const, errno: 2 });
   // Kernel-owned (rootfs/tmpfs/memfd) files are kept coherent by the
   // kernel's shared-mapping table; this stands in for its entry points.
   const kernelShared = createKernelSharedMappingStub();
-  const getFdPathForSharedMapping = vi.fn(
-    (_channel: unknown, fd: number) =>
-      fdIdentity.has(fd)
-        ? { kind: "ok" as const, value: fdIdentity.get(fd)! }
-        : { kind: "error" as const, errno: 9 },
-  );
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble({
     io: io as any,
     callbacks: { onFork },
@@ -178,7 +161,7 @@ function createFileHarness() {
     fdSupportsMmapWriteback,
     getFdAccessModeForSharedMapping,
     getFdStatForSharedMapping,
-    getFdPathForSharedMapping,
+    getPathStatForSharedMapping,
   });
   installKernelWorkerTestScratch(
     kw as unknown as Record<string, unknown>,
@@ -229,11 +212,10 @@ function createFileHarness() {
     close,
     kernelShared,
     fdHostHandles,
-    fdIdentity,
     fdSupportsMmapWriteback,
     getFdAccessModeForSharedMapping,
-    getFdPathForSharedMapping,
     getFdStatForSharedMapping,
+    getPathStatForSharedMapping,
     io,
     kernel,
     kw,
@@ -317,7 +299,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     expect(h.retainHostFileHandle).toHaveBeenCalledOnce();
     expect(h.retainHostFileHandle).toHaveBeenCalledWith(100);
     expect(h.getFdStatForSharedMapping).toHaveBeenCalledTimes(1);
-    expect(h.getFdPathForSharedMapping).not.toHaveBeenCalled();
     expect(h.getFdAccessModeForSharedMapping).toHaveBeenCalledTimes(1);
   });
 
@@ -641,7 +622,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     const pid = h.pids[0];
     const addr = 0x2000;
     // The pathname is gone before mmap, as in POSIX munmap/3-1 and 9-1.
-    h.fdIdentity.delete(4);
+    h.getPathStatForSharedMapping.mockReturnValue({ kind: "error", errno: 2 });
     expect(h.map(pid, 4, addr)).toBe(true);
     const stableHandle = Array.from((h.kw as any).sharedMmapBackings.values())[0].handle;
 
@@ -835,37 +816,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     )[0].size).toBe(0);
   });
 
-  it("copies shared-memory pathnames before browser TextDecoder decoding", () => {
-    const h = createFileHarness();
-    const pid = h.pids[0];
-    const pathPtr = 0x7000;
-    const path = "/dev/shm/php-cache";
-    new Uint8Array(h.memories.get(pid)!.buffer).set(
-      new TextEncoder().encode(`${path}\0`),
-      pathPtr,
-    );
-
-    const originalDecode = TextDecoder.prototype.decode;
-    const decode = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(
-      function (this: TextDecoder, input?: any, options?: any) {
-        if (ArrayBuffer.isView(input)
-          && input.buffer instanceof SharedArrayBuffer) {
-          throw new TypeError("browser TextDecoder rejects shared views");
-        }
-        return originalDecode.call(this, input, options);
-      },
-    );
-
-    try {
-      expect((h.kw as any).resolveSharedMmapPath(
-        h.channels.get(pid),
-        pathPtr,
-      )).toEqual({ kind: "ok", value: path });
-    } finally {
-      decode.mockRestore();
-    }
-  });
-
   it("balances backing references across partial unmap splits", () => {
     const h = createFileHarness();
     const pid = h.pids[0];
@@ -1027,7 +977,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     (allowed.kw as any).handleSharedMappingsAfterFileSyscall(
       allowed.channels.get(allowed.pids[0]), ABI_SYSCALLS.Close, [4], 0, 0,
     );
-    allowed.fdIdentity.delete(4);
+    allowed.getPathStatForSharedMapping.mockReturnValue({ kind: "error", errno: 2 });
     expect((allowed.kw as any).prepareFileSharedMappingsForWrite(
       allowed.pids[0], 0x1000, 4096,
     )).toBe(0);
@@ -1587,7 +1537,7 @@ describe("file/POSIX MAP_SHARED page cache", () => {
 
   it("rejects a backend that cannot promise stable file identity", () => {
     const h = createFileHarness();
-    h.io.fstat.mockReturnValue({ ...h.io.stat("/file"), ino: 0 });
+    h.io.fstat.mockReturnValue({ ...h.io.fstat(100), ino: 0 });
     expect(h.mapResult(h.pids[0], 4, 0x1000))
       .toEqual({ kind: "error", errno: 95 });
     expect(h.retainHostFileHandle).not.toHaveBeenCalled();
@@ -1668,7 +1618,6 @@ describe("file/POSIX MAP_SHARED page cache", () => {
     );
 
     expect(h.getFdStatForSharedMapping).not.toHaveBeenCalled();
-    expect(h.getFdPathForSharedMapping).not.toHaveBeenCalled();
     expect(h.io.read).not.toHaveBeenCalled();
     expect(h.io.write).not.toHaveBeenCalled();
     expect(cache.get(`${pid}:4`)).toBe(sentinel);

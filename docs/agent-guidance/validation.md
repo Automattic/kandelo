@@ -294,7 +294,8 @@ Wasmtime. The SDK-built test program opens and reads the image, sleeps through
 the kernel's parked-wait protocol, compares its thread and process CPU clocks,
 and exits through the guest syscall channel. A second program starts, joins and
 runs out of threads, which the native host starts with the same kernel calls as
-the JavaScript hosts.
+the JavaScript hosts. A third uses a directory of the building machine, mounted
+with `--mount`, through the same file imports as `extraMounts` on Node.
 The native adapter validates the ABI's read and write access directions and
 the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested

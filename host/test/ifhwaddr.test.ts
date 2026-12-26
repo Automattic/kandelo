@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { resolveBinary } from "../src/binary-resolver";
 import { LocalVirtualNetwork } from "../src/networking/virtual-network";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 
 describe("virtual network interface ioctls", () => {
   it.each([

@@ -1,18 +1,16 @@
 /**
  * Declarative mount layout shared by Node and Browser hosts.
  *
- * The same `MountSpec[]` produces a `Promise<MountConfig[]>` via
+ * The same `MountSpec[]` produces a `Promise<HostMount[]>` via
  * per-environment resolvers. The kernel serves the `/` image and the scratch
  * prefixes the in-kernel tmpfs owns on both hosts, so the resolvers return only
  * the host-backed mounts that remain: on Node, a scratch mount at any other
  * path becomes a host directory under the session dir; the browser has none.
  *
- * `readonly` is currently advisory: `VirtualPlatformIO` does not enforce it
- * on writes. The resolver still propagates the flag for backends and routers
- * that choose to enforce it.
+ * `readonly` is currently advisory: nothing enforces it on writes.
  */
 
-import type { MountConfig } from "./types";
+import type { HostMount } from "./host-directories";
 
 /**
  * Scratch prefixes the in-kernel tmpfs claims. MUST stay in exact
@@ -164,7 +162,7 @@ function assertOnlyRootImageMount(spec: readonly MountSpec[]): void {
 export function resolveForBrowser(
   spec: MountSpec[],
   rootfsImage: Uint8Array,
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   validateSpec(spec);
   return resolveValidatedForBrowser(spec, rootfsImage);
 }
@@ -172,7 +170,7 @@ export function resolveForBrowser(
 async function resolveValidatedForBrowser(
   spec: MountSpec[],
   _rootfsImage: Uint8Array,
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   const effective = filterMountSpecForKernelTmpfs(spec);
   for (const m of effective) {
     if (m.source === "image") continue;

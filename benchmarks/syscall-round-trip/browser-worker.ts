@@ -1,6 +1,5 @@
 import { installBrowserSetImmediatePolyfill } from "../../host/src/browser-immediate-polyfill";
 import { BrowserWorkerAdapter } from "../../host/src/worker-adapter-browser";
-import { VirtualPlatformIO } from "../../host/src/vfs/vfs";
 import { BrowserTimeProvider } from "../../host/src/vfs/time";
 import { runSdkExecution } from "../../host/test/fixtures/grouped-sdk-execution";
 
@@ -22,7 +21,7 @@ self.onmessage = async ({ data }: MessageEvent<{ grouped: boolean; batchSize: nu
     const result = await runSdkExecution({
       grouped, kernelBytes, imageModuleBytes, ordinaryBytes,
       programBytes: groupedBytes ?? ordinaryBytes,
-      io: new VirtualPlatformIO([], new BrowserTimeProvider()),
+      io: new BrowserTimeProvider(),
       adapter: new BrowserWorkerAdapter(new URL("/process.mjs", self.location.href)),
       joinOnExit: false,
       relistenBatchSize: data.batchSize,

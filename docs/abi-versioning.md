@@ -4573,4 +4573,8 @@ when it is not. `host_utimensat` always gets two explicit times.
 `kernel_set_mount_root_attributes(handle, mode, uid, gid)` sets what guests see
 on a mounted directory itself.
 
+The kernel refuses `rename` and `link` between two mounts with `EXDEV` before
+it asks the host. `kernel_get_cwd`, `kernel_get_fd_path` and
+`kernel_get_dirfd_path` are gone: no host resolves a guest path.
+
 Programs keep ABI 56. Rebuild the kernel and host together.

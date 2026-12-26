@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { NodePcmDriver } from "../src/audio/node-pcm-driver";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";
 

@@ -12,7 +12,7 @@ import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
 import { prepareChannel } from "../src/process-memory-views";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { prepareThreadSlot } from "../src/thread-slots";
 import type { ProcessLayout } from "../src/process-layout";
@@ -204,8 +204,8 @@ export interface RunProgramOptions {
    * Omitted keeps `DEFAULT_MOUNT_SPEC`'s declaration.
    *
    * The kernel owns `/`, so this declaration travels with the boot as a
-   * `rootfsMountSpec` rather than as a `VirtualPlatformIO` mount passed via
-   * `io:` (which would also force main-thread mode). A test asserting set-ID
+   * `rootfsMountSpec` rather than as a mount passed via `io:` (which would
+   * also force main-thread mode). A test asserting set-ID
    * behaviour can therefore run where the product runs it.
    */
   rootfsNosuid?: boolean;

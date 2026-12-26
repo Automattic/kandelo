@@ -2722,10 +2722,10 @@ interface ScratchBoundaryTestHooks {
     channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
     fd: number,
   ) => SharedMmapHostResult<SharedMmapFdStat>;
-  readonly getFdPathForSharedMapping?: (
-    channel: Pick<ChannelInfo, "pid">,
-    fd: number,
-  ) => SharedMmapHostResult<string>;
+  readonly getPathStatForSharedMapping?: (
+    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
+    path: Uint8Array,
+  ) => SharedMmapHostResult<SharedMmapFdStat>;
   readonly getFdAccessModeForSharedMapping?: (
     channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
     fd: number,
@@ -2876,11 +2876,6 @@ interface CentralizedKernelWorkerTestAuthority {
   probeMqueueNotificationCapacityForTest(
     options: MqueueNotificationCapacityProbeTestOptions,
   ): KernelCapacityProbeResult;
-  readKernelOwnedPathForTest(
-    registrationWitness: ChannelInfo,
-    fd: number | null,
-    directoryOnly?: boolean,
-  ): SharedMmapHostResult<Uint8Array>;
   inspectThreadTransportStateForLifecycleTest(
     pid: number,
   ): ThreadTransportStateTestResult;
@@ -3236,8 +3231,7 @@ export class CentralizedKernelWorker {
   #deferredSettlement: DeferredFetchSignal | null = null;
   /**
    * Canonical mount points of the host filesystems still mounted under the
-   * kernel-owned `/` (for example session-seed host mounts and extra
-   * `HostFileSystem` mounts on Node). Handed in via
+   * kernel-owned `/` (session-seed trees and `extraMounts` on Node). Handed in via
    * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
    * registers them so the in-kernel rootfs does NOT claim these paths and they
    * keep resolving through their host mount. Empty when nothing else is
@@ -4257,9 +4251,9 @@ export class CentralizedKernelWorker {
           getFdStatForSharedMapping:
             options.getFdStatForSharedMapping
               ?? previous?.getFdStatForSharedMapping,
-          getFdPathForSharedMapping:
-            options.getFdPathForSharedMapping
-              ?? previous?.getFdPathForSharedMapping,
+          getPathStatForSharedMapping:
+            options.getPathStatForSharedMapping
+              ?? previous?.getPathStatForSharedMapping,
           getFdAccessModeForSharedMapping:
             options.getFdAccessModeForSharedMapping
               ?? previous?.getFdAccessModeForSharedMapping,
@@ -4908,54 +4902,6 @@ export class CentralizedKernelWorker {
           throw new Error(
             "mqueue notification capacity probe returned no result",
           );
-        }
-        return outcome.value;
-      },
-      readKernelOwnedPathForTest: (
-        registrationWitness,
-        fd,
-        directoryOnly = false,
-      ): SharedMmapHostResult<Uint8Array> => {
-        const outcome: {
-          inputError?: TypeError;
-          value?: SharedMmapHostResult<Uint8Array>;
-        } = {};
-        this.#runImmediateKernelEntry(
-          "kernel-owned path transfer test",
-          (entry) => {
-            const registration = this.processes.get(
-              registrationWitness.pid,
-            );
-            if (
-              registration === undefined
-              || registration.memory !== registrationWitness.memory
-              || !registration.channels.includes(registrationWitness)
-              || (
-                fd !== null
-                && (
-                  !Number.isSafeInteger(fd)
-                  || fd < -0x8000_0000
-                  || fd > 0x7fff_ffff
-                )
-              )
-            ) {
-              outcome.inputError = new TypeError(
-                "kernel-owned path test identity is invalid",
-              );
-              return undefined;
-            }
-            outcome.value = this.#readKernelOwnedPath(
-              registration.pid,
-              fd,
-              entry,
-              directoryOnly,
-            );
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-        if (outcome.value === undefined) {
-          throw new Error("kernel-owned path transfer returned no result");
         }
         return outcome.value;
       },
@@ -6537,8 +6483,8 @@ export class CentralizedKernelWorker {
       this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
     }
     // Tell the overlay which sibling mounts still live under `/` so it does not
-    // greedily claim their paths (which would shadow session-seed host mounts
-    // and extra HostFileSystem mounts, since the overlay is the sole `/`
+    // greedily claim their paths (which would shadow session-seed trees
+    // and extra host mounts, since the overlay is the sole `/`
     // authority). Must run before
     // enable(1). A kernel that predates the export simply keeps the old greedy
     // behavior — visible as the real regression it is, not silently patched.
@@ -7618,193 +7564,6 @@ export class CentralizedKernelWorker {
       );
     }
     return result;
-  }
-
-  /**
-   * Read one complete kernel-owned canonical path through capacity-carrying
-   * scratch. Canonical CWD/OFD paths may exceed PATH_MAX after resolving a
-   * short relative name against an already-deep directory.
-   */
-  #readKernelOwnedPath(
-    pid: number,
-    fd: number | null,
-    entry: KernelWorkerEntryContext,
-    directoryOnly = false,
-  ): SharedMmapHostResult<Uint8Array> {
-    if (fd === null && directoryOnly) {
-      return { kind: "error", errno: EINVAL };
-    }
-    const exportName = fd === null
-      ? "kernel_get_cwd"
-      : directoryOnly
-        ? "kernel_get_dirfd_path"
-        : "kernel_get_fd_path";
-    if (typeof entry.instance.exports[exportName] !== "function") {
-      return { kind: "error", errno: ENOSYS };
-    }
-    const errnoForResult = (result: number): number => {
-      if (!Number.isSafeInteger(result) || result >= 0) return EIO;
-      const errno = -result;
-      return errno > 0 && errno <= MAX_KERNEL_TASK_ID ? errno : EIO;
-    };
-
-    const mainRegion = this.#requireMainScratchRegion();
-    let initial: { result: number; bytes: Uint8Array };
-    try {
-      initial = mainRegion.withLease((lease) => {
-        const pointer = lease.exportPointer(0, mainRegion.capacity);
-        const result = this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          exportName,
-          fd === null
-            ? [pid, pointer, mainRegion.capacity]
-            : [pid, fd, pointer, mainRegion.capacity],
-        );
-        if (!Number.isSafeInteger(result)) {
-          throw new KernelScratchError(
-            `${exportName} returned a non-integer byte count`,
-            EIO,
-          );
-        }
-        return {
-          result,
-          bytes: result > 0 && result <= mainRegion.capacity
-            ? lease.copyOut(0, result)
-            : new Uint8Array(0),
-        };
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    }
-    if (initial.result >= 0) {
-      if (initial.result > mainRegion.capacity) {
-        return { kind: "error", errno: EIO };
-      }
-      return { kind: "ok", value: initial.bytes };
-    }
-    if (initial.result !== -ERANGE) {
-      return { kind: "error", errno: errnoForResult(initial.result) };
-    }
-
-    let required: number;
-    try {
-      // WHY: the attempt, size query, reservation, and exact retry all remain
-      // inside this one synchronous kernel entry. Neither getter calls a host
-      // import, so process path state cannot change between these observations.
-      required = mainRegion.withLease((lease) => {
-        const pointer = lease.exportPointer(0, 0);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          exportName,
-          fd === null ? [pid, pointer, 0] : [pid, fd, pointer, 0],
-        );
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    }
-    if (
-      !Number.isSafeInteger(required)
-      || required <= mainRegion.capacity
-      || required > MAX_REPORTABLE_TRANSFER_BYTES
-    ) {
-      return {
-        kind: "error",
-        errno: required > MAX_REPORTABLE_TRANSFER_BYTES ? EOVERFLOW : EIO,
-      };
-    }
-    if (this.#largeTransferScratchInUse) {
-      throw new KernelReentrantEntryError(
-        `${exportName} transfer reservation`,
-      );
-    }
-    this.#largeTransferScratchInUse = true;
-
-    let reservation: ReservedTransferScratch | null = null;
-    let output: Uint8Array | null = null;
-    let errno = EIO;
-    let fatalError: KernelTransferExecuteTrapError | null = null;
-    try {
-      const begun = this.#beginLargeTransferScratch(required, entry);
-      reservation = begun.reservation;
-      errno = begun.errno;
-      if (reservation?.region) {
-        output = reservation.region.withLease((lease) => {
-          // WHY: the Rust-owned Vec remains in its exclusive Reserved state,
-          // so its allocation cannot move or be dropped. This synchronous
-          // getter receives only this lease's exact pointer/capacity pair;
-          // detach every byte before revocation and token cancellation.
-          const pointer = lease.exportPointer(0, required);
-          const result = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            exportName,
-            fd === null
-              ? [pid, pointer, required]
-              : [pid, fd, pointer, required],
-          );
-          if (result !== required) {
-            errno = result < 0 ? errnoForResult(result) : EIO;
-            return null;
-          }
-          return lease.copyOut(0, required);
-        });
-        if (output !== null) errno = 0;
-      }
-    } catch (error) {
-      if (isKernelExportFailure(error)) {
-        // WHY: Rust may have trapped after consuming the reservation. Record
-        // the branded failure before finally decides that cancellation is no
-        // longer safe; the exact static allowance reviews this settlement.
-        fatalError = new KernelTransferExecuteTrapError(
-          `${exportName} transfer reservation trapped`,
-          error,
-        );
-      } else if (
-        error instanceof KernelTransferExecuteTrapError
-        || this.#kernelFatalError !== null
-      ) {
-        fatalError = error instanceof KernelTransferExecuteTrapError
-          ? error
-          : new KernelTransferExecuteTrapError(
-            `${exportName} transfer reservation trapped`,
-            error,
-          );
-      } else {
-        errno = error instanceof KernelScratchError ? error.errno : EIO;
-      }
-    } finally {
-      if (reservation?.region) {
-        try {
-          reservation.region.revoke();
-        } catch (error) {
-          fatalError ??= new KernelTransferExecuteTrapError(
-            `${exportName} transfer lease could not be revoked`,
-            error,
-          );
-        }
-      }
-      if (reservation && fatalError === null) {
-        try {
-          this.#cancelLargeTransferScratch(reservation.token, entry);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          fatalError = new KernelTransferExecuteTrapError(
-            `${exportName} transfer reservation could not be cancelled`,
-            error,
-          );
-        }
-      }
-      if (fatalError === null) this.#largeTransferScratchInUse = false;
-    }
-
-    if (fatalError !== null) throw fatalError;
-    return output === null
-      ? { kind: "error", errno }
-      : { kind: "ok", value: output };
   }
 
   private checkedProcessRange(
@@ -28368,7 +28127,7 @@ export class CentralizedKernelWorker {
     try {
       const key = this.#invokeSerializedHostOperation(
         entry,
-        () => hostFileKey(this.io.fstat(handle)),
+        () => hostFileKey(this.io.fstat!(handle)),
       );
       return key
         ? { kind: "ok", value: key }
@@ -28386,6 +28145,15 @@ export class CentralizedKernelWorker {
     const testHook =
       this.#scratchBoundaryTestHooks?.getFdStatForSharedMapping;
     if (testHook) return testHook(channel, fd);
+    return this.statForSharedMapping(channel, fd, entry);
+  }
+
+  /** `fstat` of a descriptor, or `fstatat` of a NUL-terminated guest path, for the caller. */
+  private statForSharedMapping(
+    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
+    target: number | { dirfd: number; path: Uint8Array },
+    entry?: KernelWorkerEntryContext,
+  ): SharedMmapHostResult<SharedMmapFdStat> {
     const previousPid = this.currentHandlePid;
     let captured: {
       result: number;
@@ -28401,17 +28169,31 @@ export class CentralizedKernelWorker {
       this.currentHandlePid = channel.pid;
       captured = this.#requireMainScratchRegion().withLease((lease) => {
         const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-        kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstat, true);
-        kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
+        for (let i = 0; i < CH_ARGS_COUNT; i++) {
+          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
+        }
+        let statArgument = 1;
+        let statOffset = CH_DATA;
+        if (typeof target === "number") {
+          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstat, true);
+          kernelView.setBigInt64(CH_ARGS, BigInt(target), true);
+        } else {
+          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstatat, true);
+          kernelView.setBigInt64(CH_ARGS, BigInt(target.dirfd), true);
+          // The kernel expects a call's arguments one after another, each at a
+          // multiple of eight bytes.
+          const length = target.path.byteLength;
+          lease.copyFrom(target.path, CH_DATA);
+          lease.writeAddress(CH_ARGS + CH_ARG_SIZE, CH_DATA, length, "u64-le");
+          statArgument = 2;
+          statOffset += Math.ceil(length / 8) * 8;
+        }
         lease.writeAddress(
-          CH_ARGS + CH_ARG_SIZE,
-          CH_DATA,
+          CH_ARGS + statArgument * CH_ARG_SIZE,
+          statOffset,
           STRUCT_SIZE_WASM_STAT,
           "u64-le",
         );
-        for (let i = 2; i < CH_ARGS_COUNT; i++) {
-          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
-        }
         const captureToken = this.#kernel.beginFstatHandleCapture();
         let hostHandle: number | null = null;
         try {
@@ -28430,7 +28212,7 @@ export class CentralizedKernelWorker {
           hostHandle = this.#kernel.finishFstatHandleCapture(captureToken);
         }
         const resultView = lease.dataView(0, CH_TOTAL_SIZE);
-        const statView = lease.dataView(CH_DATA, STRUCT_SIZE_WASM_STAT);
+        const statView = lease.dataView(statOffset, STRUCT_SIZE_WASM_STAT);
         return {
           result: Number(resultView.getBigInt64(CH_RETURN, true)),
           errno: resultView.getUint32(CH_ERRNO, true),
@@ -28469,31 +28251,6 @@ export class CentralizedKernelWorker {
         mode,
         hostHandle,
       },
-    };
-  }
-
-  private getFdPathForSharedMapping(
-    channel: Pick<ChannelInfo, "pid">,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.getFdPathForSharedMapping;
-    if (testHook) return testHook(channel, fd);
-    if (entry === undefined) return { kind: "error", errno: EIO };
-    const output = this.#readKernelOwnedPath(
-      channel.pid,
-      fd,
-      entry,
-      true,
-    );
-    if (output.kind === "error") return output;
-    if (output.value.byteLength === 0) {
-      return { kind: "error", errno: ENOENT };
-    }
-    return {
-      kind: "ok",
-      value: new TextDecoder().decode(output.value),
     };
   }
 
@@ -28625,7 +28382,7 @@ export class CentralizedKernelWorker {
     const expectedKey = backing.key;
     try {
       const snapshot = this.#invokeSerializedHostOperation(entry, () => {
-        const stat = this.io.fstat(expectedHandle);
+        const stat = this.io.fstat!(expectedHandle);
         return {
           mode: stat.mode,
           size: stat.size,
@@ -28735,7 +28492,7 @@ export class CentralizedKernelWorker {
       let total = 0;
       while (total < readable) {
         const remaining = readable - total;
-        const read = this.io.read(
+        const read = this.io.read!(
           expectedHandle,
           bytes.subarray(total),
           pageOffset + total,
@@ -29078,7 +28835,7 @@ export class CentralizedKernelWorker {
         let written = 0;
         while (written < ownedSource.length) {
           const remaining = ownedSource.length - written;
-          const count = this.io.write(
+          const count = this.io.write!(
             expectedHandle,
             ownedSource.subarray(written),
             offset + written,
@@ -29112,26 +28869,17 @@ export class CentralizedKernelWorker {
     if ((this.sharedMmapBackings?.size ?? 0) === 0) return true;
     try {
       if (syscallNr === SYS_TRUNCATE) {
-        const path = this.resolveSharedMmapPath(
-          channel,
-          origArgs[0],
-          AT_FDCWD,
-          entry,
-        );
-        return path.kind === "error"
-          || this.flushSharedBackingForPath(path.value, entry, channel.pid);
+        return this.flushSharedBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
       }
       if (syscallNr === SYS_OPEN || syscallNr === SYS_OPENAT) {
         const flags = syscallNr === SYS_OPEN ? origArgs[1] : origArgs[2];
         if ((flags & O_TRUNC) !== 0) {
-          const path = this.resolveSharedMmapPath(
+          return this.flushSharedBackingForPath(
             channel,
-            syscallNr === SYS_OPEN ? origArgs[0] : origArgs[1],
             syscallNr === SYS_OPENAT ? origArgs[0] : AT_FDCWD,
+            syscallNr === SYS_OPEN ? origArgs[0] : origArgs[1],
             entry,
           );
-          return path.kind === "error"
-            || this.flushSharedBackingForPath(path.value, entry, channel.pid);
         }
       }
       if (
@@ -29222,102 +28970,39 @@ export class CentralizedKernelWorker {
     return flushed;
   }
 
-  private resolveSharedMmapPath(
-    channel: Pick<ChannelInfo, "pid" | "memory">,
-    pathPtr: number,
-    dirfd: number = AT_FDCWD,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    try {
-      const memory = new Uint8Array(channel.memory.buffer);
-      if (pathPtr <= 0 || pathPtr >= memory.length) {
-        return { kind: "error", errno: EFAULT };
-      }
-      const limit = Math.min(
-        memory.length,
-        pathPtr + POSIX_PATH_MAX_BYTES,
-      );
-      let end = pathPtr;
-      while (end < limit && memory[end] !== 0) end++;
-      if (end === limit) return { kind: "error", errno: ENAMETOOLONG };
-      // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-      // Chrome's TextDecoder rejects views backed by SharedArrayBuffer. Copy
-      // the guest pathname into ordinary host memory before decoding.
-      const pathBytes = new Uint8Array(end - pathPtr);
-      pathBytes.set(memory.subarray(pathPtr, end));
-      const path = new TextDecoder().decode(pathBytes);
-      if (!path) return { kind: "error", errno: ENOENT };
-      if (path.startsWith("/")) {
-        return { kind: "ok", value: this.normalizeSharedMmapPath(path) };
-      }
-
-      let base: string;
-      if (dirfd !== AT_FDCWD) {
-        const baseResult = this.getFdPathForSharedMapping(
-          channel,
-          dirfd,
-          entry,
-        );
-        if (baseResult.kind === "error") return baseResult;
-        base = baseResult.value;
-      } else {
-        if (entry === undefined) return { kind: "error", errno: EIO };
-        const output = this.#readKernelOwnedPath(channel.pid, null, entry);
-        if (output.kind === "error") return output;
-        if (output.value.byteLength === 0) {
-          return { kind: "error", errno: ENOENT };
-        }
-        base = new TextDecoder().decode(output.value);
-      }
-      return {
-        kind: "ok",
-        value: this.normalizeSharedMmapPath(`${base}/${path}`),
-      };
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-  }
-
-  private normalizeSharedMmapPath(path: string): string {
-    const normalized: string[] = [];
-    for (const component of path.split("/")) {
-      if (!component || component === ".") continue;
-      if (component === "..") normalized.pop();
-      else normalized.push(component);
-    }
-    return `/${normalized.join("/")}`;
-  }
-
+  /** The mapped file a guest path names, as the kernel resolves it for the caller. */
   private findSharedMmapBackingForPath(
-    path: string,
+    channel: ChannelInfo,
+    dirfd: number,
+    pathPtr: number,
     entry?: KernelWorkerEntryContext,
   ): SharedMmapBacking | null {
     if (this.sharedMmapBackings.size === 0) return null;
-    try {
-      const snapshot = this.#invokeSerializedHostOperation(entry, () => {
-        const stat = this.io.stat(path);
-        return { mode: stat.mode, key: hostFileKey(stat) };
-      });
-      if (
-        !Number.isSafeInteger(snapshot.mode)
-        || (snapshot.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG
-      ) return null;
-      const key = snapshot.key;
-      return key ? this.sharedMmapBackings.get(key) ?? null : null;
-    } catch {
-      // The kernel remains authoritative for the pathname error. If the path
-      // cannot identify an existing backing, there is nothing safe to flush.
-      return null;
+    const memory = new Uint8Array(channel.memory.buffer);
+    const length = memory.subarray(pathPtr, pathPtr + POSIX_PATH_MAX_BYTES).indexOf(0);
+    // The kernel reports the error of a bad path. If it cannot name a mapped
+    // file, there is nothing to flush.
+    if (pathPtr <= 0 || length <= 0) return null;
+    const path = memory.slice(pathPtr, pathPtr + length + 1);
+    const testHook = this.#scratchBoundaryTestHooks?.getPathStatForSharedMapping;
+    const stat = testHook
+      ? testHook(channel, path)
+      : this.statForSharedMapping(channel, { dirfd, path }, entry);
+    if (stat.kind === "error" || (stat.value.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) return null;
+    const { dev, ino } = stat.value;
+    for (const backing of this.sharedMmapBackings.values()) {
+      if (backing.dev === dev && backing.ino === ino) return backing;
     }
+    return null;
   }
 
   private flushSharedBackingForPath(
-    path: string,
+    channel: ChannelInfo,
+    dirfd: number,
+    pathPtr: number,
     entry?: KernelWorkerEntryContext,
-    pid = 0,
   ): boolean {
-    const backing = this.findSharedMmapBackingForPath(path, entry);
+    const backing = this.findSharedMmapBackingForPath(channel, dirfd, pathPtr, entry);
     if (!backing) return true;
     this.publishSharedMmapBackingObservers(backing, entry);
     const flushed = this.flushSharedMmapBackingRange(
@@ -29325,7 +29010,7 @@ export class CentralizedKernelWorker {
       0,
       Number.MAX_SAFE_INTEGER,
       entry,
-      { pid },
+      { pid: channel.pid },
     );
     if (flushed && backing.refCount === 0) {
       this.discardUnreferencedSharedMmapBacking(backing);
@@ -29486,15 +29171,10 @@ export class CentralizedKernelWorker {
     }
     if (syscallNr === SYS_TRUNCATE && retVal === 0) {
       const exactLength = truncateLength ?? BigInt(origArgs[1]);
-      const path = this.resolveSharedMmapPath(
-        channel,
-        origArgs[0],
-        AT_FDCWD,
-        entry,
-      );
-      if (path.kind === "ok") {
-        this.reloadSharedMmapBackingForPath(
-          path.value,
+      const backing = this.findSharedMmapBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
+      if (backing) {
+        this.reloadSharedMmapBacking(
+          backing,
           exactLength >= 0n
             && exactLength <= BigInt(Number.MAX_SAFE_INTEGER)
             ? Number(exactLength)
@@ -29555,16 +29235,6 @@ export class CentralizedKernelWorker {
     entry?: KernelWorkerEntryContext,
   ): boolean {
     const backing = this.findSharedMmapBackingForFd(channel, fd, entry);
-    if (!backing) return true;
-    return this.reloadSharedMmapBacking(backing, exactSize, entry);
-  }
-
-  private reloadSharedMmapBackingForPath(
-    path: string,
-    exactSize?: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const backing = this.findSharedMmapBackingForPath(path, entry);
     if (!backing) return true;
     return this.reloadSharedMmapBacking(backing, exactSize, entry);
   }

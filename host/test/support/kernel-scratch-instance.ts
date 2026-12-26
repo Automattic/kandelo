@@ -157,14 +157,6 @@ function signatures(
       parameters: [i32, i64],
       result: i32,
     },
-    kernel_get_cwd: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_get_dirfd_path: {
-      parameters: [i32, i32, pointer, i32],
-      result: i32,
-    },
     kernel_get_fork_count: {
       parameters: [i32],
       result: i64,
@@ -219,10 +211,6 @@ function signatures(
     },
     kernel_get_process_exit_status: {
       parameters: [i32],
-      result: i32,
-    },
-    kernel_get_fd_path: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_get_fd_accept_wake_idx: {

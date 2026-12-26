@@ -3,9 +3,10 @@ import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { ERRNO } from "../../src/generated/abi";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { HostFileSystem, NodePlatformIO } from "../../src/vfs/host-fs";
+import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { compactOverlayGenerationForBoot, enableBestOverlayGeneration, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SelectedOverlayGeneration } from "../../src/vfs/overlay-generation-selection";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { OverlayGenerationMetadata } from "../../src/vfs/overlay-generation-metadata";
 
@@ -30,7 +31,7 @@ try {
     foreignPrefixes: [], nosuid: false,
   });
   await worker.init(kernelWasm);
-  const backend = new HostFileSystem(dirname(path));
+  const backend = nodeStorage(dirname(path));
   const name = basename(path);
   const files: OverlayGenerationFiles = {
     activationCodec: worker.overlayActivationCodec(),
@@ -44,7 +45,7 @@ try {
     open: async (slot, file, create) => {
       const filename = slot === "legacy" ? file === "journal" ? name : `${name}.${file}` : `${name}.${slot}.${file}`;
       if (!create && !existsSync(join(dirname(path), filename))) return null;
-      return OverlayStorageFile.open(backend, `/${filename}`, create, true);
+      return OverlayStorageFile.open(backend, filename, create, true);
     },
     remove: async () => { throw new Error("memory-recovery selection must not retire a source"); },
   };

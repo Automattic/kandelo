@@ -10,8 +10,8 @@
  *                      (proves a scratch mount is wired and writable)
  *
  *   probe-unmounted    stat /no/such/mount/point and report the errno
- *                      (proves VirtualPlatformIO's VFS-only-lens has no
- *                      fallthrough — unmounted paths must hit ENOENT)
+ *                      (proves an unmounted path does not reach the host:
+ *                      it must be ENOENT)
  *
  *   path-resolution    exercise component-wise symlink, dot-dot, and mount
  *                      crossing behavior below the supplied scratch path

@@ -138,14 +138,7 @@ export function isMissingPathError(err: unknown): boolean {
   const errno = rootfsErrno(err);
   if (errno === ROOTFS_ENOENT_ERRNO || errno === ROOTFS_ENOTDIR_ERRNO) return true;
   const code = (err as { code?: unknown }).code;
-  if (code === -2 || code === "ENOENT") return true;
-  // The kernel owns `/`, so the host mount table holds only the host-backed
-  // mounts beneath it. A path none of them covers reaches `VirtualPlatformIO`
-  // with no mount ("ENOENT: no mount for path: ..."), which is a missing path,
-  // not a hard failure.
-  const message = (err as { message?: unknown }).message;
-  return typeof message === "string" &&
-    message.startsWith("ENOENT: no mount for path");
+  return code === -2 || code === "ENOENT";
 }
 
 // ── Host-parameterised lifecycle ────────────────────────────────────────────

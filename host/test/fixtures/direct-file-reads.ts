@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export const DIRECT_FILE_READS_SOURCE = new URL("./direct-file-reads.c", import.meta.url);
@@ -42,7 +42,7 @@ export async function buildDirectFileReadsStorage(directory: string, program: Ui
   const module = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
   const write = async <Result>(name: string, stage: (filesystem: KandeloImageFs, target: OverlayStorageFile) => Result) => {
     const filesystem = KandeloImageFs.createPositioned(module);
-    const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${name}`);
+    const target = OverlayStorageFile.open(nodeStorage(directory), `${name}`);
     try { return await stage(filesystem, target); }
     finally { target.close(); filesystem.reset(); }
   };

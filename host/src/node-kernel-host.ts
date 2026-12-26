@@ -270,8 +270,8 @@ export interface NodeKernelHostOptions {
    *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
    *     `DEFAULT_MOUNT_SPEC` via `resolveForNode`. The kernel parses the
    *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
-   *     the worker's `VirtualPlatformIO` holds only host-backed mounts
-   *     beneath `/`, if any.
+   *     the worker's `HostDirectories` holds only the host directories
+   *     mounted beneath `/`, if any.
    *   - `ArrayBuffer | Uint8Array` — use the supplied image bytes
    *     instead of reading from disk. Same mount spec applied.
    *   - `undefined` (default) — use raw `NodePlatformIO` (every host

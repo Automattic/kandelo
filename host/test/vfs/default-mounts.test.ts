@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { HostDirectories, type HostMount } from "../../src/vfs/host-directories";
 import {
   DEFAULT_MOUNT_SPEC,
   filterMountSpecForKernelTmpfs,
@@ -28,15 +28,8 @@ import {
   resolveForNodeKernelSession,
 } from "../../src/vfs/default-mounts-node";
 import { restoreBrowserKernelInitMounts } from "../../src/browser-kernel-vfs-init";
-import { ST_NOSUID } from "../../src/vfs/types";
-import { VirtualPlatformIO } from "../../src/vfs/vfs";
 import { NodeTimeProvider } from "../../src/vfs/time";
 
-const O_RDONLY = 0x0000;
-const O_WRONLY = 0x0001;
-const O_CREAT = 0x0040;
-const O_TRUNC = 0x0200;
-const O_APPEND = 0x0400;
 const PERMISSION_MASK = 0o777;
 const FILE_TYPE_MASK = 0xf000;
 const DIRECTORY_MODE = 0x4000;
@@ -68,13 +61,9 @@ async function buildLegacyDinitImage(): Promise<Uint8Array> {
 }
 
 
-function readMountFile(backend: any, path: string): Uint8Array {
-  const st = backend.stat(path);
-  const fd = backend.open(path, O_RDONLY, 0);
-  const buf = new Uint8Array(st.size);
-  const n = backend.read(fd, buf, 0, buf.length);
-  backend.close(fd);
-  return buf.subarray(0, n);
+/** What the kernel is told about one mount's root directory. */
+function rootAttributes(mount: HostMount) {
+  return new HostDirectories([mount], new NodeTimeProvider()).foreignMountRoots()[0]!.attributes;
 }
 
 async function withUmask<T>(
@@ -184,19 +173,17 @@ describe("resolveForNode", () => {
     rmSync(sessionDir, { recursive: true, force: true });
   });
 
-  it("produces a MountConfig per HOST-BACKED spec entry, and none for the image", async () => {
+  it("produces a mount per HOST-BACKED spec entry, and none for the image", async () => {
     const mounts = await resolveForNode(HOST_SCRATCH_MOUNT_SPEC, image, sessionDir);
-    // An image mount gets no backend and therefore no mount: the kernel serves
+    // An image is no host mount: the kernel serves
     // `/` itself, and the filesystem the resolver used to build for it was
     // dropped from the guest mounts unread.
     const hostBacked = HOST_SCRATCH_MOUNT_SPEC.filter((m) => m.source !== "image");
     expect(mounts.map((m) => m.mountPoint).sort())
       .toEqual(hostBacked.map((m) => m.path).sort());
-    const io = new VirtualPlatformIO(mounts, new NodeTimeProvider());
-    for (const m of mounts) {
-      expect(typeof m.mountPoint).toBe("string");
-      expect(m.backend).toBeDefined();
-      expect(io.statfs(m.mountPoint).flags & ST_NOSUID).toBe(ST_NOSUID);
+    for (const mount of mounts) {
+      expect(mount.hostPath).toBe(join(sessionDir, mount.mountPoint));
+      expect(mount.nosuid).toBe(true);
     }
   });
 
@@ -205,53 +192,6 @@ describe("resolveForNode", () => {
     // host must not materialize `/` as a mount of its own.
     const mounts = await resolveForNode(DEFAULT_MOUNT_SPEC, image, sessionDir);
     expect(mounts.find((m) => m.mountPoint === "/")).toBeUndefined();
-  });
-
-  it("a host-scratch mount is a HostFileSystem rooted under sessionDir", async () => {
-    const mounts = await resolveForNode(HOST_SCRATCH_MOUNT_SPEC, image, sessionDir);
-    const run = mounts.find((m) => m.mountPoint === "/mnt/session");
-    expect(run).toBeDefined();
-    expect(run!.backend).toBeInstanceOf(HostFileSystem);
-
-    const data = new TextEncoder().encode("hello via host fs");
-    const fd = run!.backend.open("/note.txt", O_WRONLY | O_CREAT | O_TRUNC, 0o644);
-    run!.backend.write(fd, data, 0, data.length);
-    run!.backend.close(fd);
-
-    const onDisk = readFileSync(join(sessionDir, "mnt", "session", "note.txt"));
-    expect(new TextDecoder().decode(onDisk)).toBe("hello via host fs");
-  });
-
-  it("keeps a uid/gid-owned profile on a writable Node scratch mount", async () => {
-    const profileSessionDir = mkdtempSync(
-      join(tmpdir(), "wasm-posix-scratch-profile-"),
-    );
-    const mounts = await resolveForNode(
-      HOST_SCRATCH_MOUNT_SPEC,
-      image,
-      profileSessionDir,
-    );
-    const home = mounts.find((m) => m.mountPoint === "/home/dev");
-
-    try {
-      expect(home).toBeDefined();
-      const data = new TextEncoder().encode("dev node profile");
-      const fd = home!.backend.open(
-        "/profile.txt",
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644,
-      );
-      home!.backend.write(fd, data, 0, data.length);
-      home!.backend.close(fd);
-      expect(
-        readFileSync(
-          join(profileSessionDir, "home", "dev", "profile.txt"),
-          "utf8",
-        ),
-      ).toBe("dev node profile");
-    } finally {
-      rmSync(profileSessionDir, { recursive: true, force: true });
-    }
   });
 
   it("pre-creates every scratch directory under sessionDir", async () => {
@@ -275,13 +215,10 @@ describe("resolveForNode", () => {
     const admin = mounts.find((m) => m.mountPoint === "/opt/admin")!;
 
     try {
-      expect(sticky.backend.stat("/").mode & 0o7777).toBe(0o1777);
-      expect(varSpool.backend.stat("/").mode & 0o7777).toBe(0o1777);
-      expect(home.backend.stat("/").uid).toBe(1000);
-      expect(home.backend.stat("/").gid).toBe(1000);
-      expect(admin.backend.stat("/").mode & 0o7777).toBe(0o700);
-      expect(admin.backend.stat("/").uid).toBe(0);
-      expect(admin.backend.stat("/").gid).toBe(0);
+      expect(rootAttributes(sticky)).toMatchObject({ mode: 0o1777 });
+      expect(rootAttributes(varSpool)).toMatchObject({ mode: 0o1777 });
+      expect(rootAttributes(home)).toMatchObject({ mode: 0o755, uid: 1000, gid: 1000 });
+      expect(rootAttributes(admin)).toMatchObject({ mode: 0o700, uid: 0, gid: 0 });
       expect(statSync(join(modeSessionDir, "mnt", "session")).mode & PERMISSION_MASK).toBe(0o777);
       expect(statSync(join(modeSessionDir, "var", "spool")).mode & PERMISSION_MASK).toBe(0o777);
       expect(statSync(join(modeSessionDir, "opt", "admin")).mode & 0o7777).toBe(0o700);
@@ -300,7 +237,7 @@ describe("resolveForNode", () => {
 
 
 
-  it("breaks external hardlink aliases before granting exact append authority", async () => {
+  it("copies seed files, so that hard links to them stay outside", async () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), "kandelo-snapshot-source-"));
     const sessionRoot = mkdtempSync(join(tmpdir(), "kandelo-snapshot-session-"));
     const outside = join(fixtureRoot, "outside");
@@ -326,26 +263,7 @@ describe("resolveForNode", () => {
       // initialization must not replace bytes inside the worker-owned copy.
       writeFileSync(outside, "external");
       expect(readFileSync(staged, "utf8")).toBe("external");
-      expect(new TextDecoder().decode(
-        readMountFile(mount.backend, "/kandelo-run/suite/fixture"),
-      )).toBe("seed");
-
-      const bytes = new TextEncoder().encode("+guest");
-      const fd = mount.backend.open(
-        "/kandelo-run/suite/fixture",
-        O_WRONLY | O_APPEND,
-        0,
-      );
-      try {
-        expect(mount.backend.append(fd, bytes, bytes.byteLength)).toBe(bytes.byteLength);
-      } finally {
-        mount.backend.close(fd);
-      }
-
-      expect(new TextDecoder().decode(
-        readMountFile(mount.backend, "/kandelo-run/suite/fixture"),
-      )).toBe("seed+guest");
-      expect(readFileSync(outside, "utf8")).toBe("external");
+      expect(readFileSync(join(mount.hostPath, "kandelo-run/suite/fixture"), "utf8")).toBe("seed");
     } finally {
       rmSync(sessionRoot, { recursive: true, force: true });
       rmSync(fixtureRoot, { recursive: true, force: true });
@@ -462,9 +380,7 @@ describe("resolveForNode", () => {
       const owner = mounts.find(
         (mount) => mount.mountPoint === "/tmp/nested",
       )!;
-      expect(new TextDecoder().decode(
-        readMountFile(owner.backend, "/fixtures/value"),
-      )).toBe("seed");
+      expect(readFileSync(join(owner.hostPath, "fixtures/value"), "utf8")).toBe("seed");
     } finally {
       rmSync(sessionRoot, { recursive: true, force: true });
       rmSync(fixtureRoot, { recursive: true, force: true });
@@ -594,7 +510,7 @@ describe("resolveForBrowser", () => {
   // filesystem of its own to mount anywhere else, so it refuses one.
   //
   // THE ASYMMETRY WITH NODE IS DELIBERATE and is not a parity gap. Node backs a
-  // non-tmpfs scratch mount with a `HostFileSystem` over a real session
+  // non-tmpfs scratch mount with a real session
   // directory, because session seed trees must land below a surviving scratch
   // mount — `materializeSessionSeedTrees` insists on it. The browser protocol
   // carries no `sessionSeedTrees` field, so the facility that justifies Node's

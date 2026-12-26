@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import { resolveBinary, tryResolveBinaries } from "../src/binary-resolver";
 import { LocalVirtualNetwork } from "../src/networking/virtual-network";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import type { PlatformIO } from "../src/types";
 import { runCentralizedProgram, type RunProgramOptions } from "./centralized-test-helper";
 
