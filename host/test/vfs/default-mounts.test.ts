@@ -72,7 +72,7 @@ function readMountFile(backend: any, path: string): Uint8Array {
   const st = backend.stat(path);
   const fd = backend.open(path, O_RDONLY, 0);
   const buf = new Uint8Array(st.size);
-  const n = backend.read(fd, buf, null, buf.length);
+  const n = backend.read(fd, buf, 0, buf.length);
   backend.close(fd);
   return buf.subarray(0, n);
 }
@@ -215,7 +215,7 @@ describe("resolveForNode", () => {
 
     const data = new TextEncoder().encode("hello via host fs");
     const fd = run!.backend.open("/note.txt", O_WRONLY | O_CREAT | O_TRUNC, 0o644);
-    run!.backend.write(fd, data, null, data.length);
+    run!.backend.write(fd, data, 0, data.length);
     run!.backend.close(fd);
 
     const onDisk = readFileSync(join(sessionDir, "mnt", "session", "note.txt"));
@@ -241,7 +241,7 @@ describe("resolveForNode", () => {
         O_WRONLY | O_CREAT | O_TRUNC,
         0o644,
       );
-      home!.backend.write(fd, data, null, data.length);
+      home!.backend.write(fd, data, 0, data.length);
       home!.backend.close(fd);
       expect(
         readFileSync(
@@ -337,10 +337,7 @@ describe("resolveForNode", () => {
         0,
       );
       try {
-        expect(mount.backend.append(fd, bytes, bytes.byteLength, null)).toEqual({
-          written: bytes.byteLength,
-          end: 10,
-        });
+        expect(mount.backend.append(fd, bytes, bytes.byteLength)).toBe(bytes.byteLength);
       } finally {
         mount.backend.close(fd);
       }

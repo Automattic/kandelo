@@ -144,19 +144,6 @@ export type PathconfValue = number | null;
  */
 export type HostFileOffset = number | bigint;
 
-/**
- * The result of one append operation while the backing still owns its EOF
- * serialization boundary.
- *
- * `end` is the file position immediately after the bytes reported by
- * `written`. Keeping both values prevents callers from reconstructing the
- * append start from a stale pre-write stat.
- */
-export interface AppendOutcome {
-  readonly written: number;
-  readonly end: HostFileOffset;
-}
-
 /** What [`PlatformIO.lstatComponents`] found. */
 export interface ComponentWalk {
   stats: StatResult[];
@@ -177,30 +164,17 @@ export interface PlatformIO {
   read(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number;
   write(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number;
-  /**
-   * Atomically resolve EOF, apply an optional exclusive file-size ceiling,
-   * and append within one backing-owned operation.
-   */
-  append(
-    handle: number,
-    buffer: Uint8Array,
-    length: number,
-    limit: HostFileOffset | null,
-  ): AppendOutcome;
-  seek(
-    handle: number,
-    offset: HostFileOffset,
-    whence: number,
-  ): HostFileOffset;
+  /** Write at the end of the file as the host's own `O_APPEND` does. */
+  append(handle: number, buffer: Uint8Array, length: number): number;
   fstat(handle: number): StatResult;
   /** Filesystem identity and set-ID policy bound to this exact open handle. */
   fstatfs?(handle: number): StatfsResult;

@@ -26,16 +26,6 @@ pub struct DirStream {
     pub synth_dot_state: u8,
 }
 
-/// Result of one backing-owned append operation.
-///
-/// `end` is captured while the backing still owns the EOF serialization
-/// boundary. Callers must not reconstruct it from a separate stat.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HostAppendOutcome {
-    pub written: usize,
-    pub end: u64,
-}
-
 /// How far [`HostIO::host_lstat_components`] got.
 ///
 /// `count` names were looked up, their metadata written in order. The walk
@@ -80,14 +70,10 @@ pub trait HostIO {
     fn host_close(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_read(&mut self, handle: i64, buf: &mut [u8]) -> Result<usize, Errno>;
     fn host_write(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno>;
-    fn host_append(
-        &mut self,
-        _handle: i64,
-        _buf: &[u8],
-        _limit: Option<u64>,
-    ) -> Result<HostAppendOutcome, Errno> {
-        // Append must remain one host operation. Emulating it with seek/write
-        // would lose atomicity at the backing-filesystem boundary.
+    /// Write at the end of a regular file as the host's own `O_APPEND` does:
+    /// the host finds the end and writes in one step, so other programs that
+    /// append to the file lose nothing.
+    fn host_append(&mut self, _handle: i64, _buf: &[u8]) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
     fn host_pread(&mut self, _handle: i64, _buf: &mut [u8], _offset: i64) -> Result<usize, Errno> {
@@ -196,7 +182,6 @@ pub trait HostIO {
         // See host_pread: unsupported is truthful; cursor emulation is not.
         Err(Errno::ENOSYS)
     }
-    fn host_seek(&mut self, handle: i64, offset: i64, whence: u32) -> Result<i64, Errno>;
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno>;
     /// Metadata for `name` — one path component — relative to a directory
     /// handle. `flags` carries `AT_SYMLINK_NOFOLLOW` to describe a symlink
@@ -3164,9 +3149,6 @@ pub mod test_host {
         fn host_write(&mut self, _h: i64, b: &[u8]) -> Result<usize, Errno> {
             Ok(b.len())
         }
-        fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-            Ok(0)
-        }
         fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
             Err(Errno::ENOSYS)
         }
@@ -3366,9 +3348,6 @@ pub mod test_host {
         }
         fn host_write(&mut self, h: i64, b: &[u8]) -> Result<usize, Errno> {
             NoopHost.host_write(h, b)
-        }
-        fn host_seek(&mut self, h: i64, o: i64, w: u32) -> Result<i64, Errno> {
-            NoopHost.host_seek(h, o, w)
         }
         fn host_fstat(&mut self, h: i64) -> Result<WasmStat, Errno> {
             NoopHost.host_fstat(h)

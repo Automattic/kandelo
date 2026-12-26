@@ -26,7 +26,7 @@ import { FetchNetworkBackend } from "../../../../host/src/networking/fetch-backe
 import { TlsNetworkBackend } from "../../../../host/src/networking/tls-network-backend";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { createSessionOwnedHostFileSystem } from "../../../../host/src/vfs/host-fs";
+import { HostFileSystem } from "../../../../host/src/vfs/host-fs";
 import { NodeTimeProvider } from "../../../../host/src/vfs/time";
 import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 
@@ -57,12 +57,12 @@ const hasGitRemoteHttp =
 function createOwnedGuestIo(root: string): VirtualPlatformIO {
   mkdirSync(root, { recursive: true });
   // WHY: the random root is exclusively owned by this test for the complete
-  // guest lifetime, so the backend can truthfully publish exact append ends.
+  // guest lifetime, so git can append.
   return new VirtualPlatformIO(
     [
       {
         mountPoint: "/",
-        backend: createSessionOwnedHostFileSystem(root),
+        backend: new HostFileSystem(root),
       },
     ],
     new NodeTimeProvider(),

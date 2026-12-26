@@ -2599,7 +2599,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 85,
+      "required_host_adapter_version": 86,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2956,7 +2956,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 85,
+    "version": 86,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6335,13 +6335,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_append",
-      "signature": "(i64,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_append_position",
-      "signature": "(i64,i32) -> (i64)"
+      "signature": "(i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6858,12 +6852,6 @@
       "module": "env",
       "name": "host_resolved_store_write",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_seek",
-      "signature": "(i64,i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",

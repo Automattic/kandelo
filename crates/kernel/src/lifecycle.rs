@@ -381,9 +381,6 @@ mod tests {
         fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_seek(&mut self, _: i64, _: i64, _: u32) -> Result<i64, Errno> {
-            Err(Errno::ENOSYS)
-        }
         fn host_fstat(&mut self, h: i64) -> Result<WasmStat, Errno> {
             Ok(stat(h))
         }

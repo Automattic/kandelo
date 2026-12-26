@@ -840,14 +840,14 @@ operation leaves the shared open-file-description cursor unchanged. A backend
 that cannot represent an offset exactly returns `EOVERFLOW` instead of
 rounding it or emulating it with seek/read-or-write/seek.
 
-Host-backed `O_APPEND` uses a separate exact-outcome contract. Rust passes the
-complete payload and optional `RLIMIT_FSIZE` ceiling to `host_append`; the
-backend owns EOF selection, clipping, mutation, and ending-position
-observation as one serialized operation. `host_append_position` consumes the
-matching one-shot ending offset, and Rust validates the written prefix and
-derived start before publishing the cursor. Backends that cannot prove that
-pair return `EOPNOTSUPP` before mutation. They do not infer ownership from a
-later `stat`.
+The kernel owns the position of every host file, and a host opens, creates and
+writes only what it is told. `O_APPEND` goes through `host_append`, the host's
+own append, so guest programs and programs on the host can append to one file.
+The kernel clips the write to `RLIMIT_FSIZE` beforehand and reads the size
+afterwards for the new position. Both are off by what another program on the
+host appended at the same moment, and exact otherwise. `O_CREAT` reaches the
+host only with `O_EXCL`, which is what tells the kernel that it made the file;
+`O_TRUNC` is an open and a truncate.
 
 For `sendfile`, `copy_file_range`, and `splice` into such an append
 destination, the source is staged without publishing its cursor or consuming

@@ -40,7 +40,7 @@ use crate::channel_scratch::{
 };
 use crate::ofd::FileType;
 use crate::process::{
-    normalize_posix_timer_signo, HostAppendOutcome, HostComponentWalk, HostIO, Process, ProcessState, StdioConfig,
+    normalize_posix_timer_signo, HostComponentWalk, HostIO, Process, ProcessState, StdioConfig,
     StdioKind,
 };
 use crate::process_snapshot_wire::{
@@ -74,14 +74,7 @@ unsafe extern "C" {
     fn host_close(handle: i64) -> i32;
     fn host_read(handle: i64, buf_ptr: *mut u8, buf_len: u32) -> i32;
     fn host_write(handle: i64, buf_ptr: *const u8, buf_len: u32) -> i32;
-    fn host_append(
-        handle: i64,
-        buf_ptr: *const u8,
-        buf_len: u32,
-        limit_lo: u32,
-        limit_hi: i32,
-    ) -> i32;
-    fn host_append_position(handle: i64, written: u32) -> i64;
+    fn host_append(handle: i64, buf_ptr: *const u8, buf_len: u32) -> i32;
     fn host_pread(
         handle: i64,
         buf_ptr: *mut u8,
@@ -201,7 +194,6 @@ unsafe extern "C" {
         offset_lo: u32,
         offset_hi: i32,
     ) -> i32;
-    fn host_seek(handle: i64, offset_lo: u32, offset_hi: i32, whence: u32) -> i64;
     fn host_fstat(handle: i64, stat_ptr: *mut u8) -> i32;
     fn host_fstatat(
         dir: i64,
@@ -559,31 +551,10 @@ impl HostIO for WasmHostIO {
         checked_host_transfer_result(result, buf.len())
     }
 
-    fn host_append(
-        &mut self,
-        handle: i64,
-        buf: &[u8],
-        limit: Option<u64>,
-    ) -> Result<HostAppendOutcome, Errno> {
+    fn host_append(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno> {
         let capacity = checked_host_buffer_len(buf.len())?;
-        // A finite u64 ceiling above signed off_t cannot constrain a
-        // representable file position, so encode it as the unlimited sentinel.
-        let encoded_limit = limit
-            .and_then(|value| i64::try_from(value).ok())
-            .unwrap_or(-1);
-        let (limit_lo, limit_hi) = split_i64_words(encoded_limit);
-        let result = unsafe { host_append(handle, buf.as_ptr(), capacity, limit_lo, limit_hi) };
-        let written = checked_host_transfer_result(result, buf.len())?;
-        let written_u32 = u32::try_from(written).map_err(|_| Errno::EIO)?;
-        // WHY: the JavaScript host binds this scalar query to the immediately
-        // preceding successful append by handle and count, then consumes it.
-        // This avoids an additional host write into kernel Wasm memory.
-        let end = unsafe { host_append_position(handle, written_u32) };
-        let end = checked_host_i64_result(end)?;
-        Ok(HostAppendOutcome {
-            written,
-            end: u64::try_from(end).map_err(|_| Errno::EIO)?,
-        })
+        let result = unsafe { host_append(handle, buf.as_ptr(), capacity) };
+        checked_host_transfer_result(result, buf.len())
     }
 
     fn host_pread(&mut self, handle: i64, buf: &mut [u8], offset: i64) -> Result<usize, Errno> {
@@ -706,12 +677,6 @@ impl HostIO for WasmHostIO {
         let (offset_lo, offset_hi) = split_i64_words(offset);
         let result = unsafe { host_pwrite(handle, buf.as_ptr(), capacity, offset_lo, offset_hi) };
         checked_host_transfer_result(result, buf.len())
-    }
-
-    fn host_seek(&mut self, handle: i64, offset: i64, whence: u32) -> Result<i64, Errno> {
-        let (offset_lo, offset_hi) = split_i64_words(offset);
-        let result = unsafe { host_seek(handle, offset_lo, offset_hi, whence) };
-        checked_host_i64_result(result)
     }
 
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {

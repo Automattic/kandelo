@@ -1,0 +1,1 @@
+**Append to a file in a shared host directory.** `echo done >> build.log` now works on any directory you mount with `extraMounts`, also while a program on your machine writes the same file. It used to fail with "Not supported" unless the mount set `exclusiveNativeWriters`; that option is gone, and you can delete it.

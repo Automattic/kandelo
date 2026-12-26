@@ -2395,7 +2395,7 @@ import { NodeKernelHost } from "wasm-posix-host";
 
 const host = new NodeKernelHost({
   rootfsImage,
-  extraMounts: [{ mountPoint: "/build", hostPath: workspace, exclusiveNativeWriters: true }],
+  extraMounts: [{ mountPoint: "/build", hostPath: workspace }],
   sdkToolDelegation: {
     driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",
     onDecision: (decision) => log(decision), // why each run ran where it did
@@ -2430,14 +2430,6 @@ compiler plugin from a bind mount of a macOS directory (`Permission
 denied`), so every delegated compile failed; the same files on the
 container's own disk worked. Keep the SDK, its compiler plugin and the
 mounts on a local Linux filesystem.
-
-`exclusiveNativeWriters` promises that nothing on the host writes the mount
-while the guest runs, so the guest's `O_APPEND` writes report exact
-outcomes. A delegated tool is a native writer of the mount, but only of the
-files its command names as outputs, and only while the guest process that
-ran it waits for it, as a guest tool would write them. The promise holds as
-long as no guest process appends to a file a delegated tool is writing at
-the same time, which a guest tool writing that file would make a race too.
 
 A guest's `chmod`, and the mode of each file it creates, normally stay in
 the kernel's memory: the native files stay owner-only and their modes never
@@ -2565,7 +2557,7 @@ kernel gives `/tmp` to it instead:
 
 ```ts
 extraMounts: [
-  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000, exclusiveNativeWriters: true },
+  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000 },
 ],
 ```
 

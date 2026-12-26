@@ -38,7 +38,7 @@ use crate::lock::{
 };
 use crate::ofd::FileType;
 use crate::pipe::{AncillaryFds, IntoAncillaryFds, PipeBuffer, DEFAULT_PIPE_CAPACITY};
-use crate::process::{HostAppendOutcome, HostIO, Process};
+use crate::process::{HostIO, Process};
 use crate::signal::SignalHandler;
 use wasm_posix_shared::mmap::MAP_ANONYMOUS;
 use wasm_posix_shared::signal::{
@@ -3917,9 +3917,9 @@ pub fn sys_open(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
-    open_host_file(proc, host, resolved, oflags, effective_mode, created)
+    open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 
 /// Open (optionally creating) a regular file on an in-kernel tmpfs scratch
@@ -3929,9 +3929,9 @@ pub fn sys_open(
 /// EISDIR for a directory path until a later increment adds directory OFDs.
 /// Permission enforcement against the inode mode is likewise deferred; scratch
 /// mounts are broadly writable today.
-fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, oflags: u32, mode: u32, created: bool) -> Result<i32, Errno> {
+fn open_host_file(proc: &mut Process, host: &mut dyn HostIO, resolved: Vec<u8>, oflags: u32, mode: u32, missing: bool) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |proc, description| {
-        let handle = crate::hostdir::open(host, &resolved, oflags, mode)?;
+        let (handle, created) = crate::hostdir::open_or_create(host, &resolved, oflags, mode, missing)?;
         if created {
             if let Err(error) = crate::hostdir::chown(host, &resolved, proc.effective_uid(), proc.effective_gid()) {
                 let _ = host.host_close(handle);
@@ -6454,22 +6454,30 @@ pub fn sys_write(
                 }
             }
 
+            // The host finds the end and writes there in one step, as it does
+            // for its own programs. The size read afterwards is this file
+            // description's position; it is past the end of these bytes only
+            // if another program on the host appended in between.
             if file_type == FileType::Regular && status_flags & O_APPEND != 0 {
-                let caller_tid = current_tid_for_process(proc);
-                let fsize_limit = match proc.rlimits[RLIMIT_FSIZE as usize][0] {
-                    RLIM_INFINITY => None,
-                    limit => Some(limit),
+                let length = if proc.rlimits[RLIMIT_FSIZE as usize][0] == RLIM_INFINITY {
+                    buf.len()
+                } else {
+                    let caller_tid = current_tid_for_process(proc);
+                    let size = host.host_fstat(host_handle)?.st_size;
+                    fsize_limited_write_len(proc, caller_tid, size, buf.len())?
                 };
-                // WHY: EOF, RLIMIT_FSIZE clipping, mutation, and the final
-                // position belong to one backing-owned operation. A separate
-                // fstat would only prove an obsolete EOF.
-                let outcome = host.host_append(host_handle, buf, fsize_limit)?;
-                let (written, end) =
-                    validate_append_outcome(proc, caller_tid, buf.len(), fsize_limit, outcome)?;
-                proc.ofd_table
-                    .get_mut(ofd_idx)
-                    .ok_or(Errno::EBADF)?
-                    .set_offset(end);
+                let written = host.host_append(host_handle, &buf[..length])?;
+                if written > length {
+                    return Err(Errno::EIO);
+                }
+                // The bytes are written, so a failure here must not report
+                // that they were not.
+                if let Some(end) = host.host_fstat(host_handle).ok().and_then(|stat| i64::try_from(stat.st_size).ok()) {
+                    proc.ofd_table
+                        .get_mut(ofd_idx)
+                        .ok_or(Errno::EBADF)?
+                        .set_offset(end);
+                }
                 return Ok(written);
             }
 
@@ -6883,7 +6891,6 @@ pub fn sys_lseek(
             if offset < 0 {
                 return Err(Errno::EINVAL);
             }
-            host.host_seek(ofd.host_handle, offset, whence)?;
             offset
         }
         SEEK_CUR => {
@@ -6894,10 +6901,12 @@ pub fn sys_lseek(
             if pos < 0 {
                 return Err(Errno::EINVAL);
             }
-            host.host_seek(ofd.host_handle, pos, SEEK_SET)?;
             pos
         }
-        SEEK_END => host.host_seek(ofd.host_handle, offset, whence)?,
+        SEEK_END => i64::try_from(host.host_fstat(ofd.host_handle)?.st_size)
+            .map_err(|_| Errno::EOVERFLOW)?
+            .checked_add(offset)
+            .ok_or(Errno::EOVERFLOW)?,
         _ => return Err(Errno::EINVAL),
     };
 
@@ -7030,41 +7039,6 @@ fn raise_fsize_signal_for_caller(proc: &mut Process, tid: u32) -> Result<(), Err
     proc.raise_for_thread(tid, SIGXFSZ)
         .then_some(())
         .ok_or(Errno::ESRCH)
-}
-
-/// Validate and publish the scalar result of one backing-owned append.
-///
-/// The start is derived from the paired end/count result, never from an
-/// earlier stat. A backend at or beyond a finite limit must report a zero-byte
-/// operation so Rust can generate the caller-thread SIGXFSZ side effect.
-fn validate_append_outcome(
-    proc: &mut Process,
-    caller_tid: u32,
-    requested_len: usize,
-    fsize_limit: Option<u64>,
-    outcome: HostAppendOutcome,
-) -> Result<(usize, i64), Errno> {
-    if outcome.written > requested_len {
-        return Err(Errno::EIO);
-    }
-    let written = u64::try_from(outcome.written).map_err(|_| Errno::EIO)?;
-    let start = outcome.end.checked_sub(written).ok_or(Errno::EIO)?;
-
-    if let Some(limit) = fsize_limit {
-        if start >= limit {
-            if outcome.written != 0 {
-                return Err(Errno::EIO);
-            }
-            raise_fsize_signal_for_caller(proc, caller_tid)?;
-            return Err(Errno::EFBIG);
-        }
-        if outcome.end > limit {
-            return Err(Errno::EIO);
-        }
-    }
-
-    let end = i64::try_from(outcome.end).map_err(|_| Errno::EOVERFLOW)?;
-    Ok((outcome.written, end))
 }
 
 /// Apply POSIX RLIMIT_FSIZE semantics to one regular-file write operation.
@@ -18365,9 +18339,9 @@ pub fn sys_openat(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
-    open_host_file(proc, host, resolved, oflags, effective_mode, created)
+    open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
 
 /// fstatat -- stat relative to directory fd.
@@ -25831,8 +25805,6 @@ pub(crate) mod tests {
         pub(crate) closed_handles: Vec<i64>,
         closed_dir_handles: Vec<i64>,
         fstat_error: Option<Errno>,
-        seek_end: i64,
-        seek_calls: Vec<(i64, i64, u32)>,
         stat_size: u64,
         pathconf_result: Result<Option<i64>, Errno>,
         fpathconf_result: Result<Option<i64>, Errno>,
@@ -25846,12 +25818,6 @@ pub(crate) mod tests {
         write_error: Option<Errno>,
         read_reported: Option<usize>,
         write_reported: Option<usize>,
-        append_calls: Vec<(i64, Vec<u8>, Option<u64>)>,
-        append_mutations: Vec<Vec<u8>>,
-        append_error: Option<Errno>,
-        append_reported: Option<usize>,
-        append_start: Option<u64>,
-        append_end: Option<u64>,
         pread_calls: Vec<(i64, i64, usize)>,
         pwrite_calls: Vec<(i64, i64, Vec<u8>)>,
         pub(crate) pread_error: Option<Errno>,
@@ -25864,6 +25830,11 @@ pub(crate) mod tests {
         pwrite_error: Option<Errno>,
         pub(crate) pread_reported: Option<usize>,
         pwrite_reported: Option<usize>,
+        append_calls: Vec<(i64, Vec<u8>)>,
+        append_error: Option<Errno>,
+        append_reported: Option<usize>,
+        /// What another program appends just before the kernel does.
+        append_foreign_bytes: u64,
         prepared_exec_bytes: Option<Vec<u8>>,
         /// Rootfs overlay content byte-leaves keyed by blob id, served by
         /// `fetch_deferred` for `test:blob/<id>` URIs (the one host op a
@@ -25972,8 +25943,6 @@ pub(crate) mod tests {
                 closed_handles: Vec::new(),
                 closed_dir_handles: Vec::new(),
                 fstat_error: None,
-                seek_end: 0,
-                seek_calls: Vec::new(),
                 stat_size: 1024,
                 pathconf_result: Ok(Some(255)),
                 fpathconf_result: Ok(Some(4096)),
@@ -25986,12 +25955,6 @@ pub(crate) mod tests {
                 write_error: None,
                 read_reported: None,
                 write_reported: None,
-                append_calls: Vec::new(),
-                append_mutations: Vec::new(),
-                append_error: None,
-                append_reported: None,
-                append_start: None,
-                append_end: None,
                 pread_calls: Vec::new(),
                 pwrite_calls: Vec::new(),
                 pread_error: None,
@@ -25999,6 +25962,10 @@ pub(crate) mod tests {
                 pwrite_error: None,
                 pread_reported: None,
                 pwrite_reported: None,
+                append_calls: Vec::new(),
+                append_error: None,
+                append_reported: None,
+                append_foreign_bytes: 0,
                 prepared_exec_bytes: None,
                 base_blobs: std::collections::HashMap::new(),
                 dri_cleanup_status: 0,
@@ -26431,38 +26398,6 @@ pub(crate) mod tests {
             Ok(self.write_reported.unwrap_or(buf.len()))
         }
 
-        fn host_append(
-            &mut self,
-            handle: i64,
-            buf: &[u8],
-            limit: Option<u64>,
-        ) -> Result<HostAppendOutcome, Errno> {
-            self.append_calls.push((handle, buf.to_vec(), limit));
-            if let Some(error) = self.append_error {
-                return Err(error);
-            }
-            let start = self.append_start.unwrap_or(self.stat_size);
-            let available = limit
-                .map(|limit| limit.saturating_sub(start))
-                .unwrap_or(u64::MAX);
-            let available = usize::try_from(available).unwrap_or(usize::MAX);
-            let written = self.append_reported.unwrap_or(buf.len().min(available));
-            let end = self.append_end.unwrap_or_else(|| {
-                start
-                    .checked_add(u64::try_from(written).unwrap_or(u64::MAX))
-                    .unwrap_or(u64::MAX)
-            });
-            if self.append_end.is_none() && end > i64::MAX as u64 {
-                return Err(Errno::EOVERFLOW);
-            }
-            if written > 0 {
-                self.append_mutations
-                    .push(buf[..written.min(buf.len())].to_vec());
-            }
-            self.stat_size = end;
-            Ok(HostAppendOutcome { written, end })
-        }
-
         fn host_pread(&mut self, handle: i64, buf: &mut [u8], offset: i64) -> Result<usize, Errno> {
             self.pread_calls.push((handle, offset, buf.len()));
             if let Some(error) = self.pread_error {
@@ -26490,22 +26425,27 @@ pub(crate) mod tests {
             Ok(self.pread_reported.unwrap_or(copied))
         }
 
+        fn host_append(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno> {
+            self.append_calls.push((handle, buf.to_vec()));
+            if let Some(error) = self.append_error {
+                return Err(error);
+            }
+            self.stat_size += self.append_foreign_bytes;
+            let written = self.append_reported.unwrap_or(buf.len());
+            self.stat_size += written as u64;
+            Ok(written)
+        }
+
         fn host_pwrite(&mut self, handle: i64, buf: &[u8], offset: i64) -> Result<usize, Errno> {
             self.pwrite_calls.push((handle, offset, buf.to_vec()));
             if let Some(error) = self.pwrite_error {
                 return Err(error);
             }
-            Ok(self.pwrite_reported.unwrap_or(buf.len()))
+            let written = self.pwrite_reported.unwrap_or(buf.len());
+            self.stat_size = self.stat_size.max(offset as u64 + written as u64);
+            Ok(written)
         }
 
-        fn host_seek(&mut self, handle: i64, offset: i64, whence: u32) -> Result<i64, Errno> {
-            self.seek_calls.push((handle, offset, whence));
-            if whence == SEEK_END {
-                Ok(self.seek_end + offset)
-            } else {
-                Ok(offset)
-            }
-        }
 
         fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
             if let Some(err) = self.fstat_error {
@@ -42973,7 +42913,6 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(sys_lseek(&mut proc, &mut host, fd, 37, SEEK_SET), Ok(37));
-        host.seek_calls.clear();
 
         let offset = (1i64 << 53) + 0x1234_5678;
         let mut bytes = [0xAA; 6];
@@ -42991,10 +42930,6 @@ pub(crate) mod tests {
         assert_eq!(host.pwrite_calls, vec![(100, offset + 7, b"xyz".to_vec())],);
         assert_eq!(host.read_calls, 0);
         assert_eq!(host.write_calls, 0);
-        assert!(
-            host.seek_calls.is_empty(),
-            "positioned host I/O must not emulate with seek"
-        );
         let entry = proc.fd_table.get(fd).unwrap();
         assert_eq!(
             proc.ofd_table.get(entry.ofd_ref.0).unwrap().offset(),
@@ -43029,7 +42964,6 @@ pub(crate) mod tests {
         );
         assert_eq!(host.pread_calls, vec![(100, 17, 1)]);
         assert_eq!(host.pwrite_calls, vec![(100, 23, b"x".to_vec())]);
-        assert!(host.seek_calls.is_empty());
     }
 
     #[test]
@@ -43056,7 +42990,6 @@ pub(crate) mod tests {
             sys_pwrite(&mut proc, &mut host, fd, b"x", 41),
             Err(Errno::EIO),
         );
-        assert!(host.seek_calls.is_empty());
     }
 
     #[test]
@@ -43074,10 +43007,8 @@ pub(crate) mod tests {
         let duplicate = sys_dup(&mut proc, fd).unwrap();
 
         assert_eq!(sys_lseek(&mut proc, &mut host, fd, 3, SEEK_SET), Ok(3));
-        host.seek_calls.clear();
         assert_eq!(sys_write(&mut proc, &mut host, duplicate, b"ab"), Ok(2));
         assert_eq!(host.pwrite_calls, vec![(100, 3, b"ab".to_vec())]);
-        assert!(host.append_calls.is_empty());
 
         host.stat_size = 10;
         assert_eq!(sys_fcntl(&mut proc, duplicate, F_SETFL, O_APPEND), Ok(0),);
@@ -43086,7 +43017,7 @@ pub(crate) mod tests {
             0,
         );
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"cd"), Ok(2));
-        assert_eq!(host.append_calls, vec![(100, b"cd".to_vec(), None)]);
+        assert_eq!(host.append_calls, vec![(100, b"cd".to_vec())]);
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 12);
 
@@ -43107,94 +43038,50 @@ pub(crate) mod tests {
             sys_lseek(&mut proc, &mut host, duplicate, 4, SEEK_SET),
             Ok(4),
         );
-        host.seek_calls.clear();
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"Y"), Ok(1));
         assert_eq!(host.pwrite_calls.last(), Some(&(100, 4, b"Y".to_vec())),);
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 5);
-        assert!(
-            host.seek_calls.is_empty(),
-            "ordinary regular writes must not synchronize a backend cursor",
-        );
     }
 
-    #[test]
-    fn append_outcome_is_checked_before_publishing_the_rust_cursor() {
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-boundary",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
+    fn open_append(proc: &mut Process, host: &mut MockHostIO) -> (i32, usize) {
+        let fd = sys_open(proc, host, b"/append", O_WRONLY | O_CREAT | O_APPEND, 0o644).unwrap();
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         proc.ofd_table.get_mut(ofd_idx).unwrap().set_offset(7);
-
-        host.stat_size = i64::MAX as u64;
-        assert_eq!(
-            sys_write(&mut proc, &mut host, fd, b"x"),
-            Err(Errno::EOVERFLOW),
-        );
-        assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), None)]);
-        assert!(host.append_mutations.is_empty());
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
-
-        host.append_calls.clear();
-        host.stat_size = 20;
-        host.append_reported = Some(2);
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EIO),);
-        assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), None)]);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
+        (fd, ofd_idx)
     }
 
     #[test]
-    fn append_rejects_malformed_end_and_limit_outcomes() {
+    fn a_refused_or_impossible_append_leaves_the_cursor() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-malformed-end",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        proc.ofd_table.get_mut(ofd_idx).unwrap().set_offset(3);
+        let (fd, ofd_idx) = open_append(&mut proc, &mut host);
 
-        host.stat_size = 8;
+        host.append_error = Some(Errno::ENOSPC);
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::ENOSPC));
+        host.append_error = None;
         host.append_reported = Some(2);
-        host.append_end = Some(1);
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"ab"), Err(Errno::EIO),);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 3);
-
-        host.append_end = Some(11);
-        sys_setrlimit(&mut proc, RLIMIT_FSIZE, 10, 10).unwrap();
-        assert_eq!(sys_write(&mut proc, &mut host, fd, b"ab"), Err(Errno::EIO),);
-        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 3);
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EIO));
+        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 7);
+        assert!(host.pwrite_calls.is_empty());
     }
 
     #[test]
-    fn append_short_result_uses_the_backing_owned_end() {
+    fn append_moves_the_cursor_to_the_end_of_the_file() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
+        let (fd, ofd_idx) = open_append(&mut proc, &mut host);
+
         host.stat_size = 40;
         host.append_reported = Some(2);
-        let fd = sys_open(
-            &mut proc,
-            &mut host,
-            b"/append-short",
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644,
-        )
-        .unwrap();
-
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcd"), Ok(2));
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        assert_eq!(host.append_calls, vec![(100, b"abcd".to_vec())]);
         assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 42);
-        assert_eq!(host.append_mutations, vec![b"ab".to_vec()]);
+
+        // Another program on the host appended first: these bytes follow its.
+        host.append_reported = None;
+        host.append_foreign_bytes = 10;
+        assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcd"), Ok(4));
+        assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 56);
     }
 
     #[test]
@@ -44239,7 +44126,6 @@ pub(crate) mod tests {
     fn test_rlimit_fsize_append_uses_file_end() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        host.seek_end = 8;
         host.stat_size = 8;
         let fd = sys_open(
             &mut proc,
@@ -44254,9 +44140,7 @@ pub(crate) mod tests {
         assert_eq!(sys_write(&mut proc, &mut host, fd, b"abcde"), Ok(2));
         let entry = proc.fd_table.get(fd).unwrap();
         assert_eq!(proc.ofd_table.get(entry.ofd_ref.0).unwrap().offset(), 10);
-        assert!(host.seek_calls.is_empty());
-        assert_eq!(host.append_calls, vec![(100, b"abcde".to_vec(), Some(10))],);
-        assert_eq!(host.append_mutations, vec![b"ab".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"ab".to_vec())]);
         assert!(!fsize_signal_pending(&proc));
     }
 
@@ -44281,8 +44165,7 @@ pub(crate) mod tests {
             assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EFBIG),);
             assert!(fsize_signal_pending(&proc));
             assert_eq!(proc.ofd_table.get(ofd_idx).unwrap().offset(), 4);
-            assert_eq!(host.append_calls, vec![(100, b"x".to_vec(), Some(10))],);
-            assert!(host.append_mutations.is_empty());
+            assert!(host.append_calls.is_empty());
         }
     }
 
@@ -44361,7 +44244,6 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.stat_size = 8;
-        host.seek_end = 8;
         let output = sys_open(
             &mut proc,
             &mut host,
@@ -44377,7 +44259,6 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
 
         let input = sys_memfd_create(&mut proc, b"invalid-offset-input", 0).unwrap();
         assert_eq!(
@@ -44386,14 +44267,12 @@ pub(crate) mod tests {
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, input, 0, SEEK_CUR), Ok(0));
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
         assert_eq!(
             sys_splice(&mut proc, &mut host, input, Some(-1), output, None, 1, 0,),
             Err(Errno::EINVAL)
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, input, 0, SEEK_CUR), Ok(0));
         assert!(!fsize_signal_pending(&proc));
-        assert!(host.seek_calls.is_empty());
 
         sys_setrlimit(&mut proc, RLIMIT_FSIZE, 10, 10).unwrap();
         let empty_input = sys_memfd_create(&mut proc, b"empty-input", 0).unwrap();
@@ -44408,7 +44287,6 @@ pub(crate) mod tests {
             proc.ofd_table.get(output_ofd).unwrap().offset(),
             original_offset
         );
-        assert!(host.seek_calls.is_empty());
         assert!(!fsize_signal_pending(&proc));
     }
 
@@ -44422,14 +44300,14 @@ pub(crate) mod tests {
         let output = sys_open(
             &mut proc,
             &mut host,
-            b"/tmp/external-append-output",
+            b"/tmp/append-output",
             O_WRONLY | O_CREAT | O_APPEND,
             0o644,
         )
         .unwrap();
         host.stat_size = 0;
-        host.append_error = Some(Errno::EOPNOTSUPP);
 
+        host.append_error = Some(Errno::ENOSPC);
         for operation in 0..3 {
             sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
             let result = match operation {
@@ -44437,7 +44315,7 @@ pub(crate) mod tests {
                 1 => sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 4),
                 _ => sys_splice(&mut proc, &mut host, source, None, output, None, 4, 0),
             };
-            assert_eq!(result, Err(Errno::EOPNOTSUPP));
+            assert_eq!(result, Err(Errno::ENOSPC));
             assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(0),);
         }
 
@@ -44448,7 +44326,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             sys_splice(&mut proc, &mut host, pipe_reader, None, output, None, 6, 0,),
-            Err(Errno::EOPNOTSUPP),
+            Err(Errno::ENOSPC),
         );
         let mut queued = [0u8; 6];
         assert_eq!(
@@ -44475,7 +44353,6 @@ pub(crate) mod tests {
         .unwrap();
         host.stat_size = 0;
         host.append_reported = Some(2);
-        host.append_end = Some(2);
 
         assert_eq!(
             sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 5),
@@ -44523,7 +44400,7 @@ pub(crate) mod tests {
             Ok(1),
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(1),);
-        assert_eq!(host.append_mutations, vec![b"a".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"a".to_vec())]);
         assert!(!fsize_signal_pending(&proc));
 
         assert_eq!(
@@ -44531,41 +44408,8 @@ pub(crate) mod tests {
             Err(Errno::EFBIG),
         );
         assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(1),);
-        assert_eq!(host.append_mutations, vec![b"a".to_vec()]);
+        assert_eq!(host.append_calls, vec![(100, b"a".to_vec())]);
         assert!(fsize_signal_pending(&proc));
-    }
-
-    #[test]
-    fn append_transfer_uses_atomic_end_when_preflight_stat_is_stale() {
-        for (stale_stat, append_start, expected) in [(6, 0, 4), (0, 4, 1)] {
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let source = sys_memfd_create(&mut proc, b"stale-stat-source", 0).unwrap();
-            sys_write(&mut proc, &mut host, source, b"abcd").unwrap();
-            sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
-            host.stat_size = stale_stat;
-            host.append_start = Some(append_start);
-            let output = sys_open(
-                &mut proc,
-                &mut host,
-                b"/tmp/stale-stat-append-output",
-                O_WRONLY | O_CREAT | O_APPEND,
-                0o644,
-            )
-            .unwrap();
-            sys_setrlimit(&mut proc, RLIMIT_FSIZE, 5, 5).unwrap();
-
-            assert_eq!(
-                sys_copy_file_range(&mut proc, &mut host, source, None, output, None, 4),
-                Ok(expected),
-            );
-            assert_eq!(
-                sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR),
-                Ok(expected as i64),
-            );
-            assert_eq!(host.append_mutations, vec![b"abcd"[..expected].to_vec()],);
-            assert!(!fsize_signal_pending(&proc));
-        }
     }
 
     #[test]
@@ -45764,9 +45608,6 @@ impl HostIO for TrackingHostIO {
         fn host_pwrite(&mut self, _handle: i64, buf: &[u8], _offset: i64) -> Result<usize, Errno> {
             Ok(buf.len())
         }
-        fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-            Ok(0)
-        }
         fn host_fstat(&mut self, _handle: i64) -> Result<WasmStat, Errno> {
             Ok(WasmStat {
                 st_dev: 0,
@@ -46929,9 +46770,6 @@ impl HostIO for NetMock {
                 Ok(0)
             }
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
-                Ok(0)
-            }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
                 Ok(0)
             }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
@@ -53182,9 +53020,6 @@ impl HostIO for SymlinkMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -53390,9 +53225,6 @@ impl HostIO for LoopMock {
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
-                Ok(0)
-            }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {
                 Ok(unsafe { core::mem::zeroed() })
             }
@@ -53593,9 +53425,6 @@ impl HostIO for RelSymlinkMock {
                 Ok(0)
             }
             fn host_write(&mut self, _h: i64, _b: &[u8]) -> Result<usize, Errno> {
-                Ok(0)
-            }
-            fn host_seek(&mut self, _h: i64, _o: i64, _w: u32) -> Result<i64, Errno> {
                 Ok(0)
             }
             fn host_fstat(&mut self, _h: i64) -> Result<WasmStat, Errno> {

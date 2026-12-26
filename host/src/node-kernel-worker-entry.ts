@@ -588,7 +588,6 @@ async function buildVirtualPlatformIO(
     mountPoint: string;
     hostPath: string;
     readonly?: boolean;
-    exclusiveNativeWriters?: boolean;
     nativePermissions?: boolean;
     uid?: number;
     gid?: number;
@@ -618,7 +617,6 @@ async function buildVirtualPlatformIO(
   const extras: MountConfig[] = (extraMounts ?? []).map((m) => ({
     mountPoint: m.mountPoint,
     backend: new HostFileSystem(m.hostPath, m.mountPoint, {
-      exclusiveNativeWriters: m.exclusiveNativeWriters,
       nativePermissions: m.nativePermissions,
       uid: m.uid,
       gid: m.gid,

@@ -6,7 +6,6 @@ host/test/abi-version.test.ts	prepared-product
 host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
 host/test/advisory-lock-retry.test.ts	source-only
-host/test/append-contract.test.ts	source-only
 host/test/artifact-policy-parity.test.ts	prepared-product
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
@@ -256,6 +255,7 @@ host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
 host/test/host-file-offset.test.ts	source-only
+host/test/host-file-position-guest.test.ts	prepared-product
 host/test/host-fs-change-time.test.ts	source-only
 host/test/host-fs-native-permissions.test.ts	source-only
 host/test/host-mount-at-tmp.test.ts	prepared-product
@@ -401,7 +401,6 @@ host/test/mremap-madvise-guest.test.ts	prepared-product
 host/test/mtdev-smoke.test.ts	prepared-product
 host/test/multi-worker.test.ts	prepared-product
 host/test/native-lazy-integrity-recovery.test.ts	prepared-product
-host/test/native-open-create-race.test.ts	source-only
 host/test/nethack-shared-playground.test.ts	prepared-product
 host/test/nethack-special-levels.test.ts	prepared-product
 host/test/network-hostname.test.ts	source-only

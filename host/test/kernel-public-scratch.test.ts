@@ -789,15 +789,15 @@ describe("Rust-owned host import ranges", () => {
     const pointer = memory.buffer.byteLength - 4;
     new Uint8Array(memory.buffer, pointer, 4).set([1, 2, 3, 4]);
 
-    expect(imports.env.host_write(9n, pointer, 4)).toBe(4);
+    expect(imports.env.host_pwrite(9n, pointer, 4, 0, 0)).toBe(4);
     expect(write).toHaveBeenCalledWith(
       9,
       new Uint8Array([1, 2, 3, 4]),
-      null,
+      0n,
       4,
     );
     write.mockClear();
-    expect(imports.env.host_write(9n, pointer, 5)).toBe(-14);
+    expect(imports.env.host_pwrite(9n, pointer, 5, 0, 0)).toBe(-14);
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -814,7 +814,7 @@ describe("Rust-owned host import ranges", () => {
       env: Record<string, (...args: any[]) => any>;
     };
 
-    expect(imports.env.host_write(9n, pointer, length)).toBe(-14);
+    expect(imports.env.host_pwrite(9n, pointer, length, 0, 0)).toBe(-14);
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -868,7 +868,7 @@ describe("Rust-owned host import ranges", () => {
       env: Record<string, (...args: any[]) => any>;
     };
 
-    expect(imports.env.host_read(8n, 4096, 4)).toBe(2);
+    expect(imports.env.host_pread(8n, 4096, 4, 0, 0)).toBe(2);
     expect(new Uint8Array(memory.buffer, 4096, 4))
       .toEqual(new Uint8Array([0x41, 0x42, 0, 0]));
     retained![0] = 0x7f;
@@ -995,87 +995,6 @@ describe("Rust-owned host import ranges", () => {
         0x20_0000,
       )).toBe(-14);
       expect(write).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "passes a bounded wasm%d append through the explicit backend operation",
-    (pointerWidth) => {
-      const append = vi.fn(() => ({ written: 4, end: 19 }));
-      const write = vi.fn();
-      const onStdout = vi.fn();
-      const { kernel, memory } = kernelHarness(
-        {},
-        pointerWidth,
-        { append, write },
-        { onStdout },
-      );
-      const imports = kernel.testAuthority.buildImportObject(memory) as {
-        env: Record<string, (...args: any[]) => any>;
-      };
-      const source = memory.buffer.byteLength - 4;
-      new Uint8Array(memory.buffer, source, 4).set([4, 3, 2, 1]);
-      const pointer = pointerWidth === 4 ? source : BigInt(source);
-
-      expect(imports.env.host_append(1n, pointer, 4, -1, -1)).toBe(4);
-      expect(append).toHaveBeenCalledWith(
-        1,
-        new Uint8Array([4, 3, 2, 1]),
-        4,
-        null,
-      );
-      expect(imports.env.host_append_position(1n, 4)).toBe(19n);
-      expect(write).not.toHaveBeenCalled();
-      expect(onStdout).not.toHaveBeenCalled();
-
-      append.mockClear();
-      expect(imports.env.host_append(1n, pointer, 5, -1, -1)).toBe(-14);
-      expect(append).not.toHaveBeenCalled();
-    },
-  );
-
-  it("throws on an impossible append count returned by a backend", () => {
-    const append = vi.fn(() => ({ written: 2, end: 2 }));
-    const { kernel, memory } = kernelHarness({}, 4, { append });
-    const imports = kernel.testAuthority.buildImportObject(memory) as {
-      env: Record<string, (...args: any[]) => any>;
-    };
-    new Uint8Array(memory.buffer, 4096, 1)[0] = 0x41;
-
-    expect(() => imports.env.host_append(8n, 4096, 1, -1, -1))
-      .toThrow(/invalid append byte count/i);
-  });
-
-  it("reconstructs signed i64 seek words without Number precision loss", () => {
-    const seek = vi.fn((
-      _handle: number,
-      offset: number | bigint,
-    ) => offset < 0 ? 17 : offset);
-    const { kernel, memory } = kernelHarness({});
-    Object.assign(kernel, { io: { seek } });
-    const imports = kernel.testAuthority.buildImportObject(memory) as {
-      env: Record<string, (...args: any[]) => any>;
-    };
-
-    expect(imports.env.host_seek(8n, 1, 0x20_0000, 0))
-      .toBe((1n << 53n) + 1n);
-    expect(imports.env.host_seek(8n, 0xffff_ffff, -1, 0)).toBe(17n);
-    expect(seek.mock.calls.map((call) => call[1]))
-      .toEqual([(1n << 53n) + 1n, -1n]);
-  });
-
-  it.each([-1n, -(1n << 63n)])(
-    "maps malformed negative backend seek result %s to EIO",
-    (backendResult) => {
-      const { kernel, memory } = kernelHarness({});
-      Object.assign(kernel, {
-        io: { seek: vi.fn(() => backendResult) },
-      });
-      const imports = kernel.testAuthority.buildImportObject(memory) as {
-        env: Record<string, (...args: any[]) => any>;
-      };
-
-      expect(imports.env.host_seek(8n, 0, 0, 0)).toBe(-5n);
     },
   );
 
