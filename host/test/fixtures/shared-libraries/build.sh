@@ -55,7 +55,7 @@ for name in one two three; do
         -Wl,--version-script "$SRC/option.map" -lkandelo-mprotect -o "$OUT/link/lib$name.so"
     instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
 done
-program "$OUT/program-options" $STATIC_CC -O2 "$SRC/program-options.c" -L"$OUT/link" \
+program "$OUT/program-options" $STATIC_CC -O2 "$SRC/probe.c" "$SRC/program-options.c" -L"$OUT/link" \
     -Wl,--push-state,--as-needed -ltwo -Wl,--pop-state -lone -ldl
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \

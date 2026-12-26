@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 int one_value(void);
+int one_value_plus(int more);
 
 static int loaded(const char *name)
 {
@@ -26,6 +27,8 @@ static int open_and_close(const char *name, const char *symbol, int flags)
 int main(void)
 {
     printf("linked: one=%d two=%d value=%d\n", loaded("libone.so.1"), loaded("libtwo.so.1"), one_value());
+    /* probe.c, linked before this file, declares the function otherwise. */
+    printf("beside a configure check: value=%d\n", one_value_plus(4));
     int value = open_and_close("libtwo.so.1", "two_value", 0);
     printf("nodelete library: value=%d stays=%d by path=%d\n", value, loaded("libtwo.so.1"),
            loaded("/usr/lib/libtwo.so.1"));

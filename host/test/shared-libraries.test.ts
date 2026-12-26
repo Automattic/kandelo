@@ -138,6 +138,7 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       exitCode: 0,
       stderr: "",
       stdout: "linked: one=1 two=0 value=11\n" +
+        "beside a configure check: value=5\n" +
         "nodelete library: value=22 stays=1 by path=1\n" +
         "ordinary library: value=33 stays=0\n" +
         "RTLD_NODELETE: value=33 stays=1\n" +
