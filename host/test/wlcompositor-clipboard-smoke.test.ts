@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clipBin = tryResolveBinary("programs/wlclip-test.wasm");
@@ -131,7 +132,7 @@ describe.skip("wlcompositor — clipboard selection", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
         host.spawn(compositorBytes, ["wlcompositor"], {}).catch(() => {});
         await waitFor(() => out.all, "COMPOSITOR_UP", 20_000, dump);
 
@@ -216,19 +217,19 @@ describe.skip("wlcompositor — clipboard selection", () => {
       });
       const dump = () => out.dump();
       const chord = (mod: number, key: number) => {
-        host.injectInputEvent(0, EV_KEY, mod, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, key, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, key, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, mod, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, mod, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, key, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, key, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, mod, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`],
         }).catch(() => {});

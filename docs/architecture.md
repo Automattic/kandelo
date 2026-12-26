@@ -6291,28 +6291,12 @@ documented limitation).
 
 ABI version bumped 5 → 6 to capture the new `repr(C)` structs `FbBitfield`, `FbVarScreenInfo`, `FbFixScreenInfo`. See `crates/shared/src/lib.rs::fbdev` and `abi/snapshot.json`.
 
-## Mouse input (`/dev/input/mice`)
+## Input
 
-The kernel exposes a Linux `mousedev` PS/2 surface so unmodified fbdev software (fbDOOM, etc.) gets mouse input from the browser canvas. Direction is reversed vs. fbdev: events flow **host → kernel → process**.
-
-```
-   browser main thread                kernel-worker / kernel              user process
-   ─────────────────────              ──────────────────────             ─────────────────
-   canvas mousemove   ────►  postMessage("mouse_inject")
-                             kernel_inject_mouse_event(dx,dy,btn)
-                                                   ─────►  mouse::inject_event
-                                                           encode 3-byte PS/2 frame
-                                                           push to global VecDeque (4096 cap)
-                                                                                   ◄────  open("/dev/input/mice", O_RDONLY|O_NONBLOCK)
-                                                                                          single-owner via MICE_OWNER (second open from another pid → EBUSY)
-                                                                                   ◄────  read(fd, pkt, 3)
-                                                           drain bytes from queue
-                                                                                   ─────►  decode + apply (e.g. ev_mouse for fbDOOM)
-```
-
-The kernel buffers raw 3-byte packets — there is no userspace queue until the process allocates one and tells us about it, and a kernel-side queue lets `read()` complete synchronously without a host round-trip. The buffer is bounded at 4096 packets with whole-packet drop on overflow (≈10s at 400Hz). `poll()` returns `POLLIN` only when bytes are queued; `O_NONBLOCK` reads return `EAGAIN` when empty.
-
-Single-open semantics match real Linux mousedev exclusive-grab. The host inverts browser `deltaY` (browser positive-down → PS/2 positive-up) before injecting, so the kernel queue holds canonical PS/2 sign convention. ABI version bumped 6 → 7 to register the new `kernel_inject_mouse_event(i32, i32, u32) -> ()` export.
+A host reports what happened at its keyboard and pointer
+(`shared::host_input_wire`, encoded by `host/src/input/host-input.ts` in the
+page). The kernel decides what it means, so every host shares the rules. A
+report wakes blocked readers once, after all of its records.
 
 ### Keyboard
 
@@ -6347,24 +6331,48 @@ capture phase before the Modeset pane injects its absolute pointer/button frame.
 The pane owns its own button state and releases both its legacy PS/2 and evdev
 feeds on cancelled gestures, lost capture, blur, or teardown.
 
-Browser pointer adapters reconcile the complete `buttons` snapshot on motion,
-press, release, and KMS re-entry. Overlapping button changes may arrive as
-`pointermove` rather than additional down/up events (see the
-[Pointer Events button rules](https://www.w3.org/TR/pointerevents3/#chorded-button-interactions)).
-A gesture must start on the owned surface before motion can introduce new
-presses; hover entry with a button held does not fabricate a click. A zero
-snapshot repairs missed releases. The Modeset pane tracks the gesture's pointer
-ID so another finger or a hovering mouse cannot clear its button state.
-Full snapshots release old buttons before
-introducing new presses, and both KMS pointer feeds place motion before the
-button edge. Node's translated-event input API and the kernel ABI are unchanged.
-The session KMS pointer adapter sends each complete evdev frame through the
-existing Node/browser batch transport: position records and their `SYN_REPORT`
-first, then changed buttons and their own `SYN_REPORT`. The worker preserves
-record order and schedules blocked-reader wake work after each complete frame.
-The worker and transport retain repeated updates; they neither coalesce motion
-nor drop frames. The kernel's event producer (`push_event`) then applies the
-filter of Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
+### Pointer
+
+```text
+ DOM pointer, mouse and wheel events, or any window system's
+        │  position or motion, size of the screen, button snapshot
+        ▼
+ kernel_input_report        runtime_core::input::pointer
+        ├──────────────────► /dev/input/event1  absolute axes 0..65535,
+        │                                       buttons, wheel detents
+        └──────────────────► /dev/input/mice    PS/2 packets, while open
+```
+
+The page keeps what belongs to the page: which pointer (a finger, a pen, a
+hovering mouse) owns a gesture, the pointer lock, and mapping a point of the
+page to a pixel of the mode. It reports nothing before the first frame, because
+there is no screen to aim at yet.
+
+**Position.** The absolute axes have one fixed range that is not the size of the
+display, as on a graphics tablet, so clients that read it once still work after
+a display change. Rounding up makes a client that divides back with integers
+get the same pixel. Locked motion moves the position too and stops at the edges.
+
+**Buttons.** Each event carries the complete `buttons` snapshot. Overlapping
+buttons may change in a `pointermove` rather than in more down or up events (see
+the [Pointer Events button rules](https://www.w3.org/TR/pointerevents3/#chorded-button-interactions)),
+and a snapshot also repairs a missed release. Only a press on the screen starts
+a gesture: moving onto it with a button held is not a click. Releases go before
+new presses, and motion before both. A cancelled gesture, lost capture, blur or
+teardown releases the buttons that are down.
+
+**PS/2 mouse.** `/dev/input/mice` is made from the same events, as Linux's
+`mousedev` does it. The device only knows motion, so a reader keeps a cursor of
+its own. The kernel assumes it starts in the middle of the screen when the
+device is opened and sends the way from there to the pointer. A way longer than
+a packet's signed byte takes several packets. Locked motion is passed on without
+the edges. Over `/dev/fb0` it is scaled to the framebuffer's pixels, at four
+counts each, which suits Doom's default sensitivity. The queue holds 4096
+packets and drops the oldest. A second process that opens the device gets
+`EBUSY`, unlike on Linux, and `y` points up.
+
+**Repeats.** The kernel's event producer (`push_event`) applies the filter of
+Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
 current one is ignored (`input_handle_abs_event`), and a `SYN_REPORT` closing a
 frame with no other event is not delivered (`input_event_dispose` flushes only
 when `num_vals >= 2`). A pointer that has not moved therefore reports nothing,
@@ -6372,7 +6380,6 @@ as on Linux. Firefox fires a `pointermove` at an unchanged position after a
 pointer-lock release; before this filter it reached Sway as motion, and in the
 SFWBar spec the next typed text landed in the window under the stationary
 cursor instead of the newly opened one.
-Adapters without the optional batch method send the same records individually.
 
 SDL2's direct evdev backend merges pending keyboard and pointer records by
 kernel timestamp, retaining a 32-record read batch per device. Reading all
@@ -7085,14 +7092,11 @@ plane of the format (one object or several), checks each plane against
 its own object's size, and `GBM_BO_IMPORT_FD` names one plane, so it
 takes packed YUYV/UYVY but not a planar format.
 
-The absolute pointer defaults to a fixed 0–65535 device range on both hosts.
-Display pixels are converted to these device units by the KMS session
-bridge, and SDL/libinput map them into the selected output. Mode changes
-and pane resizing never alter the device range cached by those clients.
-The low-level `setInputCanvasDims` API remains available for embedders
-that explicitly configure a different input producer's coordinate range.
-Display setup, pane resizing, and guest modesets preserve that range too;
-`setInputCanvasDims` is not a scanout-size notification.
+The absolute pointer has a fixed 0–65535 device range on every host. The
+kernel converts display pixels to these units, and SDL/libinput map them into
+the selected output. Mode changes and pane resizing never alter the range
+those clients cached. An embedder that feeds evdev events of its own can set
+another range (`evdevRangeRecord`), which says nothing about the display.
 
 The cursor plane accepts Linux's 28-byte `drm_mode_cursor` and 36-byte
 `drm_mode_cursor2` layouts. Requests require DRM master and CRTC 1;

@@ -30,6 +30,7 @@ import { join } from "node:path";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const REPO_ROOT = join(__dirname, "../..");
 const INCONSOLATA = join(REPO_ROOT, "third_party/Inconsolata-Regular.ttf");
@@ -217,8 +218,8 @@ describe.skip("quickshell — the Omarchy shell on wlcompositor + dbus", () => {
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const press = (code: number, down: number) => {
-        host.injectInputEvent(0, EV_KEY, code, down);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, code, down]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
       const tap = (code: number) => { press(code, 1); press(code, 0); };
       const chord = (mods: number[], code: number) => {
@@ -229,7 +230,7 @@ describe.skip("quickshell — the Omarchy shell on wlcompositor + dbus", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: [

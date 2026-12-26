@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { dosSmokeImage } from "./fixtures";
+import { evdevRecords } from "../../../../host/src/input/host-input";
 
 const env = ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"];
 
@@ -35,12 +36,12 @@ describe("DOSBox Pure interpreter", () => {
           { env, uid: 1000, gid: 1000 });
         await expect.poll(async () => Array.from(await host.readFileFromVfs(`${directory}/READY.TXT`) ?? []),
           { timeout: 30_000 }).toEqual([1]);
-        host.injectInputEvent(0, 1, 30, 1); // KEY_A down
-        host.injectInputEvent(0, 0, 0, 0);
+        host.reportInput(evdevRecords([0, 1, 30, 1])); // KEY_A down
+        host.reportInput(evdevRecords([0, 0, 0, 0]));
         await expect.poll(async () => Array.from(await host.readFileFromVfs(`${directory}/RESULT.TXT`) ?? []),
           { timeout: 30_000 }).toEqual([0x61]);
-        host.injectInputEvent(0, 1, 30, 0);
-        host.injectInputEvent(0, 0, 0, 0);
+        host.reportInput(evdevRecords([0, 1, 30, 0]));
+        host.reportInput(evdevRecords([0, 0, 0, 0]));
         expect(await host.signalProcess(child.pid, 15)).toBe(true);
         expect(await child.exit).toBe(0);
       }

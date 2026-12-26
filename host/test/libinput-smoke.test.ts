@@ -1,7 +1,7 @@
 /**
  * PR5c end-to-end gate for the REAL libinput 1.25.0 path backend. Spawns
  * `libinput_smoke` inside the centralized kernel, then drives
- * `kernel_input_event` from the host — the same shape a real
+ * `kernel_input_report` from the host — the same shape a real
  * `BrowserInputSource` uses.
  *
  * This exercises the full PR5a+PR5b+PR5c chain through real libinput:
@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const fixtureBinary = tryResolveBinary("programs/libinput_smoke.wasm");
 
@@ -76,7 +77,7 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["libinput_smoke"], {
@@ -91,8 +92,8 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
 
         // Inject a KEY_A press on event0; SYN_REPORT flushes it through
         // libevdev into libinput.
-        host.injectInputEvent(0, EV_KEY, KEY_A, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         const exitCode = await Promise.race([

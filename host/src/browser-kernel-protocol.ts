@@ -1,4 +1,3 @@
-import type { MouseInputPacket } from "./input/input-source.js";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
@@ -128,7 +127,6 @@ import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
 import type { MountSpec } from "./vfs/default-mounts";
-import type { InputEvent } from "./input/input-source";
 import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
@@ -378,56 +376,10 @@ export interface IsStdinConsumedMessage {
   pid: number;
 }
 
-/** Single packet or ordered motion packets for `/dev/input/mice`. */
-export type MouseInjectMessage = { type: "mouse_inject" } & (
-  MouseInputPacket | { packets: readonly MouseInputPacket[] }
-);
-
-/**
- * Main-thread → kernel-worker evdev injection. The main thread's
- * `BrowserInputSource` translates pointer events to evdev records and
- * forwards them here; the worker calls
- * `CentralizedKernelWorker.injectInputEvent` which routes the record
- * through the kernel's fan-out (`kernel_input_event` → `push_event`)
- * to `/dev/input/event{0,1}` and wakes any blocked reader.
- */
-export interface InputEventInjectMessage {
-  type: "input_event_inject";
-  device: 0 | 1;
-  ev_type: number;
-  code: number;
-  value: number;
-}
-
-/**
- * Main-thread → kernel-worker batched evdev injection. One `SYN_REPORT`
- * frame's worth of records crosses in a single message so the worker runs
- * one kernel entry and one pending-reader wake scan for the whole frame
- * instead of one per record. `attachInputSource` produces these via
- * `batchBySynReport`; `injectInputEvent` remains for single-record paths.
- */
-export interface InputEventBatchInjectMessage {
-  type: "input_event_batch_inject";
-  records: InputEvent[];
-}
-
-/** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
 export interface InputReportMessage {
   type: "input_report";
   records: Uint8Array;
-}
-
-/**
- * Main-thread → kernel-worker canvas-dims update. Tells the kernel
- * the current host canvas dimensions so EVIOCGABS on
- * `/dev/input/event1` reports the right `ABS_X.maximum` /
- * `ABS_Y.maximum`. Sent at boot once the canvas exists; resend on
- * canvas resize.
- */
-export interface SetInputCanvasDimsMessage {
-  type: "set_input_canvas_dims";
-  width: number;
-  height: number;
 }
 
 /**
@@ -560,11 +512,7 @@ export type MainToKernelMessage =
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
   | GetDirectSyscallCountsRequestMessage
-  | MouseInjectMessage
-  | InputEventInjectMessage
-  | InputEventBatchInjectMessage
   | InputReportMessage
-  | SetInputCanvasDimsMessage
   | AudioDrainMessage
   | { type: "pcm_output_failed" }
   | { type: "audio_snapshot"; requestId: number }

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const bytes = (path: string | URL) => new Uint8Array(readFileSync(path));
 const text = (value: string) => new TextEncoder().encode(value);
@@ -68,15 +69,15 @@ describe.skip("labwc — real decorated floating sessions", () => {
     });
     const dump = () => `${stdout}\n--- stderr ---\n${stderr}`;
     const event = (device: 0 | 1, type: number, code: number, value: number) => {
-      host.injectInputEvent(device, type, code, value);
-      host.injectInputEvent(device, 0, 0, 0);
+      host.reportInput(evdevRecords([device, type, code, value]));
+      host.reportInput(evdevRecords([device, 0, 0, 0]));
     };
     const key = (code: number, value: number) => event(0, 1, code, value);
     const tap = (code: number) => { key(code, 1); key(code, 0); };
     const move = (x: number, y: number) => {
-      host.injectInputEvent(1, 3, 0, x);
-      host.injectInputEvent(1, 3, 1, y);
-      host.injectInputEvent(1, 0, 0, 0);
+      host.reportInput(evdevRecords([1, 3, 0, x]));
+      host.reportInput(evdevRecords([1, 3, 1, y]));
+      host.reportInput(evdevRecords([1, 0, 0, 0]));
     };
     const button = async (value: number) => {
       event(1, 1, 0x110, value);
@@ -86,7 +87,7 @@ describe.skip("labwc — real decorated floating sessions", () => {
     const drain: Array<{ phase: string; completed: number; total: number }> = [];
     try {
       await host.init();
-      host.setInputCanvasDims(WIDTH, HEIGHT);
+      host.reportInput(evdevRangeRecord(WIDTH, HEIGHT));
       host.kmsSetDisplaySize(1, WIDTH, HEIGHT);
       const stats = new Int32Array(new SharedArrayBuffer(64));
       host.kmsAttachStats(1, stats.buffer as SharedArrayBuffer);

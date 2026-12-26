@@ -272,7 +272,6 @@ host/test/in-kernel-http.test.ts	prepared-product
 host/test/in-thread-teardown.test.ts	prepared-product
 host/test/inotify-enosys.test.ts	prepared-product
 host/test/input-attach-source.test.ts	prepared-product
-host/test/input-batch.test.ts	source-only
 host/test/input-evdev.test.ts	prepared-product
 host/test/input-source.test.ts	source-only
 host/test/instance-memory-size.test.ts	source-only

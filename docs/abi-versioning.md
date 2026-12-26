@@ -4757,3 +4757,14 @@ terminal of any program that drew on `/dev/fb0`. A program that reads key codes
 from its terminal has to ask for them, as on Linux.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 99
+
+The kernel takes pointer and wheel events as the host saw them, through the
+same `kernel_input_report`: where the pointer is on a screen of a given size or
+how far it moved, with a snapshot of its buttons. It makes the events of
+`/dev/input/event1` and the packets of `/dev/input/mice` from them. A record can
+also carry an evdev event of another machine. `kernel_input_event`,
+`kernel_inject_mouse_event` and `kernel_set_input_canvas_dims` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

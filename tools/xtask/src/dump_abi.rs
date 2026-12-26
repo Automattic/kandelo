@@ -5784,6 +5784,11 @@ fn host_input_wire() -> Value {
             "modifiers": wire::KIND_MODIFIERS,
             "pasteEnd": wire::KIND_PASTE_END,
             "keyboardLost": wire::KIND_KEYBOARD_LOST,
+            "pointer": wire::KIND_POINTER,
+            "pointerLost": wire::KIND_POINTER_LOST,
+            "wheel": wire::KIND_WHEEL,
+            "evdev": wire::KIND_EVDEV,
+            "evdevRange": wire::KIND_EVDEV_RANGE,
         },
         "keyFlags": {
             "down": wire::KEY_DOWN,
@@ -5798,6 +5803,16 @@ fn host_input_wire() -> Value {
             "pasteChord": wire::KEY_PASTE_CHORD,
         },
         "pasteDone": wire::PASTE_DONE,
+        "pointerFlags": {
+            "left": wire::BUTTON_LEFT,
+            "right": wire::BUTTON_RIGHT,
+            "middle": wire::BUTTON_MIDDLE,
+            "anyButton": wire::POINTER_ANY_BUTTON,
+            "down": wire::POINTER_DOWN,
+            "relative": wire::POINTER_RELATIVE,
+            "outside": wire::POINTER_OUTSIDE,
+        },
+        "wheelLines": wire::WHEEL_LINES,
     })
 }
 

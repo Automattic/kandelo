@@ -1,62 +1,48 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  DEFAULT_POINTER_LOCK_MOUSE_SENSITIVITY,
-  injectChunkedMouseMotion,
-  scalePointerLockMouseDelta,
-  type MouseEventSink,
-} from "../src/framebuffer/browser-controls.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachPointerLockMouse } from "../src/framebuffer/browser-controls.js";
+import { HOST_INPUT_WIRE } from "../src/generated/abi.js";
 
-describe("framebuffer browser controls", () => {
-  it("scales CSS-pixel pointer-lock movement into PS/2 deltas", () => {
-    expect(scalePointerLockMouseDelta(10, -5, {
-      sensitivity: 2,
-      canvasWidth: 640,
-      canvasHeight: 400,
-      clientWidth: 320,
-      clientHeight: 200,
-    })).toEqual({ dx: 40, dy: 20 });
-  });
+class Target {
+  readonly listeners = new Map<string, (event: object) => void>();
+  addEventListener(name: string, listener: (event: object) => void) { this.listeners.set(name, listener); }
+  removeEventListener(name: string) { this.listeners.delete(name); }
+  fire(type: string, event: object = {}) {
+    this.listeners.get(type)?.({ type, preventDefault() {}, ...event });
+  }
+}
 
-  it("defaults to screen-space-ish Doom mouse scaling", () => {
-    expect(DEFAULT_POINTER_LOCK_MOUSE_SENSITIVITY).toBe(4);
-    expect(scalePointerLockMouseDelta(10, 2, {
-      canvasWidth: 640,
-      canvasHeight: 400,
-      clientWidth: 640,
-      clientHeight: 400,
-    })).toEqual({ dx: 40, dy: -8 });
-  });
+describe("a mouse locked to the framebuffer", () => {
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("splits large mouse movement into legal signed-byte PS/2 packets", () => {
-    const packets: Array<{ dx: number; dy: number; buttons: number }> = [];
-    const sink: MouseEventSink = {
-      injectMouseEvent: (dx, dy, buttons) => {
-        packets.push({ dx, dy, buttons });
-      },
-    };
-
-    injectChunkedMouseMotion(sink, 300, -260, 0b101);
-
-    expect(packets).toEqual([
-      { dx: 127, dy: -128, buttons: 0b101 },
-      { dx: 127, dy: -128, buttons: 0b101 },
-      { dx: 46, dy: -4, buttons: 0b101 },
+  it("reports how far it moved in the canvas's own units, only while locked", () => {
+    const doc = Object.assign(new Target(), { pointerLockElement: null as unknown, defaultView: new Target() });
+    const canvas = Object.assign(new Target(), {
+      ownerDocument: doc,
+      getBoundingClientRect: () => ({ width: 320, height: 200 }),
+    });
+    const { kinds, pointerFlags } = HOST_INPUT_WIRE;
+    const reported: number[][] = [];
+    const mouse = attachPointerLockMouse(canvas as unknown as HTMLCanvasElement, (record) => {
+      const view = new DataView(record.buffer);
+      reported.push([view.getUint32(0, true), view.getUint32(4, true),
+        ...[8, 12, 16, 20].map((at) => view.getFloat32(at, true))]);
+    });
+    canvas.fire("mousemove", { buttons: 0, movementX: 5, movementY: 5 });
+    expect(reported).toEqual([]);
+    doc.pointerLockElement = canvas;
+    const { relative, left, anyButton, down } = pointerFlags;
+    canvas.fire("mousedown", { buttons: 1, movementX: 9, movementY: 9 });
+    canvas.fire("mousemove", { buttons: 1, movementX: 10, movementY: -5 });
+    doc.fire("mouseup", { buttons: 0, movementX: 0, movementY: 0 });
+    expect(reported).toEqual([
+      [kinds.pointer, relative | left | anyButton | down, 0, 0, 320, 200],
+      [kinds.pointer, relative | left | anyButton, 10, -5, 320, 200],
+      [kinds.pointer, relative, 0, 0, 320, 200],
     ]);
+    reported.length = 0;
+    doc.pointerLockElement = null;
+    doc.fire("pointerlockchange");
+    expect(reported.map(([kind]) => kind)).toEqual([kinds.pointerLost]);
+    mouse.close();
   });
-
-  it("sends the exact packets of a large move together and keeps single packets on their path", () => {
-    const sink = { injectMouseEvent: vi.fn(), injectMouseEventBatch: vi.fn() };
-    injectChunkedMouseMotion(sink, 300, -260, 0b1101);
-    expect(sink.injectMouseEventBatch).toHaveBeenCalledExactlyOnceWith([
-      { dx: 127, dy: -128, buttons: 0b101 },
-      { dx: 127, dy: -128, buttons: 0b101 },
-      { dx: 46, dy: -4, buttons: 0b101 },
-    ]);
-    expect(sink.injectMouseEvent).not.toHaveBeenCalled();
-    injectChunkedMouseMotion(sink, 2, -1, 0b101);
-    injectChunkedMouseMotion(sink, 0, 0, 0b101);
-    expect(sink.injectMouseEvent).toHaveBeenCalledExactlyOnceWith(2, -1, 0b101);
-    expect(sink.injectMouseEventBatch).toHaveBeenCalledTimes(1);
-  });
-
 });

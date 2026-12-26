@@ -487,8 +487,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       harness.worker.activePtyIndices.add(7);
       harness.kernelExports.kernel_drain_wakeup_events = vi.fn(() => 0);
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
@@ -507,7 +508,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           CH_STATUS,
           true,
         )).toBe(CHANNEL_STATUS_PENDING);
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
       });
       writeSyscall(harness.channel, ABI_SYSCALLS.Getpid, []);
 
@@ -561,12 +562,13 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const writtenBytes: number[][] = [];
       let readCount = 0;
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       harness.worker.ptyOutputCallbacks.set(7, () => {
         order.push("callback");
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -640,9 +642,10 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const ptyBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
         heldDuring.push(held);
+        return 0;
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -677,7 +680,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         dstPort: 2000,
         data: udpInput,
       })).toBe(0);
-      harness.worker.injectMouseEvent(1, 2, 3);
+      harness.worker.reportInput(new Uint8Array(24));
       ptyInput.fill(9);
       udpInput.fill(9);
       expect(order).toEqual(["pty", "udp", "mouse"]);
@@ -699,8 +702,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const ptyBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_inject_mouse_event = vi.fn(() => {
+      harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
+        return 0;
       });
       harness.kernelExports.kernel_pty_master_write = vi.fn((
         _pty: number,
@@ -739,7 +743,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           dstPort: 2000,
           data: udpInput,
         })).toBe(0);
-        harness.worker.injectMouseEvent(1, 2, 3);
+        harness.worker.reportInput(new Uint8Array(24));
         ptyInput.fill(9);
         udpInput.fill(9);
         expect(order).toEqual([]);

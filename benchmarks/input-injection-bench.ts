@@ -5,8 +5,8 @@
  * Measures the wall-clock cost of delivering a fixed number of evdev
  * records to a blocked reader inside the centralized kernel, comparing:
  *
- *   per-record : one `injectInputEvent` per record  (old behavior)
- *   batched    : one `injectInputEventBatch` per SYN_REPORT frame (new)
+ *   per-record : one report per record
+ *   batched    : one report per SYN_REPORT frame
  *
  * Each pointer frame is three records (REL_X, REL_Y, SYN_REPORT). The
  * batched path crosses the worker boundary — and runs a kernel entry plus
@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 
 import { NodeKernelHost } from "../host/src/node-kernel-host.js";
 import { tryResolveBinary } from "../host/src/binary-resolver.js";
-import type { InputEvent } from "../host/src/input/input-source.js";
+import { evdevRangeRecord, evdevRecords } from "../host/src/input/host-input.js";
 
 const EV_SYN = 0x00;
 const EV_REL = 0x02;
@@ -45,13 +45,11 @@ const WAVES = arg("waves", 60);
 const ROUNDS = arg("rounds", 5);
 const RECORDS_PER_WAVE = FRAMES_PER_WAVE * 3;
 
-function pointerFrame(): InputEvent[] {
-  return [
-    { device: 1, ev_type: EV_REL, code: REL_X, value: 1 },
-    { device: 1, ev_type: EV_REL, code: REL_Y, value: 1 },
-    { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
-  ];
-}
+const POINTER_FRAME = [
+  [1, EV_REL, REL_X, 1],
+  [1, EV_REL, REL_Y, 1],
+  [1, EV_SYN, SYN_REPORT, 0],
+] as const;
 
 async function waitFor(
   ref: { value: string },
@@ -77,7 +75,7 @@ async function runMode(
     },
   });
   await host.init();
-  host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+  host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
   let pid = 0;
   const exit = host.spawn(
@@ -90,13 +88,10 @@ async function runMode(
   const start = performance.now();
   for (let w = 0; w < WAVES; w++) {
     for (let f = 0; f < FRAMES_PER_WAVE; f++) {
-      const frame = pointerFrame();
       if (mode === "batched") {
-        host.injectInputEventBatch(frame);
+        host.reportInput(evdevRecords(...POINTER_FRAME));
       } else {
-        for (const r of frame) {
-          host.injectInputEvent(r.device, r.ev_type, r.code, r.value);
-        }
+        for (const record of POINTER_FRAME) host.reportInput(evdevRecords(record));
       }
     }
     await waitFor(stdout, `wave ${w}\n`, 30_000);
