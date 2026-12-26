@@ -484,14 +484,15 @@ export class ForkHostImportWorkerRuntime {
   }
 
   /**
-   * Route every function in a conventional import object. The main Worker
-   * can reuse imports decoded by its policy check of the same bytes.
+   * Route every function in a conventional import object. A process
+   * or thread Worker passes the imports that a policy check of the same bytes
+   * decoded, because reading them here parses the whole program.
    * Dynamic-linker Proxies call routeFunction at property resolution.
    */
   routeImportObject(
     programBytes: ProgramBytes,
     imports: WebAssembly.Imports,
-    functionImports = readWasmFunctionImports(programBytes),
+    functionImports: readonly WasmFunctionImportType[] = readWasmFunctionImports(programBytes),
   ): WebAssembly.Imports {
     const grouped = new Map<string, WasmFunctionImportType[]>();
     for (const imported of functionImports) {

@@ -7429,6 +7429,7 @@ export async function centralizedThreadWorkerMain(
       ? threadHostImportRuntime.routeImportObject(
           initData.programBytes,
           importObject,
+          initData.programFunctionImports,
         )
       : importObject;
     const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
