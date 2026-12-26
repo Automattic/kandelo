@@ -47,6 +47,10 @@ name = "kandelo-ffi-adapter"
 class = "platform"
 
 [[packages]]
+name = "kandelo-gl"
+class = "platform"
+
+[[packages]]
 name = "node-libffi"
 class = "platform"
 

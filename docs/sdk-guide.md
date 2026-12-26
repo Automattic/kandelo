@@ -393,8 +393,9 @@ library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`. A `.so` that was not built with the option is a
 plugin, and no program can be linked against it.
 
-A program file that reads a library's *variables* needs `-fPIC`; calling
-functions does not. The linker names the symbol when it is missing. A library
+A program file that reads a library's *variables*, or takes the address of one
+of its functions, needs `-fPIC`; calling functions does not. The linker names
+the symbol when it is missing. A library
 whose variables are part of its interface can add `-fPIC` to `Cflags` in its
 pkg-config file, so that programs get it without changes. Such a program also
 takes its run path from `-Wl,-rpath`.
@@ -425,6 +426,11 @@ main: error while loading shared libraries: symbol not found: greet
   functions the libraries need and fails if one does not exist. A library
   updated later to need another libc function stops the program at start until
   the program is linked again.
+- The link must name every library of the process, also those that only
+  another library uses, because it takes the libc functions they need from
+  them. So a library's pkg-config file lists the libraries it uses in
+  `Requires`, not `Requires.private`. A program that misses one stops at start
+  with "unresolved side module binding".
 - A library calls its own ordinary functions, even when the program has one of
   the same name. A program can replace only a function that the library
   declares weak (`__attribute__((weak))`) and exports. If the library takes the
@@ -442,6 +448,36 @@ variable that several modules define is one object. Link C++ programs with
 libraries for this yet, because it does not carry `libunwind-module.a`. And a
 C++ library that is opened with `dlopen` and shares template types with its
 own dependency has its own copy of them.
+
+#### The GL driver as a shared library
+
+`-lEGL -lGLESv2` links the driver into the program, from the archives in the
+sysroot. A `.so` cannot use those archives: they are not position-independent,
+and a driver in each library would give one process several, each with its own
+current context. The `kandelo-gl` package builds the same driver as one shared
+library, `libkandelo-gl.so.1`. Its `libEGL.so` and `libGLESv2.so` are that file
+under other names, so `-lEGL -lGLESv2` against the package adds one library.
+
+- **A shared library that calls EGL or GLES** depends on `kandelo-gl` and links
+  `-lEGL -lGLESv2` from it. Images then install the driver with the library.
+- **A program linked against such a library** depends on `kandelo-gl` too and
+  links `-lEGL -lGLESv2` from it, even if it makes no GL call itself.
+- **Any other program** needs nothing and keeps the static driver.
+- **A program that takes the address of a GL function,** as some GL loaders do
+  for their tables, needs `-fPIC` with the shared driver.
+- **A process has one driver.** If a program has the driver linked in all the
+  same and is linked against the shared one too, its own copy serves its
+  libraries and the shared one stays unused. This cannot work for a library
+  that a program opens with `dlopen`, because the link does not know what it
+  needs: link a program whose plugins draw against the shared driver.
+- **Fork** works as with the static driver. The child has none of the parent's
+  contexts and calls `eglInitialize` again. The shared driver stays loaded
+  after the last `dlclose` once EGL was initialized, as Mesa's does.
+
+**Static stays the default for programs.** The driver has about 1,800
+functions, well below the size at which sharing makes a program start faster
+or measurably saves memory. What sharing saves is file size, once several
+programs use the driver.
 
 #### Plugin modules and the programs that load them
 
@@ -1245,7 +1281,8 @@ with no further step and a program needs no package dependency for them.
 `crates/kandelo-gl/build-archive.sh` and installs it under both names: a
 program's ordinary `-lEGL -lGLESv2` (from `egl.pc` and `glesv2.pc`) takes
 every member from one copy, because wasm-ld keeps the first archive that
-names a symbol.
+names a symbol. Shared libraries use the driver through the `kandelo-gl`
+package instead ([the GL driver as a shared library](#the-gl-driver-as-a-shared-library)).
 
 The driver is a sysroot layer of its own, not part of the musl core. Its
 freshness stamp, `sysroot/.kandelo-gl.input-hash`, covers the driver's

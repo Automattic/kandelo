@@ -1,0 +1,39 @@
+# Kandelo's EGL and OpenGL ES driver (crates/kandelo-gl) as a shared
+# library. The SDK sysroot has the same driver as libEGL.a and libGLESv2.a,
+# and a program that names no package keeps linking that. A package that
+# depends on this one is linked against the shared library instead, together
+# with every shared library in its process (docs/sdk-guide.md, "The GL
+# driver as a shared library").
+kind = "library"
+name = "kandelo-gl"
+version = "0.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/kandelo-gl/build-kandelo-gl.sh"
+
+[outputs]
+# The archives are the sysroot's, so -fkandelo-link=static still works for a
+# program whose package depends on this one.
+libs = ["lib/libkandelo-gl.so", "lib/libEGL.a", "lib/libGLESv2.a"]
+pkgconfig = ["lib/pkgconfig/egl.pc", "lib/pkgconfig/glesv2.pc"]
+# libEGL.so and libGLESv2.so are what -lEGL and -lGLESv2 find. Both are the
+# library above under its own soname, so a link that names both has one
+# dependency. They are for the linker only: an image that installed them as
+# files of their own would give a process two drivers.
+files = ["lib/libEGL.so", "lib/libGLESv2.so", "lib/libkandelo-gl-imports.txt"]
+
+[[side_modules]]
+artifact = "lib/libkandelo-gl.so"
+guest_path = "/usr/lib/libkandelo-gl.so.1"

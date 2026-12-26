@@ -2248,7 +2248,7 @@ impl ProcessTable {
     /// so the interrupted call has no effect.
     ///
     /// The signal stays pending. The guest caller delivers it through
-    /// libc (`__wasm_posix_signal_checkpoint`) before it re-issues the
+    /// libc (any ordinary channel request) before it re-issues the
     /// call, as the driver does (`kandelo-gl` `kgpu::raw`); without that,
     /// a re-issued call would meet the same signal and answer `EINTR`
     /// again. No `SA_RESTART` restart is possible here: the import has no

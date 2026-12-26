@@ -17,7 +17,8 @@
  *
  * The raw import, so kandelo-gl's own EINTR retry is not in the way; the
  * kernel leaves an interrupting signal pending (defect D1), so the program
- * delivers it with libc's checkpoint, as kandelo-gl's `kgpu::raw` does.
+ * delivers it with libc's checkpoint. kandelo-gl's `kgpu::raw` makes a
+ * system call instead, which delivers it too (crates/kandelo-gl/src/kgpu.rs).
  */
 #include <errno.h>
 #include <kandelo/kgpu_v2.h>
