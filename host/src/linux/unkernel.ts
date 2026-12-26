@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import type { CreateKernelOptions, KernelHandle, WorkerOption } from "unkernel/node";
+import type { KernelHandle } from "unkernel/node";
 import type { LinuxBootNetwork, LinuxDistro, LinuxInstance, LinuxProcess, OpenLinuxDisk } from "./engine";
 import { LinuxDataDisk } from "./disk";
 import { Stdio } from "./protocol";
 import { spawnMixedTerminal } from "./mixed-terminal";
-
-export function kernelOptions(distro: LinuxDistro, image: string): CreateKernelOptions {
-  return {
-    distro: image,
-    memoryMiB: distro.memoryMiB,
-    memoryFallbackMiB: [],
-    disks: [],
-    // Omit net. The SDK defaults to no ethernet device.
-  };
-}
 
 type KernelSdk = Pick<typeof import("unkernel/node"),
   "createKernel" | "bundledBoot" | "readKwsparse" | "FlushTracker" | "F_FLUSH">;
@@ -34,29 +24,34 @@ const SESSION_CA = [
 ].join("\n");
 
 export async function startKernel(
-  sdk: KernelSdk, options: CreateKernelOptions & WorkerOption, signal: AbortSignal, network?: LinuxBootNetwork,
-  persistence?: { open: OpenLinuxDisk; module(): Promise<WebAssembly.Module> },
+  sdk: KernelSdk, distro: LinuxDistro, image: string, signal: AbortSignal, network: LinuxBootNetwork | undefined,
+  openDisk: OpenLinuxDisk, loadModule: () => Promise<WebAssembly.Module>,
 ): Promise<LinuxInstance> {
   let disk: LinuxDataDisk | undefined;
   let vm: KernelHandle | undefined;
   try {
-    if (persistence) {
-      const module = await persistence.module();
-      signal.throwIfAborted();
-      disk = await LinuxDataDisk.open(await persistence.open(), module, sdk, signal);
-      options = { ...options, kernel: module, disks: [disk], worker: false };
-    }
-    vm = await sdk.createKernel({ ...options, net: network?.backend, signal });
+    const kernel = await loadModule();
     signal.throwIfAborted();
-    if (disk) {
-      const probe = await vm.exec("grep", ["-qx", "upper=data", "/run/kw-base"], { signal });
-      if (probe.exitCode !== 0) throw new Error("Linux could not mount its saved data disk");
-    }
-    if (network || disk) {
-      const ca = network ? await network.caCertificate() : "";
-      const result = await vm.exec("sh", ["-c", SESSION_CA, "linux-run", ca], { user: 0, signal });
-      if (result.exitCode !== 0) throw new Error("Could not update the Kandelo HTTPS certificate");
-    }
+    disk = await LinuxDataDisk.open(await openDisk(), kernel, sdk, signal);
+    vm = await sdk.createKernel({
+      distro: image,
+      memoryMiB: distro.memoryMiB,
+      memoryFallbackMiB: [],
+      kernel,
+      disks: [disk],
+      // The SDK needs its inline transport for host-owned devices. This
+      // disposable worker owns the SDK and all guest address spaces.
+      worker: false,
+      // Without a backend, the SDK defaults to no ethernet device.
+      net: network?.backend,
+      signal,
+    });
+    signal.throwIfAborted();
+    const probe = await vm.exec("grep", ["-qx", "upper=data", "/run/kw-base"], { signal });
+    if (probe.exitCode !== 0) throw new Error("Linux could not mount its saved data disk");
+    const ca = network ? await network.caCertificate() : "";
+    const result = await vm.exec("sh", ["-c", SESSION_CA, "linux-run", ca], { user: 0, signal });
+    if (result.exitCode !== 0) throw new Error("Could not update the Kandelo HTTPS certificate");
     signal.throwIfAborted();
     return useKernel(vm, disk);
   } catch (error) {
@@ -66,21 +61,18 @@ export async function startKernel(
   }
 }
 
-function useKernel(vm: KernelHandle, disk?: LinuxDataDisk): LinuxInstance {
-  const exited = vm.exited.finally(() => disk?.close());
+function useKernel(vm: KernelHandle, disk: LinuxDataDisk): LinuxInstance {
+  const exited = vm.exited.finally(() => disk.close());
   let stopping: Promise<void> | undefined;
   return {
     exited,
-    persistent: Boolean(disk),
     stop: () => stopping ??= (async () => {
       try {
-        if (disk) {
-          // A block-device flush can occur while Linux still has filesystem
-          // changes in memory. Wait for the guest's sync syscall first.
-          const result = await vm.exec("sync", [], { user: 0, timeout: 8_000 });
-          if (result.exitCode !== 0) throw new Error("Linux could not sync its filesystems before shutdown");
-          await disk.flush();
-        }
+        // A block-device flush can occur while Linux still has filesystem
+        // changes in memory. Wait for the guest's sync syscall first.
+        const result = await vm.exec("sync", [], { user: 0, timeout: 8_000 });
+        if (result.exitCode !== 0) throw new Error("Linux could not sync its filesystems before shutdown");
+        await disk.flush();
       } finally {
         await vm.stop();
         await exited;
@@ -103,7 +95,7 @@ function useKernel(vm: KernelHandle, disk?: LinuxDataDisk): LinuxInstance {
         timeout: 120_000,
         signal,
       };
-      if (request.version >= 2 && request.term) {
+      if (request.term) {
         const inputTerminal = request.stdin === Stdio.TERMINAL;
         const outputTerminal = request.stdout === Stdio.TERMINAL;
         if (inputTerminal !== outputTerminal) {

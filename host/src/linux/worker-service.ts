@@ -9,7 +9,7 @@ import { controls, ownControl } from "./worker-control";
 type LinuxWorkerNetwork = Pick<TlsNetworkBackendOptions, "corsProxy" | "dnsAliases">;
 
 export interface LinuxWorkerInit {
-  options: Omit<LinuxOptions, "engine">;
+  options: LinuxOptions;
   network?: LinuxWorkerNetwork;
   controlPort: MessagePort;
   servicePort: MessagePort;
@@ -24,7 +24,7 @@ interface LinuxWorker {
 
 export async function startLinuxWorkerService(
   worker: LinuxWorker,
-  options: Omit<LinuxOptions, "engine">,
+  options: LinuxOptions,
   register: (address: string, port: number, socket: MessagePort) => Promise<void>,
   network?: LinuxWorkerNetwork,
 ): Promise<LinuxService> {

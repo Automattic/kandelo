@@ -1,9 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import type { LinuxInstance } from "../src/linux/engine";
-import { nodeLinuxEngine } from "../src/linux/node-engine";
 import { NodeKernelHost } from "../src/node-kernel-host";
 
 const repo = findRepoRoot();
@@ -29,23 +27,15 @@ it("runs Linux commands from the installed package and stops the instance on hos
 
   let stdout = "";
   let stderr = "";
-  const instances: LinuxInstance[] = [];
   const host = new NodeKernelHost({
     maxWorkers: 16,
     rootfsImage: readFileSync(join(partialDir, manifest.file)),
-    linux: {
-      engine: {
-        async boot(...args) {
-          const instance = await nodeLinuxEngine.boot(...args);
-          instances.push(instance);
-          return instance;
-        },
-      },
-    },
+    linux: true,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
   });
   await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+  const instances = async () => (await host.getLinuxMemoryUsage())!.instances;
   const run = async (script: string, uid = 1000) => {
     const home = uid === 0 ? "/root" : "/home/maker";
     const process = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
@@ -60,7 +50,7 @@ it("runs Linux commands from the installed package and stops the instance on hos
     expect(stderr).toContain("linux-run --enable");
     expect(await run("linux-run --status; linux-run --list-distros")).toBe(0);
     expect(stdout).toContain("Linux consent: unset");
-    expect(instances).toHaveLength(0);
+    expect(await instances()).toBe(0);
     if (manifest.packages.includes("mandoc-browser-bundle") && manifest.packages.includes("linux-run-docs")) {
       expect(await run("MANPATH=/usr/share/man MANPAGER=cat man 1 linux-run"), stderr).toBe(0);
       expect(stdout).toContain("Run a Linux program");
@@ -69,7 +59,7 @@ it("runs Linux commands from the installed package and stops the instance on hos
     const demo = readFileSync(join(repo, "apps/browser-demos/test/fixtures/linux-run-demo.sh"), "utf8");
     expect(await run("linux-run --enable || exit; cd /tmp || exit\n" + demo), stdout + "\n" + stderr).toBe(0);
     expect(stdout).toContain("demo: all checks passed");
-    expect(instances).toHaveLength(1);
+    expect(await instances()).toBe(1);
     expect(await run([
       "set -eu",
       ". /etc/profile.d/linux-run.sh",
@@ -115,9 +105,12 @@ it("runs Linux commands from the installed package and stops the instance on hos
       "linux-run sudo test ! -r /mnt/kandelo/root/.local/share/linux-run/debian/disk.img </dev/null",
     ), stdout + "\n" + stderr).toBe(0);
     expect(await run("linux-run --disable && linux-run uname -m </dev/null")).toBe(127);
+    expect(await instances()).toBe(2);
   } finally {
+    // The host warns when the Linux Worker does not confirm that its instances stopped.
+    const warn = vi.spyOn(console, "warn");
     await host.destroy();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   }
-  expect(instances).toHaveLength(4);
-  for (const instance of instances) await expect(instance.exited).resolves.toBeDefined();
 }, 240_000);

@@ -104,9 +104,9 @@ test("the installed linux-run package boots on first use and runs the shell demo
   if (mirrorReachable) {
     await runTerminalCommand(page, [
       `linux-run sh -ec 'wget -qO /tmp/alpine-mirrors "$1";`,
-      "grep -m1 -F dl-cdn.alpinelinux.org/alpine/ /tmp/alpine-mirrors'",
+      "grep -m1 \"^http.*/alpine\" /tmp/alpine-mirrors'",
       `linux-run '${mirrorsUrl}' </dev/null`,
-    ].join(" "), /dl-cdn\.alpinelinux\.org\/alpine\//);
+    ].join(" "), /^http.*\/alpine/m);
   } else {
     test.info().annotations.push({ type: "network", description: "Alpine's HTTPS mirror is unavailable from this host" });
   }

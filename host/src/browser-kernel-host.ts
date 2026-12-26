@@ -1,6 +1,5 @@
-import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
-import { browserLinuxEngine } from "./linux/browser-engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from './memory-group-usage';
@@ -1100,24 +1099,18 @@ export class BrowserKernel {
       const linux = this.options.linux;
       if (linux && (typeof linux !== "object" || !linux.requireGuestPackage ||
         Boolean(await this.statVfsPath("/usr/bin/linux-run")))) {
-        const settings = linux === true ? {} : linux;
-        if (settings.engine) {
-          this.linuxService = startLinuxService(settings, browserLinuxEngine(settings.webSdkUrl),
-            (address, port, accept) => this.serveHostTcp(address, port, accept));
-        } else {
-          const worker = new Worker(linuxWorkerUrl, { type: "module" });
-          this.linuxService = startLinuxWorkerService({
-            initialize: (data, ports) => worker.postMessage(data, ports),
-            onFailure: fail => {
-              worker.onerror = event => fail(new Error(event.message));
-              worker.onmessageerror = () => fail(new Error("The Linux worker sent an unreadable message"));
-            },
-            terminate: () => worker.terminate(),
-          }, settings, (address, port, socket) => this.registerHostTcpService(address, port, socket), {
-            corsProxy: this.options.corsProxy,
-            dnsAliases: this.options.dnsAliases,
-          });
-        }
+        const worker = new Worker(linuxWorkerUrl, { type: "module" });
+        this.linuxService = startLinuxWorkerService({
+          initialize: (data, ports) => worker.postMessage(data, ports),
+          onFailure: fail => {
+            worker.onerror = event => fail(new Error(event.message));
+            worker.onmessageerror = () => fail(new Error("The Linux worker sent an unreadable message"));
+          },
+          terminate: () => worker.terminate(),
+        }, linux === true ? {} : linux, (address, port, socket) => this.registerHostTcpService(address, port, socket), {
+          corsProxy: this.options.corsProxy,
+          dnsAliases: this.options.dnsAliases,
+        });
         await this.linuxService;
       }
     } catch (error) {

@@ -97,4 +97,4 @@ export type {
 
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 
-export type { LinuxOptions, LinuxDistro, LinuxEngine } from "./linux/engine";
+export type { LinuxOptions, LinuxDistro } from "./linux/engine";

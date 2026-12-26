@@ -7,7 +7,7 @@ import { LinuxInstances } from "./instances";
 import type { LinuxHttpEgress } from "./http-egress";
 import { FileAgent, absolutePath, kandeloFiles, openAgentDisk } from "./file-agent";
 import {
-  Frame, LINUX_SERVICE_ADDRESS, LINUX_SERVICE_PORT, LinuxRunError, MAX_DATA_BYTES, ProtocolReader, Stdio,
+  Frame, LINUX_SERVICE_ADDRESS, LINUX_SERVICE_PORT, LinuxRunError, MAX_DATA_BYTES, ProtocolReader, Stdio, VERSION,
   decodeOpen, decodeText, decodeWindowSize, encodeError, encodeFrame, encodeText,
 } from "./protocol";
 
@@ -16,7 +16,7 @@ const HANDSHAKE_TIMEOUT_MS = 15_000;
 const AGENT_START_TIMEOUT_MS = 10_000;
 const AGENT_IDLE_TIMEOUT_MS = 30_000;
 const KANDELO_MOUNT = "/mnt/kandelo";
-const PRIVATE_LINUX_HOME = "/run/linux-run/home";
+const PRIVATE_LINUX_HOME = "/data/kandelo-home";
 const SIGNALS = new Set([
   "HUP", "INT", "QUIT", "PIPE", "TERM", "USR1", "USR2", "ALRM", "TSTP", "CONT",
 ]);
@@ -31,11 +31,9 @@ export interface LinuxService {
 }
 
 export async function startLinuxService(
-  options: LinuxOptions | true, defaultEngine: LinuxEngine, serve: ServeHostTcp, egress?: LinuxHttpEgress,
+  options: LinuxOptions, engine: LinuxEngine, serve: ServeHostTcp, egress?: LinuxHttpEgress,
 ): Promise<LinuxService> {
-  const settings = options === true ? {} : options;
-  const engine = settings.engine ?? defaultEngine;
-  const instances = new LinuxInstances(settings, engine);
+  const instances = new LinuxInstances(options, engine);
   const broker = new LinuxBroker(instances, engine, egress);
   const service = await serve(LINUX_SERVICE_ADDRESS, LINUX_SERVICE_PORT, (connection) => broker.accept(connection));
   const close = () => broker.close().finally(() => {
@@ -49,7 +47,6 @@ export async function startLinuxService(
 interface AgentEntry {
   agent: FileAgent;
   peer: GuestTcpPeer;
-  version: number;
   home: string | undefined;
   stamp?: string;
 }
@@ -97,9 +94,8 @@ class LinuxBroker {
     let negotiated = false;
     let process: LinuxProcess | undefined;
     try {
-      const version = await read.hello();
-      if (version === null) return;
-      await output.write(encodeText("linux-run/" + version + "\n"));
+      if (!await read.hello()) return;
+      await output.write(encodeText("linux-run/" + VERSION + "\n"));
       negotiated = true;
       const request = await read.frame();
       clearTimeout(helloTimeout);
@@ -109,11 +105,11 @@ class LinuxBroker {
         throw new LinuxRunError(13, "this Kandelo user cannot run Linux");
       }
       const { type, payload } = request;
-      if (version >= 3 && type === Frame.AGENT_REGISTER) {
-        await this.registerAgent(connection, read, send, uid, decodeText(payload), version);
+      if (type === Frame.AGENT_REGISTER) {
+        await this.registerAgent(connection, read, send, uid, decodeText(payload));
         return;
       }
-      if (version >= 3 && type === Frame.AGENT_STATUS) {
+      if (type === Frame.AGENT_STATUS) {
         const distro = this.instances.distro(decodeText(payload));
         const agent = this.agents.get(this.agentKey(uid, distro))?.agent;
         await send(Frame.AGENT_STATUS, Uint8Array.of(agent?.isOpen ? 1 : 0));
@@ -122,35 +118,30 @@ class LinuxBroker {
       if (type === Frame.OPEN) {
         const unavailable = this.engine.unavailableReason?.();
         if (unavailable) throw new LinuxRunError(95, unavailable);
-        const open = decodeOpen(payload, version);
+        const open = decodeOpen(payload);
         const distro = this.instances.distro(open.distro);
-        const agent = version >= 3 ? await this.awaitAgent(uid, distro) : undefined;
+        const agent = await this.awaitAgent(uid, distro);
         const egress = this.egress;
-        const network = egress && agent && agent.version >= 4 ? () => ({
+        const network = egress ? () => ({
           backend: egress.forAgent(agent.agent, agent.peer),
           caCertificate: () => egress.caCertificate(),
         }) : undefined;
-        const persistent = agent && agent.version >= 5 && version >= 5 ? () => openAgentDisk(agent.agent) : undefined;
         const vm = this.instances.open(uid, distro, (text) => {
           void send(Frame.PROGRESS, encodeText(text)).catch(() => {});
-        }, network, persistent);
+        }, network, () => openAgentDisk(agent.agent));
         const stamp = this.instances.stamp(uid, distro);
-        if (agent) {
-          agent.stamp = stamp;
-          void vm.catch(() => agent.agent.close());
-        }
+        agent.stamp = stamp;
+        void vm.catch(() => agent.agent.close());
         const spawned = vm.then(async (vm) => {
           abort.signal.throwIfAborted();
-          if (agent) {
-            await this.instances.setup(uid, distro, () => this.mountFiles(vm, agent));
-            if (open.kandeloCwd) {
-              const path = open.kandeloCwd;
-              if (!absolutePath(path)) throw new LinuxRunError(22, "invalid Kandelo working directory");
-              open.cwd = [agent.agent.home, ...agent.agent.shares].some((root) => under(path, root))
-                ? path : KANDELO_MOUNT + path;
-            }
-            open.home = agent.home;
+          await this.instances.setup(uid, distro, () => this.mountFiles(vm, agent));
+          if (open.kandeloCwd) {
+            const path = open.kandeloCwd;
+            if (!absolutePath(path)) throw new LinuxRunError(22, "invalid Kandelo working directory");
+            open.cwd = [agent.agent.home, ...agent.agent.shares].some((root) => under(path, root))
+              ? path : KANDELO_MOUNT + path;
           }
+          open.home = agent.home;
           return vm.spawn(open, uid, abort.signal);
         });
         // A client that disconnects during boot must not leave a command
@@ -180,7 +171,7 @@ class LinuxBroker {
           if (!abort.signal.aborted) await send(Frame.QUIESCED);
         };
         const ended = await Promise.race([
-          this.receiveInput(read, next, process, open.stdin === Stdio.CLOSED, version >= 2 ? quiet : undefined),
+          this.receiveInput(read, next, process, open.stdin === Stdio.CLOSED, quiet),
           Promise.all([
             process.ended,
             this.sendOutput(process.stdout, (bytes) => sendProgramOutput(Frame.DATA, bytes)),
@@ -219,20 +210,19 @@ class LinuxBroker {
 
   private async registerAgent(
     connection: HostTcpConnection, read: ProtocolReader, send: (type: number, bytes: Uint8Array) => Promise<void>,
-    uid: number, registration: string, version: number,
+    uid: number, registration: string,
   ): Promise<void> {
     const [name, home, ...shares] = registration.split("\n");
     const distro = this.instances.distro(name);
     const mountPaths = [home, ...shares];
     if (mountPaths.length > 17 || mountPaths.some((path) => !path || !absolutePath(path) || path === "/" ||
-      ["/proc", "/sys", "/dev", "/run", KANDELO_MOUNT].some((reserved) => under(path, reserved)) ||
-      (version >= 5 && under(path, "/data")))) {
+      ["/proc", "/sys", "/dev", "/run", "/data", KANDELO_MOUNT].some((reserved) => under(path, reserved)))) {
       throw new LinuxRunError(22, "invalid Kandelo file-agent mount");
     }
     const key = this.agentKey(uid, distro);
     if (this.agents.get(key)?.agent.isOpen) throw new LinuxRunError(16, "a Kandelo file agent is already registered");
     const agent = new FileAgent(uid, connection.peer.gid, home, [...new Set(shares)], read, send, () => connection.abort());
-    const entry: AgentEntry = { agent, peer: connection.peer, version, home: undefined };
+    const entry: AgentEntry = { agent, peer: connection.peer, home: undefined };
     this.agents.set(key, entry);
     const idle = setTimeout(() => { if (!entry.stamp) agent.close(); }, AGENT_IDLE_TIMEOUT_MS);
     try {
@@ -269,15 +259,13 @@ class LinuxBroker {
   }
 
   private async mountFiles(vm: LinuxInstance, entry: AgentEntry): Promise<void> {
-    if (!vm.mount || !vm.prepareHome) throw new LinuxRunError(38, "this Linux engine does not support shared files");
     const { agent } = entry;
     void vm.exited.then(() => agent.close(), () => agent.close());
     const nativeHome = agent.uid === 0 ? "/root" : "/home/user";
     const samePaths = [...new Set([agent.home, ...agent.shares])].sort((a, b) => a.length - b.length);
     if (samePaths.some((root) => under(nativeHome, root))) {
-      const home = vm.persistent ? "/data/kandelo-home" : PRIVATE_LINUX_HOME;
-      await vm.prepareHome(home, agent.uid);
-      entry.home = home;
+      await vm.prepareHome(PRIVATE_LINUX_HOME, agent.uid);
+      entry.home = PRIVATE_LINUX_HOME;
     }
     await vm.mount(KANDELO_MOUNT, kandeloFiles(agent, "/"));
     for (const path of samePaths) {
@@ -313,7 +301,7 @@ class LinuxBroker {
 
   private async receiveInput(
     read: ProtocolReader, first: ReturnType<ProtocolReader["frame"]>, process: LinuxProcess, stdinClosed: boolean,
-    quiet?: () => Promise<void>,
+    quiet: () => Promise<void>,
   ): Promise<never> {
     let eof = stdinClosed;
     if (eof) await process.eof();
@@ -325,7 +313,7 @@ class LinuxBroker {
           await process.write(payload);
           break;
         case Frame.TTY_DATA:
-          if (!quiet || !process.writeTerminal) throw new LinuxRunError(71, "no separate Linux terminal input");
+          if (!process.writeTerminal) throw new LinuxRunError(71, "no separate Linux terminal input");
           await process.writeTerminal(payload);
           break;
         case Frame.EOF:
@@ -337,7 +325,7 @@ class LinuxBroker {
           const signal = decodeText(payload);
           if (!SIGNALS.has(signal)) throw new LinuxRunError(71, "unknown process signal");
           process.kill(signal);
-          if (signal === "TSTP") await quiet?.();
+          if (signal === "TSTP") await quiet();
           break;
         }
         case Frame.RESIZE: process.resize(decodeWindowSize(payload)); break;

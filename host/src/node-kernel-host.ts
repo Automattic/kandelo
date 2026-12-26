@@ -1,7 +1,6 @@
 import { formatErrorSummary } from "./host-diagnostic";
-import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
-import { nodeLinuxEngine } from "./linux/node-engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from './memory-group-usage';
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
@@ -725,23 +724,17 @@ export class NodeKernelHost {
       this.initialized = true;
       const linux = this.options.linux;
       if (linux) {
-        const settings = linux === true ? {} : linux;
-        if (settings.engine) {
-          this.linuxService = startLinuxService(settings, nodeLinuxEngine,
-            (address, port, accept) => this.serveHostTcp(address, port, accept));
-        } else {
-          const worker = spawnHostWorkerThread("node-linux-worker-entry");
-          this.linuxService = startLinuxWorkerService({
-            initialize: (data, ports) => worker.postMessage(data, ports as unknown as Transferable[]),
-            onFailure: fail => {
-              worker.once("error", fail);
-              worker.once("exit", code => fail(new Error(`The Linux worker exited with status ${code}`)));
-            },
-            terminate: async () => { await worker.terminate(); },
-          }, settings, (address, port, socket) => this.registerHostTcpService(
-            address, port, socket,
-          ), this.options.offlineEgressLink ? undefined : {});
-        }
+        const worker = spawnHostWorkerThread("node-linux-worker-entry");
+        this.linuxService = startLinuxWorkerService({
+          initialize: (data, ports) => worker.postMessage(data, ports as unknown as Transferable[]),
+          onFailure: fail => {
+            worker.once("error", fail);
+            worker.once("exit", code => fail(new Error(`The Linux worker exited with status ${code}`)));
+          },
+          terminate: async () => { await worker.terminate(); },
+        }, linux === true ? {} : linux, (address, port, socket) => this.registerHostTcpService(
+          address, port, socket,
+        ), this.options.offlineEgressLink ? undefined : {});
         await this.linuxService;
       }
       const delegation = this.options.sdkToolDelegation;

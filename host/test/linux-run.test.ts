@@ -9,7 +9,7 @@ import * as protocol from "../src/linux/protocol";
 import type { HostTcpConnection } from "../src/networking/host-tcp-service";
 
 const { Frame, Option, Stdio, encodeFrame, encodeText, decodeText, ProtocolReader } = protocol;
-const HELLO = encodeText("linux-run/1\n");
+const HELLO = encodeText("linux-run/5\n");
 
 function openPayload(command: string) {
   const argv = encodeText(command);
@@ -30,6 +30,8 @@ class FakeLinuxEngine implements LinuxEngine {
     return {
       exited: exited.promise,
       stop: async () => { this.stops++; exited.resolve(); },
+      mount: async () => {},
+      prepareHome: async () => {},
       spawn: async (request, uid) => {
         this.users.push(uid);
         const output = new TransformStream<Uint8Array, Uint8Array>();
@@ -57,12 +59,12 @@ async function harness() {
   const engine = new FakeLinuxEngine();
   let accept!: (connection: HostTcpConnection) => void;
   const closed = Promise.withResolvers<string>();
-  const service = await startLinuxService(true, engine, async (address, port, listener) => {
+  const service = await startLinuxService({}, engine, async (address, port, listener) => {
     accept = listener;
     return { address, port, closed: closed.promise, close: () => closed.resolve("closed") };
   });
 
-  async function exchange(uid: number, type: number, payload = encodeText("")) {
+  async function connect(uid: number, hello = HELLO) {
     const input = new TransformStream<Uint8Array, Uint8Array>();
     const output = new TransformStream<Uint8Array, Uint8Array>();
     const writer = input.writable.getWriter();
@@ -73,12 +75,28 @@ async function harness() {
       writable: output.writable,
       abort: () => { void writer.abort().catch(() => {}); },
     });
-    const reader = new ProtocolReader(output.readable.getReader());
     // Send the hello in fragments to exercise byte stream framing.
-    await writer.write(HELLO.subarray(0, 4));
-    await writer.write(HELLO.subarray(4));
-    expect(await reader.hello()).toBe(1);
+    await writer.write(hello.subarray(0, 4));
+    await writer.write(hello.subarray(4));
+    return { writer, output: output.readable };
+  }
+
+  async function request(uid: number, type: number, payload = encodeText("")) {
+    const { writer, output } = await connect(uid);
+    const reader = new ProtocolReader(output.getReader());
+    expect(await reader.hello()).toBe(true);
     await writer.write(encodeFrame(type, payload));
+    return { writer, reader };
+  }
+
+  /** Stands for the `linux-run --agent` process, which stays connected. */
+  async function registerAgent(uid: number, home: string) {
+    const { reader } = await request(uid, Frame.AGENT_REGISTER, encodeText("alpine\n" + home));
+    expect((await reader.frame())!.type).toBe(Frame.AGENT_REGISTER);
+  }
+
+  async function exchange(uid: number, type: number, payload?: Uint8Array) {
+    const { writer, reader } = await request(uid, type, payload);
     const result = [];
     for (let frame = await reader.frame(); frame; frame = await reader.frame()) {
       result.push(frame);
@@ -86,7 +104,7 @@ async function harness() {
     }
     return result;
   }
-  return { engine, exchange, service };
+  return { connect, engine, exchange, registerAgent, service };
 }
 
 describe("linux-run protocol", () => {
@@ -148,6 +166,16 @@ describe("linux-run protocol", () => {
 });
 
 describe("linux-run broker", () => {
+  it("refuses a client that speaks only an older protocol", async () => {
+    const { connect, service } = await harness();
+    try {
+      const { output } = await connect(1000, encodeText("linux-run/4\n"));
+      const response = new Uint8Array(await new Response(output).arrayBuffer());
+      expect(decodeText(response.subarray(0, 6))).toBe("error\n");
+      expect(response[6]).toBe(Frame.ERROR);
+    } finally { await service.close(); }
+  });
+
   it("answers status and rejects forbidden UIDs and unknown distros before boot", async () => {
     const { engine, exchange, service } = await harness();
     try {
@@ -166,8 +194,11 @@ describe("linux-run broker", () => {
   });
 
   it("reuses a user's instance, isolates UIDs, enforces the cap, and stops the remaining instance on close", async () => {
-    const { engine, exchange, service } = await harness();
+    const { engine, exchange, registerAgent, service } = await harness();
     try {
+      await registerAgent(1000, "/home/maker");
+      await registerAgent(0, "/root");
+      await registerAgent(1001, "/home/other");
       const [first, second] = await Promise.all([
         exchange(1000, Frame.OPEN, openPayload("one")),
         exchange(1000, Frame.OPEN, openPayload("two")),
@@ -203,14 +234,17 @@ it("cancels boot when a machine closes, including a VM that finishes booting lat
     },
   };
   const instances = new LinuxInstances({}, engine);
-  const boot = instances.open(1000, ALPINE, () => {});
+  const openDisk = async () => { throw new Error("unexpected disk"); };
+  const boot = instances.open(1000, ALPINE, () => {}, undefined, openDisk);
   const signal = await entered.promise;
   const closed = instances.close();
   expect(signal.aborted).toBe(true);
-  expect(() => instances.open(1000, ALPINE, () => {})).toThrow("shutting down");
+  expect(() => instances.open(1000, ALPINE, () => {}, undefined, openDisk)).toThrow("shutting down");
   launched.resolve({
     exited: exited.promise,
     spawn: async () => { throw new Error("unexpected spawn"); },
+    mount: async () => {},
+    prepareHome: async () => {},
     stop: async () => { stopped++; exited.resolve(); },
   });
   await Promise.all([boot, closed]);
