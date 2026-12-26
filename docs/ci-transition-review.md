@@ -83,8 +83,7 @@ is created as part of this phase.
 | `recover-rejected-merge-candidate.yml` | Manual recovery of old package candidates | Leave disabled; replace only if daily candidates need equivalent recovery, with no test bypass. |
 | `staging-cleanup.yml` | PR-close and scheduled release cleanup | Separate legacy cleanup from future run-based evidence retention. Never delete an in-flight daily candidate. |
 | `force-rebuild.yml` | Exact-main build and durable release publication, with optional test bypass | Keep disabled. Reuse source-build knowledge only; the daily promotion gate must not inherit the skip-tests option or publish during validation. |
-| `preserve-pr-package-generation.yml` | Preserve package closure from a PR producer | Leave disabled; reconsider retention by tested candidate SHA rather than PR. |
-| `promote-package-generation.yml` | Publish a durable generation validated by exact current main | Keep publication separate from branch promotion. Rework provenance for the exact promoted SHA before reuse. |
+| `preserve-pr-package-generation.yml`, `promote-package-generation.yml` | Preserved and published sets of package archives | Removed. Nothing in Kandelo uses the sets, and the workflows called an `xtask` command that no longer exists. |
 | `reusable-package-source-publish.yml` | Callable source-package release publisher with write permission | Keep disabled until callers and authority are reviewed. It is publication, not validation. |
 | `browser-demos-ci.yml` | Path-filtered PR/main docs build, host typecheck, browser unit/memory checks and three-engine smoke | Retain these checks in daily coverage; remove path filters from the full daily gate. No deployment is performed here. |
 | `spacefast-services-ci.yml` | Path-filtered PR/main proxy tests and real PHP/MariaDB service contracts | Retain as daily service-contract checks, including real database tests; do not silently replace them with unit-only mocks. |
