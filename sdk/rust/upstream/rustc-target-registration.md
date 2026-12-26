@@ -57,8 +57,8 @@ depends on that external driver (like other cc-driver wasm targets).
 
 - `./x check` and `./x build` with the target added.
 - `-Zbuild-std` compiles for the target using the `libc` fork
-  (`libc-kandelo.patch`) + the `std` overlay (`std-overlay.patch`) once
-  those land in `rust-lang/libc` and `library/std`.
+  (`libc-kandelo.patch`) + the `std` port (`std-overlay/` and
+  `std-kandelo.patch`) once those land in `rust-lang/libc` and `library/`.
 - The `programs/rust/*` fixtures build and run on the Kandelo kernel
   (the end-to-end check this repo already performs via the JSON spec).
 

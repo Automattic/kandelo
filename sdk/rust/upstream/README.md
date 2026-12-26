@@ -1,24 +1,24 @@
-# Upstream-shaped diffs (tier-3 prep)
+# Upstreaming the Kandelo target (tier-3 prep)
 
-These are the changes the `wasm32-unknown-kandelo` target makes to
-upstream Rust, isolated for review and as the basis for upstreaming the
-target (rust-lang/libc + rust-lang/rust) as tier-3.
+The changes the `wasm32-unknown-kandelo` target makes to upstream Rust live
+in the files the SDK builds from. There is no separate copy here, because
+one would go stale unnoticed.
 
-- **libc:** `../libc-kandelo.patch` (the build-time overlay itself,
-  applied to the `sdk/rust/libc-upstream` submodule). ~9 files: the
-  `kandelo` dispatch arms plus the wasm32 arch leaf reconciled to
-  Kandelo's `wasm32posix` ABI (the bulk is the 279-entry syscall-number
-  table). This is both the build input and the upstream submission.
-- `std-overlay.patch` — diff of `sdk/rust/std-overlay/` against the
-  pinned toolchain's `library/`. ~10 files, ~55 changed lines: `kandelo`
-  `cfg` arms in `std`'s unix pal. Small because we reuse the existing
-  unix backend rather than authoring one.
+- **libc** (`rust-lang/libc`): `../libc-kandelo.patch`, applied to the
+  `sdk/rust/libc-upstream` submodule. It holds the `kandelo` dispatch arms
+  and the wasm32 arch leaf reconciled to Kandelo's `wasm32posix` ABI; the
+  bulk is the syscall-number table.
+- **std, unwind and test** (`rust-lang/rust`, `library/`): the files in
+  `../std-overlay/`, each a whole copy of an upstream file or a new one, and
+  `../std-kandelo.patch`.
+- **backtrace** (`rust-lang/backtrace-rs`, which `rust-lang/rust` includes as
+  the `library/backtrace` submodule): `../std-overlay/backtrace/` and the
+  `backtrace/` part of `../std-kandelo.patch`.
+- **rustc**: the target itself, described in
+  [rustc-target-registration.md](rustc-target-registration.md).
 
-Regenerate the libc patch: `git -C sdk/rust/libc-upstream diff` after
-editing the submodule tree, or diff a working copy against the pinned
-submodule. Regenerate `std-overlay.patch`: diff each
-`sdk/rust/std-overlay/` file vs
-`$(rustc --print sysroot)/lib/rustlib/src/rust/library/`.
-
-NOTE: upstreaming the target also requires a rustc target-spec
-registration (compiler PR); these diffs cover the library side.
+To get one diff for a submission, copy the pinned toolchain's
+`$(rustc --print sysroot)/lib/rustlib/src/rust/library/`, apply both sources
+to the copy, and compare the two trees with new files included (`diff -ruN`).
+Regenerate the libc patch with `git -C sdk/rust/libc-upstream diff` after
+editing the submodule tree.

@@ -10229,15 +10229,13 @@ fn kernel_imports(bytes: &[u8]) -> Result<Value, String> {
                 m.insert("signature".into(), json!(sig));
             }
             TypeRef::Memory(mt) => {
-                // Shared-ness and the limits are part of the channel
-                // handshake: `crates/host-native/src/lib.rs` reads the
-                // same three facts to size the guest memory. Recording
-                // them here stops that from being an independent
-                // second reading of one fact.
+                // The host creates this memory, so its type is part of
+                // the contract. The starting size is not: every host
+                // reads it from the kernel module it is about to start,
+                // and it moves with the size of the kernel's static data.
                 m.insert("kind".into(), json!("memory"));
                 m.insert("memory64".into(), json!(mt.memory64));
                 m.insert("shared".into(), json!(mt.shared));
-                m.insert("minimum_pages".into(), json!(mt.initial));
                 m.insert("maximum_pages".into(), json!(mt.maximum));
             }
             TypeRef::Global(gt) => {
@@ -10409,7 +10407,7 @@ fn classify_compat_change(old: &Value, new: &Value) -> Result<CompatReport, Stri
             // Imports invert the export polarity: see
             // `classify_removal_only_array_by_module_name`.
             "kernel_imports" => classify_removal_only_array_by_module_name(
-                key, old_value, new_value, &mut report,
+                key, &without_memory_minimum(old_value), new_value, &mut report,
             )?,
             "host_adapter" => classify_host_adapter(old_value, new_value, &mut report)?,
             "marshalled_structs" => {
@@ -10695,6 +10693,19 @@ fn classify_additive_array_by_name(
             .map(ToOwned::to_owned)
             .ok_or_else(|| format!("{section} entry missing string name: {entry}"))
     })
+}
+
+/// Snapshots once recorded the kernel's starting memory size, which is not
+/// part of the host contract. Remove this once the snapshot on `main` no
+/// longer has `minimum_pages`.
+fn without_memory_minimum(imports: &Value) -> Value {
+    let mut imports = imports.clone();
+    for entry in imports.as_array_mut().into_iter().flatten() {
+        if entry["kind"] == "memory" {
+            entry.as_object_mut().map(|fields| fields.remove("minimum_pages"));
+        }
+    }
+    imports
 }
 
 /// Classify a section whose entries are *requirements placed on the
@@ -12084,8 +12095,7 @@ mod tests {
                 },
                 {
                     "module": "env", "name": "memory", "kind": "memory",
-                    "memory64": false, "shared": true,
-                    "minimum_pages": 18, "maximum_pages": 16384
+                    "memory64": false, "shared": true, "maximum_pages": 16384
                 }
             ],
             "marshalled_structs": {
@@ -13042,9 +13052,8 @@ mod tests {
 
     // -- kernel_imports: the polarity of the host contract --------------
     //
-    // These four tests exist because the section they cover is a gate,
-    // and a gate that cannot fail is not a gate. Each one asserts a
-    // classification that would have been WRONG under the export rule.
+    // These tests exist because the section they cover is a gate, and a
+    // gate that cannot fail is not a gate.
 
     #[test]
     fn changing_a_kernel_import_signature_is_breaking() {
@@ -13116,22 +13125,59 @@ mod tests {
 
     #[test]
     fn changing_the_imported_memory_shape_is_breaking() {
-        // Shared-ness and the limits are part of the channel handshake,
-        // not incidental module metadata.
-        let old = base_snapshot();
-        let mut new = base_snapshot();
-        for entry in new["kernel_imports"].as_array_mut().unwrap() {
-            if entry["kind"] == json!("memory") {
-                entry["shared"] = json!(false);
+        // The host creates this memory, so its type is part of the
+        // contract, not incidental module metadata. An old snapshot that
+        // still records the starting size must not hide such a change.
+        for (field, value) in [
+            ("shared", json!(false)),
+            ("memory64", json!(true)),
+            ("maximum_pages", json!(32768)),
+        ] {
+            for old_minimum in [None, Some(18)] {
+                let mut old = base_snapshot();
+                if let Some(pages) = old_minimum {
+                    memory_import(&mut old)["minimum_pages"] = json!(pages);
+                }
+                let mut new = base_snapshot();
+                memory_import(&mut new)[field] = value.clone();
+
+                let report = classify_compat_change(&old, &new).unwrap();
+                assert!(report.additive.is_empty(), "{field}: {report:?}");
+                assert_eq!(
+                    report.breaking,
+                    vec!["changed kernel_imports entry \"env.memory\""],
+                    "{field}"
+                );
             }
         }
+    }
 
-        let report = classify_compat_change(&old, &new).unwrap();
+    #[test]
+    fn a_recorded_starting_size_in_an_old_snapshot_is_ignored() {
+        let mut old = base_snapshot();
+        memory_import(&mut old)["minimum_pages"] = json!(18);
+
+        let report = classify_compat_change(&old, &base_snapshot()).unwrap();
+        assert!(report.breaking.is_empty(), "{report:?}");
         assert!(report.additive.is_empty(), "{report:?}");
-        assert_eq!(
-            report.breaking,
-            vec!["changed kernel_imports entry \"env.memory\""]
-        );
+    }
+
+    #[test]
+    fn the_kernels_starting_size_does_not_change_the_snapshot() {
+        let imports = |pages: u32| {
+            let wat = format!(r#"(module (import "env" "memory" (memory {pages} 16384 shared)))"#);
+            kernel_imports(&wat::parse_str(wat).unwrap()).unwrap()
+        };
+        assert_eq!(imports(36), imports(37));
+    }
+
+    fn memory_import(snapshot: &mut Value) -> &mut Value {
+        snapshot["kernel_imports"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["kind"] == json!("memory"))
+            .unwrap()
     }
 
     #[test]
@@ -13201,7 +13247,6 @@ mod tests {
                 "kind": "memory",
                 "memory64": false,
                 "shared": true,
-                "minimum_pages": 18,
                 "maximum_pages": 16384
             })
         );
