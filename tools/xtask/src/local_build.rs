@@ -1987,20 +1987,14 @@ fn run_plan_status(args: LocalBuildPlanStatusArgsV1) -> Result<(), String> {
     let optional = resolve_optional_packages(&repo, &args.optional_packages)?;
     let registry = engine_registry(&repo, &optional)?;
     let graph = load_and_plan(&repo, &set, &registry)?;
-    // A dry run writes nothing: the demanded selection reads the program
-    // index and root node_modules a build already provisioned.
+    // A dry run writes nothing: the demanded selection reads the root
+    // node_modules a build already provisioned.
     let demanded = if args.products.iter().any(|product| product == DEMANDED_SELECTION) {
-        Some(check_browser_binary_supply(&repo).map_err(|error| {
-            format!(
-                "{error}\npreviewing the default selection needs the root node_modules and the \
-                 program index a build provisions: run `./run.sh local-build` once, or preview \
-                 every package with `./run.sh local-build --plan --all`"
-            )
-        })?)
+        Some(check_browser_binary_supply(&repo, &registry, &graph)?)
     } else {
         None
     };
-    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_deref())?;
+    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_ref())?;
     let selected = select_graph_dependencies(&graph, &product_filters)?;
     let planned_cache = plan_canonical_source_only_cache_roots(&args.source_cache_root, None)?;
     // Not materialized: materializing would create cache directories, which a
@@ -2727,7 +2721,7 @@ fn is_supported_tree_run(repo: &Path, set: &Path, output_root: &Path, products: 
 fn expand_product_filters(
     graph: &PlannedGraphV1,
     products: &[String],
-    demanded_packages: Option<&[String]>,
+    demanded_packages: Option<&BTreeSet<PlanNodeV1>>,
 ) -> Result<Vec<String>, String> {
     if !products.iter().any(|product| product == DEMANDED_SELECTION) {
         return Ok(products.to_vec());
@@ -2746,16 +2740,11 @@ fn expand_product_filters(
     let demanded_packages = demanded_packages.ok_or_else(|| {
         "the demanded selection needs the browser binary check's package list".to_string()
     })?;
-    for line in demanded_packages {
-        let (name, arch) = line
-            .split_once('/')
-            .ok_or_else(|| format!("invalid demanded package {line:?}"))?;
-        if !graph.dependencies.contains_key(&PlanNodeV1::package(name, arch)) {
-            return Err(format!(
-                "the browser app imports an output of {line}, which the supported set does not build"
-            ));
-        }
-        let filter = match arch {
+    for node in demanded_packages {
+        let PlanNodeV1::Package { name, target_arch } = node else {
+            return Err(format!("demanded node {node:?} is not a package"));
+        };
+        let filter = match target_arch.as_str() {
             "wasm32" => name.to_string(),
             "wasm64" => {
                 let filter = format!("{name}64");
@@ -2764,7 +2753,7 @@ fn expand_product_filters(
                     .contains_key(&PlanNodeV1::package(&filter, "wasm32"))
                 {
                     return Err(format!(
-                        "cannot select {line}: package {filter} also names a wasm32 node"
+                        "cannot select {name}/wasm64: package {filter} also names a wasm32 node"
                     ));
                 }
                 filter
@@ -2776,30 +2765,95 @@ fn expand_product_filters(
     Ok(filters.into_iter().collect())
 }
 
-/// Run `scripts/check-browser-binary-supply.ts` against the package graph:
-/// every binary the browser app imports must be an output of a package the
-/// supported set builds. Returns `name/arch` of the package owning each
-/// import, which a default build selects beside the products. What images
+/// A built file the browser app or the Node CLI names directly.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostBinaryDemand {
+    /// Such as `programs/wasm32/bash/bash.wasm`.
+    binary: String,
+    consumers: Vec<String>,
+}
+
+/// The package a default build must select for each file in `demands`. Every
+/// file must be an output of a package the supported set builds.
+fn demanded_packages(
+    demands: &[HostBinaryDemand],
+    owners: &BTreeMap<String, PlanNodeV1>,
+    graph: &PlannedGraphV1,
+) -> Result<BTreeSet<PlanNodeV1>, String> {
+    let mut demanded = BTreeSet::new();
+    let mut problems = Vec::new();
+    for HostBinaryDemand { binary, consumers } in demands {
+        let problem = match owners.get(binary) {
+            None => "no registry package declares this output".to_string(),
+            Some(owner)
+                if !graph.dependencies.contains_key(owner) || graph.explicit_only.contains(owner) =>
+            {
+                let PlanNodeV1::Package { name, target_arch } = owner else {
+                    return Err(format!("{binary}: owner {owner:?} is not a package"));
+                };
+                format!("produced by {name}/{target_arch}, which {SUPPORTED_SET_REL} does not build")
+            }
+            Some(owner) => {
+                demanded.insert(owner.clone());
+                continue;
+            }
+        };
+        problems.push(format!("  {binary}: {problem} (needed by {})", consumers.join("; ")));
+    }
+    if problems.is_empty() {
+        return Ok(demanded);
+    }
+    Err(format!(
+        "Binaries a host consumer names that no supported package produces:\n{}\n\
+         Add the producing package to {SUPPORTED_SET_REL}, or remove the import.",
+        problems.join("\n")
+    ))
+}
+
+/// The packages owning the files the browser app and the Node CLI name
+/// directly, which a default build selects beside the products. What images
 /// need is their products' dependency closure, which the planner enforces.
-/// The script's report goes to stderr.
-fn check_browser_binary_supply(repo: &Path) -> Result<Vec<String>, String> {
+///
+/// WHY a script lists the files: finding them means parsing TypeScript and
+/// following the browser app's module graph.
+fn check_browser_binary_supply(
+    repo: &Path,
+    registry: &Registry,
+    graph: &PlannedGraphV1,
+) -> Result<BTreeSet<PlanNodeV1>, String> {
     let output = Command::new("node")
         .arg(repo.join("node_modules/tsx/dist/cli.mjs"))
         .arg(repo.join("scripts/check-browser-binary-supply.ts"))
+        .arg("--demands")
         .current_dir(repo)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("spawn check-browser-binary-supply.ts: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "the browser binary check failed ({}); a binary the browser app imports \
-             has no supported producer, or the check could not run (see above)",
+            "could not list the binaries the browser app imports ({}); see above. This needs \
+             the root node_modules, which `./run.sh local-build` installs",
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|_| "check-browser-binary-supply.ts printed non-UTF-8".to_string())?;
-    Ok(stdout.lines().map(str::to_string).filter(|line| !line.is_empty()).collect())
+    let demands: Vec<HostBinaryDemand> = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("read check-browser-binary-supply.ts: {error}"))?;
+    let packages = crate::build_deps::program_registry(Registry { roots: registry.roots.clone() })?;
+    let owners = packages
+        .roots
+        .first()
+        .into_iter()
+        .flat_map(|root| &root.packages)
+        .flat_map(|(name, package)| {
+            package.arches.iter().flat_map(move |arch| {
+                package.members.iter().map(move |member| {
+                    (format!("programs/{arch}/{}", member.mirror_path), PlanNodeV1::package(name, arch))
+                })
+            })
+        })
+        .collect();
+    demanded_packages(&demands, &owners, graph)
 }
 
 /// Run `scripts/check-browser-binary-supply.ts --published <output_root>`:
@@ -2869,19 +2923,18 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
     let output_root = exact_canonical_directory(&output_intended, "local-build output root")?;
     validate_run_roots(&repo, &set, &cache_roots.base, &output_root)?;
     let supported_tree = is_supported_tree_run(&repo, &set, &output_root, &args.products);
-    // Needs only checked-in metadata and the program index generated above, so
-    // a consumer nothing in the supported set produces fails before any node
+    // Needs only checked-in metadata, so a consumer nothing in the supported set produces fails before any node
     // builds rather than at the end of a long build.
     let wants_demanded = args.products.iter().any(|product| product == DEMANDED_SELECTION);
     let demanded = if supported_tree || wants_demanded {
         Some(report_phase(
             "Checking that the supported packages produce every needed binary",
-            || check_browser_binary_supply(&repo),
+            || check_browser_binary_supply(&repo, &registry, &graph),
         )?)
     } else {
         None
     };
-    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_deref())?;
+    let product_filters = expand_product_filters(&graph, &args.products, demanded.as_ref())?;
     let selected = select_graph_dependencies(&graph, &product_filters)?;
     // The first event carries the node total, so a reader such as
     // `scripts/agent-job status` can report "N of M done" from the file alone.
@@ -8784,20 +8837,70 @@ materialization = "lazy"
             expand_product_filters(
                 &graph,
                 &[DEMANDED_SELECTION.to_string()],
-                Some(&["base-a/wasm32".to_string()]),
+                Some(&BTreeSet::from([PlanNodeV1::package("base-a", "wasm32")])),
             )
             .unwrap(),
             vec!["base-a".to_string(), "first".to_string()],
         );
-        assert!(
-            expand_product_filters(
-                &graph,
-                &[DEMANDED_SELECTION.to_string()],
-                Some(&["missing/wasm32".to_string()]),
-            )
-            .unwrap_err()
-            .contains("does not build"),
+    }
+
+    #[test]
+    fn demanded_files_select_their_supported_packages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        package(root, "git", &[], &[]);
+        package(root, "dual", &["wasm32", "wasm64"], &[]);
+        package(root, "left-out", &[], &[]);
+        let first = product(root, "first", &[]);
+        let set = authority(
+            root,
+            &[("git", "platform"), ("dual", "platform")],
+            &[("first", "git", first.as_path())],
+            &[("left-out", "deferred")],
+            &[],
         );
+        let graph = load_and_plan(root, &set, &registry(root)).unwrap();
+        let owners = BTreeMap::from([
+            ("programs/wasm32/git/git.wasm".to_string(), PlanNodeV1::package("git", "wasm32")),
+            ("programs/wasm32/git/remote.wasm".to_string(), PlanNodeV1::package("git", "wasm32")),
+            ("programs/wasm32/dual.wasm".to_string(), PlanNodeV1::package("dual", "wasm32")),
+            ("programs/wasm64/dual.wasm".to_string(), PlanNodeV1::package("dual", "wasm64")),
+            ("programs/wasm32/left-out.wasm".to_string(), PlanNodeV1::package("left-out", "wasm32")),
+        ]);
+        let demanded = |binaries: &[&str]| {
+            let demands: Vec<_> = binaries
+                .iter()
+                .map(|binary| HostBinaryDemand {
+                    binary: binary.to_string(),
+                    consumers: vec!["browser import".to_string()],
+                })
+                .collect();
+            demanded_packages(&demands, &owners, &graph)
+        };
+        // A wasm64 import does not select the package's wasm32 build.
+        assert_eq!(
+            demanded(&[
+                "programs/wasm32/git/git.wasm",
+                "programs/wasm32/git/remote.wasm",
+                "programs/wasm64/dual.wasm",
+            ])
+            .unwrap(),
+            [PlanNodeV1::package("git", "wasm32"), PlanNodeV1::package("dual", "wasm64")].into(),
+        );
+        let error = demanded(&[
+            "programs/wasm32/git/git.wasm",
+            "programs/wasm32/left-out.wasm",
+            "programs/wasm32/ghost.wasm",
+        ])
+        .unwrap_err();
+        for problem in [
+            "programs/wasm32/left-out.wasm: produced by left-out/wasm32, which \
+             packages/sets/local-supported.toml does not build (needed by browser import)",
+            "programs/wasm32/ghost.wasm: no registry package declares this output",
+        ] {
+            assert!(error.contains(problem), "{error}");
+        }
+        assert!(!error.contains("git.wasm"), "{error}");
     }
 
     /// The published-binary check runs only for the whole supported tree

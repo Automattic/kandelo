@@ -3445,10 +3445,12 @@ the browser retained a cache entry or that the asset will work offline.
 Binaries the browser app imports directly (`@binaries/...`) are the other
 consumer. The Node CLI's literal `optionalBinary` built-ins are consumers
 too, including each alternative entry point. Each must be an output of a package in
-`packages/sets/local-supported.toml`;
-`scripts/check-browser-binary-supply.ts` enforces this, and
-`tests/package-system/browser-binary-supply.test.ts` runs it in CI. A
-default `./run.sh local-build` selects the owners of those host demands beside
+`packages/sets/local-supported.toml`.
+`scripts/check-browser-binary-supply.ts` finds those files, and the
+local-build engine refuses one that no supported package produces;
+`./run.sh local-build --plan` and
+`tests/package-system/browser-binary-supply.test.ts` check it without
+building. A default `./run.sh local-build` selects the owners of those host demands beside
 the active products. After every supported-tree build the engine also
 checks the published projection: each host program demand, the kernel, rootfs
 and image-writer artifacts, and every lazy body each product image
