@@ -20,7 +20,7 @@ use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
     CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
-    is_wasm_module, with_abi_contract_section, with_code_hash_section,
+    is_wasm_module, library_cxx_use, with_abi_contract_section, with_code_hash_section,
     with_memory_init_export, without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
@@ -635,13 +635,83 @@ fn links_cxx_stdlib(language: Language, filtered: &[String]) -> bool {
             .any(|arg| matches!(arg.as_str(), "-nostdlib" | "-nodefaultlibs" | "-nostdlib++"))
 }
 
+/// Does this executable link of a C program use a C++ shared library?
+///
+/// On macOS, Linux and the BSDs such a library names the C++ runtime it
+/// needs, itself a shared library, so a C program links with the library
+/// alone. Kandelo's C++ runtime is static and part of the program, so the
+/// SDK adds it to the program's link when a library needs it. A library or
+/// directory that can't be read is left for wasm-ld to report.
+fn links_cxx_library(toolchain: &Toolchain, filtered: &[String]) -> bool {
+    let opted_out = filtered
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-nostdlib" | "-nodefaultlibs" | "-nostdlib++"));
+    if opted_out {
+        return false;
+    }
+    let mut directories: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut args = filtered.iter();
+    while let Some(arg) = args.next() {
+        if arg == "-L" {
+            directories.extend(args.next().cloned());
+        } else if arg == "-l" {
+            names.extend(args.next().map(String::as_str));
+        } else if let Some(directory) = arg.strip_prefix("-L") {
+            directories.push(directory.into());
+        } else if let Some(name) = arg.strip_prefix("-l") {
+            names.push(name);
+        } else if !arg.starts_with('-')
+            && (arg.ends_with(".so") || basename(arg).contains(".so."))
+        {
+            pending.push(arg.clone());
+        }
+    }
+    directories.extend(toolchain.local_dirs.lib.clone());
+    directories.push(join(&toolchain.sysroot, "lib"));
+    let find = |file: &str| {
+        directories
+            .iter()
+            .map(|directory| join(directory, file))
+            .find(|path| std::path::Path::new(path).is_file())
+    };
+    pending.extend(names.iter().filter_map(|name| find(&format!("lib{name}.so"))));
+    let mut seen = std::collections::HashSet::new();
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some((uses, needed)) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| library_cxx_use(&bytes).ok())
+        else {
+            continue;
+        };
+        if uses {
+            return true;
+        }
+        let beside = std::path::Path::new(&path).parent();
+        pending.extend(needed.iter().filter_map(|name| {
+            beside
+                .map(|directory| directory.join(name))
+                .filter(|path| path.is_file())
+                .map(|path| path.to_string_lossy().into_owned())
+                .or_else(|| find(name))
+        }));
+    }
+    false
+}
+
 /// Does this executable link include the C++ runtime (libc++abi)?
 ///
-/// Either the SDK adds it (`links_cxx_stdlib`) or the caller names it, as a
-/// C program that links a C++ library does with `-lc++ -lc++abi`. Such a
-/// link gets the C++ runtime entry glue (`cxxrt_entry.cpp`).
-fn links_cxx_runtime(language: Language, filtered: &[String]) -> bool {
+/// Either the SDK adds it (`links_cxx_stdlib`, `links_cxx_library`) or the
+/// caller names it, as a C program that links a static C++ library does with
+/// `-lc++ -lc++abi`. Such a link gets the C++ runtime entry glue
+/// (`cxxrt_entry.cpp`).
+fn links_cxx_runtime(toolchain: &Toolchain, language: Language, filtered: &[String]) -> bool {
     links_cxx_stdlib(language, filtered)
+        || links_cxx_library(toolchain, filtered)
         || filtered.iter().enumerate().any(|(i, arg)| {
             arg == "-lc++abi"
                 || (arg == "-l" && filtered.get(i + 1).is_some_and(|next| next == "c++abi"))
@@ -956,7 +1026,7 @@ fn build_clang_args_internal(
             }
             let glue = match glue_objects {
                 Some(objects) => objects.clone(),
-                None => glue_sources(toolchain, links_cxx_runtime(language, &filtered)),
+                None => glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered)),
             };
             args.extend(glue.leading);
             if parsed.link_dl {
@@ -996,7 +1066,7 @@ fn build_clang_args_internal(
             // Where clang puts the C++ library: after the caller's inputs,
             // before libc. Side modules (above) take it from the program
             // that loads them.
-            if links_cxx_stdlib(language, &filtered) {
+            if links_cxx_stdlib(language, &filtered) || links_cxx_library(toolchain, &filtered) {
                 args.extend(["-lc++", "-lc++abi"].map(String::from));
             }
             args.extend(glue.fiction_libraries);
@@ -1201,7 +1271,7 @@ pub fn compile_executable_glue(
         .into_iter()
         .collect();
     let dir = TempDir::new("kandelo-glue-")?;
-    let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
+    let sources = glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources
         .leading
         .iter()
