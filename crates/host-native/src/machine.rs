@@ -28,6 +28,7 @@ use wasmtime::{
 
 use crate::programs::Programs;
 use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
+use crate::user::{Kernel, User};
 use crate::{
     forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_raw_request, u32_at, u64_at,
@@ -78,6 +79,7 @@ pub struct Machine {
     /// By the number the kernel gave each.
     launches: BTreeMap<u64, Prepared>,
     parked: usize,
+    user: User,
 }
 
 impl Machine {
@@ -138,6 +140,7 @@ impl Machine {
             main_channels: BTreeMap::new(),
             launches: BTreeMap::new(),
             parked: 0,
+            user: User::default(),
         })
     }
 
@@ -151,10 +154,21 @@ impl Machine {
         check(name, result)
     }
 
+    fn user(&mut self) -> (&mut User, Kernel<'_>) {
+        let kernel = Kernel {
+            store: &mut self.store,
+            instance: &self.kernel,
+            memory: &self.memory,
+            scratch: self.scratch,
+        };
+        (&mut self.user, kernel)
+    }
+
     // ── Programs ────────────────────────────────────────────────────────────
 
     /// Run the program in the host's file `path` until it ends.
-    pub fn run(&mut self, path: &Path, startup: Startup) -> Result<GuestExit> {
+    pub fn run(&mut self, path: &Path, mut startup: Startup) -> Result<GuestExit> {
+        self.user.actions = core::mem::take(&mut startup.user);
         let bytes = std::fs::read(path)?;
         let module = Module::new(&self.engine, &bytes)?;
         let forks = forks::Program::read(&bytes)?;
@@ -415,8 +429,11 @@ impl Machine {
         let deadline = Instant::now() + LIMIT;
         loop {
             self.answer_waits()?;
+            let (user, kernel) = self.user();
+            user.take_notices(kernel)?;
             if self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none()) {
                 let status = self.call("kernel_get_process_exit_status", root)?;
+                ensure!(self.user.is_done(), "the guest exited before the user was done");
                 self.stop()?;
                 return Ok(GuestExit { status, parked: self.parked });
             }
@@ -599,7 +616,17 @@ impl Machine {
         let data = is_record.then(|| result[DATA_OFFSET..].to_vec());
         if errno == wait::PARKED_ERRNO {
             self.park(pid, tid, value as u64, data)?;
+            let (user, kernel) = self.user();
+            user.act(kernel)?;
             return Ok(false);
+        }
+        // This runner does not retry a call that would block. Its caller
+        // gets the answer, so the kernel can drop what it kept for a retry.
+        if errno == Errno::EAGAIN as u32 {
+            let token: i64 = self.call("kernel_blocking_retry_token", (pid, tid, number))?;
+            if token > 0 {
+                self.checked("kernel_blocking_retry_release", (pid, tid, token))?;
+            }
         }
         self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::COMPLETION))?;
         write_answer(guest, channel, value, errno, data.as_deref())?;
@@ -683,7 +710,7 @@ impl Machine {
     }
 }
 
-fn call<P: WasmParams, R: WasmResults>(
+pub fn call<P: WasmParams, R: WasmResults>(
     store: &mut Store<KernelHost>, kernel: &Instance, name: &str, arguments: P,
 ) -> Result<R> {
     let export = kernel.get_typed_func::<P, R>(&mut *store, name)?;

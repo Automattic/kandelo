@@ -6385,14 +6385,13 @@ device and agent (below).
         │                       CRLF → LF, ≤ 1 MiB, never truncated
         ▼
  kernel_clipboard_stage ×N     kernel worker: scratch-sized chunks,
- kernel_clipboard_offer()        one kernel entry, then wake parked readers
+ kernel_clipboard_offer()        one kernel entry
         │
         ▼
  /dev/kandelo/clipboard  ──►  kclipd (read one record, block when empty)
         ▲                          │ ext_data_control_v1 set_selection
         │ {seq, status}            ▼
- kernel_clipboard_ack(seq) ◄── write(ack)   wlcompositor selection → foot
-   (host timer, only while pending)
+ device notice (seq, status) ◄── write(ack)   wlcompositor selection → foot
 ```
 
 - **The device** (`crates/runtime-core/src/clipboard.rs`) holds at most one
@@ -6407,10 +6406,12 @@ device and agent (below).
 - **The host API** (`offerClipboardText`, `host/src/clipboard.ts`) is the same
   on Node and in the browser. It resolves once the agent has acknowledged
   the offer, or with the reason it could not: no agent, over the cap, invalid
-  text, the agent's own errno, superseded, or a 2 s timeout. The worker polls
-  `kernel_clipboard_ack` every 16 ms while an offer is pending and not
-  otherwise, which keeps the syscall completion path untouched. Only the
-  paste gesture is browser-only: Node has no DOM `paste` event.
+  text, the agent's own errno, superseded, or a 2 s timeout. The kernel
+  decides which and queues one *device notice* (`runtime_core::device_notice`).
+  A notice is announced by a wake record, which the host drains after a system
+  call anyway, so nothing polls and an idle machine pays nothing. The timeout
+  is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
+  gesture is browser-only: Node has no DOM `paste` event.
 - **kclipd** (`programs/kclipd.c`, started by `omarchydesktop`) speaks
   `ext_data_control_v1` rather than reading the device inside the compositor,
   so it keeps working when a real Hyprland replaces `wlcompositor`. It serves
@@ -6444,14 +6445,14 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
         │                         whose text is a pending promise)
         ▼
  waitForGuestClipboardText()    BrowserKernel / NodeKernelHost (same API)
-        │                         sample kernel_clipboard_guest_generation,
-        │                         poll it every 16 ms for up to 2 s
+        │                         kernel_clipboard_await_guest_text,
+        │                         for up to 2 s
         ▼
  foot copies → wlcompositor selection → kclipd (ext_data_control_v1)
         │  reads the offer through a pipe, whole, ≤ 1 MiB
         ▼
  write(KIND_GUEST_TEXT record) ─► /dev/kandelo/clipboard: guest text,
-                                   generation + 1
+                                   device notice (ticket)
         ▼
  kernel_clipboard_guest_read ×N  → UTF-8 text → resolves the promise
 ```
@@ -6464,16 +6465,15 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
   `UTF8_STRING`) and written as one `KIND_GUEST_TEXT` record in one
   `write()`. A selection over 1 MiB, or with no text type, is not reported:
   never a truncated copy.
-- **The device keeps only the latest report** and a generation counter
-  that changes with each one. Neither is readable by the guest; the host
-  reads them through `kernel_clipboard_guest_generation` and
-  `kernel_clipboard_guest_read`, which copies the text out in scratch-sized
-  chunks within one kernel entry. Release drops the text, so a copy
-  gesture that sees the counter move after the agent has exited reports
-  `no-agent` rather than putting an empty string on the host clipboard.
+- **The device keeps only the latest report**, which the guest cannot read
+  back. A report answers every waiting copy gesture with a device notice, and
+  the host then reads the text with `kernel_clipboard_guest_read`, in
+  scratch-sized chunks within one kernel entry. Release drops the text, so a
+  gesture whose agent has exited in the meantime reports `no-agent` rather
+  than putting an empty string on the host clipboard.
 - **The host copies out only after a copy gesture**, never on every
   selection change: a selection made in the desktop is not the user asking
-  for their own clipboard to change. The wait samples the generation before
+  for their own clipboard to change. The wait starts before
   the chord reaches the guest, so the guest's copy cannot land before the
   host starts watching; a chord that copies nothing (`Ctrl+C` in a
   terminal is SIGINT) times out after 2 s, and the host clipboard is left

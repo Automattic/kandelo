@@ -3,7 +3,7 @@
  * offerClipboardText() → kernel_clipboard_stage/_offer → the guest's
  * blocking read → the guest's acknowledgement → the offer's result; and
  * copy-out the other way: the guest's KIND_GUEST_TEXT write →
- * kernel_clipboard_guest_generation/_read → waitForGuestClipboardText().
+ * kernel_clipboard_guest_read → waitForGuestClipboardText().
  *
  * programs/clipboard-device.c holds the device and prints a *_WAIT marker
  * whenever it is parked waiting for the next offer. Runs for wasm32 and

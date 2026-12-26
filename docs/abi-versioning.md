@@ -1978,7 +1978,7 @@ ABI epoch" below):
   kernel imports and no new wakeup types: the host learns the agent's
   answer by polling `kernel_clipboard_ack` on a timer, and a copy-out by
   polling `kernel_clipboard_guest_generation` while a copy gesture is
-  pending.
+  pending. (Until host adapter 86, below.)
 
 ### ABI 47 honest program links and kernel-owned host stdin
 
@@ -4732,5 +4732,17 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 Rust 1.102 lays out the kernel's static data in slightly less space, so the
 kernel's imported memory starts at 36 pages instead of 37. Hosts read that
 minimum from the kernel module, so none needs a code change.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 97
+
+The kernel tells the host how a request to a device ended. It queues a record
+(`device_notice_wire`) that the host takes with `kernel_take_device_notices`
+when a wake record names the reserved index `deviceNotice`. The clipboard is
+the first user: `kernel_clipboard_offer` now takes a timeout, and
+`kernel_clipboard_await_guest_text` asks for the desktop's next selection.
+`kernel_clipboard_ack` and `kernel_clipboard_guest_generation`, which the host
+polled, are gone. The clipboard exports are required.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

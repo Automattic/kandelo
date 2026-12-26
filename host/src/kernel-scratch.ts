@@ -249,6 +249,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_socketpair",
   "kernel_syscall_history",
   "kernel_syscall_trace_drain",
+  "kernel_take_device_notices",
   "kernel_take_process_timer_cleanup",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
@@ -373,6 +374,7 @@ export function kernelScratchRequiredPointerArguments(
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
     case "kernel_syscall_trace_drain":
+    case "kernel_take_device_notices":
     case "kernel_handle_channel":
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
@@ -615,6 +617,7 @@ function isKernelScratchExportName(
     case "kernel_take_process_timer_cleanup":
     case "kernel_syscall_history":
     case "kernel_syscall_trace_drain":
+    case "kernel_take_device_notices":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_transfer_channel_execute":
