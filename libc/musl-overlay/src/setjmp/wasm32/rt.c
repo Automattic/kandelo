@@ -34,6 +34,11 @@ __asm__(
 void __wasm_setjmp(void *env, uint32_t label, void *func_invocation_id);
 uint32_t __wasm_setjmp_test(void *env, void *func_invocation_id);
 void __wasm_longjmp(void *env, int val);
+#ifdef __PIC__
+/* libc.so. The program has these (libc/glue/dlopen.c). */
+#define __wasm_posix_caught_handler_depth __kandelo_caught_handler_depth
+#define __wasm_posix_longjmp_cleanup __kandelo_longjmp_cleanup
+#endif
 unsigned long __wasm_posix_caught_handler_depth(void);
 void __wasm_posix_longjmp_cleanup(unsigned long target_depth);
 

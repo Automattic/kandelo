@@ -1,0 +1,28 @@
+# libc.so, the whole of Kandelo's libc as a shared library. Programs contain
+# the libc functions they use. A library that a program loads with dlopen()
+# can need others, and takes those from here (docs/sdk-guide.md, "Plugin
+# modules").
+kind = "program"
+name = "libc-shared"
+version = "1.2.5"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "MIT"
+url = "https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT"
+
+[build]
+script_path = "packages/registry/libc-shared/build-libc-shared.sh"
+
+# Installed as /usr/lib/libc.musl-wasm32.so.1, where libc/glue/dlopen.c
+# looks for it.
+[[outputs]]
+name = "libc-shared"
+wasm = "libc-shared.so"

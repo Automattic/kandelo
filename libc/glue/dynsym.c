@@ -23,6 +23,11 @@ struct dynsym_entry {
 };
 
 
+/* wasm-ld's flags in the kind word of an executable's row: the symbol is
+ * libc's, and it is private to libc (hidden, or a platform hook). */
+#define ROW_LIBC 0x100u
+#define ROW_PRIVATE 0x200u
+
 extern const unsigned char __start_kandelo_dynsym[];
 extern const unsigned char __stop_kandelo_dynsym[];
 
@@ -127,7 +132,8 @@ int __kandelo_loader_find_symbol(const unsigned char *base, size_t size, const c
             /* Kind 3 is a thread-local symbol: its value is an offset into
              * the module's thread-local block, which each thread has its
              * own of. The caller adds the calling thread's base. */
-            if ((entry.kind < 1 || entry.kind > 3) || entry.value > UINTPTR_MAX)
+            uint32_t plain = entry.kind & ~(ROW_LIBC | ROW_PRIVATE);
+            if ((plain < 1 || plain > 3) || entry.value > UINTPTR_MAX)
                 return -1;
             *address = entry.value;
             *kind = entry.kind;
@@ -138,11 +144,34 @@ int __kandelo_loader_find_symbol(const unsigned char *base, size_t size, const c
     return 0;
 }
 
-int __kandelo_loader_find_executable_symbol(const char *name, uintptr_t *address,
-                                  uint32_t *kind, const char **definition)
+static int find_executable_row(const char *name, uintptr_t *address, uint32_t *kind,
+                               const char **definition)
 {
     size_t size = (uintptr_t)__stop_kandelo_dynsym - (uintptr_t)__start_kandelo_dynsym;
     return __kandelo_loader_find_symbol(__start_kandelo_dynsym, size, name, address, kind, definition);
+}
+
+int __kandelo_loader_find_executable_symbol(const char *name, uintptr_t *address,
+                                  uint32_t *kind, const char **definition)
+{
+    int found = find_executable_row(name, address, kind, definition);
+    if (found == 1 && (*kind & ROW_PRIVATE)) return 0;
+    if (found == 1) *kind &= ~ROW_LIBC;
+    return found;
+}
+
+int __kandelo_loader_find_libc_symbol(const char *name, uintptr_t *address,
+                                  uint32_t *kind, const char **definition)
+{
+    static const char allocator[] = "malloc\0free\0calloc\0realloc\0aligned_alloc\0"
+                                    "memalign\0posix_memalign\0malloc_usable_size\0";
+    int found = find_executable_row(name, address, kind, definition);
+    if (found != 1) return found;
+    int libc = *kind & ROW_LIBC;
+    *kind &= ~(ROW_LIBC | ROW_PRIVATE);
+    for (const char *entry = allocator; !libc && *entry; entry += strlen(entry) + 1)
+        libc = !strcmp(entry, name);
+    return !!libc;
 }
 
 int __kandelo_loader_executable_provides(const char *module)

@@ -6,6 +6,7 @@ set -euo pipefail
 # Usage:
 #   scripts/build-musl.sh              # build wasm32posix (default)
 #   scripts/build-musl.sh --arch wasm64posix   # build wasm64posix
+#   scripts/build-musl.sh --shared-objects <dir>   # compile libc.so's objects
 #
 # Approach:
 #   1. Copy musl and its overlays into an invocation-private source tree
@@ -21,11 +22,15 @@ OVERLAY_DIR="$REPO_ROOT/libc/musl-overlay"
 ARCH="wasm32posix"
 ENSURE=0
 CORE_ONLY=0
+SHARED_OBJECTS=
 while [ $# -gt 0 ]; do
     case "$1" in
         --arch) ARCH="$2"; shift 2 ;;
         --ensure) ENSURE=1; shift ;;
         --core-only) CORE_ONLY=1; shift ;;
+        # Only compile the objects of libc.so, position-independent, into
+        # <dir>/obj. packages/registry/libc-shared links them.
+        --shared-objects) SHARED_OBJECTS="$2"; shift 2 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -88,7 +93,7 @@ source "$REPO_ROOT/scripts/musl-build-state.sh"
 INPUT_HASH="$(kandelo_musl_input_hash "$REPO_ROOT" "$ARCH" "$CC" "$CALLTYPES_PLUGIN")"
 # A nested graphics dependency resolve may check core freshness while the
 # outer builder still holds its lock. The complete stamped core is safe to use.
-if [ "$ENSURE" = 1 ] && [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != 1 ] && \
+if [ -z "$SHARED_OBJECTS" ] && [ "$ENSURE" = 1 ] && [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != 1 ] && \
     kandelo_musl_is_current "$SYSROOT" "$INPUT_HASH"; then
     echo "==> $ARCH musl sysroot is current ($INPUT_HASH)"
     # The GL driver is a separately stamped layer that every sysroot user
@@ -103,7 +108,7 @@ fi
 # Each architecture has a separate output lock and private source tree. The
 # historical in-place overlay/clean raced wasm32 against wasm64 and modified
 # the user's musl submodule. Never edit that input while producing the SDK.
-if [ "${KANDELO_MUSL_BUILD_LOCK:-}" != "$SYSROOT" ]; then
+if [ -z "$SHARED_OBJECTS" ] && [ "${KANDELO_MUSL_BUILD_LOCK:-}" != "$SYSROOT" ]; then
     KANDELO_MUSL_BUILD_LOCK="$SYSROOT" exec python3 -c '
 import fcntl, os, sys
 lock = open(sys.argv[1], "w")
@@ -114,7 +119,7 @@ os.execvp(sys.argv[2], sys.argv[2:])
         $([ "$ENSURE" = 1 ] && printf '%s' --ensure) \
         $([ "$CORE_ONLY" = 1 ] && printf '%s' --core-only)
 fi
-BUILD_ROOT="$(mktemp -d "$REPO_ROOT/.musl-build-$ARCH.XXXXXX")"
+BUILD_ROOT="$(mktemp -d "${SHARED_OBJECTS:-$REPO_ROOT}/.musl-build-$ARCH.XXXXXX")"
 FINAL_SYSROOT="$SYSROOT"
 MUSL_INPUT_DIR="$MUSL_DIR"
 MUSL_DIR="$BUILD_ROOT/source"
@@ -404,6 +409,23 @@ if text.count(upstream) != 1:
 path.write_text(text.replace(upstream, "(*(void (**)(void))(a-sizeof(void(*)())))();"))
 PY
 
+# Name the libc that a program contains. libc.so works on the state of the
+# program's libc, so both must agree on what musl declares in its headers.
+# __kandelo_libc_<hash of those headers> is defined by the static libc and
+# needed by libc.so, which therefore cannot be loaded into a program with
+# another libc (libc/glue/dlopen.c reports that).
+LIBC_HEADERS="$(cd "$MUSL_DIR" && find src/internal src/include include arch/generic "arch/$ARCH" \
+    -type f ! -name '*.c' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)"
+cat >> "$MUSL_DIR/src/internal/libc.c" <<EOF
+
+#ifdef __PIC__
+extern const char __kandelo_libc_$LIBC_HEADERS[];
+const char *const __kandelo_libc_needed = __kandelo_libc_$LIBC_HEADERS;
+#else
+const char __kandelo_libc_$LIBC_HEADERS[1] = {0};
+#endif
+EOF
+
 # Copy CRT overlay (e.g., Wasm-specific crt1.c with proper main signature)
 if [ -d "$OVERLAY_DIR/crt" ]; then
     cp -r "$OVERLAY_DIR/crt/"* "$MUSL_DIR/crt/"
@@ -446,6 +468,25 @@ make clean 2>/dev/null || true
 # 4. Build musl
 # ---------------------------------------------------------------
 NJOBS=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+
+if [ -n "$SHARED_OBJECTS" ]; then
+    # A hidden variable has a fixed place in the module that defines it, and a
+    # function in the program would not see libc.so's. With default visibility
+    # every variable is reached through a slot that the loader fills, so that
+    # libc.so uses the program's copy where the program has one.
+    sed -i.orig 's/^#define hidden .*/#define hidden/' src/include/features.h
+    grep -rlE '__attribute__\(\(_*visibility_*\("hidden"\)\)\)' src arch | \
+        xargs sed -i.orig -E 's/__attribute__\(\(_*visibility_*\("hidden"\)\)\)//g'
+    echo ".PHONY: shared-objects
+shared-objects: \$(LOBJS)" >> config.mak
+    make -j"$NJOBS" shared-objects > "$BUILD_ROOT/build.log" 2>&1 || {
+        cat "$BUILD_ROOT/build.log" >&2
+        exit 1
+    }
+    rm -rf "$SHARED_OBJECTS/obj"
+    mv obj "$SHARED_OBJECTS/obj"
+    exit 0
+fi
 
 echo "==> Building musl (pass 1: discover failures)..."
 

@@ -669,6 +669,10 @@ name = "lhasa-docs"
 class = "browser-product"
 
 [[packages]]
+name = "libc-shared"
+class = "platform"
+
+[[packages]]
 name = "libcss"
 class = "platform"
 
