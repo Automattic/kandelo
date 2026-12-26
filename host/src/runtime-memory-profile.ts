@@ -224,7 +224,7 @@ export function runtimeMemoryProfileById(
  * with `gpuWorkers` (0 or 1) kgpu GPU workers running, `memoryGroupBytes`
  * of memory-group budget in groups that have launched a program, and
  * `forkResumeGeneratorPages`, the ceiling of the kernel's one fork-resume
- * generator (`forkResumeGeneratorMaxPages` of the maps it holds). The
+ * generator (`forkResumeGeneratorMaxPages` of twice the maps it holds). The
  * machine's ceiling for the memory-group term is
  * `profile.memoryGroupTotalBytes`. */
 export function declaredMachineReservationBytes(

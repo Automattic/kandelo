@@ -36,7 +36,7 @@ import {
   WPK_FORK_RESUME_MODULE_VERSION,
 } from "./generated/abi.ts";
 import {
-  FORK_RESUME_GENERATOR_BASE_BYTES,
+  forkResumeGeneratorBytes,
   forkResumeGeneratorMaxPages,
 } from "./fork-resume-budget.ts";
 
@@ -90,6 +90,11 @@ class GeneratorInstance {
   readonly loaded = new Map<string, number>();
   /** The bytes of each indexed program, by program number. */
   readonly bytes: Uint8Array[] = [];
+  /** The resume maps it has indexed, in bytes, dropped programs' included:
+   * their indexes stay in its memory. */
+  #mapBytes = 0;
+  /** A call trapped, which can leave its state half changed. */
+  trapped = false;
 
   constructor(module: WebAssembly.Module, maximum: number, label: string) {
     this.maximum = maximum;
@@ -123,6 +128,11 @@ class GeneratorInstance {
     }
   }
 
+  /** Whether resume maps of `mapBytes` more bytes fit in its memory. */
+  fits(mapBytes: number): boolean {
+    return forkResumeGeneratorBytes(this.#mapBytes + mapBytes) <= this.maximum * WASM_PAGE;
+  }
+
   /**
    * Run `call`, naming a generator trap. The generator traps when it runs
    * out of memory, so the message says how much of its maximum it used.
@@ -132,6 +142,7 @@ class GeneratorInstance {
       return call();
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      this.trapped = true;
       const pages = this.memory.buffer.byteLength / WASM_PAGE;
       throw new Error(
         `${label}: fork resume generator trapped ${what} (${error.message}) ` +
@@ -171,6 +182,7 @@ class GeneratorInstance {
     }
     const number = this.bytes.length;
     this.bytes.push(program.bytes);
+    this.#mapBytes += map.byteLength;
     const loaded = this.run(
       label,
       `indexing program ${program.key}`,
@@ -198,9 +210,13 @@ interface Held {
  * The generator's memory maximum covers the resume maps of the programs it
  * has indexed (`forkResumeGeneratorMaxPages`), up to
  * `WPK_FORK_RESUME_MODULE_MAX_PAGES`. A maximum is fixed when the memory is
- * created, so when a stack reaches a program whose map would not fit, the
- * generator is replaced by one sized for it and the other programs it holds,
- * which indexes them again. When they would pass the cap together, or the
+ * created, and a dropped program's index stays in it. So when a stack
+ * reaches a program whose map would not fit beside every index so far, the
+ * generator is replaced by one for that program and the others it holds,
+ * which indexes them again. The new maximum is for twice their maps, so a
+ * machine that keeps starting new programs, as a build does, replaces the
+ * generator only after indexing as much again. A generator that trapped is
+ * also replaced. When the programs would pass the cap together, or the
  * generator holds more than {@link ForkResumeGenerator.PROGRAMS} programs,
  * it drops the least recently used ones the stack does not cross. It keeps
  * a program's bytes only while it holds the program; a dropped one is asked
@@ -231,7 +247,7 @@ export class ForkResumeGenerator {
   add(program: ForkResumeGeneratorProgram, label: string): void {
     if (this.#held.has(program.key)) return;
     const mapLength = customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label).byteLength;
-    if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapLength > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
+    if (forkResumeGeneratorBytes(mapLength) > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
       throw new Error(
         `${label}: program ${program.key}'s ${mapLength}-byte resume map does not fit the `
         + `generator's ${WPK_FORK_RESUME_MODULE_MAX_PAGES}-page memory`,
@@ -283,6 +299,7 @@ export class ForkResumeGenerator {
       this.#held.delete(key);
       this.#held.set(key, held);
     }
+    if (this.#instance?.trapped) this.#instance = undefined;
     const current = this.#instance;
     const missing = [...keys].filter((key) => current?.loaded.get(key) === undefined);
     if (current !== undefined && missing.length === 0) return current;
@@ -292,16 +309,16 @@ export class ForkResumeGenerator {
     // Drop the least recently used indexed programs the stack does not
     // cross until the rest fit under the cap.
     for (const key of [...this.#held.keys()]) {
-      if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapBytes() <= WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) break;
+      if (forkResumeGeneratorBytes(mapBytes()) <= WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) break;
       if (!keys.has(key) && indexed(key)) this.#drop(key);
     }
-    const maximum = forkResumeGeneratorMaxPages(mapBytes());
     let instance = this.#instance;
-    if (instance === undefined || maximum > instance.maximum) {
+    const missingBytes = missing.reduce((total, key) => total + this.#held.get(key)!.mapLength, 0);
+    if (instance === undefined || !instance.fits(missingBytes)) {
       const kept = [...this.#held.values()].filter(({ program }) => indexed(program.key));
       // Drop the old instance, its memory and its reservation first.
       this.#instance = undefined;
-      instance = new GeneratorInstance(this.#module, maximum, label);
+      instance = new GeneratorInstance(this.#module, forkResumeGeneratorMaxPages(2 * mapBytes()), label);
       for (const { program } of kept) {
         instance.index(program, customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label), label);
       }
