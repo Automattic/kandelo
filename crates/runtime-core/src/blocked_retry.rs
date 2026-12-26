@@ -230,11 +230,15 @@ pub enum BlockingRetryTarget {
 pub struct PendingVectorIo {
     /// The caller's decoded table, or one internal entry for scalar I/O.
     pub entries: crate::IoBuffer<crate::msghdr::NativeIovec>,
-    /// Bytes gathered from the caller at entry. Empty for a read, whose
-    /// buffers are outputs rather than inputs.
+    /// Bytes gathered from the caller at entry: the first step of a write.
+    /// Empty for a read, whose buffers are outputs rather than inputs.
     pub outgoing: crate::IoBuffer<u8>,
     /// Bytes admitted for this attempt, which may cover only a prefix of the table.
     pub total: usize,
+    /// Most bytes one step stages in kernel memory. Equal to `total` when the
+    /// operation is one step; smaller when the kernel moves `total` in
+    /// several bounded steps (see `IO_STAGING_STEP_BYTES` in `syscalls`).
+    pub step: usize,
 }
 
 /// A `msgsnd` message held across EAGAIN retries.

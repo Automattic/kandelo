@@ -22369,6 +22369,99 @@ fn unix_stream_pipe(
     unsafe { crate::pipe::global_pipe_table() }.get(index)
 }
 
+/// Most bytes one step of a guest read or write stages in kernel memory.
+///
+/// WHY: the guest's count is not a size the kernel can promise to allocate.
+/// A `read(fd, buf, 256 MiB)` must not fail with ENOMEM just because kernel
+/// memory cannot hold a 256 MiB copy: POSIX lists no ENOMEM for `read` or
+/// `write` on files and devices, and macOS, the BSDs and Linux all move such
+/// a request through a bounded window of kernel memory. A step bounds every
+/// kernel allocation sized from the count, including the backing's own
+/// staging, to this window.
+pub const IO_STAGING_STEP_BYTES: usize = 1024 * 1024;
+
+/// How the kernel moves a request too large for one staging step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IoStaging {
+    /// Repeat bounded steps until the request is complete, a step comes back
+    /// short, or a step fails after earlier steps moved data. For objects
+    /// where consecutive smaller operations are indistinguishable from one
+    /// larger one: regular files read and written at advancing offsets, and
+    /// byte-stream sinks and sources with no record boundaries.
+    Steps,
+    /// One operation of at most this many bytes. A shorter count than the
+    /// caller asked for is the object's ordinary short transfer.
+    Once(usize),
+}
+
+/// Choose how one guest read or write is staged.
+///
+/// Only objects with message or record boundaries keep a single operation:
+/// splitting them into steps would split a record. Pipes and AF_UNIX streams
+/// can move at most one queue's worth of data in one operation anyway.
+fn io_staging(
+    proc: &Process,
+    ofd: &crate::ofd::OpenFileDesc,
+    kind: VectorIoKind,
+    requested: usize,
+) -> Result<IoStaging, Errno> {
+    let write = kind.is_write();
+    let step = IO_STAGING_STEP_BYTES;
+    Ok(match ofd.file_type {
+        FileType::Regular | FileType::MemFd => IoStaging::Steps,
+        FileType::Pipe if ofd.host_handle < 0 => {
+            let pipe_idx = (-(ofd.host_handle + 1)) as usize;
+            let pipe = unsafe { crate::pipe::global_pipe_table().get(pipe_idx) }
+                .ok_or(Errno::EBADF)?;
+            // One operation can move at most one queue's worth of data. For
+            // writes, keep the original PIPE_BUF atomicity classification.
+            let capacity = if write {
+                pipe.capacity().max(crate::pipe::PIPE_BUF + 1)
+            } else {
+                pipe.capacity()
+            };
+            IoStaging::Once(requested.min(capacity))
+        }
+        FileType::Socket => {
+            use crate::socket::SocketType;
+            let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize).ok_or(Errno::EBADF)?;
+            let waitall = matches!(kind, VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0);
+            if sock.sock_type != SocketType::Stream || waitall {
+                // A datagram is sent and received whole, and MSG_WAITALL
+                // waits for the whole request. Kandelo has no datagram size
+                // limit yet, so these keep the caller's length.
+                IoStaging::Once(requested)
+            } else if let Some(pipe) = unix_stream_pipe(proc, ofd, write) {
+                // As for a pipe: an AF_UNIX stream's direction is one pipe.
+                IoStaging::Once(requested.min(pipe.capacity()))
+            } else {
+                // A stream send may be partial. One step, because a later
+                // step's EPIPE would raise SIGPIPE after earlier bytes were
+                // sent, which a single send never does.
+                IoStaging::Once(requested.min(step))
+            }
+        }
+        FileType::CharDevice => match VirtualDevice::from_host_handle(ofd.host_handle) {
+            // Endless sources and sinks: macOS, the BSDs and Linux complete
+            // the whole request for these.
+            Some(VirtualDevice::Null | VirtualDevice::Zero | VirtualDevice::Full) => IoStaging::Steps,
+            // Writes to these are a byte stream (or discarded); /dev/fb0
+            // writes at the advancing file offset.
+            Some(VirtualDevice::Fb0 | VirtualDevice::Console | VirtualDevice::Urandom | VirtualDevice::Mice)
+                if write => IoStaging::Steps,
+            // A terminal or other host character device accepts any split of
+            // the bytes it is written; a read returns what is available.
+            None if write && ExchangeDevice::from_host_handle(ofd.host_handle).is_none() => IoStaging::Steps,
+            // Record devices (clipboard, kmsg, input events, DRM events,
+            // exchange devices) and every read of an interactive device.
+            _ => IoStaging::Once(requested.min(step)),
+        },
+        // A terminal's output buffer takes every byte it is written.
+        FileType::PtyMaster | FileType::PtySlave | FileType::PcmPlayback if write => IoStaging::Steps,
+        _ => IoStaging::Once(requested.min(step)),
+    })
+}
+
 fn prepare_vector_io_request(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -22378,41 +22471,24 @@ fn prepare_vector_io_request(
     requested: usize,
 ) -> Result<crate::blocked_retry::PendingVectorIo, Errno> {
     let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
-    let total = match ofd.file_type {
-        FileType::Regular | FileType::MemFd => {
-            let available = crate::io_buffer::available_payload_bytes();
-            if available != 0 && requested > available {
-                // Leave room for the backing to stage data during a short transfer.
-                (available / 2).max(1)
-            } else {
-                requested
+    let (total, step) = match io_staging(proc, ofd, kind, requested)? {
+        IoStaging::Once(length) => (length, length),
+        IoStaging::Steps => {
+            let mut step = requested.min(IO_STAGING_STEP_BYTES);
+            if matches!(ofd.file_type, FileType::Regular | FileType::MemFd) {
+                let available = crate::io_buffer::available_payload_bytes();
+                if available != 0 && step > available {
+                    // Leave room for the backing to stage data for each step.
+                    step = (available / 2).max(1);
+                }
             }
+            (requested, step)
         }
-        FileType::Pipe if ofd.host_handle < 0 => {
-            let pipe_idx = (-(ofd.host_handle + 1)) as usize;
-            let pipe = unsafe { crate::pipe::global_pipe_table().get(pipe_idx) }
-                .ok_or(Errno::EBADF)?;
-            // One operation can move at most one queue's worth of data. For
-            // writes, keep the original PIPE_BUF atomicity classification.
-            let capacity = if kind.is_write() {
-                pipe.capacity().max(crate::pipe::PIPE_BUF + 1)
-            } else {
-                pipe.capacity()
-            };
-            requested.min(capacity)
-        }
-        // As for a pipe: a stream socket's direction is one kernel pipe.
-        // MSG_WAITALL waits for the whole request, so it keeps its length.
-        FileType::Socket if !matches!(kind, VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0) => {
-            unix_stream_pipe(proc, ofd, kind.is_write())
-                .map_or(requested, |pipe| requested.min(pipe.capacity()))
-        }
-        _ => requested,
     };
 
     let pid = proc.pid as i32;
     let outgoing = if kind.is_write() {
-        if total != requested {
+        if step != requested {
             validate_guest_io_ranges(
                 host,
                 pid,
@@ -22420,7 +22496,7 @@ fn prepare_vector_io_request(
                 wasm_posix_shared::ProcessMemoryAccess::Read,
             )?;
         }
-        crate::msghdr::gather_prefix(host, pid, &entries, total)?
+        crate::msghdr::gather_prefix(host, pid, &entries, step)?
     } else {
         crate::IoBuffer::new()
     };
@@ -22428,12 +22504,13 @@ fn prepare_vector_io_request(
         entries,
         outgoing,
         total,
+        step,
     })
 }
 
 /// Large scalar I/O uses caller addresses, not a request-sized host payload.
-/// The ordinary vector engine owns admission, a single gathered write and
-/// exact-OFD retries. No guest view or global scratch survives a yield.
+/// The ordinary vector engine owns admission, bounded staging and exact-OFD
+/// retries. No guest view or global scratch survives a yield.
 #[allow(clippy::too_many_arguments)]
 pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
     locks: &mut AdvisoryLockManager, tid: u32, syscall: u32, fd: i32,
@@ -22487,13 +22564,13 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
 /// primitives in [`crate::guest_ptr`]. `pointer_width` is the caller's, never
 /// the kernel's: one kernel instance serves both wasm32 and wasm64 processes.
 ///
-/// WHY one gathered buffer rather than a transfer per entry. POSIX defines
+/// WHY one logical operation rather than a transfer per entry. POSIX defines
 /// `writev` as `write` applied to the concatenation of the `iovcnt` buffers,
 /// so issuing one scalar operation is what preserves PIPE_BUF atomicity and
 /// datagram boundaries; iterating per entry would create several operations
-/// with observably different boundaries. Regular-file I/O can admit a short
-/// prefix when a full buffer would exceed the staging budget. `readv` makes
-/// exactly one observation and scatters only the prefix that came back.
+/// with observably different boundaries. The kernel stages that concatenation
+/// in bounded steps only where steps are indistinguishable from one operation
+/// (see [`io_staging`]). `readv` scatters only the prefix that came back.
 ///
 /// A request that blocks is retained rather than re-read; see
 /// [`crate::blocked_retry::PendingVectorIo`] for why that is a POSIX
@@ -22537,55 +22614,118 @@ pub fn sys_vector_io(
 #[allow(clippy::too_many_arguments)]
 fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     locks: &mut AdvisoryLockManager, tid: u32, syscall_nr: u32, fd: i32,
-    kind: VectorIoKind, request: crate::blocked_retry::PendingVectorIo) -> Result<GuestIoOutcome, Errno> {
-    let pid = proc.pid as i32;
-    let outcome = match kind {
-        VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
-        VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
-        VectorIoKind::Send { flags } => sys_send(proc, host, fd, &request.outgoing, flags),
-        VectorIoKind::Read | VectorIoKind::Pread { .. } | VectorIoKind::Recv { .. } => {
-            // Include frozen retries: current permissions may have changed
-            // while the exact OFD request was parked. Refuse before consuming
-            // a pipe/socket/event or advancing a file offset.
-            validate_guest_io_ranges(
-                host, pid, &request.entries, wasm_posix_shared::ProcessMemoryAccess::Write,
-            )?;
-            match crate::guest_ptr::zeroed_io_staging(request.total, wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES) {
-                Err(error) => Err(error),
-                Ok(mut staging) => {
-                    let read = match kind {
-                        VectorIoKind::Read => sys_read(proc, host, fd, &mut staging),
-                        VectorIoKind::Pread { offset } => {
-                            sys_pread(proc, host, fd, &mut staging, offset)
-                        }
-                        VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, &mut staging, flags),
-                        _ => unreachable!("write kinds are handled above"),
-                    };
-                    match read {
-                        Ok(n) => match staging.get(..n) {
-                            Some(prefix) => {
-                                crate::msghdr::scatter(host, pid, &request.entries, prefix)
-                                    .map(|_| n)
-                            }
-                            None => Err(Errno::EIO),
-                        },
-                        Err(error) => Err(error),
-                    }
-                }
-            }
-        }
+    kind: VectorIoKind, mut request: crate::blocked_retry::PendingVectorIo) -> Result<GuestIoOutcome, Errno> {
+    let outcome = if kind.is_write() {
+        execute_vector_write(proc, host, tid, fd, kind, &mut request)
+    } else {
+        execute_vector_read(proc, host, fd, kind, &request)
     };
 
     match outcome {
         // Nothing was transferred: `sys_write` returns a short count whenever
-        // any byte moved, so retaining and replaying the whole request can
-        // never move the same byte twice.
+        // any byte moved, and a stepped transfer reports the bytes earlier
+        // steps moved instead of a later step's EAGAIN, so retaining and
+        // replaying the whole request can never move the same byte twice.
         Err(Errno::EAGAIN) => {
             ensure_blocking_retry_vector_binding(proc, locks, host, tid, syscall_nr, fd, request)?;
             Err(Errno::EAGAIN)
         }
         other => other.map(GuestIoOutcome::Complete),
     }
+}
+
+/// What a step that follows earlier progress means for the whole operation.
+///
+/// POSIX: when an operation moved some bytes before it fails, is interrupted
+/// or would block, it returns the bytes it moved. The step's error describes
+/// only the bytes it did not move.
+fn after_step(done: usize, result: Result<usize, Errno>, want: usize) -> Result<Option<usize>, Errno> {
+    match result {
+        Ok(n) if n > want => Err(Errno::EIO),
+        Ok(n) => Ok(Some(n)),
+        Err(_) if done > 0 => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn execute_vector_write(proc: &mut Process, host: &mut dyn HostIO, tid: u32, fd: i32,
+    kind: VectorIoKind, request: &mut crate::blocked_retry::PendingVectorIo) -> Result<usize, Errno> {
+    let write_once = |proc: &mut Process, host: &mut dyn HostIO, bytes: &[u8], done: usize| match kind {
+        VectorIoKind::Write => sys_write(proc, host, fd, bytes),
+        VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, bytes, checked_offset_advance(offset, done)?),
+        VectorIoKind::Send { flags } => sys_send(proc, host, fd, bytes, flags),
+        _ => unreachable!("read kinds are handled by execute_vector_read"),
+    };
+    if request.step >= request.total {
+        return write_once(proc, host, &request.outgoing, 0);
+    }
+    // Apply the file-size limit to the operation as a whole. Each step would
+    // otherwise see only its own length, and a step starting exactly at the
+    // limit would raise SIGXFSZ that one large write does not.
+    let total = match kind {
+        VectorIoKind::Write => write_operation_budget(proc, host, tid, fd, None, request.total)?,
+        VectorIoKind::Pwrite { offset } => write_operation_budget(proc, host, tid, fd, Some(offset), request.total)?,
+        _ => request.total,
+    };
+    let pid = proc.pid as i32;
+    let mut done = 0usize;
+    while done < total {
+        let want = request.step.min(total - done);
+        // The first step was gathered at entry and is retained with the
+        // request; each later step reuses its staging. The ranges were
+        // validated at entry, so a failure here can only follow progress.
+        if done > 0
+            && crate::msghdr::gather_range_into(host, pid, &request.entries, done, &mut request.outgoing[..want]).is_err()
+        {
+            break;
+        }
+        let bytes = &request.outgoing[..want];
+        match after_step(done, write_once(proc, host, bytes, done), want)? {
+            Some(n) => {
+                done += n;
+                if n < want {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    Ok(done)
+}
+
+fn execute_vector_read(proc: &mut Process, host: &mut dyn HostIO, fd: i32,
+    kind: VectorIoKind, request: &crate::blocked_retry::PendingVectorIo) -> Result<usize, Errno> {
+    let pid = proc.pid as i32;
+    // Include frozen retries: current permissions may have changed while
+    // the exact OFD request was parked. Refuse before consuming a
+    // pipe/socket/event or advancing a file offset.
+    validate_guest_io_ranges(host, pid, &request.entries, wasm_posix_shared::ProcessMemoryAccess::Write)?;
+    let mut staging = crate::guest_ptr::zeroed_io_staging(
+        request.step, wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,
+    )?;
+    let mut done = 0usize;
+    loop {
+        let want = request.step.min(request.total - done);
+        let buf = &mut staging[..want];
+        let result = match kind {
+            VectorIoKind::Read => sys_read(proc, host, fd, buf),
+            VectorIoKind::Pread { offset } => match checked_offset_advance(offset, done) {
+                Ok(offset) => sys_pread(proc, host, fd, buf, offset),
+                Err(error) => Err(error),
+            },
+            VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, buf, flags),
+            _ => unreachable!("write kinds are handled by execute_vector_write"),
+        };
+        let Some(n) = after_step(done, result, want)? else { break };
+        crate::msghdr::scatter_at(host, pid, &request.entries, done, &staging[..n])?;
+        done += n;
+        // A short step is end-of-file or all the object had; a zero-length
+        // request still makes its one validating call.
+        if n < want || done == request.total {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 /// getrlimit — get resource limits
@@ -25862,6 +26002,8 @@ pub(crate) mod tests {
         /// `host_pread` on a different handle in the same call.
         pread_error_handle: Option<i64>,
         pwrite_error: Option<Errno>,
+        /// Fail every `host_pwrite` after this many have succeeded.
+        pwrite_error_after: Option<(usize, Errno)>,
         pub(crate) pread_reported: Option<usize>,
         pwrite_reported: Option<usize>,
         prepared_exec_bytes: Option<Vec<u8>>,
@@ -25997,6 +26139,7 @@ pub(crate) mod tests {
                 pread_error: None,
                 pread_error_handle: None,
                 pwrite_error: None,
+                pwrite_error_after: None,
                 pread_reported: None,
                 pwrite_reported: None,
                 prepared_exec_bytes: None,
@@ -26494,6 +26637,11 @@ pub(crate) mod tests {
             self.pwrite_calls.push((handle, offset, buf.to_vec()));
             if let Some(error) = self.pwrite_error {
                 return Err(error);
+            }
+            if let Some((succeeded, error)) = self.pwrite_error_after {
+                if self.pwrite_calls.len() > succeeded {
+                    return Err(error);
+                }
             }
             Ok(self.pwrite_reported.unwrap_or(buf.len()))
         }
@@ -42757,7 +42905,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn regular_file_io_makes_short_progress_under_staging_pressure() {
+    fn regular_file_io_completes_in_bounded_steps_under_staging_pressure() {
         use wasm_posix_shared::Syscall;
 
         for vectored in [false, true] {
@@ -42790,18 +42938,27 @@ pub(crate) mod tests {
                 }
             };
 
-            let written = match write(&mut proc, &mut host, &mut locks) {
-                Ok(GuestIoOutcome::Complete(written)) => written,
-                other => panic!("expected a short regular-file write, got {other:?}"),
-            };
-            assert!(written > 32 && written < input.len());
-            assert_eq!(host.pwrite_calls, vec![(101, 0, input[..written].to_vec())]);
+            // The budget cannot stage the whole request, so the kernel moves
+            // it in smaller steps at advancing offsets and completes it, as
+            // a regular-file write does on Unix systems.
+            assert_eq!(write(&mut proc, &mut host, &mut locks), Ok(GuestIoOutcome::Complete(input.len())));
+            assert!(host.pwrite_calls.len() > 1);
+            let mut joined = Vec::new();
+            for (handle, offset, bytes) in &host.pwrite_calls {
+                assert_eq!((*handle, *offset as usize), (101, joined.len()));
+                assert!(bytes.len() < input.len());
+                joined.extend_from_slice(bytes);
+            }
+            assert_eq!(joined, input);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
 
+            // Every step's source range is validated before the first step
+            // writes anything.
+            let steps = host.pwrite_calls.len();
             let tail = IOV_BUFFERS_ADDR + (input.len() - 1) as u64;
             host.proc_read_denied = Some(tail..tail + 1);
             assert_eq!(write(&mut proc, &mut host, &mut locks), Err(Errno::EFAULT));
-            assert_eq!(host.pwrite_calls.len(), 1);
+            assert_eq!(host.pwrite_calls.len(), steps);
             host.proc_read_denied = None;
 
             let read = if vectored {
@@ -42821,6 +42978,122 @@ pub(crate) mod tests {
             assert_eq!(&host.proc_memory[start + 5..start + input.len()], &input[5..]);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         }
+    }
+
+    #[test]
+    fn guest_io_larger_than_kernel_staging_moves_in_bounded_steps() {
+        use wasm_posix_shared::Syscall;
+
+        // More than the budget below can stage at once, and not a multiple
+        // of the step, so the last step is partial.
+        let requested = 3 * IO_STAGING_STEP_BYTES + 123;
+        let content: Vec<u8> = (0..requested).map(|index| (index % 251) as u8).collect();
+        let start = IOV_BUFFERS_ADDR as usize;
+        let mut proc = Process::new(81_158);
+        let mut host = MockHostIO::new();
+        let mut locks = AdvisoryLockManager::new();
+        host.proc_memory.resize(start + requested, 0);
+        let zero = sys_open(&mut proc, &mut host, b"/dev/zero", O_RDONLY, 0).unwrap();
+        let null = sys_open(&mut proc, &mut host, b"/dev/null", O_WRONLY, 0).unwrap();
+        let full = sys_open(&mut proc, &mut host, b"/dev/full", O_RDWR, 0).unwrap();
+        let reader = sys_open(&mut proc, &mut host, b"/stepped-read", O_RDONLY, 0).unwrap();
+        let reader_handle = proc.ofd_table.get(resolve_io_ofd(&proc, reader).unwrap()).unwrap().host_handle;
+        host.frozen_handle_bytes.insert(reader_handle, content.clone());
+        let writer = sys_open(&mut proc, &mut host, b"/stepped-write", O_WRONLY | O_CREAT, 0o644).unwrap();
+
+        // One step (two credits per byte) fits; the whole request does not.
+        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
+        let _limits = crate::io_buffer::test_budget(baseline + 3 * IO_STAGING_STEP_BYTES);
+        let joined = |calls: &[(i64, i64, Vec<u8>)]| -> Vec<u8> {
+            calls.iter().flat_map(|(_, _, bytes)| bytes.iter().copied()).collect()
+        };
+        let mut io = |proc: &mut Process, host: &mut MockHostIO, syscall: Syscall, fd: i32, offset: i64| {
+            sys_guest_io(proc, host, &mut locks, 0, syscall as u32, fd, IOV_BUFFERS_ADDR, requested as u64, offset)
+        };
+
+        // /dev/zero fills the whole request, as on other Unix systems.
+        host.proc_memory[start..].fill(0xAA);
+        assert_eq!(io(&mut proc, &mut host, Syscall::Read, zero, 0), Ok(GuestIoOutcome::Complete(requested)));
+        assert!(host.proc_memory[start..].iter().all(|&byte| byte == 0));
+        // /dev/null discards it, and /dev/full refuses it before any step.
+        assert_eq!(io(&mut proc, &mut host, Syscall::Write, null, 0), Ok(GuestIoOutcome::Complete(requested)));
+        assert_eq!(io(&mut proc, &mut host, Syscall::Write, full, 0), Err(Errno::ENOSPC));
+
+        // A regular file reads in full, each step at the advancing cursor.
+        assert_eq!(io(&mut proc, &mut host, Syscall::Read, reader, 0), Ok(GuestIoOutcome::Complete(requested)));
+        assert_eq!(&host.proc_memory[start..start + requested], content.as_slice());
+        let steps: Vec<_> = host.pread_calls.iter().map(|&(_, offset, length)| (offset, length)).collect();
+        assert_eq!(steps, vec![
+            (0, IO_STAGING_STEP_BYTES),
+            (IO_STAGING_STEP_BYTES as i64, IO_STAGING_STEP_BYTES),
+            (2 * IO_STAGING_STEP_BYTES as i64, IO_STAGING_STEP_BYTES),
+            (3 * IO_STAGING_STEP_BYTES as i64, 123),
+        ]);
+        // At end-of-file the first step comes back empty and ends the read.
+        assert_eq!(io(&mut proc, &mut host, Syscall::Read, reader, 0), Ok(GuestIoOutcome::Complete(0)));
+
+        // pread steps from its own offset and stops at the short step that
+        // reaches end-of-file.
+        host.pread_calls.clear();
+        host.proc_memory[start..].fill(0xAA);
+        let from = IO_STAGING_STEP_BYTES as i64 + 7;
+        assert_eq!(io(&mut proc, &mut host, Syscall::Pread, reader, from),
+            Ok(GuestIoOutcome::Complete(requested - from as usize)));
+        assert_eq!(&host.proc_memory[start..start + requested - from as usize], &content[from as usize..]);
+        assert_eq!(host.pread_calls.len(), 3);
+
+        // A regular-file write lands whole, in steps at advancing offsets.
+        host.proc_memory[start..start + requested].copy_from_slice(&content);
+        assert_eq!(io(&mut proc, &mut host, Syscall::Write, writer, 0), Ok(GuestIoOutcome::Complete(requested)));
+        assert!(host.pwrite_calls.iter().all(|(_, _, bytes)| bytes.len() <= IO_STAGING_STEP_BYTES));
+        assert_eq!(joined(&host.pwrite_calls), content);
+        host.pwrite_calls.clear();
+        // pwrite does too, from its own offset.
+        assert_eq!(io(&mut proc, &mut host, Syscall::Pwrite, writer, 5), Ok(GuestIoOutcome::Complete(requested)));
+        assert_eq!(host.pwrite_calls[0].1, 5);
+        assert_eq!(joined(&host.pwrite_calls), content);
+        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
+    }
+
+    #[test]
+    fn stepped_write_returns_progress_and_keeps_one_file_size_limit() {
+        use wasm_posix_shared::Syscall;
+
+        let requested = 2 * IO_STAGING_STEP_BYTES + 9;
+        let start = IOV_BUFFERS_ADDR as usize;
+        let mut proc = Process::new(81_159);
+        let mut host = MockHostIO::new();
+        let mut locks = AdvisoryLockManager::new();
+        host.proc_memory.resize(start + requested, 0x5A);
+        let writer = sys_open(&mut proc, &mut host, b"/stepped-limit", O_WRONLY | O_CREAT, 0o644).unwrap();
+        let mut write = |proc: &mut Process, host: &mut MockHostIO, offset: i64| {
+            sys_guest_io(proc, host, &mut locks, 0, Syscall::Pwrite as u32, writer, IOV_BUFFERS_ADDR, requested as u64, offset)
+        };
+
+        // A limit exactly at a step boundary clips the operation there. The
+        // step that would start at the limit is never issued, so no SIGXFSZ
+        // is generated, as for one write that ends at the limit.
+        proc.rlimits[RLIMIT_FSIZE as usize][0] = IO_STAGING_STEP_BYTES as u64;
+        assert_eq!(write(&mut proc, &mut host, 0), Ok(GuestIoOutcome::Complete(IO_STAGING_STEP_BYTES)));
+        assert_eq!(host.pwrite_calls.len(), 1);
+        assert!(!proc.signal_pending_for(0, SIGXFSZ));
+        // A write starting at the limit fails once, with one SIGXFSZ.
+        assert_eq!(write(&mut proc, &mut host, IO_STAGING_STEP_BYTES as i64), Err(Errno::EFBIG));
+        assert_eq!(host.pwrite_calls.len(), 1);
+        assert!(proc.signal_pending_for(0, SIGXFSZ));
+        proc.rlimits[RLIMIT_FSIZE as usize][0] = RLIM_INFINITY;
+
+        // A step that fails after earlier steps landed reports the bytes
+        // that landed; the error belongs to bytes not written.
+        host.pwrite_calls.clear();
+        host.pwrite_error_after = Some((1, Errno::ENOSPC));
+        assert_eq!(write(&mut proc, &mut host, 0), Ok(GuestIoOutcome::Complete(IO_STAGING_STEP_BYTES)));
+        assert_eq!(host.pwrite_calls.len(), 2);
+        // The same failure on the first step is the operation's error.
+        host.pwrite_calls.clear();
+        host.pwrite_error_after = Some((0, Errno::ENOSPC));
+        assert_eq!(write(&mut proc, &mut host, 0), Err(Errno::ENOSPC));
+        assert_eq!(host.pwrite_calls.len(), 1);
     }
 
     #[test]
