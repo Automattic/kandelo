@@ -1,13 +1,11 @@
 /**
- * End-to-end `/dev/dsp` playback through the same paced Node sink used by the
- * worker-thread host. No legacy pull drain participates in these tests: the
- * shared-clock transport is claimed before the guest starts, and descriptor
- * close cannot complete until the null sink's wall clock consumes the tail.
+ * End-to-end `/dev/dsp` playback as the Node host runs it: the kernel plays
+ * the sound to nowhere, in real time. Descriptor close cannot complete until
+ * that time has played the tail.
  */
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { NodePcmDriver } from "../src/audio/node-pcm-driver";
 import {
   pcmControlWords,
   readConsumerPosition,
@@ -24,6 +22,7 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "./centralized-test-helper";
+import { recordDevicePcm } from "./pcm-test-helpers";
 import { ensureSdlDspFixtures } from "./sdl-dsp-fixtures";
 import {
   convertToDevice,
@@ -63,9 +62,8 @@ async function runAudioProgram(
   argv: string[],
   timeoutMs = 15_000,
 ): Promise<AudioProgramResult> {
-  const consumedChunks: Uint8Array[] = [];
   let kernel: CentralizedKernelWorker | null = null;
-  let pcmDriver: NodePcmDriver | null = null;
+  let recording: ReturnType<typeof recordDevicePcm> | null = null;
   let transport: PcmTransportDescriptor | null = null;
   let initialProducer = 0n;
   let initialConsumer = 0n;
@@ -79,7 +77,7 @@ async function runAudioProgram(
       timeout: timeoutMs,
       io: new NodePlatformIO(),
       onStarted: () => { startedAt = performance.now(); },
-      onKernelReady: async (readyKernel) => {
+      onKernelReady: (readyKernel) => {
         kernel = readyKernel;
         // This opt-in trace is scoped to the fixture process and is drained
         // after exit. It proves which unmodified upstream backend path ran
@@ -90,11 +88,7 @@ async function runAudioProgram(
         initialProducer = readProducerPosition(words);
         initialConsumer = readConsumerPosition(words);
         initialDiscard = readDiscardPosition(words);
-        pcmDriver = new NodePcmDriver({
-          clockUpdate: (frames) => readyKernel.pcmClockUpdate(frames),
-          onConsume: ({ bytes }) => consumedChunks.push(bytes.slice()),
-        });
-        await pcmDriver.prepare(transport);
+        recording = recordDevicePcm(transport);
       },
     });
     if (startedAt === undefined) throw new Error("Audio program did not start");
@@ -119,24 +113,15 @@ async function runAudioProgram(
       .drainSyscallTrace()
       .filter((event) => event.nr === ABI_SYSCALLS.Ioctl)
       .map((event) => event.args[1] >>> 0);
-    const total = consumedChunks.reduce(
-      (sum, chunk) => sum + chunk.byteLength,
-      0,
-    );
-    const consumed = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of consumedChunks) {
-      consumed.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
+    const consumed = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
     return {
       exitCode: result.exitCode,
       stdout: result.stdout,
       stderr: result.stderr,
       elapsedMs,
       consumed,
-      sampleRate: activeKernel.audioSampleRate(),
-      channels: activeKernel.audioChannels(),
+      sampleRate: config.sampleRate,
+      channels: config.channels,
       frameBytes: config.frameBytes,
       fragmentBytes: config.fragmentBytes,
       fragments: config.fragments,
@@ -149,7 +134,6 @@ async function runAudioProgram(
       ioctlRequests,
     };
   } finally {
-    await pcmDriver?.close().catch(() => {});
     kernel?.shutdownPcmTransport();
   }
 }

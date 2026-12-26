@@ -5,9 +5,10 @@
 //! geometry, position and underrun accounting, so each program sees
 //! what looks like an exclusive device, as with FreeBSD's vchans. The
 //! [`mixer::Mixer`] converts and sums the channels into one fixed device
-//! stream that a single versioned transport exposes to the browser and Node
-//! audio clocks. Hosts consume only that device stream; conversion, mixing
-//! and every per-program decision stay here.
+//! stream, which a single versioned transport exposes. A host that can play
+//! sound consumes that stream. Without one the kernel plays it to nowhere at
+//! the same speed ([`play_silently`]), so programs run in time either way.
+//! Conversion, mixing and every per-program decision stay here.
 
 extern crate alloc;
 
@@ -20,7 +21,10 @@ use mixer::{
     DEVICE_CHANNELS, DEVICE_FRAME_BYTES, DEVICE_RATE, LEAD_FLOOR_FRAMES, Mixer, Voice, VoiceFormat,
     VoiceState,
 };
+use wasm_posix_shared::device_notice_wire::KIND_AUDIO_STATE;
 use wasm_posix_shared::{Errno, pcm};
+
+use crate::wait_queue::MonotonicNs;
 
 const DEFAULT_RATE: u32 = DEVICE_RATE;
 const DEFAULT_CHANNELS: u32 = DEVICE_CHANNELS;
@@ -29,7 +33,7 @@ const DEFAULT_FORMAT: u32 = pcm::PCM_FORMAT_S16_LE;
 /// stereo S16.
 const DEFAULT_FRAGMENT_BYTES: u32 = 1024;
 const DEFAULT_FRAGMENT_COUNT: u32 = 4;
-/// The device stream's period, used by Node's paced sink: 256 frames.
+/// The device stream's period, which paces the silent sink: 256 frames.
 const DEVICE_FRAGMENT_BYTES: u32 = 1024;
 const DEVICE_FRAGMENT_COUNT: u32 = pcm::PCM_TRANSPORT_RING_BYTES / DEVICE_FRAGMENT_BYTES;
 const MIN_RATE: u32 = 8_000;
@@ -328,27 +332,29 @@ fn publish_device_state(mixer: &Mixer) {
         clear_underrun_episode();
     }
     if TRANSPORT.control.state.swap(state, Ordering::AcqRel) != state {
-        notify_device_state();
+        crate::device_notice::push(KIND_AUDIO_STATE, 0, state as i32);
+        if !matches!(state, pcm::PCM_STATE_RUNNING | pcm::PCM_STATE_DRAINING) {
+            *silent_clock() = None;
+        } else if silent_clock().is_none() && is_silent() {
+            crate::wakeup::push_timer_deadline_changed();
+        }
     }
 }
 
-/// Wake every host waiter on the device state.
-///
-/// Hosts run a timer only while the device is running or draining, so that a
-/// machine that plays nothing goes quiet. This is how they learn that it
-/// started, so every store to `state` outside tests must go through
-/// [`publish_device_state`].
-fn notify_device_state() {
+/// Wake every host waiter on a word of the shared control block.
+fn notify(word: &AtomicU32) {
     #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
     use core::arch::wasm32::memory_atomic_notify;
     #[cfg(all(target_arch = "wasm64", target_feature = "atomics"))]
     use core::arch::wasm64::memory_atomic_notify;
-    // SAFETY: `state` is a live, aligned word of the kernel's shared memory;
-    // notify only wakes waiters.
+    // SAFETY: a live, aligned word of the kernel's shared memory; notify only
+    // wakes waiters.
     #[cfg(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics"))]
     unsafe {
-        memory_atomic_notify(TRANSPORT.control.state.as_ptr().cast(), u32::MAX);
+        memory_atomic_notify(word.as_ptr().cast(), u32::MAX);
     }
+    #[cfg(not(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_feature = "atomics")))]
+    let _ = word;
 }
 
 /// Mix into the device ring up to the mixer's target, keeping at least
@@ -789,11 +795,11 @@ fn reconcile_and(mix: bool) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// Host audio clocks
+// Audio clocks
 // ---------------------------------------------------------------------------
 
 pub fn claim_transport(mode: u32) -> Result<(), Errno> {
-    if !matches!(mode, pcm::PCM_TRANSPORT_LEGACY_PULL | pcm::PCM_TRANSPORT_SHARED_CLOCK) {
+    if !matches!(mode, pcm::PCM_TRANSPORT_SILENT | pcm::PCM_TRANSPORT_SHARED_CLOCK) {
         return Err(Errno::EINVAL);
     }
     let slot = &TRANSPORT.control.transport_mode;
@@ -823,10 +829,55 @@ fn premix(frames: u64) {
     });
 }
 
-pub fn clock_update(requested_frames: u32) -> u32 {
-    if claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).is_err() {
-        return 0;
+fn is_silent() -> bool {
+    TRANSPORT.control.transport_mode.load(Ordering::Acquire) == pcm::PCM_TRANSPORT_SILENT
+}
+
+/// When the silent sink began to play, and how many frames it has since.
+type SilentClock = Option<(MonotonicNs, u64)>;
+
+struct GlobalSilentClock(UnsafeCell<SilentClock>);
+// SAFETY: the kernel is entered by one caller at a time.
+unsafe impl Sync for GlobalSilentClock {}
+static SILENT_CLOCK: GlobalSilentClock = GlobalSilentClock(UnsafeCell::new(None));
+
+fn silent_clock() -> &'static mut SilentClock {
+    // SAFETY: see `GlobalSilentClock`.
+    unsafe { &mut *SILENT_CLOCK.0.get() }
+}
+
+/// When the silent sink takes its next period. It has a deadline only while
+/// the device plays, so an idle machine sleeps.
+pub fn next_deadline() -> Option<MonotonicNs> {
+    let state = TRANSPORT.control.state.load(Ordering::Acquire);
+    if !is_silent() || !matches!(state, pcm::PCM_STATE_RUNNING | pcm::PCM_STATE_DRAINING) {
+        return None;
     }
+    Some(silent_clock().map_or(0, |(since, played)| {
+        let period = played + u64::from(DEVICE_FRAGMENT_BYTES / DEVICE_FRAME_BYTES);
+        since + (u128::from(period) * 1_000_000_000 / u128::from(DEVICE_RATE)) as MonotonicNs
+    }))
+}
+
+/// Play to nowhere what a sound card would have played by `now`, once a period
+/// is due. Counting from the start keeps the rate exact however late a host's
+/// timer is.
+pub fn play_silently(now: MonotonicNs) {
+    if next_deadline().is_none_or(|due| now < due) {
+        return;
+    }
+    let (since, played) = silent_clock().get_or_insert((now, 0));
+    let total = ((now - *since) as u128 * u128::from(DEVICE_RATE) / 1_000_000_000) as u64;
+    let frames = total - *played;
+    *played = total;
+    if frames != 0 {
+        clock_update(u32::try_from(frames).unwrap_or(u32::MAX));
+        // What this wakes may be drained nowhere else.
+        crate::wakeup::push_timer_expired();
+    }
+}
+
+fn clock_update(requested_frames: u32) -> u32 {
     premix(u64::from(requested_frames));
     let frame = u64::from(DEVICE_FRAME_BYTES);
     let available_frames = queued_bytes() / frame;
@@ -845,18 +896,15 @@ pub fn clock_update(requested_frames: u32) -> u32 {
         publish_consumer(effective_consumer() + consumed_frames * frame);
     }
     TRANSPORT.control.wake_seq.fetch_add(1, Ordering::AcqRel);
-    // Mixing again now could refill the ring slots this update just consumed
-    // before the host reads them. The next update premixes instead.
+    notify(&TRANSPORT.control.wake_seq);
+    // The next update mixes ahead again.
     reconcile_and(false);
     consumed_frames as u32
 }
 
-/// Compatibility pull consumer retained for existing hosts. A claimed shared
-/// clock wins exclusively, so this path can never race an AudioWorklet.
+/// Play as many device frames as fit `out` and return their bytes in it.
+#[cfg(test)]
 pub fn drain_into(out: &mut [u8]) -> usize {
-    if claim_transport(pcm::PCM_TRANSPORT_LEGACY_PULL).is_err() {
-        return 0;
-    }
     let frame = DEVICE_FRAME_BYTES as usize;
     premix((out.len() / frame) as u64);
     let capacity = TRANSPORT.control.active_capacity_bytes.load(Ordering::Acquire).max(1) as usize;
@@ -882,13 +930,9 @@ pub fn drain_into(out: &mut [u8]) -> usize {
 }
 
 /// Mixed device bytes queued ahead of the audio clock.
+#[cfg(test)]
 pub fn pending_bytes() -> usize {
     queued_bytes() as usize
-}
-
-/// Device stream rate and channel count. Every stream is converted to these.
-pub fn current_config() -> (u32, u32) {
-    (DEVICE_RATE, DEVICE_CHANNELS)
 }
 
 pub fn transport_ptr() -> *const u8 {
@@ -923,6 +967,8 @@ pub fn reset_for_test() {
     publish_consumer(0);
     publish_discard(0);
     unsafe { *LAST_RECONCILED_CONSUMER.0.get() = 0 };
+    *silent_clock() = None;
+    let _ = crate::device_notice::take(usize::MAX);
 }
 
 #[cfg(test)]
@@ -993,7 +1039,6 @@ mod tests {
         assert_eq!(TRANSPORT.control.generation.load(Ordering::Acquire), before.wrapping_add(1));
         assert_eq!(TRANSPORT.control.rate.load(Ordering::Acquire), DEVICE_RATE);
         assert_eq!(TRANSPORT.control.format.load(Ordering::Acquire), pcm::PCM_FORMAT_S16_LE);
-        assert_eq!(current_config(), (48_000, 2));
         assert_eq!(config(a).unwrap().1, 22_050);
         assert_eq!(config(b).unwrap().1, 48_000);
     }
@@ -1193,13 +1238,69 @@ mod tests {
     }
 
     #[test]
-    fn transport_claim_prevents_competing_consumers() {
+    fn only_one_clock_plays_the_device() {
         let (_guard, handle) = fresh();
-        write(handle, &[0; 16], false).unwrap();
         claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
-        assert_eq!(drain_into(&mut [0; 16]), 0);
-        assert_eq!(clock_update(4), 4);
-        assert_eq!(pending_bytes(), 0);
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        assert_eq!(claim_transport(pcm::PCM_TRANSPORT_SILENT), Err(Errno::EBUSY));
+        // The host moves the clock, so the kernel has nothing to do in time.
+        write(handle, &[0; 16], false).unwrap();
+        assert_eq!(next_deadline(), None);
+        play_silently(MonotonicNs::MAX);
+        assert_eq!(pending_bytes(), 16);
+    }
+
+    const MS: MonotonicNs = 1_000_000;
+
+    #[test]
+    fn the_silent_sink_plays_at_the_devices_speed() {
+        let (_guard, handle) = fresh();
+        claim_transport(pcm::PCM_TRANSPORT_SILENT).unwrap();
+        assert_eq!(next_deadline(), None);
+        set_fragment(handle, (16 << 16) | 10).unwrap();
+        // 48 frames are a millisecond.
+        assert_eq!(write(handle, &[1; 3000 * 4], false), Ok(3000 * 4));
+        let start = 5_000 * MS;
+        play_silently(start);
+        assert_eq!(played(), 0);
+        assert_eq!(next_deadline(), Some(start + 256 * 1_000_000_000 / 48_000));
+        // A call that comes early plays nothing.
+        play_silently(start + 5 * MS);
+        assert_eq!(played(), 0);
+        // Late and uneven timers do not change the speed.
+        for (at, frames) in [(6, 288), (13, 624), (40, 1920), (46, 2208)] {
+            play_silently(start + at * MS);
+            assert_eq!(played(), frames, "after {at} ms");
+        }
+    }
+
+    #[test]
+    fn the_silent_sink_counts_no_time_in_which_nothing_plays() {
+        let (_guard, handle) = fresh();
+        claim_transport(pcm::PCM_TRANSPORT_SILENT).unwrap();
+        crate::device_notice::take(usize::MAX);
+        let states = || crate::device_notice::take(usize::MAX).into_iter()
+            .map(|notice| notice.status as u32).collect::<std::vec::Vec<_>>();
+        write(handle, &[1; 480 * 4], false).unwrap();
+        assert_eq!(states(), [pcm::PCM_STATE_RUNNING]);
+        play_silently(100 * MS);
+        assert_eq!(sync(handle), Err(Errno::EAGAIN));
+        play_silently(150 * MS);
+        assert_eq!((played(), sync(handle)), (480, Ok(())));
+        assert_eq!(next_deadline(), None);
+        assert_eq!(states(), [pcm::PCM_STATE_DRAINING, pcm::PCM_STATE_STOPPED]);
+        // A long pause is not played when sound starts again.
+        write(handle, &[1; 480 * 4], false).unwrap();
+        assert_eq!(next_deadline(), Some(0));
+        play_silently(9_000 * MS);
+        assert_eq!(played(), 480);
+        play_silently(9_006 * MS);
+        assert_eq!(played(), 480 + 288);
+    }
+
+    /// Device frames the clock has consumed.
+    fn played() -> u64 {
+        clock()
     }
 
     #[test]

@@ -148,7 +148,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_clipboard_guest_read",
   "kernel_clipboard_stage",
   "kernel_dequeue_signal",
-  "kernel_drain_audio",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_enum_procs",
@@ -368,7 +367,6 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_2;
     case "kernel_clipboard_guest_read":
     case "kernel_clipboard_stage":
-    case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_enum_procs":
@@ -540,7 +538,6 @@ function isKernelScratchExportName(
     case "kernel_clipboard_guest_read":
     case "kernel_clipboard_stage":
     case "kernel_dequeue_signal":
-    case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_enum_procs":

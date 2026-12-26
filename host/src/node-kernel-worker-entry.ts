@@ -99,7 +99,6 @@ import {
   readNamespaceFileRangeWithRetry,
 } from "./process-lifecycle";
 import { ProgramRuntime } from "./program-runtime";
-import { NodePcmDriver } from "./audio/node-pcm-driver";
 
 if (!parentPort) {
   throw new Error("node-kernel-worker-entry must run in a worker_thread");
@@ -116,7 +115,6 @@ let persistentOverlayIndex: PersistentOverlayStorage | null = null;
 let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
 let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
-let pcmDriver: NodePcmDriver | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
 let processMemories: ProcessMemories;
 const reclamationMeasurementPressure = (() => {
@@ -651,17 +649,7 @@ async function handleInit(msg: InitMessage) {
   };
   if (msg.experimentalResizablePersistencePath === undefined) finishTransport();
 
-  const pcmTransport = kernelWorker.claimPcmTransport(false);
-  pcmDriver = new NodePcmDriver({
-    clockUpdate: (frames) => kernelWorker.pcmClockUpdate(frames),
-    // Node does not run the browser's shared-wake observer. Force one kernel
-    // reconciliation/retry pass so blocked write, poll, drain, and close calls
-    // observe EIO immediately when the null/physical sink fails.
-    onFatal: () => {
-      kernelWorker.pcmClockUpdate(0);
-    },
-  });
-  await pcmDriver.prepare(pcmTransport);
+  kernelWorker.claimPcmTransport(false);
 
   const persistencePath = msg.experimentalResizablePersistencePath ?? msg.experimentalFixedPersistencePath;
   if (msg.requireExistingRootfsPersistence && persistencePath === undefined) {
@@ -801,8 +789,6 @@ async function performDestroy() {
         "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
     });
   }
-  await pcmDriver?.close();
-  pcmDriver = null;
   connectedNamesFile?.close(); connectedNamesFile = undefined;
   remoteSegmentRuntime.close();
   kernelWorker.shutdownPcmTransport();

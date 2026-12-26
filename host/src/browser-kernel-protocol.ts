@@ -383,20 +383,6 @@ export interface InputReportMessage {
 }
 
 /**
- * Main-thread → kernel-worker audio drain request. The main thread's
- * AudioContext scheduler ticks every ~50 ms, asks the kernel ring for
- * up to `maxBytes` of PCM samples, and feeds them to a chained
- * `AudioBufferSourceNode`. The worker responds with the bytes plus the
- * configured (rate, channels) so the main thread can size its
- * AudioBuffer correctly.
- */
-export interface AudioDrainMessage {
-  type: "audio_drain";
-  requestId: number;
-  maxBytes: number;
-}
-
-/**
  * Confirms that BrowserKernel dropped its own generation-specific pixel buffer
  * and framebuffer-registry views for one exact execution generation. Callers
  * can retain a display buffer, so this is not a
@@ -513,7 +499,6 @@ export type MainToKernelMessage =
   | GetGpuStatusRequestMessage
   | GetDirectSyscallCountsRequestMessage
   | InputReportMessage
-  | AudioDrainMessage
   | { type: "pcm_output_failed" }
   | { type: "audio_snapshot"; requestId: number }
   | EnumProcsRequestMessage

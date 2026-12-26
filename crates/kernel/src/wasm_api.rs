@@ -18248,48 +18248,8 @@ pub extern "C" fn kernel_pty_set_winsize(pty_idx: u32, rows: u32, cols: u32) -> 
 }
 
 // ---------------------------------------------------------------------------
-// /dev/dsp — host-drained PCM samples
+// /dev/dsp — the mixed device stream
 // ---------------------------------------------------------------------------
-
-/// Drain up to `out_len` bytes of PCM audio from the kernel-side ring
-/// into the host-provided buffer. Returns the number of bytes copied.
-///
-/// This compatibility pull path is retained for hosts that do not claim the
-/// shared-clock transport. Browser AudioWorklets and the Node clocked sink
-/// consume the shared ring directly, and an exclusive transport claim prevents
-/// this export from racing them. Reads stop on whole-frame boundaries so a
-/// caller never receives a torn PCM frame.
-///
-/// `out_ptr` points into kernel-wasm memory — same pattern as
-/// `kernel_drain_wakeup_events`. The host's scratch allocation is the
-/// canonical landing zone.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_drain_audio(out_ptr: *mut u8, out_len: u32) -> u32 {
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    crate::audio::drain_into(out) as u32
-}
-
-/// Read the currently configured `/dev/dsp` sample rate (Hz). Defaults
-/// to 48000 Hz before the user program calls `SNDCTL_DSP_SPEED`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_audio_sample_rate() -> u32 {
-    crate::audio::current_config().0
-}
-
-/// Read the currently configured `/dev/dsp` channel count. Defaults to
-/// 2 (stereo) before the user program calls `SNDCTL_DSP_STEREO` /
-/// `SNDCTL_DSP_CHANNELS`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_audio_channels() -> u32 {
-    crate::audio::current_config().1
-}
-
-/// Bytes currently buffered in the `/dev/dsp` ring. Lets the host
-/// estimate how much audio is queued ahead of the AudioContext clock.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_audio_pending() -> u32 {
-    crate::audio::pending_bytes() as u32
-}
 
 /// Base pointer and length of the versioned PCM shared transport.
 #[unsafe(no_mangle)]
@@ -18302,7 +18262,8 @@ pub extern "C" fn kernel_pcm_transport_len() -> u32 {
     crate::audio::transport_len()
 }
 
-/// Claim the single PCM consumer mode (legacy pull or shared audio clock).
+/// Say who plays the device stream: the host (`PCM_TRANSPORT_SHARED_CLOCK`) or
+/// nobody (`PCM_TRANSPORT_SILENT`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_pcm_claim_transport(mode: u32) -> i32 {
     match crate::audio::claim_transport(mode) {
@@ -18315,12 +18276,6 @@ pub extern "C" fn kernel_pcm_claim_transport(mode: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_pcm_reconcile() -> i32 {
     crate::audio::reconcile()
-}
-
-/// Advance the Node/headless sink by an audio-clock frame budget.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pcm_clock_update(frames: u32) -> u32 {
-    crate::audio::clock_update(frames)
 }
 
 // ---------------------------------------------------------------------------
@@ -18519,7 +18474,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
-    let device_deadline = crate::clipboard::next_deadline();
+    let device_deadline = crate::device_deadline::next();
     let now = if device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock()) {
         match crate::wait_park::now_ns(&mut WasmHostIO) {
             Ok(now) => Some(now),
@@ -18541,7 +18496,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_kgpu_waits();
     settle_memory_groups();
     if let Some(now) = now {
-        crate::clipboard::expire(now);
+        crate::device_deadline::expire(now);
         settle_epoll_waits(now);
         crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
@@ -18610,7 +18565,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     let mut host = WasmHostIO;
     let timer = syscalls::timerfd_next_timeout_ns(&mut host);
     // Nothing timed: answer without the clock read (a host call).
-    let device = crate::clipboard::next_deadline();
+    let device = crate::device_deadline::next();
     let (park, device) = if device.is_some() || crate::wait_park::with(|parks| parks.has_deadline()) {
         let now = match crate::wait_park::now_ns(&mut host) {
             Ok(now) => now,

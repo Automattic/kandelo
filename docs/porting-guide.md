@@ -258,7 +258,7 @@ library rather than rebuilding private copies.
 The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 `playwave` example unchanged and runs it with `SDL_AUDIODRIVER=dsp`. It checks
 44.1 kHz signed-16 stereo and 22.05 kHz unsigned-8 mono WAVs byte-for-byte at
-the paced Node sink, including negotiated fragment geometry, the SDL2 OSS
+the device, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
 
 ### GL programs
