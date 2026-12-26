@@ -1,0 +1,186 @@
+{
+  "host": "webkit",
+  "wasmSha256": "930832c252c83868a7009469317e4c65447d9c990c90be05613ddc38662f2464",
+  "coreSha256": "6607a33609fe5dbaf8078b679ca3046038b55fb94d018500087af997346bfee4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.2.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "webkit",
+    "playwright": "1.65.2",
+    "version": "27.2",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "cfg": {
+      "probeCap": 33554432,
+      "budget": 256,
+      "depths": [
+        100000,
+        1000000,
+        10000000
+      ],
+      "benchDepth": 100,
+      "benchIters": 500000,
+      "benchTrials": 9
+    },
+    "env": {
+      "wasmFnv1a": "a971867d",
+      "wasmBytes": 780,
+      "crossOriginIsolated": true
+    },
+    "baseline": {
+      "maxOk": 24960,
+      "firstFail": 25088,
+      "failure": "RangeError: Maximum call stack size exceeded."
+    },
+    "probes": [
+      {
+        "depth": 1024,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2048,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 4096,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 8192,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 16384,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 32768,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "depth": 24576,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 28672,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "depth": 26624,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "depth": 25600,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "depth": 25088,
+        "ok": false,
+        "err": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "depth": 24832,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 24960,
+        "ok": true,
+        "correct": true
+      }
+    ],
+    "deep": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": true
+      },
+      "runs": [
+        {
+          "depth": 100000,
+          "ok": true,
+          "ms": 1,
+          "correct": true,
+          "got": 185191760,
+          "want": 185191760,
+          "segments": 390,
+          "rewinds": 390,
+          "maxSavedBytes": 400920,
+          "drained": true
+        },
+        {
+          "depth": 1000000,
+          "ok": true,
+          "ms": 10,
+          "correct": true,
+          "got": -1530002144,
+          "want": -1530002144,
+          "segments": 3906,
+          "rewinds": 3906,
+          "maxSavedBytes": 4015368,
+          "drained": true
+        },
+        {
+          "depth": 10000000,
+          "ok": true,
+          "ms": 95,
+          "correct": true,
+          "got": -230935744,
+          "want": -230935744,
+          "segments": 39062,
+          "rewinds": 39062,
+          "maxSavedBytes": 40155736,
+          "drained": true
+        }
+      ]
+    },
+    "bench": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": true
+      },
+      "plainNs": [
+        1.24,
+        1.22,
+        1.22,
+        1.2,
+        1.22,
+        1.2,
+        1.22,
+        1.2,
+        1.2
+      ],
+      "segNs": [
+        1.36,
+        1.36,
+        1.32,
+        1.36,
+        1.34,
+        1.34,
+        1.32,
+        1.32,
+        1.32
+      ],
+      "resultsMatch": true,
+      "plainMedianNs": 1.22,
+      "segMedianNs": 1.34,
+      "overheadPct": 9.836065573770503
+    }
+  },
+  "wallSeconds": 3.459
+}

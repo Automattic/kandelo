@@ -1,0 +1,8 @@
+unwind_ex: 1.39 µs @10, 24.65 µs @210, per frame 116.3 ns | unwind_rt: 0.02 µs @10, 0.28 µs @210, per frame 1.3 ns | unwind_one: 0.29 µs @10, 5.07 µs @210, per frame 23.9 ns
+node done v24.22.1
+[chrome page] unwind_ex: 0.75 µs @10, 13.42 µs @210, per frame 63.4 ns | unwind_rt: 0.02 µs @10, 0.23 µs @210, per frame 1.1 ns | unwind_one: 0.18 µs @10, 3.02 µs @210, per frame 14.2 ns
+chrome done 158.0.8127.108
+[webkit page] unwind_ex: 9.05 µs @10, 1257.44 µs @210, per frame 6241.9 ns | unwind_rt: 0.01 µs @10, 0.21 µs @210, per frame 1.0 ns | unwind_one: 1.17 µs @10, 14.14 µs @210, per frame 64.8 ns
+webkit done 27.2
+[firefox page] unwind_ex: 22.75 µs @10, 601.28 µs @210, per frame 2892.7 ns | unwind_rt: 0.01 µs @10, 0.38 µs @210, per frame 1.9 ns | unwind_one: 9.28 µs @10, 11.29 µs @210, per frame 10.1 ns
+firefox done 159.0

@@ -1,0 +1,312 @@
+{
+  "host": "webkit",
+  "wasmSha256": "02df230d96e03568646f4b5157f6d1f6c49137911ca27a0ef9bfa8d41b300367",
+  "coreSha256": "17845e80254d286556cd9cc649250f4c9b1a78b3c13e5ee95b6799c00454203c",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.3.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "webkit",
+    "playwright": "1.65.2",
+    "version": "27.2",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "cfg": {
+      "K": [
+        0,
+        8,
+        32,
+        128
+      ],
+      "benchDepth": 100,
+      "benchIters": 300000,
+      "trials": 15
+    },
+    "overflow": {
+      "uncaught": "RangeError: Maximum call stack size exceeded.",
+      "uncaughtDepth": 2509,
+      "catchAll": "propagated to JS: RangeError: Maximum call stack size exceeded.",
+      "catchDepth": 954,
+      "usableAfter": true
+    },
+    "frames": [
+      {
+        "fn": "dead0",
+        "warm": false,
+        "maxDepth": 1314,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead8",
+        "warm": false,
+        "maxDepth": 812,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead32",
+        "warm": false,
+        "maxDepth": 515,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead128",
+        "warm": false,
+        "maxDepth": 180,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live0",
+        "warm": false,
+        "maxDepth": 1164,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live8",
+        "warm": false,
+        "maxDepth": 692,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live32",
+        "warm": false,
+        "maxDepth": 408,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live128",
+        "warm": false,
+        "maxDepth": 169,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead0",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead8",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead32",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "dead128",
+        "warm": true,
+        "maxDepth": 141,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": "RangeError: Maximum call stack size exceeded."
+      },
+      {
+        "fn": "live0",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live8",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live32",
+        "warm": true,
+        "maxDepth": 12475,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": null
+      },
+      {
+        "fn": "live128",
+        "warm": true,
+        "maxDepth": 140,
+        "err": "RangeError: Maximum call stack size exceeded.",
+        "warmErr": "RangeError: Maximum call stack size exceeded."
+      }
+    ],
+    "bench": {
+      "same": true,
+      "medianNs": {
+        "plain": 2.6,
+        "post": 3,
+        "full": 3.033333333333333,
+        "full_out": 3.1666666666666665,
+        "pad8": 2.8666666666666667,
+        "pad16": 3.2666666666666666,
+        "pad32": 3.2666666666666666,
+        "pad32_out": 2.9
+      },
+      "overheadPct": {
+        "plain": 0,
+        "post": 15.384615384615374,
+        "full": 16.66666666666665,
+        "full_out": 21.794871794871785,
+        "pad8": 10.256410256410264,
+        "pad16": 25.64102564102564,
+        "pad32": 25.64102564102564,
+        "pad32_out": 11.538461538461542
+      },
+      "ns": {
+        "plain": [
+          2.7666666666666666,
+          2.566666666666667,
+          2.6,
+          2.566666666666667,
+          2.6,
+          2.566666666666667,
+          2.6,
+          2.566666666666667,
+          2.6,
+          2.6,
+          2.566666666666667,
+          2.6,
+          2.566666666666667,
+          2.6,
+          2.566666666666667
+        ],
+        "post": [
+          3.033333333333333,
+          3,
+          3.033333333333333,
+          3,
+          3,
+          3.033333333333333,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3.033333333333333,
+          3,
+          3.033333333333333,
+          3
+        ],
+        "full": [
+          3.033333333333333,
+          3.1,
+          3,
+          3.033333333333333,
+          3.033333333333333,
+          3,
+          3.1,
+          3,
+          3.066666666666667,
+          3.066666666666667,
+          3.033333333333333,
+          3,
+          3,
+          3,
+          3.033333333333333
+        ],
+        "full_out": [
+          3.2666666666666666,
+          3.066666666666667,
+          3.066666666666667,
+          3.3,
+          3.066666666666667,
+          3.033333333333333,
+          3.2,
+          3.2666666666666666,
+          3.2333333333333334,
+          3,
+          3.2666666666666666,
+          3.033333333333333,
+          3.1666666666666665,
+          3.3,
+          3.1666666666666665
+        ],
+        "pad8": [
+          2.8666666666666667,
+          2.9,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.966666666666667,
+          2.9,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.8666666666666667,
+          2.9,
+          2.9
+        ],
+        "pad16": [
+          3.3,
+          3.3,
+          3.2333333333333334,
+          3.2666666666666666,
+          3.3,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.3,
+          3.3,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666
+        ],
+        "pad32": [
+          3.2333333333333334,
+          3.3333333333333335,
+          3.3,
+          3.2666666666666666,
+          3.3,
+          3.2333333333333334,
+          3.2333333333333334,
+          3.2666666666666666,
+          3.3,
+          3.2333333333333334,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666,
+          3.2666666666666666
+        ],
+        "pad32_out": [
+          2.8666666666666667,
+          2.9,
+          2.8666666666666667,
+          2.8666666666666667,
+          3.033333333333333,
+          2.9,
+          2.933333333333333,
+          2.8666666666666667,
+          2.9,
+          2.9,
+          2.8666666666666667,
+          2.9,
+          2.966666666666667,
+          2.933333333333333,
+          2.8666666666666667
+        ]
+      }
+    }
+  },
+  "wallSeconds": 12.742
+}
