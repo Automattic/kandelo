@@ -80,11 +80,15 @@ export class PreparedExecTargetError extends Error {
   }
 }
 
+/** What an embedder asked for cannot run. Its message is the whole answer. */
+export class ProgramRefusedError extends Error {}
+
 /**
  * The message a failed spawn reports. A missing program keeps the
  * `ENOENT: <path>` form that callers map to "file not found".
  */
 export function spawnFailureMessage(error: unknown, programPath?: string): string {
+  if (error instanceof ProgramRefusedError) return error.message;
   if (!(error instanceof PreparedExecTargetError)) return String(error);
   if (error.errno === ENOENT && programPath !== undefined) {
     return `ENOENT: ${programPath} (errno ${ENOENT})`;

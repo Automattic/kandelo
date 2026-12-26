@@ -163,7 +163,7 @@ class BrowserWorkerHandle implements WorkerHandle {
     // read/accept). In neither state can it observe a postMessage, so the old
     // handshake never got an ack and just stalled ~500ms per teardown before
     // force-terminating anyway — 500ms that landed on the critical path of the
-    // *next* command via waitForProcessTeardowns(). The kernel owns all
+    // *next* command. The kernel owns all
     // authoritative process state (kernel worker + shared memory), so hard
     // termination loses nothing. Matches the Node host, whose
     // NodeWorkerHandle.terminate() has always terminated immediately.

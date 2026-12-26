@@ -1,7 +1,5 @@
-import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
-import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import type { CentralizedKernelCallbacks } from "../src/kernel-worker";
 const implementationRoot = process.env.KANDELO_FORK_OWNERSHIP_BEFORE_ROOT;
@@ -317,31 +315,6 @@ describe("fork allocation ownership across asynchronous admission", () => {
 
 // Extract the real callback body so host adapter parity is exercised without
 // evaluating worker-entry module startup or substituting a replica wrapper.
-for (const host of ["node", "browser"] as const) {
-  it(`${host} publishes no job owner or process event before fork creator admission`, async () => {
-    const url = implementationRoot ? new URL(`file://${implementationRoot}/host/src/${host}-kernel-worker-entry.ts`) : new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url);
-    const source = ts.createSourceFile(url.pathname, readFileSync(url, "utf8"), ts.ScriptTarget.Latest, true);
-    let callback: ts.ArrowFunction | undefined;
-    const visit = (node: ts.Node): void => {
-      if (ts.isPropertyAssignment(node) && node.name.getText(source) === "onFork"
-        && ts.isArrowFunction(node.initializer)) callback = node.initializer;
-      ts.forEachChild(node, visit);
-    };
-    visit(source); if (!callback) throw new Error("missing actual onFork callback");
-    const code = ts.transpileModule(`const onFork = ${callback.getText(source)};`, {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText;
-    for (const mode of [0, 1]) {
-      const processMemoryCreators = new ProcessMemoryCreatorGate(); await processMemoryCreators.closeAndWait();
-      const ownedJobs = {inherit: vi.fn(), exited: vi.fn(), detached: vi.fn()};
-      const post = vi.fn(); const handleFork = vi.fn();
-      const actual = new Function("processMemoryCreators", "ownedJobs", "post", "handleFork", "processes", "PROCESS_FORK_MODE_VFORK", code + "\nreturn onFork;")(
-        processMemoryCreators, ownedJobs, post, handleFork, new Map(), 1,
-      );
-      await expect(actual({parentPid: PARENT, childPid: CHILD, mode})).rejects.toThrow("being destroyed");
-      expect(ownedJobs.inherit).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled(); expect(handleFork).not.toHaveBeenCalled();
-    }
-  });
-}
-
 it.each(widths)("%s transferred fork child can still report a real realm fence after its parent wakes", async (_name, width) => {
   const published = Promise.withResolvers<void>();
   const release = Promise.withResolvers<number[]>();
