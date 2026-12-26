@@ -36,7 +36,7 @@ import type {
 } from "./types";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import type { RootfsResolution } from "./vfs/rootfs-lazy-archives";
+import type { RootfsResolution } from "./vfs/deferred-fetch";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { KmsRegistry } from "./dri/kms-registry";
@@ -821,6 +821,7 @@ export class WasmPosixKernel {
   #rootfsResolution: RootfsResolution | undefined = undefined;
   #resolvedStore: ResolvedStore | undefined = undefined;
   #kernelWake: ((events: number) => void) | undefined = undefined;
+  #kernelAlarm: ((milliseconds: number) => void) | undefined = undefined;
   #taskCpuTime: TaskCpuTimeSource | undefined = undefined;
   #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
@@ -1004,11 +1005,16 @@ export class WasmPosixKernel {
 
   /**
    * Where the kernel's `host_kernel_wake` events go: bit 1, background work
-   * is pending; bit 2, something a parked reader waits on settled. The
-   * handler runs inside a kernel call, so it may only record or schedule.
+   * is pending; bit 2, something a parked reader waits on settled; bit 4,
+   * nothing is left to wait for. `alarm` gets `host_kernel_alarm`'s times. The
+   * handlers run inside a kernel call, so they may only record or schedule.
    */
-  setKernelWake(wake: ((events: number) => void) | undefined): void {
+  setKernelWake(
+    wake: ((events: number) => void) | undefined,
+    alarm: ((milliseconds: number) => void) | undefined,
+  ): void {
     this.#kernelWake = wake;
+    this.#kernelAlarm = alarm;
   }
 
   /**
@@ -1888,10 +1894,11 @@ export class WasmPosixKernel {
           try { this.#rootfsResolution?.cancel(request >>> 0); }
           catch (error) { console.error("Deferred resolution cancel failed", error); }
         },
-        host_resolution_rejected: (uriPtr: KernelPointer, uriLen: number): void => {
+        host_resolution_failed: (uriPtr: KernelPointer, uriLen: number, errno: number): void => {
           const uri = this.#readComponentFromMemory(uriPtr, uriLen);
-          try { this.#rootfsResolution?.rejected(uri); }
-          catch (error) { console.error("Deferred resolution rejection report failed", error); }
+          try { this.#rootfsResolution?.failed(uri, errno >>> 0); }
+          catch (error) { console.error("Deferred resolution failure report failed", error); }
+          if (errno !== 0) return;
           // WHY: libraries may recover from EIO with missing fonts or data.
           // Native integrity rejection must still be visible to the operator,
           // not remain a successful download followed by silent degradation.
@@ -1935,6 +1942,10 @@ export class WasmPosixKernel {
         host_kernel_wake: (events: number): void => {
           try { this.#kernelWake?.(events >>> 0); }
           catch (error) { console.error("Kernel wake handler failed", error); }
+        },
+        host_kernel_alarm: (milliseconds: number): void => {
+          try { this.#kernelAlarm?.(milliseconds >>> 0); }
+          catch (error) { console.error("Kernel alarm handler failed", error); }
         },
         host_resolve_export_lazy_url: (
           uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,

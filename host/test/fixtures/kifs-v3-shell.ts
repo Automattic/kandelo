@@ -5,7 +5,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { findRepoRoot, resolveBinary } from "../../src/binary-resolver";
 import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
-import { imageReadFromContainer } from "../../src/vfs/rootfs-lazy-archives";
+import { imageReadFromContainer } from "../../src/vfs/deferred-fetch";
 import { maybeDecompressImage } from "../../src/vfs/vfs-image-transport";
 
 export function readSavedShellPrograms(defaultGuest: string) {

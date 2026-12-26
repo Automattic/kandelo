@@ -4590,4 +4590,14 @@ with a digest calls it before `kernel_rootfs_load_image`.
 a storage slot holds, such as an exported image. `host_image_read` may return
 fewer bytes than asked for; the kernel caches what it reads.
 
+The kernel decides how often to fetch a deferred file and how long to wait.
+`host_resolve_resource` is one try and returns how many milliseconds of local
+work may come first; `kernel_resolve_data` with no bytes says that work is
+done. `kernel_resolve_end(request, status, retry_after_ms)` ends the try;
+`0xffffffff` means the source asked for no pause. `host_kernel_alarm(ms)` asks
+for a `kernel_background_step` at that time, and bit 4 of `host_kernel_wake`
+says nothing is left to wait for. `host_resolution_failed(pointer, length,
+errno)` replaces `host_resolution_rejected`; errno 0 means the bytes failed
+their check. `kernel_resolve_restart` is gone.
+
 Programs keep ABI 56. Rebuild the kernel and host together.

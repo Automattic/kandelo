@@ -161,6 +161,11 @@ impl Checker {
         Checker { queue: BTreeMap::new(), cursor: None, oldest_turn: false, next_age: 0, buffer: Vec::new() }
     }
 
+    /// Whether no resource has work.
+    pub fn is_idle(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     /// The check for a newly requested resource: younger than every other.
     pub fn check(&mut self) -> Check {
         self.next_age += 1;

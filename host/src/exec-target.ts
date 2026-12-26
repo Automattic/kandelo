@@ -5,7 +5,6 @@ import {
   CH_DATA_SIZE,
   MAX_REPORTABLE_TRANSFER_BYTES,
 } from "./generated/abi";
-import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { ProgramBytes } from "./program-bytes";
@@ -27,8 +26,7 @@ const ETIMEDOUT = 110;
 // file. Only an EAGAIN with no fetch in flight falls back to this plain delay.
 const EXEC_EAGAIN_RETRY_DELAY_MS = 10;
 // Budget for EAGAIN while no deferred fetch is in flight. A fetch in flight is
-// bounded by the transport's own deadlines (`withLazyResponse` in
-// `vfs/lazy-fetch-bytes.ts`), so a clock here could only misjudge a slow but
+// bounded by the kernel, which gives up on a silent source, so a clock here could only misjudge a slow but
 // healthy fetch, such as one still preparing, as stuck.
 const EXEC_EAGAIN_MAX_WAIT_MS = 30_000;
 
@@ -139,7 +137,7 @@ async function untilArrived(kernel: PreparedExecKernel, attempt: () => number): 
     }
     if (idleMs >= EXEC_EAGAIN_MAX_WAIT_MS) return -ETIMEDOUT;
     const started = performance.now();
-    await waitForDeferredFetch(null, EXEC_EAGAIN_RETRY_DELAY_MS);
+    await new Promise((resolve) => setTimeout(resolve, EXEC_EAGAIN_RETRY_DELAY_MS));
     idleMs += performance.now() - started;
   }
 }

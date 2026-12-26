@@ -153,11 +153,9 @@ import {
   type PreparedExecLaunchRequest,
 } from "./exec-target";
 import {
-  DeferredFetchSignal,
   type ResolutionKernel,
   type RootfsResolution,
-  waitForDeferredFetch,
-} from "./vfs/rootfs-lazy-archives";
+} from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
@@ -956,15 +954,15 @@ function isValidMemoryRange(
  * _SC_ARG_MAX boundary without imposing a separate argument-count ceiling.
  */
 /**
- * Budget for a spawn retrying EAGAIN while no deferred fetch is in flight. A
- * fetch in flight is bounded by the transport's own deadlines
- * (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), so waiting on one is not
- * charged here; a clock that was could fail a slow but healthy fetch.
+ * Budget for a spawn retrying EAGAIN while no deferred fetch is in flight. The
+ * kernel ends every fetch that stays silent, so waiting on one is not charged
+ * here; a clock that was could fail a slow but healthy fetch.
  */
 const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
 /** `host_kernel_wake` and `kernel_background_step` bits. */
 const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
+const KERNEL_WAKE_QUIET = 4;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
 const SYS_POLL = ABI_SYSCALLS.Poll;
@@ -3212,20 +3210,15 @@ export class CentralizedKernelWorker {
    */
   #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
   /**
-   * Whether the same resolution has transfers in flight, for a host-side
-   * reader that got `EAGAIN` from a deferred file and must decide whether to
-   * wait. Null until configured.
+   * Whether a deferred file or its check is under way, as the kernel last
+   * said: work or an alarm begins it, and `KERNEL_WAKE_QUIET` ends it. What
+   * the work is and how big a step is are the kernel's.
    */
-  #rootfsTransfersInFlight: (() => boolean) | null = null;
-  /**
-   * Kernel background work is pending (`host_kernel_wake` bit 1): steps run
-   * on this Worker's immediate queue, one per task, until a step reports no
-   * more. What the work is and how big a step is are the kernel's.
-   */
-  #backgroundPending = false;
+  #deferredPending = false;
   #backgroundStepScheduled = false;
-  /** Completed when something a parked reader waits on settles. */
-  #deferredSettlement: DeferredFetchSignal | null = null;
+  #kernelAlarm: ReturnType<typeof setTimeout> | undefined;
+  /** Called when something a parked reader waits on settles. */
+  readonly #deferredWaiters = new Set<() => void>();
   /**
    * Whether the overlay's `/` mount was configured `nosuid`. Handed in via
    * {@link configureRootfsOverlay}; `#maybeLoadKernelRootfs` publishes it to the
@@ -4143,7 +4136,7 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
-    this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
+    this.#kernel.setKernelWake((events) => this.#onKernelWake(events), (ms) => this.#onKernelAlarm(ms));
     this.#kernel.setTaskCpuTime((pid, tid) => this.#taskCpuTime(pid, tid));
     // A display machine writes the panes' master slot (8) after each
     // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
@@ -5502,16 +5495,13 @@ export class CentralizedKernelWorker {
      *  than a whole-body callback, so a backend need not hold the body as one
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
-    /** Whether the resolution has transfers in flight; see {@link deferredFetchSettled}. */
-    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
     persistentImageBinding?: PersistentImageReadBinding,
     integrity?: ImageIntegrity,
   ): void {
     if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(resolution, store, rootNosuid, transfersInFlight,
-      deferredDispose);
+    this.configureRootfsTransport(resolution, store, rootNosuid, deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
     }
@@ -5530,13 +5520,11 @@ export class CentralizedKernelWorker {
     resolution: RootfsResolution,
     store: ResolvedStore,
     rootNosuid: boolean | undefined,
-    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
   ): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = deferredDispose;
     this.#rootfsResolution = { resolution, store };
-    this.#rootfsTransfersInFlight = transfersInFlight ?? null;
     this.#rootfsNosuid = rootNosuid === true;
   }
 
@@ -5561,31 +5549,21 @@ export class CentralizedKernelWorker {
       resolveData: (request, bytes) => this.#resolutionEntry(
         "deferred resolution data",
         (entry) => {
-          if (bytes.byteLength === 0) return 0;
           return this.#requireMainScratchRegion().withLease((lease) => {
             lease.copyFrom(bytes, 0, 0, bytes.byteLength);
             return this.#invokeEntryScratchExport(entry, lease, "kernel_resolve_data", [
-              request,
-              lease.exportPointer(0, bytes.byteLength),
-              bytes.byteLength,
+              request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength,
             ]);
           });
         },
       ),
-      resolveRestart: (request) => this.#resolutionEntry(
-        "deferred resolution restart",
-        (entry) => {
-          const restart = this.#kernelInstanceForEntry(entry).exports
-            .kernel_resolve_restart as (request: number) => number;
-          return restart(request);
-        },
-      ),
-      resolveEnd: (request, status) => this.#resolutionEntry(
+      resolveEnd: (request, status, retryAfterMs) => this.#resolutionEntry(
         "deferred resolution end",
         (entry) => {
           const end = this.#kernelInstanceForEntry(entry).exports
-            .kernel_resolve_end as (request: number, status: number) => number;
-          return end(request, status);
+            .kernel_resolve_end as (request: number, status: number, retryAfterMs: number) => number;
+          const retryAfter = retryAfterMs ?? 0xffff_ffff;
+          return end(request, status, retryAfter);
         },
       ),
     };
@@ -5620,11 +5598,20 @@ export class CentralizedKernelWorker {
    * the events and schedules; steps run later, on their own tasks.
    */
   #onKernelWake(events: number): void {
-    if ((events & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
     if ((events & KERNEL_WAKE_BACKGROUND) !== 0) {
-      this.#backgroundPending = true;
+      this.#deferredPending = true;
       this.#scheduleBackgroundStep();
     }
+    if ((events & KERNEL_WAKE_QUIET) !== 0) this.#deferredPending = false;
+    if ((events & (KERNEL_WAKE_SETTLED | KERNEL_WAKE_QUIET)) !== 0) this.#settleDeferredWaiters();
+  }
+
+  /** `host_kernel_alarm`, under the same limits as {@link #onKernelWake}. */
+  #onKernelAlarm(milliseconds: number): void {
+    this.#deferredPending = true;
+    this.#cancelRegisteredTimeout(this.#kernelAlarm);
+    this.#kernelAlarm = this.#registerTimeout(
+      () => this.#scheduleBackgroundStep(), Math.min(milliseconds, 0x7fff_ffff));
   }
 
   /**
@@ -5639,24 +5626,14 @@ export class CentralizedKernelWorker {
     this.#registerImmediate(() => {
       this.#runOrDeferKernelEntry("kernel background step", (entry) => {
         this.#backgroundStepScheduled = false;
-        let flags: number;
         try {
           const step = this.#kernelInstanceForEntry(entry).exports
             .kernel_background_step as () => number;
-          flags = step();
+          this.#onKernelWake(step());
         } catch (error) {
           this.#rethrowKernelEntryFatal(error);
-          this.#backgroundPending = false;
-          this.#settleDeferredWaiters();
+          this.#onKernelWake(KERNEL_WAKE_QUIET);
           console.error("Kernel background step failed", error);
-          return undefined;
-        }
-        if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
-        if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
-          this.#scheduleBackgroundStep();
-        } else {
-          this.#backgroundPending = false;
-          this.#settleDeferredWaiters();
         }
         return undefined;
       });
@@ -5664,9 +5641,7 @@ export class CentralizedKernelWorker {
   }
 
   #settleDeferredWaiters(): void {
-    const settlement = this.#deferredSettlement;
-    this.#deferredSettlement = null;
-    settlement?.complete();
+    for (const settle of [...this.#deferredWaiters]) settle();
   }
 
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
@@ -5753,6 +5728,9 @@ export class CentralizedKernelWorker {
   disposeRootfsDeferredTransport(): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = undefined;
+    this.#cancelRegisteredTimeout(this.#kernelAlarm);
+    // What waits for its next try gets its error now.
+    if (this.#deferredPending) this.#scheduleBackgroundStep();
   }
 
   overlayActivationCodec(): OverlayActivationCodec {
@@ -6514,19 +6492,25 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The next settlement of a deferred `/` resource, or `null` when nothing is
-   * in flight: no transfer and no pending kernel background work (checking
-   * runs there). A host-side reader that got `EAGAIN` from
+   * The next settlement of a deferred `/` resource, or `null` when the kernel
+   * has nothing under way. A host-side reader that got `EAGAIN` from
    * {@link rootfsReadFile} or an exec-target read awaits this instead of
-   * polling a timer. The kernel signals each settlement (`host_kernel_wake`
-   * bit 2), and the wait needs no deadline of its own: the transport bounds
-   * every transfer (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), and
-   * checking runs in bounded steps.
+   * polling a timer. The wait ends by itself: the kernel gives up on a silent
+   * source, and checking runs in bounded steps. `withinMs` ends it earlier,
+   * for a caller that has something else to look after.
    */
-  deferredFetchSettled(): Promise<void> | null {
-    if (!this.#backgroundPending && !(this.#rootfsTransfersInFlight?.() ?? false)) return null;
-    this.#deferredSettlement ??= new DeferredFetchSignal(this.#rootfsTransportMetadata);
-    return this.#deferredSettlement.promise;
+  deferredFetchSettled(withinMs?: number): Promise<void> | null {
+    if (!this.#deferredPending) return null;
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = () => {
+        this.#deferredWaiters.delete(settle);
+        this.#cancelRegisteredTimeout(timer);
+        resolve();
+      };
+      this.#deferredWaiters.add(settle);
+      if (withinMs !== undefined) timer = this.#registerTimeout(settle, withinMs);
+    });
   }
 
   /**
@@ -25098,18 +25082,20 @@ export class CentralizedKernelWorker {
       // A lazily fetched target is still arriving and nothing has changed;
       // retry once the fetch settles. Only EAGAIN with nothing in flight is
       // charged against the timeout.
-      const inFlight = this.deferredFetchSettled();
-      if (inFlight === null && waitedMs >= SPAWN_EAGAIN_MAX_WAIT_MS) {
+      // Bounded, so that a spawner that dies meanwhile is dropped promptly.
+      const inFlight = this.#deferredPending;
+      if (!inFlight && waitedMs >= SPAWN_EAGAIN_MAX_WAIT_MS) {
         this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, ETIMEDOUT, entry);
         return;
       }
       const started = Date.now();
       entry.deferProtocolTransactionStart(() => {
-        // Poll, so a spawner that dies meanwhile is dropped promptly.
-        this.#continuePromise(waitForDeferredFetch(inFlight, 10), () => {
+        const waited = this.deferredFetchSettled(10)
+          ?? new Promise<void>((resolve) => { this.#registerTimeout(resolve, 10); });
+        this.#continuePromise(waited, () => {
           this.#runOrDeferChannelKernelEntry(channel, "spawn retry", (retryEntry) => {
             if (this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, retryEntry)) {
-              const charged = inFlight === null ? Date.now() - started : 0;
+              const charged = inFlight ? 0 : Date.now() - started;
               this.#handleSpawn(channel, origArgs, retryEntry, waitedMs + charged);
             }
             return undefined;

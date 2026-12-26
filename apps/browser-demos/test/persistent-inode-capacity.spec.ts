@@ -324,77 +324,44 @@ for (const scenario of [
   });
 }
 
-test("OPFS refuses host transport metadata before opening a journal and permits a smaller-image retry", async ({ page, baseURL }, testInfo) => {
+test("OPFS starts from an image with many long deferred addresses", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   if (kernelPath === null) throw new Error("kernel artifact is required");
-  const oversized = await hostTransportMetadataImage(true);
-  const smaller = await hostTransportMetadataImage(false);
-  const imageUrl = new URL("/host-metadata-pressure.vfs", baseURL).href;
-  const retryUrl = new URL("/host-metadata-retry.vfs", baseURL).href;
-  const kernelUrl = new URL("/host-metadata-kernel.wasm", baseURL).href;
+  const image = await hostTransportMetadataImage(true);
+  const imageUrl = new URL("/many-addresses.vfs", baseURL).href;
+  const kernelUrl = new URL("/many-addresses-kernel.wasm", baseURL).href;
   const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
-  await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(oversized) }));
-  await page.route(retryUrl, route => route.fulfill({ body: Buffer.from(smaller) }));
+  await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ imageUrl, retryUrl, kernelUrl, moduleUrl }) => {
+  const result = await page.evaluate(async ({ imageUrl, kernelUrl, moduleUrl, last }) => {
     const { BrowserKernel } = await import(moduleUrl);
     const root = await navigator.storage.getDirectory();
-    const name = "host-metadata-" + crypto.randomUUID();
+    const name = "many-addresses-" + crypto.randomUUID();
     const directory = await root.getDirectoryHandle(name, { create: true });
     const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-    let closed = true;
+    let closed = false;
     try {
       const base = await directory.getFileHandle("base", { create: true });
       const writer = await base.createWritable();
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
-      const oversized = new BrowserKernel({ kernelMaxPages: 4096 });
-      let failure = "";
-      closed = false;
+      const kernel = new BrowserKernel({ kernelMaxPages: 4096 });
       try {
-        await oversized.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
+        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
           persistentComputerName: name, experimentalResizablePersistenceName: name });
-      } catch (error) { failure = String(error); }
-      finally { await oversized.destroy(); closed = true; }
-      const journals: string[] = [];
-      try {
-        const overlays = await root.getDirectoryHandle("kandelo-persistent-overlay");
-        for await (const filename of (overlays as any).keys()) {
-          if (filename.startsWith(name + ".")) journals.push(filename);
-        }
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
-      }
-      const retryFile = await directory.getFileHandle("retry", { create: true });
-      const retryWriter = await retryFile.createWritable();
-      await retryWriter.write(await (await fetch(retryUrl)).arrayBuffer());
-      await retryWriter.close();
-      const retry = new BrowserKernel({ kernelMaxPages: 4096 });
-      closed = false;
-      try {
-        await retry.initFromOpfsImage({ kernelWasm, vfsImageFile: retryFile,
-          persistentComputerName: name, experimentalResizablePersistenceName: name });
-        const stat = await retry.statVfsPath("/asset-0");
-        return { failure, journals, size: stat?.size, pages: await retry.getKernelMemoryPages() };
-      } finally { await retry.destroy(); closed = true; }
+        return { size: (await kernel.statVfsPath(last))?.size, pages: await kernel.getKernelMemoryPages() };
+      } finally { await kernel.destroy(); closed = true; }
     } finally {
       if (closed) {
         await root.removeEntry(name, { recursive: true });
-        try {
-          const overlays = await root.getDirectoryHandle("kandelo-persistent-overlay");
-          for await (const filename of (overlays as any).keys()) {
-            if (filename.startsWith(name + ".")) await overlays.removeEntry(filename);
-          }
-        } catch (error) {
-          if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+        const overlays = await root.getDirectoryHandle("kandelo-persistent-overlay");
+        for await (const filename of (overlays as any).keys()) {
+          if (filename.startsWith(name + ".")) await overlays.removeEntry(filename);
         }
       }
     }
-  }, { imageUrl, retryUrl, kernelUrl, moduleUrl });
-  await testInfo.attach("host-metadata-admission", { body: JSON.stringify(result), contentType: "application/json" });
-  expect(result.failure).toContain("Host storage metadata memory budget exhausted");
-  expect(result.journals).toEqual([]);
+  }, { imageUrl, kernelUrl, moduleUrl, last: "/asset-1399" });
   expect(result.size).toBe(1);
   expect(result.pages).toBeLessThanOrEqual(4096);
 });
@@ -934,7 +901,6 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
-    ["budget", "host/src/vfs/storage-memory-budget.ts"],
     ["lifecycle", "host/src/process-lifecycle.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
@@ -943,7 +909,6 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
         const stores = [];
         try {
           const { openOpfsDeferredByteStorage } = await import(data.storage);
-          const { StorageMemoryBudget } = await import(data.budget);
           const { configureRootfsOverlayFromImage } = await import(data.lifecycle);
           // A kernel stand-in: resolved bytes go into the real OPFS store at
           // per-resource offsets, as the kernel's resolver lays them out.
@@ -963,11 +928,11 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
               resource.length += bytes.byteLength;
               return 0;
             }),
-            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
             resolveEnd: (request, status) => entry(() => {
               const resource = requests.get(request);
               resource.state = status === 0 ? "ready" : "failed";
               resource.errno = status;
+              settled();
               return 0;
             }),
           };
@@ -992,17 +957,10 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value, valueStore, nosuid, length, imageRead, transfersInFlight) {
+            configureRootfsOverlay(value) {
               resolution = value;
-              // This stand-in kernel makes bytes readable when a transfer
-              // ends, so a reader waits until none is in flight.
-              settled = async () => {
-                while (transfersInFlight()) await new Promise(resolve => setTimeout(resolve, 0));
-              };
             },
             setRootfsExportLazyResolver() {},
-            rootfsLazyResourceLimits: () => new Map([["first", 8], ["second", 8]]),
-            rootfsTransportMetadataBudget: () => new StorageMemoryBudget(),
             rootfsResolutionKernel: () => kernel,
           };
           configureRootfsOverlayFromImage(native, {
@@ -1013,13 +971,13 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
               addresses.push(address);
               return new Response(new Uint8Array(8).fill(++calls));
             },
-          })();
+          });
           const reads = [];
           for (const uri of ["first", "second", "first"]) {
             const bytes = new Uint8Array(8);
             let count = read(uri, 8, bytes);
             if (count === -11) {
-              await settled();
+              await new Promise(resolve => { settled = resolve; });
               count = read(uri, 8, bytes);
             }
             reads.push({ count, bytes: [...bytes] });
@@ -1048,141 +1006,5 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
   expect(result).toEqual({
     reads: [1, 2, 1].map(value => ({ count: 8, bytes: new Array(8).fill(value) })),
     addresses: ["https://same.invalid/data", "https://same.invalid/data"],
-  });
-});
-
-test("OPFS deferred resolution deadlines release stalled work without late writes", async ({ page, baseURL }) => {
-  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const modules = Object.fromEntries([
-    ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
-    ["wiring", "host/src/vfs/rootfs-lazy-archives.ts"],
-    ["transfer", "host/src/vfs/lazy-fetch-bytes.ts"],
-  ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
-  const result = await page.evaluate(async modules => {
-    const script = new Blob([`
-      self.onmessage = async ({ data }) => {
-        const stores = [];
-        try {
-          const { openOpfsDeferredByteStorage } = await import(data.storage);
-          const { buildRootfsResolution } = await import(data.wiring);
-          const { streamLazyResourceBytes } = await import(data.transfer);
-          // A kernel stand-in: resolved bytes go into the real OPFS store at
-          // per-resource offsets, as the kernel's resolver lays them out.
-          const store = await openOpfsDeferredByteStorage();
-          stores.push(store);
-          const writes = [];
-          const requests = new Map();
-          const resources = new Map();
-          let end = 0;
-          // Each call is a kernel entry on a later task, as on the Worker.
-          const entry = call => new Promise(resolve => setTimeout(() => resolve(call()), 0));
-          const kernel = {
-            resolveData: (request, bytes) => entry(() => {
-              const resource = requests.get(request);
-              writes.push([...bytes]);
-              store.writeAt(resource.offset + resource.length, bytes);
-              resource.length += bytes.byteLength;
-              return 0;
-            }),
-            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
-            resolveEnd: (request, status) => entry(() => {
-              const resource = requests.get(request);
-              resource.state = status === 0 ? "ready" : "failed";
-              resource.errno = status;
-              return 0;
-            }),
-          };
-          let resolution;
-          let settled;
-          let next = 1;
-          const read = (uri, size, bytes) => {
-            let resource = resources.get(uri);
-            if (resource === undefined) {
-              resource = { offset: end, length: 0, state: "resolving" };
-              end += size;
-              const request = next++;
-              resources.set(uri, resource);
-              requests.set(request, resource);
-              resolution.resolve(request, uri, size, false);
-              return -11;
-            }
-            if (resource.state === "resolving") return -11;
-            if (resource.state === "failed") return resource.errno;
-            return store.readAt(resource.offset, bytes.subarray(0, resource.length));
-          };
-          let finish;
-          let started;
-          const active = new Promise(resolve => { started = resolve; });
-          const signals = new Map();
-          const built = buildRootfsResolution((uri, size, reload, sink, progress, signal) => {
-            signals.set(uri, signal);
-            return streamLazyResourceBytes(async () => {
-              if (uri === "headers") return new Promise(resolve => { finish = resolve; });
-              if (uri === "body") return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }));
-              if (uri === "shutdown") { started(); return new Promise(() => {}); }
-              return new Response(new Uint8Array(8).fill(uri === "first" ? 7 : 9));
-            }, uri, size, sink, progress, { signal, idleTimeoutMs: 1000 });
-          }, () => kernel);
-          resolution = built.resolution;
-          // This stand-in kernel makes bytes readable when a transfer ends,
-          // so a reader waits a task at a time while one is in flight.
-          settled = () => built.inFlight() ? new Promise(resolve => setTimeout(resolve, 0)) : null;
-          const drain = async () => {
-            for (;;) {
-              const pending = settled();
-              if (pending === null) return;
-              await pending;
-            }
-          };
-          const target = new Uint8Array(8);
-          read("headers", 8, target);
-          read("first", 8, target);
-          await drain();
-          const headers = read("headers", 8, target);
-          const first = read("first", 8, target);
-          const firstBytes = [...target];
-          let discarded;
-          const late = new Promise(resolve => { discarded = resolve; });
-          finish(new Response(new ReadableStream({
-            start(controller) { controller.enqueue(new Uint8Array(8).fill(99)); },
-            cancel() { discarded(); },
-          })));
-          await late;
-          read("body", 8, target);
-          read("second", 8, target);
-          await drain();
-          const body = read("body", 8, target);
-          const second = read("second", 8, target);
-          const secondBytes = [...target];
-          read("shutdown", 1, target);
-          await active;
-          built.dispose();
-          const closed = signals.get("shutdown").aborted;
-          for (const opened of stores) await opened.close();
-          self.postMessage({ headers, first, firstBytes, body, second, secondBytes, writes, closed });
-        } catch (error) {
-          for (const opened of stores) await opened.close().catch(() => {});
-          self.postMessage({ error: String(error) });
-        }
-      };
-    `], { type: "text/javascript" });
-    const url = URL.createObjectURL(script);
-    const worker = new Worker(url, { type: "module" });
-    try {
-      return await new Promise((resolve, reject) => {
-        worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
-        worker.onerror = event => reject(new Error(event.message));
-        worker.postMessage(modules);
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(url);
-    }
-  }, modules);
-  expect(result).toEqual({
-    headers: -110, first: 8, firstBytes: new Array(8).fill(7),
-    body: -110, second: 8, secondBytes: new Array(8).fill(9),
-    writes: [new Array(8).fill(7), new Array(8).fill(9)],
-    closed: true,
   });
 });

@@ -1,0 +1,1 @@
+**A download that fails for a moment is tried again the same way on every host.** When a program opens a file its image only names, a broken connection or a busy server gets two more tries. A source that sends nothing for 30 seconds fails with `ETIMEDOUT`, however many tries it had.

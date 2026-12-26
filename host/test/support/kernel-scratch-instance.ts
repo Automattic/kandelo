@@ -177,12 +177,8 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_resolve_restart: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_resolve_end: {
-      parameters: [i32, i32],
+      parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_background_step: {

@@ -70,7 +70,7 @@ import { createClosedLazyAssetFetcherFromOwnedAssets } from "./vfs/closed-lazy-a
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
 import type { PlatformIO } from "./types";
 import type { LazyFetch } from "./vfs/lazy-download-event";
-import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
+import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { OpfsImageReader } from "./vfs/opfs-image-reader";
 import { openOpfsFileReference } from "./vfs/opfs-file-reference";
 import type { ResolvedStore } from "./vfs/resolved-store";
@@ -1082,7 +1082,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
     resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
   }
-  const finalizeRootfsTransport: (standalone?: boolean) => void = configureRootfsOverlayFromImage(kernelWorker, {
+  configureRootfsOverlayFromImage(kernelWorker, {
     ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
       imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
         ? imageReadFromContainer(msg.vfsImage)
@@ -1138,7 +1138,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
       (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
   }
-  if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
   // after `init` because the kernel owns `/`, and before any guest process is
@@ -1285,12 +1284,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       (message, source) => post({
         type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
       }),
-      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled, msg.savedDisk,
+      msg.kifsUpgradeProfile, () => {}, msg.journalEnabled, msg.savedDisk,
     );
     if ("volume" in boot) {
       persistentOverlay = boot.volume;
       persistentOverlayIndex = boot.redo ?? null;
-      finalizeRootfsTransport?.(true);
       // The disk has everything now, so the image's owner may remove it.
       opfsImageReader?.close();
       opfsImageReader = null;

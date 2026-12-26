@@ -20,9 +20,7 @@
  * `process-memory.ts` — so "this differs between the hosts" is usually a
  * statement about how the code was written, not about the platform.
  */
-import { streamLazyResourceBytes, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
-import { StorageMetadataMap } from "./vfs/storage-memory-budget";
 import type { ImageIntegrity, PersistentImageReadBinding } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
@@ -43,11 +41,10 @@ import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
-  buildRootfsResolution,
-  waitForDeferredFetch,
+  deferredFetches,
   type DeferredProgress,
-  type ResolveBytes,
-} from "./vfs/rootfs-lazy-archives";
+  type LazyPrepare,
+} from "./vfs/deferred-fetch";
 
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
@@ -343,13 +340,7 @@ export function configureRootfsOverlayFromImage(
     persistentImageBinding?: PersistentImageReadBinding;
     integrity?: ImageIntegrity;
   } | { standaloneVolume: true }),
-): (standalone?: boolean) => Map<string, number> {
-  let declaredSizes = "standaloneVolume" in options;
-  let resourceLimits: Map<string, number> | undefined;
-  const metadataBudget = kernel.rootfsTransportMetadataBudget();
-  const installedLazyFetcher = options.lazyFetcher;
-  const installedLazyPrepare = options.lazyPrepare;
-  const onLazyProgress = options.onLazyProgress;
+): void {
   const lazyUrlBase = options.lazyUrlBase;
   const lazyUrlMap = options.lazyUrlMap;
   const lazyAssetDirectory = options.lazyAssetDirectory;
@@ -370,36 +361,10 @@ export function configureRootfsOverlayFromImage(
     if (!uri) throw new Error("The lazy resource has no address");
     return new URL(resolveAddress(uri), globalThis.location?.href);
   });
-  // Resolve an address the image records: map it to where this deployment
-  // serves it and stream it to the kernel, which owns the bytes from there.
-  const resolveBytes: ResolveBytes = async (url, size, reload, sink, onProgress, signal) => {
-    if (installedLazyFetcher === undefined) {
-      // With no transport installed a lazy read genuinely cannot succeed;
-      // the kernel reports EIO to the guest rather than hanging.
-      throw new Error("no lazy transport configured");
-    }
-    const resolved = resolveAddress(url);
-    const limit = declaredSizes ? size : resourceLimits?.get(url);
-    if (limit === undefined) throw new Error(`No native lazy resource bound for ${url}`);
-    const prepare: LazyPrepare | undefined = installedLazyPrepare === undefined
-      ? undefined
-      : (_address, prepareSignal) => installedLazyPrepare(resolved, prepareSignal);
-    return streamLazyResourceBytes(
-      (_address, init) => installedLazyFetcher(resolved, reload ? { ...init, cache: "reload" } : init),
-      url, limit, sink, onProgress, { prepare, signal },
-    );
-  };
   const store = options.resolvedStore ?? memoryResolvedStore();
-  const { resolution, inFlight, dispose } = buildRootfsResolution(
-    resolveBytes,
-    () => kernel.rootfsResolutionKernel(),
-    onLazyProgress === undefined
-      ? undefined
-      : (event) => onLazyProgress({
-          ...event,
-          url: resolveAddress(event.url),
-        }),
-  );
+  const { resolution, dispose } = deferredFetches(options.lazyFetcher, () => kernel.rootfsResolutionKernel(), {
+    prepare: options.lazyPrepare, address: resolveAddress, onProgress: options.onLazyProgress,
+  });
   let disposed = false;
   const close = (): void => {
     if (disposed) return;
@@ -407,15 +372,11 @@ export function configureRootfsOverlayFromImage(
     dispose();
     // A memory store is this transport's own; a file store's owner closes it.
     if (options.resolvedStore === undefined) void store.close();
-    if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-    else resourceLimits?.clear();
-    resourceLimits = undefined;
   };
   if ("standaloneVolume" in options) {
     kernel.configureRootfsTransport(resolution, store, options.nosuid,
-      inFlight, close);
-    // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
-    return () => new Map<string, number>();
+      close);
+    return;
   }
   kernel.configureRootfsOverlay(
     resolution,
@@ -423,26 +384,10 @@ export function configureRootfsOverlayFromImage(
     options.nosuid,
     options.imageLength,
     options.imageRead,
-    inFlight,
     close,
     options.persistentImageBinding,
     options.integrity,
   );
-  // Populate only after native image validation, outside Wasm imports. These
-  // are transfer bounds, never a second filesystem or content authority.
-  return (standalone = false) => {
-    if (disposed) throw new Error("Root filesystem deferred transport is disposed");
-    if (standalone) {
-      declaredSizes = true;
-      if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-      resourceLimits = undefined;
-      return new Map<string, number>();
-    }
-    const next = kernel.rootfsLazyResourceLimits(metadataBudget);
-    if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
-    resourceLimits = next;
-    return next;
-  };
 }
 
 const ROOTFS_EAGAIN_ERRNO = 11;
@@ -453,18 +398,17 @@ const ROOTFS_ETIMEDOUT_ERRNO = 110;
 /**
  * A lazy file under `/` whose bytes have not arrived reads as EAGAIN; the
  * fetch runs on this worker's event loop, so a retry waits for it to settle
- * (`waitForDeferredFetch`) rather than spinning on microtasks. Only an EAGAIN
- * with no fetch in flight — which this pipe does not produce — falls back to
- * this plain timer between retries. Matches `untilArrived` in
+ * rather than spinning on microtasks. Only an EAGAIN with no fetch in flight,
+ * which this pipe does not produce, falls back to this plain timer between
+ * retries. Matches `untilArrived` in
  * `host/src/exec-target.ts`.
  */
 const ROOTFS_RETRY_DELAY_MS = 10;
 /**
  * Budget for EAGAIN while no deferred fetch is in flight, which this pipe does
  * not produce. It counts only that time: a fetch in flight is bounded by the
- * transport's own preparation and idle deadlines (`withLazyResponse` in
- * `vfs/lazy-fetch-bytes.ts`), so a second clock here could only misjudge a
- * slow but healthy fetch as stuck.
+ * kernel, which gives up on a silent source, so a second clock here could only
+ * misjudge a slow but healthy fetch as stuck.
  */
 const ROOTFS_RETRY_MAX_WAIT_MS = 30_000;
 
@@ -555,7 +499,7 @@ async function readKernelFileWithRetry(
         throw new RootfsReadTimeoutError(path, idleWaitedMs);
       }
       const started = performance.now();
-      await waitForDeferredFetch(null, ROOTFS_RETRY_DELAY_MS);
+      await new Promise((resolve) => setTimeout(resolve, ROOTFS_RETRY_DELAY_MS));
       idleWaitedMs += performance.now() - started;
     }
   }

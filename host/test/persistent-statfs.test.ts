@@ -58,35 +58,36 @@ it("creates and recovers more small files than the old shell headroom on Node", 
   }
 }, 120_000);
 
-describe.skipIf(!available)("persistent root filesystem statistics", () => {
-  it("refuses host transport metadata before opening a journal and permits a smaller-image retry", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "kandelo-host-metadata-pressure-"));
-    const journal = join(directory, "journal");
-    const kernelWasm = new Uint8Array(readFileSync(kernel));
-    let closed = true;
+it.skipIf(!existsSync(kernel))("refuses host transport metadata before opening a journal and permits a smaller-image retry", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-host-metadata-pressure-"));
+  const journal = join(directory, "journal");
+  const kernelWasm = new Uint8Array(readFileSync(kernel));
+  let closed = true;
+  try {
+    const oversized = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(true),
+      kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
+    closed = false;
     try {
-      const oversized = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(true),
-        kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
-      closed = false;
-      try {
-        await expect(oversized.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
-      } finally { await oversized.destroy(); closed = true; }
-      expect(existsSync(journal)).toBe(false);
-      // The SQLite lock file persists. The retry below proves its
-      // exclusive transaction was released after the refusal.
-      const retry = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(false),
-        kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
-      closed = false;
-      try {
-        await retry.init(kernelWasm.buffer);
-        expect((await retry.statVfsPath("/asset-0"))?.size).toBe(1);
-        expect(await retry.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
-      } finally { await retry.destroy(); closed = true; }
-    } finally {
-      if (closed) rmSync(directory, { recursive: true, force: true });
-      else console.error(`Retained host metadata fixture after unproven shutdown: ${directory}`);
-    }
-  }, 120_000);
+      await expect(oversized.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
+    } finally { await oversized.destroy(); closed = true; }
+    expect(existsSync(journal)).toBe(false);
+    // The SQLite lock file persists. The retry below proves its
+    // exclusive transaction was released after the refusal.
+    const retry = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(false),
+      kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
+    closed = false;
+    try {
+      await retry.init(kernelWasm.buffer);
+      expect((await retry.statVfsPath("/asset-0"))?.size).toBe(1);
+      expect(await retry.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
+    } finally { await retry.destroy(); closed = true; }
+  } finally {
+    if (closed) rmSync(directory, { recursive: true, force: true });
+    else console.error(`Retained host metadata fixture after unproven shutdown: ${directory}`);
+  }
+}, 120_000);
+
+describe.skipIf(!available)("persistent root filesystem statistics", () => {
   it.each([
     { scenario: "refuses oversized mappings before changing a small sparse-file window and recovers its writes",
       fixture: "persistence-mapping-memory.wasm", capacity: 64 * 1024 * 1024,
