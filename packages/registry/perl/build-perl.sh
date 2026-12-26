@@ -165,6 +165,16 @@ patches = [
         "MANIFEST_CH = $(shell sed -e 's/\\s.*//' MANIFEST | grep '\\.[ch]$$')",
         "MANIFEST_CH = $(shell sed -E -e 's/[[:space:]].*//' MANIFEST | grep '\\.[ch]$$')",
     ),
+    # Cwd.pm loads its C code only when perl has DynaLoader, to skip miniperl.
+    # This perl links its extensions in and has none, so getcwd() and
+    # File::Spec::rel2abs() fell back to listing every directory up to /, tens
+    # of milliseconds a call. A linked-in Cwd registers its bootstrap function,
+    # which miniperl does not have either.
+    (
+        "dist/PathTools/Cwd.pm",
+        "if(! defined &getcwd && defined &DynaLoader::boot_DynaLoader) { # skipped on miniperl",
+        "if(! defined &getcwd && (defined &DynaLoader::boot_DynaLoader || defined &bootstrap)) { # skipped on miniperl",
+    ),
 ]
 
 for relative, old, new in patches:
@@ -172,7 +182,7 @@ for relative, old, new in patches:
     with open(path) as source:
         content = source.read()
     if content.count(old) != 1:
-        raise SystemExit(f"perl-cross portability pattern missing exactly once in {relative}")
+        raise SystemExit(f"source pattern missing exactly once in {relative}")
     with open(path, "w") as destination:
         destination.write(content.replace(old, new))
 PYVERSION
