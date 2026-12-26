@@ -1907,7 +1907,9 @@ pub mod mode {
 ///
 /// The word follows each thread's channel, in the part of the channel's last
 /// page that the channel does not use. It holds the channel's own address,
-/// which the host stores when it clears the channel for a new thread. When
+/// which is stored when the channel is cleared for a new thread: by the
+/// kernel with the slot of a thread (`runtime_core::thread_slots`), by the
+/// host for a program's main thread. When
 /// the host retires a thread that is not waiting for a system call, it
 /// stores the reason after the word and then clears the word. Programs
 /// neither read nor write either. On JavaScriptCore, where
@@ -3105,7 +3107,9 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_WANTED`).
     /// 87: the kernel grows, clears and moves within a process's memory before
     ///     it hands out addresses (`host_proc_grow_memory`).
-    pub const HOST_ADAPTER_VERSION: u32 = 87;
+    /// 88: the kernel fills private file mappings, attaches SysV segments and
+    ///     makes thread slots ready itself.
+    pub const HOST_ADAPTER_VERSION: u32 = 88;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3320,15 +3324,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmat_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmat_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_addr_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_addr_for_task"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_for_process"),
-        HostAdapterKernelExport::required("kernel_ipc_shmdt_for_task"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
         HostAdapterKernelExport::required("kernel_kgpu_drain"),

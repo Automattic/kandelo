@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   createCentralizedKernelWorkerTestDouble,
@@ -15,11 +15,6 @@ import {
 } from "./support/kernel-shared-mapping-stub";
 
 const KERNEL_EXPORT_NAMES = [
-  "kernel_ipc_shm_read_chunk",
-  "kernel_ipc_shm_record_mapping_for_process",
-  "kernel_ipc_shmat_for_process",
-  "kernel_ipc_shmdt_addr_for_process",
-  "kernel_ipc_shmdt_for_process",
   ...SYSV_MIRROR_EXPORT_NAMES,
 ] as const;
 
@@ -127,11 +122,6 @@ function makeHarness(
 ): InheritanceHarness {
   const sysv = createKernelSharedMappingStub(options.sysv);
   const implementations: Record<string, unknown> = {
-    kernel_ipc_shm_read_chunk: () => 0,
-    kernel_ipc_shm_record_mapping_for_process: () => 0,
-    kernel_ipc_shmat_for_process: () => -1,
-    kernel_ipc_shmdt_addr_for_process: () => 0,
-    kernel_ipc_shmdt_for_process: () => 0,
     ...sysv.exports,
     ...options.implementations,
   };
@@ -284,8 +274,6 @@ describe("shared-memory inheritance entry authority", () => {
       processRegistration(childPid, originalMemory);
     const reentrantErrors: unknown[] = [];
     let harness!: InheritanceHarness;
-    const shmat = vi.fn(() => length);
-    const shmdt = vi.fn(() => 0);
     const io = {
       read: (
         _handle: number,
@@ -303,13 +291,7 @@ describe("shared-memory inheritance entry authority", () => {
         return count;
       },
     } as unknown as Partial<PlatformIO>;
-    harness = makeHarness({
-      io,
-      implementations: {
-        kernel_ipc_shmat_for_process: shmat,
-        kernel_ipc_shmdt_for_process: shmdt,
-      },
-    });
+    harness = makeHarness({ io });
     const backing: TestFileBacking = {
       key: backingKey,
       handle: 8,
@@ -343,8 +325,6 @@ describe("shared-memory inheritance entry authority", () => {
 
     expect(reentrantErrors).toHaveLength(1);
     expect(reentrantErrors[0]).toBeInstanceOf(KernelReentrantEntryError);
-    expect(shmat).not.toHaveBeenCalled();
-    expect(shmdt).not.toHaveBeenCalled();
     // Validation runs before the kernel is entered at all, so the SysV
     // transaction never starts.
     expect(harness.sysv.calls).toEqual([]);
@@ -616,15 +596,4 @@ describe("shared-memory inheritance entry authority", () => {
     expect(new Uint8Array(childMemory.buffer)[firstAddr]).toBe(0x66);
     expect(new Uint8Array(childMemory.buffer)[secondAddr]).toBe(0x66);
   });
-
-  // The host used to re-check here that a parent SysV address above 4 GiB
-  // could not be narrowed into the kernel's pointer model. That guard is gone
-  // because the case became unconstructible rather than merely unhandled: an
-  // attachment enters the mirror only through
-  // `kernel_shared_mapping_sysv_track`, whose address parameter IS the
-  // kernel's `usize`, and the host's `toKernelPtr` refuses an address it
-  // cannot represent before the export is ever called. A wasm32 kernel's
-  // mirror therefore cannot hold an address a wasm32 kernel cannot name.
-  // The equivalent guard on the shmdt path, which takes an address straight
-  // from the guest, is still exercised in `shared-memory-coherence.test.ts`.
 });

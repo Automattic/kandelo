@@ -29,7 +29,7 @@ import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { formatHostErrorDiagnostic, type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
-import { prepareThreadSlot, type KernelThreadSlot } from "./thread-slots";
+import type { KernelThreadSlot } from "./thread-slots";
 import {
   VforkAddressSpaceBusyError,
   type VforkExactCompletionReason,
@@ -206,7 +206,6 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
       );
       if (state.status === "stale") throw new Error("the parent runs another program now");
       slot = state.value;
-      prepareThreadSlot(parent.memory, slot, parent.ptrWidth);
       return { parentPid, slot, released: false };
     } catch (error) {
       if (slot) host.kernel().giveBackThreadSlot(parentPid, slot.id);

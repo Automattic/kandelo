@@ -106,3 +106,56 @@ fn brk_grows_the_memory_or_stays() {
     assert_eq!(sys_brk(&mut proc, &mut host, 7 * PAGE), 5 * PAGE + 1);
     assert_eq!(sys_brk(&mut proc, &mut host, 0), 5 * PAGE + 1);
 }
+
+/// A memfd with `len` bytes, none of them 0.
+fn file(proc: &mut Process, host: &mut GuestMemoryHost, len: usize) -> (i32, alloc::vec::Vec<u8>) {
+    let fd = sys_memfd_create(proc, b"mapped", 0).unwrap();
+    let bytes: alloc::vec::Vec<u8> = (0..len).map(|at| (at % 251) as u8 + 1).collect();
+    assert_eq!(sys_write(proc, host, fd, &bytes), Ok(len));
+    (fd, bytes)
+}
+
+#[test]
+fn a_private_mapping_has_the_bytes_of_its_file_and_then_zeros() {
+    let (mut proc, mut host) = process();
+    let (fd, bytes) = file(&mut proc, &mut host, 2 * PAGE + 10);
+    // The last page of the mapping has nothing of the file, and was used.
+    let used = map(&mut proc, &mut host, 0, 5, ANONYMOUS).unwrap();
+    host.memory[used..].fill(7);
+    sys_munmap(&mut proc, &mut host, used, 5 * PAGE).unwrap();
+    let offset = 4096;
+    let at = sys_mmap(&mut proc, &mut host, 0, 5 * PAGE, PROT_READ, MAP_PRIVATE, fd, offset as i64).unwrap();
+    assert_eq!(at, used);
+    let read = bytes.len() - offset;
+    assert!(host.memory[at..at + read] == bytes[offset..]);
+    assert!(host.memory[at + read..at + 5 * PAGE].iter().all(|&byte| byte == 0));
+    // Not more than was asked for, and nothing from after the end.
+    let at = sys_mmap(&mut proc, &mut host, 0, 100, PROT_READ, MAP_PRIVATE, fd, 0).unwrap();
+    assert!(host.memory[at..at + 100] == bytes[..100]);
+    assert!(host.memory[at + 100..at + PAGE].iter().all(|&byte| byte == 0));
+    let at = sys_mmap(&mut proc, &mut host, 0, PAGE, PROT_READ, MAP_PRIVATE, fd, 4 * PAGE as i64).unwrap();
+    assert!(host.memory[at..at + PAGE].iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_leaves_the_old_mapping() {
+    let (mut proc, mut host) = process();
+    let at = map(&mut proc, &mut host, 0, 1, ANONYMOUS).unwrap();
+    host.memory[at..].fill(7);
+    let mut open = |file_type, flags| {
+        let ofd = proc.ofd_table.create(file_type, flags, 1, b"/a".to_vec());
+        proc.fd_table.alloc(crate::fd::OpenFileDescRef(ofd), 0).unwrap()
+    };
+    let (pipe, directory) = (open(FileType::Pipe, 0), open(FileType::Directory, 0));
+    let (write_only, unreadable) = (open(FileType::Regular, O_WRONLY), open(FileType::Regular, 0));
+    let read_error = sys_pread(&mut proc, &mut host, unreadable, &mut [0], 0).unwrap_err();
+    for (fd, error) in [
+        (pipe, Errno::ENODEV), (directory, Errno::ENODEV), (write_only, Errno::EACCES), (unreadable, read_error),
+    ] {
+        for (addr, flags) in [(0, MAP_PRIVATE), (at, MAP_PRIVATE | MAP_FIXED)] {
+            assert_eq!(sys_mmap(&mut proc, &mut host, addr, PAGE, PROT_READ, flags, fd, 0), Err(error));
+        }
+    }
+    assert_eq!(proc.memory.mappings().len(), 1);
+    assert!(host.memory[at..at + PAGE].iter().all(|&byte| byte == 7));
+}

@@ -4576,3 +4576,23 @@ errno. A host does nothing more after `mmap`, `brk` or `mremap`. Programs in a
 memory group are not affected.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 88
+
+The kernel finishes three more calls itself:
+
+- `mmap` of a file reads the file into a private mapping. The host only fills
+  a `MAP_SHARED` mapping of a file whose bytes it has.
+- `shmat` is an ordinary system call whose result is an address. These exports,
+  with which a host attached a segment in steps, are gone:
+  `kernel_ipc_shmat`, `_for_process` and `_for_task`;
+  `kernel_ipc_shm_record_mapping_for_process` and `_for_task`;
+  `kernel_ipc_shm_lookup_mapping_for_task`; `kernel_ipc_shmdt_addr`, its
+  `_for_process` and `_for_task`; `kernel_ipc_shmdt_for_process` and
+  `_for_task`; `kernel_ipc_shm_read_chunk` and `_write_chunk`; and
+  `kernel_shared_mapping_sysv_track`, `_sync_segment`, `_publish_mapping` and
+  `_drop_mapping`.
+- `kernel_thread_create` and `kernel_take_vfork_slot` return a slot whose
+  memory exists and is clear. The host used to grow and clear it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

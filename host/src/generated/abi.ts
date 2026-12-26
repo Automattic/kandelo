@@ -866,7 +866,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 87 as const;
+export const HOST_ADAPTER_VERSION = 88 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -967,15 +967,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_image_request",
   "kernel_initial_exec_commit",
   "kernel_install_host_stdin_pipe",
-  "kernel_ipc_shm_lookup_mapping_for_task",
-  "kernel_ipc_shm_record_mapping_for_process",
-  "kernel_ipc_shm_record_mapping_for_task",
-  "kernel_ipc_shmat_for_process",
-  "kernel_ipc_shmat_for_task",
-  "kernel_ipc_shmdt_addr_for_process",
-  "kernel_ipc_shmdt_addr_for_task",
-  "kernel_ipc_shmdt_for_process",
-  "kernel_ipc_shmdt_for_task",
   "kernel_is_fd_nonblock",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
@@ -1867,6 +1858,8 @@ export const CHANNEL_SCALAR_SLOT_CONTRACTS: Readonly<
   342: { 2: "process-size", },
   343: { 3: "process-address", },
   344: { 1: "process-size", },
+  345: { 1: "process-address", },
+  346: { 0: "process-address", },
   347: { 2: "process-address", },
   350: { 3: "process-size", },
   351: { 2: "process-size", },
@@ -1891,6 +1884,7 @@ export const CHANNEL_RESULT_CONTRACTS: Readonly<
   48: "process-address",
   66: "i64",
   126: "process-address",
+  345: "process-address",
 } as const;
 
 export const PATHCONF_NAMES = {

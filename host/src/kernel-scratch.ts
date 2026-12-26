@@ -209,8 +209,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_group_memory_exec_layout",
   "kernel_group_memory_exec_action",
   "kernel_group_memory_change_validate",
-  "kernel_ipc_shm_read_chunk",
-  "kernel_ipc_shm_write_chunk",
   "kernel_mq_drain_notification",
   "kernel_overlay_activation_codec",
   "kernel_pipe2",
@@ -452,8 +450,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_get_dirfd_path":
     case "kernel_get_fd_path":
     case "kernel_ioctl":
-    case "kernel_ipc_shm_read_chunk":
-    case "kernel_ipc_shm_write_chunk":
     case "kernel_pipe_read":
     case "kernel_pipe_write":
     case "kernel_pick_tcp_listener_target":
@@ -578,8 +574,6 @@ function isKernelScratchExportName(
     case "kernel_handle_guest_io":
     case "kernel_inject_datagram":
     case "kernel_ioctl":
-    case "kernel_ipc_shm_read_chunk":
-    case "kernel_ipc_shm_write_chunk":
     case "kernel_kgpu_complete":
     case "kernel_kgpu_drain":
     case "kernel_mq_drain_notification":

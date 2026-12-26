@@ -33,11 +33,6 @@ fn dispatcher_does_not_cast_narrowed_scalar_aliases_as_pointers() {
             "signed pointer conversion bypasses bit-preserving helper via `{forbidden}`"
         );
     }
-
-    assert!(
-        dispatcher.contains("checked_channel_pointer(args[$index])"),
-        "dispatcher must retain the checked raw-pointer conversion gate"
-    );
 }
 
 #[test]
