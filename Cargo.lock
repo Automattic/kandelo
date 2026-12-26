@@ -817,8 +817,10 @@ name = "host-native"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fork-resume",
  "runtime-core",
  "wasm-posix-shared",
+ "wasmparser 0.247.0",
  "wasmtime",
 ]
 

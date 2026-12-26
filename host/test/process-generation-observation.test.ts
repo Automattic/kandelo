@@ -161,7 +161,7 @@ function mainListener(process: object, worker: MockWorkerHandle, observations: P
     kernel: () => ({ sharedLibraries: { listen() {} } }) as never,
     current: pid => pid === 41 ? process : undefined,
     intentionallyTerminated: new WeakSet(), programs: { hasEnded: () => false, async failed() {} },
-    observations, vforkPhase: () => undefined, traceVfork() {}, handleVmInterruptTimer() {},
+    observations, traceVfork() {}, handleVmInterruptTimer() {},
     dispatchForkHostImport() {}, reportDiagnostic() {},
   }).listen(worker, 41);
 }

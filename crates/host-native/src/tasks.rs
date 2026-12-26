@@ -35,6 +35,8 @@ pub struct Parked {
 /// Where a thread starts.
 pub enum Start {
     Main(Startup),
+    /// Where its parent forked.
+    Forked(crate::forks::Child),
     Thread {
         /// An index into the program's function table.
         function: u32,

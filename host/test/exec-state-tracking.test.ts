@@ -366,10 +366,6 @@ describe("exec host-state transition", () => {
           ["7:256", 11],
           ["8:0", 8],
         ]),
-        threadForkContexts: new Map([
-          ["7:256", { fnPtr: 1, argPtr: 2 }],
-          ["8:0", { fnPtr: 3, argPtr: 4 }],
-        ]),
       });
       const parkedMain = worker.parkedChannelCompletions.get(mainChannel);
       worker.parkedChannelCompletions.delete(mainChannel);
@@ -405,8 +401,6 @@ describe("exec host-state transition", () => {
       expect(worker.deferredStoppedChannels.has(otherChannel)).toBe(true);
       expect(worker.channelTids.has("7:256")).toBe(false);
       expect(worker.channelTids.get("8:0")).toBe(8);
-      expect(worker.threadForkContexts.has("7:256")).toBe(false);
-      expect(worker.threadForkContexts.has("8:0")).toBe(true);
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
@@ -953,10 +947,7 @@ describe("exec host-state transition", () => {
       ),
     });
 
-    expect(worker.shouldLaunchPendingChild(8)).toBe(false);
-    expect(worker.shouldLaunchPendingChild(9)).toBe(true);
-    expect(worker.shouldLaunchPendingChild(10)).toBe(false);
-    expect(worker.shouldLaunchPendingChild(11)).toBe(false);
+    for (const pid of [8, 9, 10, 11]) worker.finalizePendingChildTermination(pid);
     expect(getParentPid).toHaveBeenCalledWith(8);
     expect(onExit).toHaveBeenCalledWith(8, 137);
     expect(listenerClose.get(8)).toHaveBeenCalledOnce();

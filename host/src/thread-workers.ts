@@ -172,7 +172,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     // Until the channel is attached, the kernel worker takes the slot back
     // when this fails. From then on it is ours to give back.
     await whileCurrent(
-      () => kernel.attachThreadChannel(attachment, slot.channelOffset, slot.byteLength),
+      () => kernel.attachThreadChannel(attachment, slot.channelOffset),
       "clone attachment",
     );
 

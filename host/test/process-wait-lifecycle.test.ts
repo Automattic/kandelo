@@ -584,7 +584,6 @@ describe("Rust-owned process wait lifecycle", () => {
     worker.pendingPipeWriters = new Map();
     worker.socketTimeoutTimers = new Map();
     worker.channelTids = new Map([["7:256", 99]]);
-    worker.threadForkContexts = new Map([["7:256", { fnPtr: 1, argPtr: 2 }]]);
 
     worker.removeChannel(7, 256);
 
@@ -592,7 +591,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.processes.get(7).channels).toEqual([]);
     expect(worker.activeChannels).toEqual([]);
     expect(worker.channelTids.has("7:256")).toBe(false);
-    expect(worker.threadForkContexts.has("7:256")).toBe(false);
   });
 
   it.each(["channel", "process"] as const)(
@@ -1341,10 +1339,6 @@ describe("Rust-owned process wait lifecycle", () => {
       [`${pid}:0`, 1001],
       [`${otherPid}:0`, 2001],
     ]);
-    worker.threadForkContexts = new Map([
-      [`${pid}:0`, { fnPtr: 1, argPtr: 2 }],
-      [`${otherPid}:0`, { fnPtr: 3, argPtr: 4 }],
-    ]);
     worker.processes = new Map([
       [pid, { channels: [channel], memory, source: memory }],
       [otherPid, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
@@ -1356,9 +1350,6 @@ describe("Rust-owned process wait lifecycle", () => {
 
     expect(Array.from(worker.channelTids.entries())).toEqual([
       [`${otherPid}:0`, 2001],
-    ]);
-    expect(Array.from(worker.threadForkContexts.entries())).toEqual([
-      [`${otherPid}:0`, { fnPtr: 3, argPtr: 4 }],
     ]);
     expect(worker.processes.has(pid)).toBe(false);
     expect(worker.activeChannels).toEqual([otherChannel]);
@@ -1610,7 +1601,6 @@ describe("Rust-owned process wait lifecycle", () => {
     ]);
     worker.activeChannels = [mainChannel, threadChannel];
     worker.channelTids = new Map([["10:1024", 77]]);
-    worker.threadForkContexts = new Map([["10:1024", { fnPtr: 1, argPtr: 2 }]]);
     worker.finalizeThreadExit(10, 77, threadChannel.channelOffset);
 
     // `1`: this thread really ran, so the kernel stores 0 at the clear-TID
@@ -1621,7 +1611,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.processes.get(10).channels).toEqual([mainChannel]);
     expect(worker.activeChannels).toEqual([mainChannel]);
     expect(worker.channelTids.has("10:1024")).toBe(false);
-    expect(worker.threadForkContexts.has("10:1024")).toBe(false);
   });
 
   it.each([

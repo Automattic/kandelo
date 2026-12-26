@@ -4048,6 +4048,10 @@ fn render_ts_module() -> String {
         "export const PROCESS_LAYOUT_RECORD_BYTES = {} as const;\n",
         shared::process_layout_contract::RECORD_BYTES
     ));
+    out.push_str(&format!(
+        "export const FORK_LAUNCH_RECORD_BYTES = {} as const;\n",
+        shared::fork_launch_contract::RECORD_BYTES
+    ));
     out.push('\n');
 
     out.push_str(&format!(
@@ -5569,6 +5573,7 @@ fn thread_slot_contract() -> Value {
     json!({
         "record_bytes": contract::RECORD_BYTES,
         "launch_record_bytes": contract::LAUNCH_RECORD_BYTES,
+        "fork_launch_record_bytes": shared::fork_launch_contract::RECORD_BYTES,
     })
 }
 
@@ -8401,6 +8406,7 @@ fn program_control() -> Value {
             "memoryCollected": fact::MEMORY_COLLECTED,
             "content": fact::CONTENT, "imageTried": fact::IMAGE_TRIED,
             "prepared": fact::PREPARED, "started": fact::STARTED,
+            "returned": fact::RETURNED,
         },
         "effects": {
             "recordFailure": effect::RECORD_FAILURE, "publishExit": effect::PUBLISH_EXIT,
@@ -8415,6 +8421,7 @@ fn program_control() -> Value {
             "awaitContent": effect::AWAIT_CONTENT, "child": effect::CHILD,
             "tryImage": effect::TRY_IMAGE, "prepare": effect::PREPARE,
             "start": effect::START, "drop": effect::DROP,
+            "fork": effect::FORK, "contain": effect::CONTAIN,
         },
         "reasons": { "exited": reason::EXITED, "failed": reason::FAILED, "abandoned": reason::ABANDONED, "replaced": reason::REPLACED },
         "fences": { "noneYet": fence::NONE_YET, "proven": fence::PROVEN, "never": fence::NEVER },

@@ -1,0 +1,1 @@
+**`vfork` returns sooner in Node.** `fork` and `vfork` now run in the kernel, and the host only copies the memory and starts the child's Worker. A `vfork` whose child exits at once takes a fifth less time in Node; `fork`, and `vfork` in browsers, take as long as before. [How fork works](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#fork)

@@ -45,10 +45,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_clear_fork_child: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_create_process_with_stdio: {
       parameters: [i32, i32, i32],
       result: i32,
@@ -125,12 +121,8 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_fork_process: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_fork_launch_errno: {
-      parameters: [i32, i32],
+    kernel_fork_launch: {
+      parameters: [i64, pointer, i32],
       result: i32,
     },
     kernel_ftruncate: {
@@ -449,6 +441,10 @@ function signatures(
     },
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
     kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
+    kernel_launch_fork: {
+      parameters: [i32, i32, i32, i64, i64],
+      result: i64,
+    },
     kernel_launch_first: { parameters: [i32, pointer, pointer], result: i32 },
     kernel_exec_request_caller: { parameters: [i32, i32], result: i32 },
     kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
@@ -489,10 +485,6 @@ function signatures(
     kernel_remove_process: {
       parameters: [i32],
       result: i32,
-    },
-    kernel_reserve_host_region_at: {
-      parameters: [i32, pointer, pointer],
-      result: pointer,
     },
     kernel_rootfs_rename_file: {
       parameters: [pointer, i32, pointer, i32],
@@ -603,10 +595,6 @@ function signatures(
       result: i32,
     },
     kernel_take_process_timer_cleanup: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_take_vfork_slot: {
       parameters: [i32, pointer, i32],
       result: i32,
     },

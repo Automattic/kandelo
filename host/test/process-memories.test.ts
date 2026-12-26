@@ -171,11 +171,15 @@ describe("the kernel's answers", () => {
         return new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
       },
     });
-    (await memories.fresh(request(1))).release();
+    const first = await memories.fresh(request(1));
+    const { memory } = first;
+    first.release();
     refusing = true;
     const wanted = memories.fresh(request(1));
     setTimeout(() => { refusing = false; }, 120);
     (await wanted).release();
+    // Used here so that it is not collected before.
+    expect(memory.buffer.byteLength).toBeGreaterThan(0);
     driver.closeMemories();
   });
 });

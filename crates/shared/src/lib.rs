@@ -274,6 +274,16 @@ pub mod thread_slot_contract {
     pub const LAUNCH_RECORD_BYTES: u32 = 96;
 }
 
+/// What a host needs to start a `fork` child (`runtime_core::fork_start`):
+/// eight little-endian u64 values. They are the address of the stack its
+/// parent saved; 1 if that stack begins at a thread's start routine, then the
+/// routine and its argument; for `vfork` the address and length of the slot
+/// that the child works in, and what its parent asked it to keep free there:
+/// the bytes of the frame prefixes and of the scratch space.
+pub mod fork_launch_contract {
+    pub const RECORD_BYTES: u32 = 64;
+}
+
 /// Host/kernel selectors for one atomic argv/environment replacement.
 ///
 /// These values cross the Wasm export boundary. Keep TypeScript consumers on
@@ -3114,7 +3124,9 @@ pub mod abi {
     /// 90: the kernel runs `execve`, `execveat` and the first program of a
     ///     process in the same way (`kernel_launch_exec`,
     ///     `kernel_launch_first`).
-    pub const HOST_ADAPTER_VERSION: u32 = 90;
+    /// 91: the kernel runs `fork` and `vfork` (`kernel_launch_fork`), and
+    ///     decides when a `vfork` parent goes on.
+    pub const HOST_ADAPTER_VERSION: u32 = 91;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3280,8 +3292,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_target_layout"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
-        HostAdapterKernelExport::required("kernel_fork_launch_errno"),
-        HostAdapterKernelExport::required("kernel_fork_process"),
+        HostAdapterKernelExport::required("kernel_fork_launch"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
         HostAdapterKernelExport::required("kernel_get_cwd"),
@@ -3332,6 +3343,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_launch_exec"),
         HostAdapterKernelExport::required("kernel_launch_first"),
+        HostAdapterKernelExport::required("kernel_launch_fork"),
         HostAdapterKernelExport::required("kernel_launch_spawn"),
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
@@ -3370,7 +3382,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
-        HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
@@ -3415,7 +3426,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
-        HostAdapterKernelExport::required("kernel_take_vfork_slot"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
         HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),

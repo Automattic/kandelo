@@ -19,11 +19,13 @@ import type { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import type { ForkExternrefGeneration } from "./fork-reference-broker";
 import { ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, waitForForkReplayRetirement } from "./fork-replay-gate";
-import { PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, type ProcessForkMode } from "./generated/abi";
+import {
+  PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE, PROGRAM_CONTROL,
+} from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import {
   CAPTURED_STDIO, TERMINAL_STDIO,
-  type CentralizedKernelWorker, type ForkBorrowedReplayWorkspace, type ForkContinuationContext,
+  type CentralizedKernelWorker, type ForkLaunch,
 } from "./kernel-worker";
 import type { LibraryImage } from "./library-image";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
@@ -32,13 +34,12 @@ import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { prepareChannel } from "./process-memory-views";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
-import type { createProcessLifecycle, ProcessGenerationOwnership, VforkWorkspaceOwnership } from "./process-lifecycle";
+import type { createProcessLifecycle, ProcessGenerationOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus, signalExitStatus } from "./trap-signals";
-import { VforkAddressSpaceBusyError, type VforkLifetime, type VforkLifetimeCoordinator, type VforkLifetimeDisposition } from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { WorkerHandle } from "./worker-adapter";
 import type { CentralizedWorkerInitMessage } from "./worker-protocol";
@@ -46,13 +47,7 @@ import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQu
 
 const EIO = 5;
 const EAGAIN = 11;
-const EOPNOTSUPP = 95;
-
-interface ForkReplayContext {
-  fnPtr: number;
-  argPtr: number;
-  forkBufAddr: number;
-}
+const ENOMEM = 12;
 
 /** One image of a process and the Worker that runs it. */
 export interface LaunchedImage extends ProcessGenerationOwnership {
@@ -76,10 +71,9 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   externrefGeneration: ForkExternrefGeneration;
   /** Whether this image ever started a thread. */
   threaded?: boolean;
-  /** Non-_start continuation root inherited from a pthread fork until exec. */
-  forkReplayContext?: ForkReplayContext;
-  /** Parent-owned control slot borrowed only until exact exec/exit teardown. */
-  vforkWorkspace?: VforkWorkspaceOwnership;
+  /** The launch by which this `vfork` child runs on its parent's memory, until
+   * it execs or ends. */
+  borrows?: number;
 }
 
 /** A program that an embedder asks for: a file of the machine, or bytes. */
@@ -113,7 +107,6 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   grouped(): GroupedSessionRuntime | undefined;
   readonly programs: ProgramDriver<Image>;
   readonly threads: ThreadWorkers<Image>;
-  readonly vforkLifetimes: VforkLifetimeCoordinator<Image>;
   readonly externrefs: ForkExternrefProcessOwner;
   readonly forkHostImports: ForkHostImportOwnerRuntime;
   readonly timers: VmInterruptTimerManager<Image>;
@@ -161,13 +154,13 @@ const START_FAULTS: Partial<Record<StartKind, readonly [variable: string, messag
 };
 
 /** The errno of a step that failed. Only an unexpected failure is news. */
-function launchErrno(error: unknown): number {
+function launchErrno(error: unknown, unexpected = EIO): number {
   if (error instanceof PreparedExecTargetError || error instanceof ProcessMemoryRefusedError) return error.errno;
   if (error instanceof GroupedLaunchRefusal) return error.errno;
   if (!isProcessMemoryCreatorAdmissionClosed(error)) {
     console.error(`[kernel-worker] a launch failed: ${formatHostErrorDiagnostic(error)}`);
   }
-  return EIO;
+  return error instanceof ForkReplayWorkerStartupError ? EAGAIN : unexpected;
 }
 
 /** What a new Worker runs, and where. */
@@ -186,7 +179,7 @@ interface Start {
   /** What only this kind of start tells its Worker. */
   readonly init: Partial<CentralizedWorkerInitMessage>;
   /** What only this kind of start keeps. */
-  readonly keep?: Pick<LaunchedImage, "startupPermit" | "forkReplayContext" | "vforkWorkspace">;
+  readonly keep?: Pick<LaunchedImage, "startupPermit" | "borrows">;
 }
 
 type Child<Image> = Prepared<Image> & { readonly externrefs: ForkExternrefGeneration };
@@ -247,6 +240,20 @@ interface KernelLaunch<Image> {
   fresh?: FreshProcessMemory;
   /** Lets the machine shut down again. */
   release?: () => void;
+  forked?: Forked<Image>;
+}
+
+/** A `fork` or `vfork` child, which goes on in its parent's program. */
+interface Forked<Image> {
+  readonly parent: Image;
+  /** Holds the child in the call that it returns from. */
+  readonly replay: ForkReplayGateCoordinator;
+  child?: Child<Image>;
+  /** Whether the child can have used the memory of its parent, as far as it is
+   * not its own. */
+  touched?: boolean;
+  /** Why nobody knows whether it still does. */
+  unproven?: unknown;
 }
 
 export class ProgramLauncher<Image extends LaunchedImage> {
@@ -418,11 +425,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", image);
   }
 
-  /** What every fork and spawn child asks before each step that yielded. */
-  #mayLaunch(pid: number): Promise<boolean> {
-    return retryKernelEntryResult(() => this.#kernel.shouldLaunchPendingChild(pid));
-  }
-
   // ── The first program ─────────────────────────────────────────────────────
 
   /** Start a program that the embedder asked for, and return its pid. Takes
@@ -589,6 +591,12 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       programs.launching(pid);
       return;
     }
+    if (kind === EFFECT.contain) {
+      const { forked } = this.#launches.get(id)!;
+      this.#launches.delete(id);
+      void this.#contain(forked!, pid, a);
+      return;
+    }
     if (kind === EFFECT.tryImage) {
       return answer(FACT.imageTried, () => this.#kernel.bindMemoryGroupProgram(pid, b, a));
     }
@@ -609,12 +617,26 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       }
       throw new Error(`Effect ${kind} for unknown launch ${id}`);
     }
-    if (kind === EFFECT.prepare) {
+    if (kind === EFFECT.fork) {
+      const forking = launch;
+      void programs.answered().then(() => a === PROCESS_FORK_MODE_VFORK ? this.#vfork(id, forking) : this.#fork(id, forking))
+        .then((stands) => stands ? 0 : undefined, (error) => launchErrno(error, ENOMEM))
+        // A `vfork` child that ran and did not get there gives the memory
+        // back when it is gone. That says it all.
+        .then((errno) => { if (errno !== undefined) programs.launchFact({ kind: FACT.prepared, program: id, a: errno }); });
+    } else if (kind === EFFECT.prepare) {
       const preparing = launch;
       answer(FACT.prepared, () => this.#prepareLaunch(preparing, b, a, c !== 0).catch((error) => {
         preparing.error = error;
         throw error;
       }));
+    } else if (kind === EFFECT.start && launch.forked) {
+      // Only this lets the child leave the call. One that ended in the
+      // meantime has no use for it.
+      const { replay, child } = launch.forked;
+      if (replay.currentPhase === "ready") replay.commit();
+      if (child!.image.borrows === undefined) this.#launches.delete(id);
+      launch.release?.();
     } else if (kind === EFFECT.start && c === 1) {
       this.#launches.delete(id);
       void this.#startReplacement(launch, a, b === 1);
@@ -635,7 +657,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (launch.first) {
         launch.fresh?.memoryLease.release();
         launch.first.reject(launch.error ?? b);
-      } else if (a === DROP.stays) void this.#dropReplacement(launch, b);
+      } else if (a === DROP.stays) void this.#dropReplacement(launch);
       else void this.#dropLaunch(launch, a === DROP.removed);
     } else {
       throw new Error(`Unknown effect ${kind} for launch ${id}`);
@@ -644,7 +666,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   async #prepareLaunch(launch: KernelLaunch<Image>, request: number, target: number, grouped: boolean): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
-    const { pid, parentPid, first, old, leaves } = launch;
+    const { pid, parentPid, first, leaves } = launch;
     if (first) {
       // The embedder's request keeps the machine up, and `first` connects
       // what a group needs before it starts anything there.
@@ -663,11 +685,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     if (grouped && leaves) {
       launch.place = await kernel.prepareGroupedExec(pid, request, target);
       return;
-    }
-    // A vfork child borrows its parent's address space; the kernel admits none
-    // to a group.
-    if (grouped && old && host.vforkLifetimes.isActiveBorrower(old)) {
-      throw new PreparedExecTargetError("a vfork child cannot join a memory group", EOPNOTSUPP);
     }
     if (!grouped) launch.fresh = await this.#makeMemory(pid, "exec", program.layout, program.argv);
     if (leaves) return;
@@ -731,15 +748,17 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** The program will not start. Its process is gone if `removed`; otherwise it
    * ended, and its parent waits for it. */
-  async #dropLaunch({ pid, parentPid, fresh, release }: KernelLaunch<Image>, removed: boolean): Promise<void> {
+  async #dropLaunch({ pid, parentPid, fresh, release, forked }: KernelLaunch<Image>, removed: boolean): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     try {
       fresh?.memoryLease.release();
       if (removed) {
         await host.programs.enterKernel(() => kernel.deactivateProcess(pid));
         host.childTakenBack(pid);
+      } else if (forked?.child) {
+        await this.#endedUnstarted(pid, forked.child.image);
       } else {
-        host.childStarts(parentPid!, pid);
+        if (!forked) host.childStarts(parentPid!, pid);
         await host.programs.enterKernel(() => kernel.finalizePendingChildTermination(pid));
       }
     } catch (error) {
@@ -752,16 +771,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   // ── exec ──────────────────────────────────────────────────────────────────
 
   /** The program will not replace the one that runs. */
-  async #dropReplacement({ pid, old, fresh, place, release }: KernelLaunch<Image>, errno: number): Promise<void> {
-    const host = this.#host;
+  async #dropReplacement({ pid, fresh, place, release }: KernelLaunch<Image>): Promise<void> {
     try {
       fresh?.memoryLease.release();
       await place?.rollback();
-      if (old && host.images.get(pid) === old && host.vforkLifetimes.isActiveBorrower(old)) {
-        // A failed exec returns to the borrowing child. POSIX does not let that
-        // release the parent; only a later successful exec or _exit does.
-        host.vforkLifetimes.noteFailedExec(old, errno);
-      }
     } catch (error) {
       console.error(`[kernel-worker] giving up an exec of pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
     } finally {
@@ -825,12 +838,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     host.exited(pid, status);
   }
 
-  /** A vfork child that execs or ends gives the parent's memory back. */
-  #releaseParent(borrower: Image, exact: boolean, reason: "exec" | "trap", cause: unknown): void {
-    if (this.#host.vforkLifetimes.phaseForChild(borrower) === undefined) return;
-    this.#host.lifecycle.completeVforkGenerationTeardown(borrower, exact, reason, cause);
-  }
-
   /** Finish the exec of an image whose Worker the kernel may have refused. */
   async #handOver(pid: number, prepared: Prepared<Image>, hooks: StartHooks): Promise<"running" | "dead"> {
     const outcome = await this.#run(pid, prepared, hooks);
@@ -845,11 +852,9 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
     const { memory, memoryLease, layout } = fresh!;
     const { ptrWidth, channelOffset } = layout;
-    const borrows = host.vforkLifetimes.isActiveBorrower(old);
     let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
-    let registered = false, published = false, released = false, exact = false;
-    const unproven = () => new Error(`vfork child ${pid} exec retired without an exact old-memory fence`);
+    let registered = false, published = false, released = false;
     try {
       const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
       externrefs = host.externrefs.replaceGeneration(old.externrefGeneration);
@@ -881,19 +886,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       host.threads.forgetModule(pid);
       host.publish(pid, image);
       published = true;
-      ({ exact } = await host.programs.succeeded(pid, old));
+      await host.programs.succeeded(pid, old);
       // The Worker of the old image had its own listeners.
       host.listen(worker, pid);
       const outcome = await this.#handOver(pid, prepared, {
-        started: () => { if (borrows) this.#releaseParent(old, exact, "exec", unproven()); },
-        failed: (error) => {
-          if (borrows) this.#releaseParent(old, exact, "trap", error);
-          return host.failStart(pid, worker, "exec post-commit transition", error);
-        },
+        failed: (error) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
       if (outcome === "dead") {
         const signal = await retryKernelEntryResult(() => kernel.finalizeExecHandoffTermination(pid));
-        if (borrows) this.#releaseParent(old, exact, "exec", unproven());
         await host.programs.exited(
           pid, signal > 0 ? signalExitStatus(signal) : 0, signal > 0 ? "signal" : "exit", image);
       }
@@ -909,10 +909,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       if (prepared && !published) await host.endWorker(prepared.worker);
       // Its Worker was never started.
       if (!published && !released) await host.programs.abandoned(pid, { memory, memoryLease });
-      if (published) {
-        ({ exact } = await host.programs.succeeded(pid, old));
-        if (borrows) this.#releaseParent(old, exact, "trap", error);
-      }
+      if (published) await host.programs.succeeded(pid, old);
       this.#execFailed(pid, error);
     }
   }
@@ -1021,302 +1018,273 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
-  // ── fork ──────────────────────────────────────────────────────────────────
+  // ── fork and vfork ────────────────────────────────────────────────────────
 
   /**
-   * What a child of `parent` takes over, and where it goes on. The parent's
-   * calling thread waits in `fork` meanwhile.
+   * What the child of `parent` takes over, and where it goes on. The parent's
+   * calling thread waits meanwhile.
    */
   #child(
-    kind: "fork" | "vfork", childPid: number, parent: Image, continuation: ForkContinuationContext,
+    kind: "fork" | "vfork", pid: number, parent: Image, { continuation, root }: ForkLaunch,
     place: Pick<Start, "memoryLease" | "channelOffset" | "secureExec">,
     replay: ForkReplayGateCoordinator, init: Partial<CentralizedWorkerInitMessage>, keep: Start["keep"] = {},
   ): Child<Image> {
     const host = this.#host;
     const { programBytes, programModule, layout, argv } = parent;
-    const { forkBufAddr } = continuation;
-    const forkReplayContext = continuation.kind === "thread"
-      ? { fnPtr: continuation.fnPtr, argPtr: continuation.argPtr, forkBufAddr }
-      : parent.forkReplayContext && { ...parent.forkReplayContext, forkBufAddr };
     const { generation: externrefs } = host.externrefs.forkGenerationFromContinuation(
-      parent.externrefGeneration, childPid, parent.memory, parent.ptrWidth, forkBufAddr);
+      parent.externrefGeneration, pid, parent.memory, parent.ptrWidth, continuation);
     const prepared = this.#prepare({
-      kind, pid: childPid, programBytes, programModule, layout, argv, externrefs, ...place,
+      kind, pid, programBytes, programModule, layout, argv, externrefs, ...place,
       libraries: kind === "vfork"
         // It runs on the parent's memory and loader state.
         ? parent.libraries
         : this.#kernel.sharedLibraries.forFork(programModule, parent.libraries),
       init: {
         isForkChild: true,
-        forkBufAddr,
+        forkBufAddr: continuation,
         forkReplayGate: replay.gate,
-        forkChildThreadFnPtr: forkReplayContext?.fnPtr,
-        forkChildThreadArgPtr: forkReplayContext?.argPtr,
+        forkChildThreadFnPtr: root?.function,
+        forkChildThreadArgPtr: root?.argument,
         ...init,
       },
-      keep: { ...keep, forkReplayContext },
+      keep,
     });
     return { ...prepared, externrefs };
   }
 
-  /** Register a child's memory, and share with it what the parent shares. */
-  async #registerChild(
-    parentPid: number, childPid: number, memory: WebAssembly.Memory, channelOffset: number,
-    options: Parameters<CentralizedKernelWorker["registerProcess"]>[3],
-  ): Promise<void> {
-    await retryKernelEntryResult(() => this.#kernel.registerProcess(childPid, memory, [channelOffset], options));
-    await retryKernelEntryResult(() => this.#kernel.inheritProcessSharedMappings(parentPid, childPid));
+  /** The program that waits in `fork`, unless another thread of it execed. */
+  #forkingParent({ pid, parentPid }: KernelLaunch<Image>, mode: number): Image {
+    const host = this.#host;
+    host.childStarts(parentPid!, pid);
+    host.lifecycle.traceVforkMechanism("dispatch", `mode=${mode} parent=${parentPid} child=${pid}`);
+    const parent = host.images.get(parentPid!);
+    if (parent === undefined) throw new Error(`Pid ${parentPid} ended while it forked`);
+    return parent;
   }
 
-  /** Start the child of a `fork`. Resolves once it stands where its parent
-   * forked, or with no channel if it ended first. */
-  async fork(
-    parentPid: number, childPid: number, mode: ProcessForkMode, parentMemory: WebAssembly.Memory,
-    continuation: ForkContinuationContext,
-  ): Promise<number[]> {
+  /** Register a child's memory, and share with it what the parent shares. */
+  async #registerChild(
+    { pid, parentPid }: KernelLaunch<Image>, memory: WebAssembly.Memory, channelOffset: number,
+    options: Parameters<CentralizedKernelWorker["registerProcess"]>[3],
+  ): Promise<{ secureExec: boolean }> {
+    const kernel = this.#kernel;
+    await retryKernelEntryResult(() => kernel.registerProcess(pid, memory, [channelOffset], options));
+    await retryKernelEntryResult(() => kernel.inheritProcessSharedMappings(parentPid!, pid));
+    return { secureExec: await retryKernelEntryResult(() => kernel.processSecureExec(pid)) };
+  }
+
+  /** Whether the child ended while its Worker could not run yet, as a stopped
+   * one can. Its parent then waits for it. */
+  async #endedOnTheWay({ pid, forked }: KernelLaunch<Image>): Promise<boolean> {
+    if (!forked!.child || await retryKernelEntryResult(() => this.#kernel.isProcessExecutionActive(pid))) return false;
+    await this.#endedUnstarted(pid, forked!.child.image);
+    return true;
+  }
+
+  /** Give back what the launch of a child made. */
+  async #abandonForked({ pid, forked }: KernelLaunch<Image>, made: ProcessGenerationOwnership, error: unknown): Promise<void> {
+    const host = this.#host;
+    const { replay, child } = forked!;
+    replay.cancel(error);
+    child?.hostImports.close();
+    if (child) child.image.borrows = undefined;
+    await host.programs.abandoned(pid, child?.image ?? made);
+    if (child) host.externrefs.releaseGeneration(child.externrefs);
+  }
+
+  /** Make the child of a `fork`. Resolves once it stands where its parent
+   * forked, or has ended. */
+  async #fork(id: number, launch: KernelLaunch<Image>): Promise<boolean> {
     const host = this.#host, kernel = this.#kernel;
-    host.programs.launching(childPid);
-    const parent = host.images.get(parentPid);
-    if (parent?.memory !== parentMemory) throw new Error(`Unknown parent generation for pid ${parentPid}`);
+    const { pid, parentPid } = launch;
+    launch.release = host.admit("a fork process Worker");
+    const parent = this.#forkingParent(launch, PROCESS_FORK_MODE_FORK);
+    const details = await retryKernelEntryResult(() => kernel.forkLaunch(id));
     await host.startDelay();
     const before = host.tracing() ? host.memories().live : undefined;
     // The calling thread stays parked in fork while this waits for room. The
     // child owns its copy before the next yield: an exec by another thread can
     // replace the parent's image from then on.
-    const memoryLease = await host.memories().forkClone(parentMemory, parent.ptrWidth, parent.layout.maximumPages, () => {
-      if (host.images.get(parentPid) !== parent) throw new Error(`Pid ${parentPid} replaced its image while it forked`);
+    const memoryLease = await host.memories().forkClone(parent.memory, parent.ptrWidth, parent.layout.maximumPages, () => {
+      if (host.images.get(parentPid!) !== parent) throw new Error(`Pid ${parentPid} replaced its image while it forked`);
     });
     const { memory } = memoryLease;
     if (before) {
       host.lifecycle.traceVforkMechanism("fork_prepared",
-        `mode=${mode} parent=${parentPid} child=${childPid} memory_identity=${
-          memory === parentMemory ? "same" : "distinct"} live_memory_delta=${host.memories().live.memories - before.memories}`);
+        `mode=${PROCESS_FORK_MODE_FORK} parent=${parentPid} child=${pid} memory_identity=${
+          memory === parent.memory ? "same" : "distinct"} live_memory_delta=${host.memories().live.memories - before.memories}`);
     }
     const { channelOffset } = parent.layout;
-    const replay = new ForkReplayGateCoordinator(`fork child pid=${childPid}`);
-    let child: Child<Image> | undefined;
-    let ended = false;
+    const replay = new ForkReplayGateCoordinator(`fork child pid=${pid}`);
+    const forked: Forked<Image> = launch.forked = { parent, replay };
     try {
-      if (!await this.#mayLaunch(childPid)) {
-        memoryLease.release();
-        return [];
-      }
       prepareChannel(memory, channelOffset);
-      await this.#registerChild(parentPid, childPid, memory, channelOffset,
-        { ptrWidth: parent.ptrWidth, inheritedThreadSlot: continuation.slot });
-      const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(childPid));
-      const { image, worker, hostImports } = child = this.#child("fork", childPid, parent, continuation,
+      const { secureExec } = await this.#registerChild(launch, memory, channelOffset, { ptrWidth: parent.ptrWidth });
+      if (!await retryKernelEntryResult(() => kernel.isProcessExecutionActive(pid))) {
+        await this.#abandonForked(launch, { memory, memoryLease }, new Error(`Fork child ${pid} ended`));
+        return true;
+      }
+      const { image, worker } = forked.child = this.#child("fork", pid, parent, details,
         { memoryLease, channelOffset, secureExec }, replay, {
-          forkMode: mode,
+          forkMode: PROCESS_FORK_MODE_FORK,
           // A vfork child's capture root lives in its own slot, not the copied
           // process anchor (which still names the parked parent's root).
-          forkLaunchRootFromCaller: host.vforkLifetimes.isActiveBorrower(parent),
+          forkLaunchRootFromCaller: parent.borrows !== undefined,
         });
-      const current = () => host.images.get(childPid) === image;
-      host.publish(childPid, image);
-      observeForkReplayWorker(replay, worker, childPid, current, true);
-      host.listen(worker, childPid);
-      const outcome = await this.#run(childPid, child, {
+      host.publish(pid, image);
+      observeForkReplayWorker(replay, worker, pid, () => host.images.get(pid) === image, true);
+      host.listen(worker, pid);
+      const outcome = await this.#run(pid, forked.child, {
         // The parent is still parked in fork(): fail the fork itself rather
-        // than return a child that never ran. The rollback below reports this
-        // as a Worker startup failure, which the kernel answers with EAGAIN
-        // (`runtime_core::fork::launch_errno`).
+        // than return a child that never ran.
         refused: (error) => replay.cancel(new ForkReplayWorkerStartupError(
-          `Fork child ${childPid} Worker could not start: ${formatHostErrorDiagnostic(error)}`, { cause: error })),
-        canceled: () => replay.cancel(new Error(`Fork child ${childPid} launch was cancelled before replay readiness`)),
+          `Fork child ${pid} Worker could not start: ${formatHostErrorDiagnostic(error)}`, { cause: error })),
+        canceled: () => replay.cancel(new Error(`Fork child ${pid} launch was cancelled before replay readiness`)),
         failed: () => true,
       });
       if (outcome === "dead") {
-        replay.cancel(new Error(`Fork child ${childPid} exited before Worker launch`));
-        ended = true;
-        await this.#endedUnstarted(childPid, image);
-        return [];
+        replay.cancel(new Error(`Fork child ${pid} exited before Worker launch`));
+        await this.#endedUnstarted(pid, image);
+        return true;
       }
       await replay.waitUntilReady();
-      replay.throwIfCancelled();
-      if (!current()) throw new Error(`Fork child ${childPid} changed generation before replay commit`);
-      const mayLaunch = await this.#mayLaunch(childPid);
-      replay.throwIfCancelled();
-      if (!mayLaunch) {
-        // A fatal signal came between. The child stays waitable.
-        hostImports.close();
-        const signal = await retryKernelEntryResult(() => kernel.finalizePendingChildTermination(childPid));
-        replay.throwIfCancelled();
-        if (signal < 0) throw new Error(`Cannot confirm exited fork child ${childPid} before replay commit`);
-        ended = true;
-        await host.programs.exited(childPid, signal > 0 ? signalExitStatus(signal) : 0, undefined, image);
-        return [];
-      }
-      // Only this lets the child leave the inherited fork import. Resolve
-      // after it, so that the parent cannot see a child that has not proved it
-      // reached the copied activation.
-      replay.commit();
+      return true;
     } catch (error) {
-      if (await waitForForkReplayRetirement(replay, error)) return [];
-      if (ended) throw error;
-      replay.cancel(error);
-      child?.hostImports.close();
-      await host.programs.abandoned(childPid, child?.image ?? { memory, memoryLease });
-      if (child) host.externrefs.releaseGeneration(child.externrefs);
+      if (await waitForForkReplayRetirement(replay, error) || await this.#endedOnTheWay(launch)) return true;
+      await this.#abandonForked(launch, { memory, memoryLease }, error);
       throw error;
     }
-    return [channelOffset];
   }
 
-  // ── vfork ─────────────────────────────────────────────────────────────────
-
   /**
-   * Start the child of a `vfork` in its parent's memory. Resolves when the
-   * child has let go of that memory, by exec or exit. `admitted` is called
-   * once the child is known to the host.
+   * Start the child of a `vfork` in its parent's memory. Resolves once it
+   * stands where its parent called, or to false if it ran but did not get
+   * there. Rejects only while the child cannot have touched the memory.
    */
-  async vfork(
-    parentPid: number, childPid: number, parentMemory: WebAssembly.Memory,
-    continuation: ForkContinuationContext, replayRoom: ForkBorrowedReplayWorkspace, admitted?: () => void,
-  ): Promise<number[]> {
+  async #vfork(id: number, launch: KernelLaunch<Image>): Promise<boolean> {
     const host = this.#host, kernel = this.#kernel;
-    const { vforkLifetimes, lifecycle } = host;
-    const parent = host.images.get(parentPid);
-    if (parent?.memory !== parentMemory) throw new Error(`Unknown parent generation for pid ${parentPid}`);
-    if (vforkLifetimes.hasActiveAddressSpace(parentMemory)) throw new VforkAddressSpaceBusyError();
-    const { prefixBytes, scratchBytes } = replayRoom;
-    if (prefixBytes <= 0 || prefixBytes > FORK_SAVE_BUFFER_SIZE || scratchBytes < 0 || scratchBytes > WASM_PAGE_SIZE) {
-      throw new VforkAddressSpaceBusyError("vfork replay workspace exceeds one host control slot");
-    }
+    const { lifecycle } = host;
+    const { pid, parentPid } = launch;
+    launch.release = host.admit("a vfork process Worker");
+    const parent = this.#forkingParent(launch, PROCESS_FORK_MODE_VFORK);
+    const details = await retryKernelEntryResult(() => kernel.forkLaunch(id));
+    const slot = details.slot!;
+    // The kernel lent the slot to the program that asked.
+    if (host.images.get(parentPid!) !== parent) throw new Error(`Pid ${parentPid} replaced its image while it forked`);
+    const { memory, ptrWidth } = parent;
     const before = host.tracing() ? host.memories().live : undefined;
     const memoryLease = parent.memoryLease.retainAlias();
     const after = before && host.memories().live;
-    let workspace: VforkWorkspaceOwnership;
+    // Its save buffer lies where any thread's does, before its channel.
+    const channelOffset = slot.address + PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE * WASM_PAGE_SIZE;
+    const ownPrefix = channelOffset - FORK_SAVE_BUFFER_SIZE, parentControl = parent.channelOffset - FORK_SAVE_BUFFER_SIZE;
+    const replay = new ForkReplayGateCoordinator(`vfork child pid=${pid}`);
+    const forked: Forked<Image> = launch.forked = { parent, replay };
     try {
-      workspace = await lifecycle.borrowVforkWorkspace(parentPid, parent);
-    } catch (error) {
-      memoryLease.release();
-      throw error;
-    }
-    const { slot } = workspace;
-    const { channelOffset } = slot;
-    const replay = new ForkReplayGateCoordinator(`vfork child pid=${childPid}`);
-    let child: Child<Image> | undefined;
-    let lifetime: VforkLifetime<Image> | undefined;
-    try {
-      kernel.reserveHostRegionAt(childPid, slot.address, slot.byteLength);
-      await this.#registerChild(parentPid, childPid, parentMemory, channelOffset,
-        { ptrWidth: parent.ptrWidth, borrowedAddressSpace: true, inheritedThreadSlot: continuation.slot });
-      const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(childPid));
-      const { image, worker } = child = this.#child("vfork", childPid, parent, continuation,
+      const { secureExec } = await this.#registerChild(
+        launch, memory, channelOffset, { ptrWidth, borrowedAddressSpace: true });
+      if (!await retryKernelEntryResult(() => kernel.isProcessExecutionActive(pid))) {
+        await this.#abandonForked(launch, { memory, memoryLease }, new Error(`Vfork child ${pid} ended`));
+        await retryKernelEntryResult(() => kernel.finalizePendingChildTermination(pid));
+        this.#launches.delete(id);
+        host.programs.launchFact({ kind: PROGRAM_CONTROL.facts.returned, program: id, a: 1 });
+        return false;
+      }
+      const { image, worker } = forked.child = this.#child("vfork", pid, parent, details,
         { memoryLease, channelOffset, secureExec }, replay, {
           forkMode: PROCESS_FORK_MODE_VFORK,
           forkMemoryOwnership: "borrowed",
-          forkOwnerControlAddr: parent.channelOffset - FORK_SAVE_BUFFER_SIZE,
-          forkPrivatePrefixAddr: channelOffset - FORK_SAVE_BUFFER_SIZE,
-          forkPrivatePrefixBytes: prefixBytes,
-          forkScratchAddr: slot.controlOffset,
-          forkScratchBytes: scratchBytes,
-        }, { vforkWorkspace: workspace });
+          forkOwnerControlAddr: parentControl,
+          forkPrivatePrefixAddr: ownPrefix,
+          forkPrivatePrefixBytes: slot.prefixBytes,
+          forkScratchAddr: slot.address,
+          forkScratchBytes: slot.scratchBytes,
+        }, { borrows: id });
       if (before && after) {
         lifecycle.traceVforkMechanism("vfork_prepared",
-          `mode=1 parent=${parentPid} child=${childPid} memory_identity=${image.memory === parentMemory ? "same" : "distinct"
+          `mode=1 parent=${parentPid} child=${pid} memory_identity=${image.memory === memory ? "same" : "distinct"
           } live_memory_delta=${after.memories - before.memories} alias_delta=${after.users - before.users
-          } parent_channel=${parent.channelOffset} child_channel=${channelOffset} `
-          + `owner_control=${parent.channelOffset - FORK_SAVE_BUFFER_SIZE} `
-          + `child_prefix=${channelOffset - FORK_SAVE_BUFFER_SIZE} scratch=${slot.controlOffset} `
+          } parent_channel=${parent.channelOffset} child_channel=${channelOffset} owner_control=${parentControl} `
+          + `child_prefix=${ownPrefix} scratch=${slot.address} `
           + `externref_parent=${parent.externrefGeneration.id} externref_child=${image.externrefGeneration.id}`);
       }
-      const { completion } = lifetime = vforkLifetimes.begin(parentPid, childPid, parent, image);
-      const finish = async () => this.#finishVfork(await completion, image, parentPid);
-      host.publish(childPid, image);
-      // A shutdown can end the child from here on, although this promise keeps
-      // the calling thread waiting.
-      admitted?.();
-      observeForkReplayWorker(replay, worker, childPid, () => host.images.get(childPid) === image);
-      host.listen(worker, childPid);
-      let refused = false;
-      const outcome = await this.#run(childPid, child, {
+      host.publish(pid, image);
+      observeForkReplayWorker(replay, worker, pid, () => host.images.get(pid) === image);
+      host.listen(worker, pid);
+      // A shutdown can end the child from here on, although the parent's call
+      // goes on waiting for it.
+      launch.release();
+      const outcome = await this.#run(pid, forked.child, {
         starting: () => {
-          vforkLifetimes.markChildMayAccessMemory(image);
-          lifecycle.traceVforkMechanism("child_may_access_memory", `parent=${parentPid} child=${childPid}`);
+          forked.touched = true;
+          lifecycle.traceVforkMechanism("child_may_access_memory", `parent=${parentPid} child=${pid}`);
         },
-        // A Worker can come to life before its constructor throws. The child
-        // may then use the memory, and only ending all who use it releases the
-        // parent's parked call.
+        // A Worker can come to life before its constructor throws, and then it
+        // uses the memory.
         refused: (error) => {
-          refused = true;
+          forked.unproven = error;
           replay.cancel(error);
-          vforkLifetimes.requireAddressSpaceContainment(image, error);
-          lifecycle.traceVforkMechanism("worker_start_failed", `parent=${parentPid} child=${childPid}`);
+          lifecycle.traceVforkMechanism("worker_start_failed", `parent=${parentPid} child=${pid}`);
         },
-        canceled: () => replay.cancel(new Error(`Vfork child ${childPid} launch was cancelled`)),
+        canceled: () => replay.cancel(new Error(`Vfork child ${pid} launch was cancelled`)),
         failed: () => true,
-      }).catch((error) => { throw new VforkAddressSpaceBusyError(formatHostErrorDiagnostic(error)); });
+      });
       if (outcome === "dead") {
-        replay.cancel(new Error(`Vfork child ${childPid} exited before Worker launch`));
-        await this.#endedUnstarted(childPid, image);
-        return await finish();
+        replay.cancel(new Error(`Vfork child ${pid} exited before Worker launch`));
+        await this.#endedUnstarted(pid, image);
+        return false;
       }
-      try {
-        await replay.waitUntilReady();
-      } catch {
-        const phase = vforkLifetimes.phaseForChild(image);
-        if (phase === "starting") {
-          await this.#endedUnstarted(childPid, image);
-        } else if (phase === "borrowing" && !refused) {
-          await host.programs.failed(childPid, image, "workerStartupFailed", hostProcessFailureExitStatus("workerStartupFailed"));
-        }
-        return await finish();
-      }
-      if (host.images.get(childPid) !== image) throw new Error(`Vfork child ${childPid} changed generation before replay commit`);
-      if (!await this.#mayLaunch(childPid)) throw new Error(`Vfork child ${childPid} exited before replay commit`);
-      replay.commit();
-      return await finish();
+      await replay.waitUntilReady();
+      return true;
     } catch (error) {
-      if (child && lifetime && vforkLifetimes.phaseForChild(child.image) === "borrowing") {
-        vforkLifetimes.requireAddressSpaceContainment(child.image, error);
-        return this.#finishVfork(await lifetime.completion, child.image, parentPid);
+      if (!forked.touched) {
+        if (await this.#endedOnTheWay(launch)) return false;
+        await this.#abandonForked(launch, { memory, memoryLease }, error);
+        throw error;
       }
-      replay.cancel(error);
-      child?.hostImports.close();
-      await host.programs.abandoned(childPid, child?.image ?? { memory: parentMemory, memoryLease });
-      if (child) host.externrefs.releaseGeneration(child.externrefs);
-      lifecycle.returnVforkWorkspace(workspace);
-      if (child && lifetime) vforkLifetimes.abortBeforeChildStart(child.image, EAGAIN);
-      throw error;
+      const { image } = forked.child!;
+      if (forked.unproven !== undefined) this.memoryReturned(image, false);
+      else await host.programs.failed(pid, image, "workerStartupFailed", hostProcessFailureExitStatus("workerStartupFailed"));
+      return false;
     }
   }
 
-  async #finishVfork(outcome: VforkLifetimeDisposition<Image>, child: Image, parentPid: number): Promise<number[]> {
-    if (outcome.kind === "return-error") {
-      throw new VforkAddressSpaceBusyError(`vfork launch returned errno ${outcome.errno}`);
+  /** `image` is gone. If it was a `vfork` child on its parent's memory, the
+   * kernel now lets the parent go on, unless it is not `exact`: then nobody
+   * knows whether something of the child still uses that memory. */
+  memoryReturned(image: Image, exact: boolean, cause?: unknown): void {
+    const id = image.borrows;
+    if (id === undefined) return;
+    image.borrows = undefined;
+    const { pid, parentPid, forked } = this.#launches.get(id)!;
+    if (exact) {
+      this.#launches.delete(id);
+      const { traceVforkMechanism } = this.#host.lifecycle;
+      traceVforkMechanism("exact_teardown", `child_channel=${image.channelOffset}`);
+      traceVforkMechanism("parent_released", `parent=${parentPid} child=${pid}`);
+    } else {
+      forked!.unproven ??= cause ?? new Error(`vfork child ${pid} ended without an exact Worker quiescence fence`);
     }
-    if (outcome.kind === "contain-address-space") return this.#containVfork(outcome, child, parentPid);
-    // Another thread can exec or exit the parent while the calling one is
-    // parked. Its channel is gone then, and the kernel must see no parent.
-    this.#host.lifecycle.traceVforkMechanism("parent_released", `parent=${parentPid} child=${outcome.childPid}`);
-    return [child.channelOffset];
+    this.#host.programs.launchFact({ kind: PROGRAM_CONTROL.facts.returned, program: id, a: exact ? 1 : 0 });
   }
 
-  /** Nobody knows whether the child still uses the memory: end both. */
-  async #containVfork(
-    { childPid, parentGeneration, cause }: Extract<VforkLifetimeDisposition<Image>, { kind: "contain-address-space" }>,
-    child: Image, parentPid: number,
-  ): Promise<number[]> {
+  /** Nobody knows whether `vfork` child `childPid` still uses the memory of its
+   * parent: end both. `parentPid` is 0 if that runs on other memory by now. */
+  async #contain({ parent, child, unproven }: Forked<Image>, childPid: number, parentPid: number): Promise<void> {
     const host = this.#host;
     const status = hostProcessFailureExitStatus("addressSpaceContained");
     host.lifecycle.reportHostDiagnostic({
-      pid: parentPid, status, source: "vfork address-space containment",
+      pid: parentPid || childPid, status, source: "vfork address-space containment",
       message: `[vfork] containing shared address space after ambiguous child teardown for pid=${childPid}: ${
-        formatHostErrorDiagnostic(cause)}`,
+        formatHostErrorDiagnostic(unproven)}`,
     });
-    for (const [pid, image] of [[childPid, child], [parentPid, parentGeneration]] as const) {
+    const both = [[childPid, child!.image], [parentPid, parent]] as const;
+    for (const [pid, image] of both) {
       if (host.images.get(pid) === image) await host.programs.failed(pid, image, "addressSpaceContained", status);
     }
-    if (host.images.get(childPid) === child || host.images.get(parentPid) === parentGeneration) {
-      const error = new Error(
-        `could not contain ambiguous vfork address space for parent=${parentPid} child=${childPid}`, { cause });
-      host.fatal(error);
-      throw error;
+    if (both.some(([pid, image]) => host.images.get(pid) === image)) {
+      host.fatal(new Error(
+        `could not contain ambiguous vfork address space for parent=${parentPid} child=${childPid}`, { cause: unproven }));
     }
-    // Rejecting would take back childPid, which may already run a new program.
-    // The parked parent image is gone, so nothing can publish into its channel.
-    return [];
   }
 }

@@ -157,6 +157,17 @@ impl ThreadSlots {
         Ok(ThreadSlot { id, address, length, tls_address, tls_length })
     }
 
+    /// The address and length of a slot that is in use.
+    pub fn place(&self, id: u32) -> Option<(usize, usize)> {
+        let &(address, slot_use) = self.used.get(&id)?;
+        Some((address, self.limits?.length_for(slot_use)))
+    }
+
+    /// Whether a `vfork` child has one.
+    pub fn has_vfork_child(&self) -> bool {
+        self.used.values().any(|&(_, slot_use)| slot_use == SlotUse::VforkChild)
+    }
+
     /// Take back a slot that nothing can write to any more.
     pub fn give_back(&mut self, id: u32) -> Result<(), Errno> {
         let (address, slot_use) = self.used.remove(&id).ok_or(Errno::EINVAL)?;

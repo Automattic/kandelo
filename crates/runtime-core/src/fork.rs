@@ -37,15 +37,6 @@ use crate::signal::{PerThreadSignalState, RtSigEntry, SignalAction, SignalHandle
 use crate::socket::SocketTable;
 use crate::terminal::{NCCS, TerminalState, WinSize};
 
-/// Classify a host launch failure after the ordinary fork child is rolled back.
-pub const fn launch_errno(resource_busy: bool, worker_startup_failed: bool) -> Errno {
-    if resource_busy || worker_startup_failed {
-        Errno::EAGAIN
-    } else {
-        Errno::ENOMEM
-    }
-}
-
 const FORK_MAGIC: u32 = 0x464F524B; // "FORK"
 #[cfg(test)]
 const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"
@@ -3459,9 +3450,9 @@ mod tests {
         let written = serialize_fork_state(&proc, &mut buf).unwrap();
         let mut child = deserialize_fork_state(&buf[..written], 42).unwrap();
 
-        // `kernel_fork_process` does not inherit parent dynamic reservations.
+        // A fork does not inherit the parent's dynamic reservations.
         // For fork-from-pthread, the host then retains only the caller slot
-        // with `kernel_reserve_host_region_at`.
+        // (`fork_start::reserve`).
         assert!(child.memory.reserved_regions().is_empty());
         assert_eq!(
             child.memory.reserve_host_region_at(caller, slot_len),

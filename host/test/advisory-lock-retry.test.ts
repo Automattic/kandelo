@@ -30,10 +30,8 @@ describe("advisory-lock test ingress", () => {
     const kernelMemory = createSharedMemory();
     const processMemory = createSharedMemory();
     const channel = createChannel(23, processMemory);
-    const forkProcess = vi.fn(() => 24);
     let worker!: TestWorker;
     let dispatchError: unknown;
-    let forkError: unknown;
     let handleCalls = 0;
     const handleChannel = vi.fn((pointer: number) => {
       handleCalls += 1;
@@ -44,14 +42,6 @@ describe("advisory-lock test ingress", () => {
         } catch (error) {
           dispatchError = error;
         }
-        try {
-          worker.testAuthority.forkKernelProcessForAdvisoryLockTest(
-            channel.pid,
-            channel.pid,
-          );
-        } catch (error) {
-          forkError = error;
-        }
       }
       const view = new DataView(kernelMemory.buffer, pointer);
       view.setBigInt64(CH_RETURN, 0n, true);
@@ -59,7 +49,6 @@ describe("advisory-lock test ingress", () => {
       return 0;
     });
     worker = createWorker({
-      kernel_fork_process: forkProcess,
       kernel_handle_channel: handleChannel,
     }, kernelMemory);
     const state = mutableState(worker);
@@ -85,16 +74,13 @@ describe("advisory-lock test ingress", () => {
     worker.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
 
     expect(dispatchError).toBeInstanceOf(KernelReentrantEntryError);
-    expect(forkError).toBeInstanceOf(KernelReentrantEntryError);
     expect(handleChannel).toHaveBeenCalledOnce();
-    expect(forkProcess).not.toHaveBeenCalled();
 
     // Let the gate's detached-effect/drain microtasks run. Immediate test
     // ingress must reject without retaining either operation for that drain.
     await Promise.resolve();
     await Promise.resolve();
     expect(handleChannel).toHaveBeenCalledOnce();
-    expect(forkProcess).not.toHaveBeenCalled();
   });
 });
 
