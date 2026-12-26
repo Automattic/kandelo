@@ -24,17 +24,46 @@ static void *thread(void *argument)
 
 static int compare(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static int count(struct dl_phdr_info *info, size_t size, void *data) { return ++*(int *)data, 0; }
+
+/* dladdr() tells this library, the program and neither of them apart. */
+int library_table[4] = {1, 2, 3, 4};
+static int library_private[4] = {5, 6, 7, 8};
+int run(void);
+static int check_dladdr(void *program)
+{
+    static int zero[1024];
+    Dl_info info;
+    if (!dladdr((void *)run, &info) || strncmp(info.dli_fname, "/usr/lib/library", 16) ||
+        !info.dli_sname || strcmp(info.dli_sname, "run") || info.dli_saddr != (void *)run) return 1;
+    void *again = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+    if (!again || dlsym(again, "run") != (void *)run || dlclose(again)) return 2;
+    if (!dladdr((void *)check_dladdr, &info) || strncmp(info.dli_fname, "/usr/lib/library", 16) ||
+        info.dli_sname || info.dli_saddr) return 3;
+    if (!dladdr(library_table + 2, &info) || strncmp(info.dli_fname, "/usr/lib/library", 16) ||
+        strcmp(info.dli_sname, "library_table") || info.dli_saddr != library_table) return 4;
+    if (!dladdr(library_private, &info) || strncmp(info.dli_fname, "/usr/lib/library", 16)) return 5;
+    if (!dladdr(zero + 1023, &info) || strncmp(info.dli_fname, "/usr/lib/library", 16)) return 6;
+    if (!dladdr(dlsym(program, "getenv"), &info) || strncmp(info.dli_fname, "/usr/bin/host", 13) ||
+        strcmp(info.dli_sname, "getenv")) return 7;
+    if (!dladdr(dlsym(program, "environ"), &info) || strncmp(info.dli_fname, "/usr/bin/host", 13)) return 8;
+    void *heap = malloc(1);
+    int none = !dladdr(heap, &info) && !dladdr(&heap, &info) && !dladdr(0, &info);
+    free(heap);
+    return none ? 0 : 9;
+}
+
 static void at_exit(void) { puts("atexit"); }
 
 int run(void)
 {
     /* The loader is the program's, which itself never calls dlclose(). */
     void *program = dlopen(0, RTLD_NOW);
-    if (!program || !dlsym(program, "getenv") || dlclose(program)) return 5;
+    if (!program || !dlsym(program, "getenv")) return 5;
+    int wrong = check_dladdr(program);
+    if (wrong) return 100 + wrong;
+    if (dlclose(program)) return 5;
     if (dlopen("/nonexistent.so", RTLD_NOW) || !dlerror()) return 6;
-    Dl_info info;
     int objects = 0;
-    if (!dladdr((void *)run, &info) || strncmp(info.dli_fname, "/usr/bin/host", 13)) return 7;
     if (dl_iterate_phdr(count, &objects) || !objects) return 8;
 
     int numbers[] = {3, 1, 2};
