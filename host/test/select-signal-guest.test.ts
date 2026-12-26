@@ -36,12 +36,14 @@ describe.skipIf(!existsSync(programs[0][1]))("select signal guest", () => {
       const stdoutDecoder = new TextDecoder();
       const stderrDecoder = new TextDecoder();
 
+      let pid = 0;
       const result = await runCentralizedProgram({
         programPath,
         argv: ["select_signal_test"],
         useDefaultRootfs: false,
         timeout: 20_000,
-        onKernelReady: (kernelWorker, pid) => {
+        onStarted: (_proxy, started) => { pid = started; },
+        onKernelReady: (kernelWorker) => {
           kernelWorker.setOutputCallbacks({
             onStdout: (data) => {
               const text = stdoutDecoder.decode(data, { stream: true });

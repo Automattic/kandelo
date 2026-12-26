@@ -311,7 +311,7 @@ describe.skipIf(!hasSysroot || !hasKernel)("fork after dlopen end-to-end", () =>
     expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("pthread dlopen fork replay ok");
-    expect(result.forkCount).toBe(1n);
+    expect(result.forkCountSamples).toEqual([1n]);
   });
 
   it("lets a pthread rebuild a library that takes a main-program function's address", { timeout: 30_000 }, async () => {

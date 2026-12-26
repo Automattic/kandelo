@@ -114,14 +114,14 @@ describe("/dev/kmsg at the tail", () => {
 
     // The poker waits long enough that the reader is parked for ~1.5 s, which
     // is many 10 ms retries.
+    let kernel!: CentralizedKernelWorker;
     const result = await runCentralizedProgram({
       programPath,
       argv: ["kmsg_tail_test", "block", "1500"],
       timeout: 60_000,
       useDefaultRootfs: false,
-      onKernelReady: (kernel, pid) => {
-        void sample(kernel, pid);
-      },
+      onKernelReady: (ready) => { kernel = ready; },
+      onStarted: (_proxy, pid) => { void sample(kernel, pid); },
     }).finally(() => {
       sampling = false;
     });
