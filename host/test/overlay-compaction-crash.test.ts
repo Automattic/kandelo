@@ -213,7 +213,6 @@ async function nativeRootfs(image: Uint8Array): Promise<CentralizedKernelWorker>
       destination.set(bytes);
       return bytes.byteLength;
     },
-    foreignPrefixes: [],
     nosuid: false,
   });
   const kernel = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));

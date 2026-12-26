@@ -41,7 +41,7 @@ self.onmessage = async ({ data }: MessageEvent<{
             return image.read(bytes, { at: offset });
           },
           persistentImageBinding: { identitySha256: data.identity, dataCachePages: 1, indexCachePages: 1 },
-          foreignPrefixes: [], nosuid: false,
+          nosuid: false,
         });
         await worker.init(data.kernelWasm, true);
         if (data.action === "recover") {

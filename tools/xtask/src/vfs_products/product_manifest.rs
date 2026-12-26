@@ -609,6 +609,9 @@ fn validate_mounts(mounts: &[VfsMountIntentV1]) -> Result<(), String> {
             if !valid_octal_mode(mode) {
                 return Err(format!("scratch mount {path:?} has invalid mode {mode:?}"));
             }
+            if !runtime_core::tmpfs::scratch_mount_points().any(|point| point == path) {
+                return Err(format!("the kernel has no scratch mount at {path:?}"));
+            }
             scratch_paths.push(path.as_str());
         }
     }

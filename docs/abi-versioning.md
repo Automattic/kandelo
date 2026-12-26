@@ -4844,3 +4844,13 @@ a storage slot holds, such as an exported image. `host_image_read` may return
 fewer bytes than asked for; the kernel caches what it reads.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 107
+
+`kernel_rootfs_set_foreign_mount_roots` is called once, before the image is
+loaded, and also says what the kernel must not serve itself, so
+`kernel_rootfs_set_foreign_prefixes` is gone. It returns `-EINVAL` for a mount
+point that is not a canonical absolute path, is given twice, or that a scratch
+mount would hide.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

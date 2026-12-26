@@ -1,0 +1,3 @@
+**Set `rootfsNosuid: true` to ignore set-user-ID programs in an image.** It replaces `rootfsMountSpec` on `NodeKernelHost` and `BrowserKernel`: that list could say nothing else, because the kernel mounts `/`, `/tmp`, `/run` and `/dev/shm` by itself. Mount any other host directory with `extraMounts`. `sessionSeedTrees` now mounts its private copy exactly at `destinationPath`, so no scratch mount above it is needed. `MountSpec`, `DEFAULT_MOUNT_SPEC`, `resolveForNode` and `resolveForBrowser` are gone.
+
+A host mount the guest could never reach, such as one below `/run`, now stops the boot with an error instead of staying hidden.

@@ -8,7 +8,6 @@ import { resolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
-import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
 } from "./fixtures/direct-file-reads";
@@ -63,7 +62,7 @@ function options(root: Root, state: string): NodeKernelHostOptions {
     case "image file": return { rootfsImageFile: join(directory, "image") };
     case "image beside a host mount": return {
       rootfsImage: storage.image,
-      rootfsMountSpec: [...DEFAULT_MOUNT_SPEC, { path: "/mnt/session", source: "scratch" }],
+      extraMounts: [{ mountPoint: "/mnt/session", hostPath: state }],
     };
     case "legacy saved computer": return {
       rootfsImage: storage.olderImage, kifsUpgradeProfile: "legacy",

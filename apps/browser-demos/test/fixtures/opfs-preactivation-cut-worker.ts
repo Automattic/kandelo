@@ -24,7 +24,7 @@ self.onmessage = async ({ data }: MessageEvent<{
       try {
         configureRootfsOverlayFromImage(worker, {
           imageLength: image.getSize(), imageRead: (offset, bytes) => image.read(bytes, { at: offset }),
-          foreignPrefixes: [], nosuid: false,
+          nosuid: false,
         });
         await worker.init(kernelWasm);
         const reclaimed: string[] = [];

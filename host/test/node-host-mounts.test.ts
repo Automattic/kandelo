@@ -1,7 +1,6 @@
 /**
- * The Node host boots the default rootfs image and applies
- * `DEFAULT_MOUNT_SPEC` via the fresh-session Node resolver when the caller
- * does not supply a custom `io`.
+ * The Node host boots the default rootfs image when the caller does not supply
+ * a custom `io`.
  *
  * Each probe runs `examples/mount_probe_test.wasm` with a mode argv:
  *
@@ -39,10 +38,6 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { DEFAULT_MOUNT_SPEC, type MountSpec } from "../src/vfs/default-mounts";
-// The in-kernel tmpfs owns its scratch prefixes unconditionally, so scratch
-// writes to `/tmp` etc. are served by the kernel. The session-seed case seeds a
-// non-tmpfs `/var/lib/kandelo-tests` scratch mount the host still materialises.
 
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -59,13 +54,13 @@ const haveProbe = existsSync(probeWasm);
 const haveRootfs = rootfsImage !== undefined;
 
 describe("node session seed configuration", () => {
-  it("rejects a custom mount specification without a rootfs before starting a worker", async () => {
+  it("rejects a mount flag of a rootfs without one before starting a worker", async () => {
     const host = new NodeKernelHost({
-      rootfsMountSpec: [],
+      rootfsNosuid: true,
     });
     try {
       await expect(host.init(new ArrayBuffer(0))).rejects.toThrow(
-        "rootfsMountSpec requires rootfsImage",
+        "rootfsNosuid requires rootfsImage",
       );
     } finally {
       await host.destroy();
@@ -162,10 +157,6 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     writeFileSync(join(fixtureRoot, "suite", "fixture"), "seed");
     const host = new NodeKernelHost({
       rootfsImage: "default" as const,
-      rootfsMountSpec: [
-        ...DEFAULT_MOUNT_SPEC,
-        { path: "/var/lib/kandelo-tests", source: "scratch", mode: 0o755, nosuid: true },
-      ],
       sessionSeedTrees: [{
         sourcePath: fixtureRoot,
         destinationPath: "/var/lib/kandelo-tests/runner",
@@ -207,13 +198,6 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       program.byteOffset,
       program.byteOffset + program.byteLength,
     );
-    // Seed `/var/lib/kandelo-tests`: the in-kernel tmpfs owns `/tmp` and the other
-    // canonical scratch prefixes unconditionally, so host-materialised session
-    // seeds live on a non-tmpfs scratch mount the host still owns.
-    const rootfsMountSpec: MountSpec[] = [
-      ...DEFAULT_MOUNT_SPEC,
-      { path: "/var/lib/kandelo-tests", source: "scratch", mode: 0o755, nosuid: true },
-    ];
     const seedPath = "/var/lib/kandelo-tests/runner/suite/fixture";
     // Verify through ordinary guest reads as well as the inspection RPC above.
     // A guest `mount_probe rootfs` read routes through the fixture backend and
@@ -222,7 +206,6 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       let out = "";
       const host = new NodeKernelHost({
         rootfsImage: "default",
-        rootfsMountSpec,
         sessionSeedTrees: [{
           sourcePath: fixtureRoot,
           destinationPath: "/var/lib/kandelo-tests/runner",
@@ -281,6 +264,25 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       rmSync(fixtureRoot, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each([
+    ["no absolute path", ["data"]],
+    ["a path that is not canonical", ["/mnt/../data"]],
+    ["one path twice", ["/data", "/data"]],
+    ["a path the kernel's own /run hides", ["/run/data"]],
+  ])("refuses to start with %s for a host mount", async (_name, mountPoints) => {
+    const hostPath = mkdtempSync(join(tmpdir(), "kandelo-refused-mount-"));
+    const host = new NodeKernelHost({
+      rootfsImage: "default",
+      extraMounts: mountPoints.map((mountPoint) => ({ mountPoint, hostPath })),
+    });
+    try {
+      await expect(host.init()).rejects.toThrow("The kernel refused a host mount");
+    } finally {
+      await host.destroy();
+      rmSync(hostPath, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ["/etc/ssl/openssl.cnf", opensslConfigSource],

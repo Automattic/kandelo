@@ -715,7 +715,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         destination.set(bytes);
         return bytes.byteLength;
       },
-      foreignPrefixes: [],
       nosuid: false,
     });
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
@@ -769,7 +768,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         destination.set(bytes);
         return bytes.byteLength;
       },
-      foreignPrefixes: [],
       nosuid: false,
     });
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
@@ -859,7 +857,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         destination.set(bytes);
         return bytes.byteLength;
       },
-      foreignPrefixes: [],
       nosuid: false,
     });
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
@@ -934,7 +931,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         destination.set(bytes);
         return bytes.byteLength;
       },
-      foreignPrefixes: [],
       nosuid: false,
     });
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
@@ -1015,7 +1011,6 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         destination.set(bytes);
         return bytes.byteLength;
       },
-      foreignPrefixes: [],
       nosuid: false,
     });
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
