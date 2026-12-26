@@ -104,7 +104,7 @@ def package(source, output):
             info.create_system = 3
             info.external_attr = mode << 16
             info.compress_type = zipfile.ZIP_STORED if stat.S_ISLNK(mode) else zipfile.ZIP_ZSTANDARD
-            info.compress_level = 9
+            info.compress_level = 19
             archive.writestr(info, data)
     print(json.dumps({"cursors": len(inventory), "aliases": 89, "sizes": SIZES,
                       "uncompressed_bytes": sum(len(data) for data, _ in entries.values()),

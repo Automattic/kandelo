@@ -268,6 +268,13 @@ pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> 
     }
 }
 
+/// Whether the kernel's decoder accepts this member's window. Only
+/// Zstandard members declare one.
+pub fn accepts_window(data: &[u8], e: &ZipEntry) -> Result<bool, Errno> {
+    let (start, end) = member_data_range(data, e)?;
+    Ok(e.method != METHOD_ZSTD || crate::zstd::accepts_window(&data[start..end]))
+}
+
 /// Mode bits shared with `host/src/generated/abi.ts` `FILE_MODES`.
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;

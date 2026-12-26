@@ -488,8 +488,11 @@ The package ZIPs use Zstandard (ZIP method 93) for regular files. Directory
 records and symlink targets are stored. `registerLazyZstdFile` serves one
 guest file from a standalone `.zst` asset containing one Zstandard frame.
 It declares the decoded file size and mode and verifies the compressed bytes
-with the same SHA-256 check as the ZIPs. Keep the frame's decoder window at or
-below 8 MiB. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
+with the same SHA-256 check as the ZIPs. Compress both forms at Zstandard
+level 19, which needs more build time than level 9 but makes downloads about
+a tenth smaller. Its 8 MiB decoder window is the most the kernel accepts, so
+do not use a higher level or `--long`: `cargo xtask vfs-image` refuses to
+record a download with a larger window. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
 helpers are in `node-native.zip`, and the npm and npx launchers and modules
 are in `npm.zip`. Both launchers use `/usr/bin/node`.
 

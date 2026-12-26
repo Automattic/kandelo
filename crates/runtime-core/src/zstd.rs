@@ -7,6 +7,13 @@ use wasm_posix_shared::Errno;
 // history independently of the member's declared size.
 const WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Whether the kernel's decoder accepts the window `frame` declares. Image
+/// builders check this before recording a download: the kernel would refuse
+/// the frame only when a program first reads it.
+pub fn accepts_window(frame: &[u8]) -> bool {
+    Decoder::new().frame.init(frame).is_ok()
+}
+
 pub(crate) struct Decoder {
     frame: FrameDecoder,
     started: bool,

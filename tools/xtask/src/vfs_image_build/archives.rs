@@ -1,5 +1,5 @@
 use super::{Content, Entry, canonical_path, parse_replacements, valid_name, write_resident_file};
-use runtime_core::{rootfs, seal, zip};
+use runtime_core::{rootfs, seal, zip, zstd as kernel_zstd};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -462,7 +462,13 @@ fn open<'a>(
     } else {
         fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?
     };
+    let window_error = |name: &str| {
+        format!("{name}: the kernel cannot decode this Zstandard frame; its window may exceed 8 MiB")
+    };
     let members = if spec.format == Format::LazyZstd {
+        if !kernel_zstd::accepts_window(&bytes) {
+            return Err(window_error(&spec.url));
+        }
         let size = copy_zstd_member(&bytes, &mut io::sink())?;
         vec![Member {
             path: spec.path(spec.member.as_deref().expect("format=zstd has member=")),
@@ -471,8 +477,18 @@ fn open<'a>(
             skip: false,
         }]
     } else {
-        zip::read_central_directory(&bytes)
-            .map_err(|error| format!("read ZIP central directory: {error:?}"))?
+        let entries = zip::read_central_directory(&bytes)
+            .map_err(|error| format!("read ZIP central directory: {error:?}"))?;
+        // An eager archive's members are decoded by the build itself.
+        for entry in entries.iter().filter(|_| spec.format == Format::LazyZip) {
+            let name = String::from_utf8_lossy(&entry.name);
+            if !zip::accepts_window(&bytes, entry)
+                .map_err(|error| format!("read ZIP member {name}: {error:?}"))?
+            {
+                return Err(window_error(&name));
+            }
+        }
+        entries
             .into_iter()
             .map(|entry| zip_member(spec, entry))
             .collect::<Result<Vec<_>, _>>()?
@@ -791,6 +807,38 @@ mod tests {
             );
         }
         rootfs::reset();
+    }
+
+    #[test]
+    fn rejects_a_download_whose_window_the_kernel_refuses() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        // Without a pledged size a frame declares its level's full window:
+        // 8 MiB, the kernel's limit, at level 19, and 128 MiB at level 22.
+        for (level, accepted) in [(19, true), (22, false)] {
+            let mut frame = zstd::stream::Encoder::new(Vec::new(), level).unwrap();
+            frame.write_all(b"program").unwrap();
+            fs::write(repo.join("program.zst"), frame.finish().unwrap()).unwrap();
+            let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default()
+                .compression_method(::zip::CompressionMethod::Zstd)
+                .compression_level(Some(level.into()));
+            archive.start_file("bin/tool", options).unwrap();
+            archive.write_all(b"program").unwrap();
+            fs::write(repo.join("bundle.zip"), archive.finish().unwrap().into_inner()).unwrap();
+
+            for (line, name) in [
+                ("url=kandelo-lazy:program.zst format=zstd member=bin/p", "program.zst"),
+                ("url=kandelo-lazy:bundle.zip", "bin/tool"),
+            ] {
+                let archive = Archive::parse(true, line.split_whitespace()).unwrap();
+                let opened = open(&archive, "manifest line 1", repo);
+                assert_eq!(opened.is_ok(), accepted, "level {level}: {line}");
+                if let Err(error) = opened {
+                    assert!(error.contains(name) && error.contains("8 MiB"), "{error}");
+                }
+            }
+        }
     }
 
     #[test]

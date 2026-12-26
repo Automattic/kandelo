@@ -308,14 +308,14 @@ import zipfile
 root = Path(sys.argv[1])
 output = Path(sys.argv[2])
 timestamp = (1980, 1, 1, 0, 0, 0)
-with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_ZSTANDARD, compresslevel=9, strict_timestamps=True) as archive:
+with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_ZSTANDARD, compresslevel=19, strict_timestamps=True) as archive:
     for path in sorted((item for item in root.rglob("*") if item.is_file()), key=lambda item: item.as_posix()):
         info = zipfile.ZipInfo(path.relative_to(root).as_posix(), date_time=timestamp)
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
         info.compress_type = zipfile.ZIP_ZSTANDARD
-        info.compress_level = 9
-        archive.writestr(info, path.read_bytes(), compresslevel=9)
+        info.compress_level = 19
+        archive.writestr(info, path.read_bytes(), compresslevel=19)
 PY
 
 # Both filenames exactly match the package.toml [[outputs]] and

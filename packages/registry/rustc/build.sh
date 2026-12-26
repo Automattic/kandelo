@@ -105,7 +105,7 @@ with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_ZSTANDARD) as arc
             entry = zipfile.ZipInfo('lib/rustlib/' + root.name + '/' + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
             entry.external_attr = 0o100644 << 16
             entry.compress_type = zipfile.ZIP_ZSTANDARD
-            entry.compress_level = 9
+            entry.compress_level = 19
             archive.writestr(entry, path.read_bytes())
 PY
 install_local_runtime_file rustc "$work/rust-std.zip" rust-std.zip

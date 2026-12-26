@@ -16,7 +16,7 @@ entries.append(('fonts/Inconsolata-Regular.ttf',root/'third_party/Inconsolata-Re
 with zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_ZSTANDARD) as z:
  for name,p in sorted(entries):
   if p.is_symlink():raise RuntimeError('Desktop input must be a regular file: '+str(p))
-  info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.external_attr=0o644<<16;info.compress_type=zipfile.ZIP_ZSTANDARD;info.compress_level=9;z.writestr(info,p.read_bytes())
+  info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.external_attr=0o644<<16;info.compress_type=zipfile.ZIP_ZSTANDARD;info.compress_level=19;z.writestr(info,p.read_bytes())
 ARCHIVE
 install -m 0644 "${WASM_POSIX_DEP_LIBINPUT_DIR:?}/share/libinput-quirks.zip" "$WASM_POSIX_DEP_OUT_DIR/libinput-quirks.zip"
 install -m 0644 "${WASM_POSIX_DEP_XKEYBOARD_CONFIG_DIR:?}/share/xkeyboard-config.zip" "$WASM_POSIX_DEP_OUT_DIR/xkeyboard-config.zip"

@@ -1,7 +1,7 @@
 script_path = "packages/registry/node-browser-bundle/build-node-browser-bundle.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 9
+revision = 10
 inputs = [
   "packages/registry/node-browser-bundle/build-node-browser-bundle.sh",
   "cargo:xtask",
