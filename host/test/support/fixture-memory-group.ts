@@ -33,7 +33,7 @@ export async function fixtureMemoryGroup(
   must(await retry(() => kernel.configureMemoryGroupMachine(attributes.memoryBytes, 1, platformFlags)),
     'configure the memory-group budget');
   const holder = await retry(() => kernel.createProcess(CAPTURED_STDIO));
-  const group = must(await retry(() => kernel.launchCreateMemoryGroup(holder, attributes)), 'create the memory group');
+  const group = must(await kernel.launchCreateMemoryGroup(holder, attributes), 'create the memory group');
   return {
     group,
     join: async (pid: number) => {

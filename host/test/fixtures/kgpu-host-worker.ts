@@ -12,10 +12,9 @@
 // Results are owned scalars and copied strings, never a guest Memory.
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
-import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
-import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
+import { CentralizedKernelWorker } from '../../src/kernel-worker';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
-import { kernelLaunches } from '../support/kernel-launches';
+import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -97,13 +96,11 @@ function createGpuWorker(): WorkerHandle {
 }
 
 async function execute() {
-  let session!: GroupedSessionRuntime;
   let fatal: string | undefined;
   const stdout = new Map<number, string>(); let stderr = '';
   const diagnostics: string[] = [];
   /** The device states the GPU host reported, each with its time. */
   const deviceStates: Record<string, unknown>[] = [];
-  const exits = new Map<number, (code: number) => void>();
   // The Node kernel worker's own configuration, with the factory standing
   // in for the embedder's and the GPU worker wrapped for holding.
   // `workerData.sink` (slice 5 Task 8b): the display port's far end
@@ -129,14 +126,13 @@ async function execute() {
     // and its out-fence stay pending (slice 5 Task 7 review M6).
     ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } }
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
-  const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+  const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
   const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
     // The programs that fork resume on demand, as SDK programs do by default.
     forkResumeServiceWorker: createNodeForkResumeServiceWorker,
   }, new NodePlatformIO(), {
-    onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
-    onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
+    ...programs.callbacks,
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     onGpuDeviceState: state => deviceStates.push({ ...state, ms: Math.round(performance.now()) }),
   });
@@ -152,10 +148,9 @@ async function execute() {
     onStdout: (pid, b) => stdout.set(pid, (stdout.get(pid) ?? '') + new TextDecoder().decode(b)),
     onStderr: (_pid, b) => { stderr += new TextDecoder().decode(b); },
   });
-  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
-    (pid, code) => exits.get(pid)?.(code), (_pid, error) => diagnostics.push(error.message));
+  programs.open();
   // The group the GPU serves, for every program a scenario starts.
-  const { group, join } = await fixtureMemoryGroup(kernel,
+  const { group } = await fixtureMemoryGroup(kernel,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -171,24 +166,24 @@ async function execute() {
   /** Launch `program` grouped; `exited` settles when its exit publishes. */
   const launch = (...args: string[]) => launchPath(program, ...args);
   const launchPath = async (program: string, ...args: string[]) => {
-    const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
-    if (args[0] === 'lose' || scenario === 'bo-crash') await retry(() => kernel.installHostStdinPipe(pid));
+    const pid = await programs.launch({ path: program, argv: [program.slice(program.lastIndexOf('/') + 1), ...args],
+      memoryGroup: { name: 'display' } });
     let done = false;
-    const exited = new Promise<number>(resolve => exits.set(pid, code => { done = true; resolve(code); }));
-    await join(pid);
-    const found = await launches.first(pid, program, [program.slice(program.lastIndexOf('/') + 1), ...args]);
-    await session.launch(pid, found.memoryGroup!, found.targetBytes, found.targetModule, found.argv, found.envp,
-      { maximumPages: 2048, threads: 8 }, found.secureExec, true);
+    const exited = programs.exited(pid);
+    void exited.then(() => { done = true; });
     return { pid, exited, done: () => done, out: () => stdout.get(pid) ?? '' };
   };
   const within = <T>(promise: Promise<T>, ms: number, what: string) => Promise.race([promise,
     sleep(ms).then(() => { throw Error(`${what} did not happen within ${ms} ms: ${JSON.stringify(debug())}`); })]);
   const pinned = () => retry(() => kernel.devicePinnedFrames());
+  const imagesNow = async () => {
+    const snapshot = await retry(() => kernel.inspectMemoryGroup(group));
+    return typeof snapshot === 'number' ? snapshot : snapshot.images;
+  };
   const images = async () => {
-    // Retirement is asynchronous after the exit publishes; wait for it.
+    // Programs give back their pages after their exit; wait for it.
     for (const deadline = Date.now() + 10_000; ;) {
-      const snapshot = await retry(() => kernel.inspectMemoryGroup(group));
-      const count = typeof snapshot === 'number' ? snapshot : snapshot.images;
+      const count = await imagesNow();
       if (count === 0 || Date.now() > deadline) return count;
       await sleep(10);
     }
@@ -270,14 +265,13 @@ async function execute() {
     await sleep(300);
     result.pinnedWhileHeld = await pinned();
     result.exitedWhileHeld = p.done();
+    result.imagesWhileHeld = await imagesNow();
     if (scenario === 'exit') {
       held!.release();
       result.code = await within(p.exited, 30_000, 'exit after release');
-      result.exitedAfterRelease = p.done();
     } else {
       await held!.kill();
       result.code = await within(p.exited, 30_000, 'exit after kill');
-      result.exitedAfterKill = p.done();
       // The kernel's 100 ms restart has started a new worker, whose init
       // is held: the renderer stays unset until it is ready. A create
       // waits for it (slice 7 Task 3) rather than hearing ENODEV.
@@ -448,7 +442,7 @@ async function execute() {
   result.pinnedAfter = await pinned();
   result.status = status();
   result.stderr = stderr; result.fatal = fatal; result.diagnostics = diagnostics;
-  await session.destroy();
+  await programs.close();
   await kernel.shutdownKgpu();
   return result;
 }

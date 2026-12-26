@@ -114,6 +114,7 @@ async function actualCloneRetirementControl(
     endWorker: async (_pid, _info, thread) => {
       const { termination, worker } = thread as ThreadWorker;
       await (termination ?? endWorker(worker));
+      return host === "node";
     },
     releaseViews: () => true,
     forget: pid => { processes.delete(pid); },
@@ -193,20 +194,17 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
   });
 
-  it(`${host} actual clone whose Worker the engine refused cannot be reported as absence (${ptrWidth})`, async () => {
+  it(`${host} actual clone whose Worker the engine refused gives back its slot (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "constructor-failure",
-      () => { throw Error("published then threw"); });
-    await expect(r.pending).rejects.toThrow("published then threw");
+      () => { throw Error("no room for a Worker"); });
+    await expect(r.pending).rejects.toThrow("no room for a Worker");
     await r.admitted.termination;
     expect(r.createWorker).toHaveBeenCalledOnce();
-    expect(r.admitted.workerAbsence?.proven ?? false).toBe(false);
-    expect(r.admitted.workerQuiescence.settled).toBe(false);
-    expect(r.admitted.execRetirement.settled).toBe(false);
-    // Its memory is not used again, and the program still counts it.
-    expect(r.slots.size).toBe(1);
-    expect(r.threads.of(41)).toContain(r.admitted);
-    expect(await r.retire()).toBe(false);
-    expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 0, absentThreads: 0, threadFences: "missing" });
+    // No Worker got its memory.
+    expect(r.admitted.workerAbsence?.proven).toBe(true);
+    expect(r.slots.size).toBe(0);
+    expect(r.threads.of(41)).toEqual([]);
+    expect(await r.retire()).toBe(true);
   });
 
   it(`${host} actual clone listener accepts a real Worker terminal ACK without absence (${ptrWidth})`, async () => {
@@ -249,7 +247,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       threadFences: "acknowledged", leaseDisposition: "quiescent" });
   });
 
-  it(`${host} actual batch retains forced retirement after a started realm has no ACK (${ptrWidth})`, async () => {
+  it(`${host} actual batch waits for the ACK of a started realm, and then for its thread (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     r.createWorker.mock.results[0].value.simulateMessage({ type: 'thread_ready', pid: 41, tid: 73 });
@@ -260,13 +258,14 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       await vi.advanceTimersByTimeAsync(4_900);
       expect(r.events.some(event => event.kind === "retired")).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(await retirement).toBe(false);
+      // Only Node says that the thread has ended.
+      expect(await retirement).toBe(host === "node");
     } finally { vi.useRealTimers(); }
     expect(r.admitted.workerAbsence.proven).toBe(false);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 0,
-      threadFences: "missing", leaseDisposition: "forced" });
+      threadFences: "missing", leaseDisposition: host === "node" ? "quiescent" : "forced" });
   });
 
   it.each(["clone", "clone attachment"] as const)(

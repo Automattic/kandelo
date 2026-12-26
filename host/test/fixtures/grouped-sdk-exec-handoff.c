@@ -72,8 +72,7 @@ int main(int argc, char **argv) {
     snprintf(inherited, sizeof inherited, "%d", fd);
     snprintf(closed, sizeof closed, "%d", cloexec);
     char *const replacement[] = {"replacement", next, pid, inherited, closed, NULL};
-    char *const environment[] = {"PATH=/bin", NULL};
-    execve("/bin/grouped-exec-target", replacement, environment);
+    execv("/bin/grouped-exec-target", replacement);
     fprintf(stderr, "successful exec returned step=%d errno=%d\n", step, errno);
     return 17;
 }

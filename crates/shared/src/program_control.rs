@@ -94,7 +94,8 @@ pub mod fact {
     /// What is known of the Worker's fence changed: `a` is a
     /// [`super::fence`].
     pub const FENCE: u32 = 5;
-    /// The Worker of `END_WORKER` was ended.
+    /// The Worker of `END_WORKER` was ended. `a` is 1 if the engine says that
+    /// its thread has ended, which is as good as a fence.
     pub const WORKER_GONE: u32 = 6;
     /// `DETACH` was done: `a` is a [`super::detached`].
     pub const DETACHED: u32 = 7;
@@ -137,12 +138,10 @@ pub mod fact {
     pub const IMAGE_TRIED: u32 = 21;
     /// `PREPARE` or `FORK` was done. `a` is the errno, if it failed.
     pub const PREPARED: u32 = 22;
-    /// `START` for a memory group was done. `a` is the errno, if it failed.
-    pub const STARTED: u32 = 23;
     /// The child of a `vfork` uses its parent's memory no more, because it
     /// ended or execed: `a` is 1. It is 0 if that cannot be told, and never
     /// will be.
-    pub const RETURNED: u32 = 24;
+    pub const RETURNED: u32 = 23;
 }
 
 /// Effects, kernel to host.
@@ -200,14 +199,15 @@ pub mod effect {
     pub const TRY_IMAGE: u32 = 20;
     /// Compile the exec target `a`, for the exec request `b` of process
     /// `task`, and make its memory. `c` is the memory group it will run in, or
-    /// 0. Answer with `PREPARED`.
+    /// 0: there, reserve a place (`kernel_group_place_reserve`). Answer with
+    /// `PREPARED`.
     pub const PREPARE: u32 = 21;
     /// Process `task` runs the program of `PREPARE` now: start its Worker. After
     /// `FORK` its Worker exists: let it leave the call it stopped in. `a`
     /// is the memory group, or 0. `b` is 1 if the program runs with more
     /// rights than its caller has (`AT_SECURE`). `c` is 1 if it takes the place
-    /// of the program that `task` ran. Answer with `STARTED` for the memory
-    /// group of a `CHILD`; what goes wrong otherwise ends the process.
+    /// of the program that `task` ran. What goes wrong from here on ends the
+    /// process.
     pub const START: u32 = 22;
     /// The program will not start. Give up what `PREPARE` made. `a` is one of
     /// [`super::drop`], for process `task`. `b` is the errno, if the launch

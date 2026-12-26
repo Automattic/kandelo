@@ -11,7 +11,6 @@ import {
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
-import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
@@ -37,8 +36,9 @@ import {
   type WasmIndirectCallTrap,
 } from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
-import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
-  type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
+import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
+  type PreparedGroupReplica, type GroupOperationEffect, type GroupCompletionEffect } from "./group-memory-transport";
+import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -150,9 +150,6 @@ import {
   PreparedExecTargetError,
   type PreparedExecKernel,
   type ExecRequestArguments,
-  type GroupedExecReservation,
-  type PreparedExecBackend,
-  type PreparedExecLaunchRequest,
 } from "./exec-target";
 import { decodeProgramRecords, type ProgramRecord } from "./program-records";
 import {
@@ -337,7 +334,6 @@ import {
   type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
-  type ProcessMemoryLayout,
   growMemoryToCover,
 } from "./process-memory";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE, type ForkResumeModuleMessage } from "./worker-protocol";
@@ -443,6 +439,9 @@ export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memor
 
 /** Channel status values */
 const CH_PENDING = CHANNEL_STATUS_PENDING;
+/** How long the kernel gets to take a group's program out of its memory while
+ * something still uses it. A place is worth a wait: nobody else gets it. */
+const GROUP_PLACE_PATIENCE_MS = 5000;
 const CH_IDLE = CHANNEL_STATUS_IDLE;
 const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 
@@ -1740,8 +1739,6 @@ interface FrozenChannelRequest extends FrozenCancellationPointIdentity {
   readonly syscallNr: number;
 }
 
-/** Concrete realm/reference actions. Their order and eligibility come from
- * the retained ProcessTable exec operation, never this platform holder. */
 /** Concrete native objects and observations; the actual fork operation owns
  * their progression, deadlines, commit, cancellation and release permissions. */
 export interface GroupedForkPlatformEffects {
@@ -1760,48 +1757,6 @@ export interface GroupedForkPlatformEffects {
   sealAbsence(): void;
   contain(): Promise<void>;
   disposeObjects(): void;
-}
-
-export interface GroupedRootPlatformEffects {
-  publishTransport(launch: GroupReplicaLaunch): void;
-  bindWorker(): void;
-  registerProcess(): void;
-  connectImports(): void;
-  startWorker(): void;
-  waitReady(): Promise<void>;
-  deliverLaunch(): void;
-  sealAbsence(): boolean;
-  retireImage(): Promise<void>;
-  discardTransport(): void;
-  containFailure(cause: unknown): never;
-}
-
-export interface GroupedExecPlatformEffects {
-  detachPrevious(previous: PreparedGroupReplica): void;
-  previousWorkersJoined?(): void | Promise<void>;
-  retirePreviousReferences(): void | Promise<void>;
-  bindReplacement(handle: PreparedGroupReplica, launch: GroupReplicaLaunch, secureExec: boolean): Promise<void>;
-  startReplacement(): void;
-  waitReady(): Promise<void>;
-  deliverLaunch(): void;
-  joinReplacement(): Promise<void>;
-  /** Runs before the kernel hears that the handoff is done. */
-  finishHandoff?(): Promise<void>;
-  discardFuture(): void;
-  publishTermination(signal: number, status: number): void;
-}
-
-/** Exact caller selected before asynchronous exec preparation yields. */
-interface GroupedExecPreparationState {
-  readonly registration: ProcessRegistration;
-  readonly target: number;
-  readonly receipt: MemoryGroupTaskReceipt;
-  readonly store: GroupMemoryTransport;
-  reservation?: GroupedExecReservation;
-  handle?: PreparedGroupReplica;
-  released?: boolean;
-  /** One-shot platform request issued by Rust inside the exec commit entry. */
-  committedHandoff?: GroupExecControlEffect;
 }
 
 function decodePieces(pieces: readonly Uint8Array[]): string {
@@ -1837,8 +1792,6 @@ interface ProcessRegistration {
   /** Set once the process has ended: its exit status, or 128 and the signal
    * that ended it. */
   ended?: number;
-  /** The thread of a memory group's program that made it exit. */
-  exitingTid?: number;
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
@@ -1978,14 +1931,6 @@ interface RegisterProcessOptions {
   ptrWidth?: 4 | 8;
   /** Exec replaces an existing image without resetting process-level stop state. */
   preserveProcessState?: boolean;
-  /** Where the kernel put things in the image of a memory-group process. It
-   * keeps an ordinary one to itself. */
-  brkBase?: number;
-  mmapBase?: number;
-  maxAddr?: number;
-  brkLimit?: number;
-  controlBase?: number;
-  controlEnd?: number;
   /** The process is a vfork child borrowing another process's Memory. */
   borrowedAddressSpace?: boolean;
 }
@@ -2182,19 +2127,6 @@ interface GroupThreadControlOwner {
 interface GroupThreadRetirement {
   readonly receipt: MemoryGroupTaskReceipt;
   readonly finished: Promise<number>;
-  released: boolean;
-}
-
-interface GroupProcessExit {
-  registration?: ProcessRegistration;
-  readonly finished: Promise<void>;
-}
-
-interface GroupImageRetirement {
-  readonly receipt: MemoryGroupTaskReceipt;
-  owner?: { readonly handle: PreparedGroupReplica; readonly store: GroupMemoryTransport;
-    readonly pid: number; readonly memory: WebAssembly.Memory; readonly source: GroupProcessAddressSpace };
-  readonly settled: Promise<void>;
   released: boolean;
 }
 
@@ -3153,8 +3085,7 @@ export class CentralizedKernelWorker {
   /** Complete old-image transition captured by the successful exec entry. */
   private committedExecTransitions = new Map<number, {
     readonly secureExec: boolean;
-    readonly retirementMemory: WebAssembly.Memory;
-    readonly retirementSource: ProcessMemorySource;
+    readonly space: ProcessMemorySource;
     readonly retiredChannelOffsets: Set<number>;
     readonly addressSpaceResult: number;
   }>();
@@ -3207,12 +3138,6 @@ export class CentralizedKernelWorker {
   // Dedicated kernel-Worker custody. Public proxies never receive these
   // stores, their capabilities, or their complete physical guest backings.
   #memoryGroupStores = new Map<number, GroupMemoryTransport>();
-  #groupExecReservations = new WeakMap<GroupedExecReservation, GroupedExecPreparationState>();
-  #groupExecImages = new WeakMap<PreparedGroupReplica, GroupedExecPreparationState>();
-  // PID locates the private preparation; its exact registration still owns
-  // authority. Retirement removes that registration before exit publication.
-  #committedGroupExecs = new Map<number, GroupedExecPreparationState>();
-  #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
   #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
   async #prepareMemoryGroupProgram(ownerPid: number, request: number, target: number,
     bytes: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -3240,10 +3165,6 @@ export class CentralizedKernelWorker {
   #observedMemoryGroupReplicas = new WeakSet<PreparedGroupReplica>();
   #observedMemoryGroupWorkers = new WeakSet<WorkerHandle>();
   #memoryGroupWorkerBindings = new WeakMap<PreparedGroupReplica, { worker: WorkerHandle; reportAbsent: () => void }>();
-  #groupImageRetirements = new WeakMap<PreparedGroupReplica, GroupImageRetirement>();
-  #groupProcessExits = new WeakMap<PreparedGroupReplica, GroupProcessExit>();
-  #memoryGroupImageRegistrations = new WeakMap<PreparedGroupReplica, {
-    readonly memory: WebAssembly.Memory; readonly source: GroupProcessAddressSpace }>();
   #memoryGroupThreadControls = new WeakMap<PreparedGroupReplica, GroupThreadControlOwner>();
   #groupThreadRetirements = new WeakMap<PreparedGroupReplica, GroupThreadRetirement>();
   #pendingGroupThreadRetirements = new Set<GroupThreadRetirement>();
@@ -8400,10 +8321,10 @@ export class CentralizedKernelWorker {
   /** Relay a host-launched root's request to create its own group. The
    * kernel creates it with the root's credentials and makes it the root's
    * exec memory group. Returns the group id or a negated errno. */
-  launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes, joinExisting = false): number {
+  async launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes, joinExisting = false): Promise<number> {
     const record = encodeMemoryGroupCreate(attributes, joinExisting);
     if (!memoryGroupU32(pid) || record === null) return -EINVAL;
-    return this.#memoryGroupLaunchRelay("kernel_memory_group_launch_create", pid, record);
+    return this.#askMemoryGroups(() => this.#memoryGroupLaunchRelay("kernel_memory_group_launch_create", pid, record));
   }
 
   /** Relay a host-launched root's request to join a named group. The
@@ -8463,7 +8384,6 @@ export class CentralizedKernelWorker {
         if (pid <= 0) { result = this.#checkedMemoryGroupStatus(pid); return undefined; }
         if (!Number.isSafeInteger(pid) || pid <= 1 || pid > MAX_KERNEL_TASK_ID) this.#memoryGroupProtocolError('Invalid kernel-selected group member');
         this.sendSignalToProcess(pid, SIGKILL, false, entry);
-        for (const pending of this.#rootLaunchWakes.values()) if (pending.receipt.pid === pid) pending.wake();
       }
     });
     return result;
@@ -8492,30 +8412,142 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Make sure the kernel-named group has its backing before a launch into
-   * it. The kernel decides whether one must be constructed and how much to
-   * provision; this adapter only constructs the engine memory the kernel
-   * asks for and keeps the transport for it. */
-  ensureMemoryGroupBacking(group: number): number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("ensure kernel-owned memory-group backing", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      try {
-        const ensure = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_ensure;
-        if (typeof ensure !== 'function') this.#memoryGroupProtocolError('Missing kernel storage ensure export');
-        const status = (ensure as CallableFunction)(group) as number;
-        if (status !== 1 && status !== 0) { result = this.#checkedMemoryGroupStatus(status); return undefined; }
-        if (!this.#memoryGroupStores.has(group)) this.#adoptMemoryGroupStore(group, entry);
-        result = 0;
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        if (error instanceof RangeError) result = -ENOMEM;
-        else throw error;
-      }
+  /** `ask` the kernel something about memory groups, and again while a program
+   * is just changing what the call needs, or is about to leave a group that is
+   * full (`-EINTR`). `patience` limits how long. Returns what the kernel
+   * answered last. */
+  async #askMemoryGroups(ask: () => number, patience = Infinity): Promise<number> {
+    for (let delay = 1, waited = 0;; waited += delay, delay = Math.min(delay * 2, 16)) {
+      const status = await retryKernelEntryResult(ask);
+      if (status !== -EINTR_ERRNO || waited >= patience) return status;
+      const pause = delay;
+      await new this.#promiseReceiver<void>((resolve) => { this.#registerTimeout(resolve, pause); });
+    }
+  }
+
+  /** Reserve a place in memory group `group` for exec target `target` of `pid`,
+   * or for the program attached to it if `target` is 0. */
+  async reserveGroupPlace(
+    pid: number, target: number, group: number, limits: ProcessMemoryLimits = this.processLimits,
+  ): Promise<GroupPlace> {
+    let place: GroupPlace | undefined, status = 0;
+    await this.#askMemoryGroups(() => {
+      this.#runImmediateKernelEntry(`memory group place pid=${pid}`, (entry) => {
+        const { reserved_bytes: bytes } = MEMORY_GROUP_PROTOCOL.place;
+        const previousPid = this.currentHandlePid;
+        this.currentHandlePid = pid;
+        try {
+          this.#requireMainScratchRegion().withLease((lease) => {
+            status = this.#invokeEntryScratchExport(entry, lease, "kernel_group_place_reserve", [
+              pid, target, group, limits.maximumPages, limits.threads, lease.exportPointer(0, bytes), bytes,
+            ]);
+            if (status < 0) return;
+            const { generation, resource, layout } = decodeReservedPlace(lease.copyOut(0, bytes));
+            if (!this.#memoryGroupStores.has(group)) this.#adoptMemoryGroupStore(group, entry);
+            const memory = getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource);
+            place = new GroupPlace(this, pid, generation, this.#memoryGroupStores.get(group)!, memory, layout);
+          });
+        } finally {
+          this.currentHandlePid = previousPid;
+        }
+        return undefined;
+      });
+      return status;
+    });
+    if (place === undefined) throw new PreparedExecTargetError("the memory group has no place for the program", -status);
+    return place;
+  }
+
+  /** The place of a running program, for an image that the host made in another
+   * way: a fork child. */
+  groupPlaceOf(handle: PreparedGroupReplica, layout: ProcessLayout): GroupPlace {
+    const store = this.#memoryGroupReplicas.get(handle);
+    if (!store) return this.#memoryGroupProtocolError("Unknown program of a memory group");
+    const { receipt, memory, source: space } = store.processRegistration(handle);
+    return new GroupPlace(this, receipt.pid, receipt.generation, store, memory, layout, { handle, space });
+  }
+
+  openGroupPlace({ pid, generation, store }: GroupPlace): OpenGroupPlace {
+    let opened: OpenGroupPlace | undefined, status = 0;
+    this.#runImmediateKernelEntry(`memory group place opening pid=${pid}`, (entry) => {
+      const { reply_bytes: bytes } = MEMORY_GROUP_PROTOCOL.storage;
+      this.#requireMainScratchRegion().withLease((lease) => {
+        status = this.#invokeEntryScratchExport(
+          entry, lease, "kernel_group_place_open", [pid, lease.exportPointer(0, bytes), bytes]);
+        if (status < 0) return;
+        const descriptor = lease.copyOut(0, bytes);
+        const handle = store.adoptExecution(descriptor, { group: store.group, pid, tid: pid, generation });
+        this.#memoryGroupReplicas.set(handle, store);
+        opened = { handle, launch: store.bindPublishedExecution(handle, descriptor), space: store.imageSource(handle) };
+      });
       return undefined;
     });
-    return result;
+    if (opened === undefined) throw new PreparedExecTargetError("the memory group has given up the program's place", -status);
+    return opened;
+  }
+
+  async releaseGroupPlace(
+    { pid, generation, store, opened }: Pick<GroupPlace, "pid" | "generation" | "store"> & { readonly opened?: PlacedProgram },
+    surely: boolean,
+  ): Promise<void> {
+    if (this.#kernelFatalError !== null) return;
+    if (opened) {
+      // What its threads had asked for still ends, and then lets go of pages.
+      const { space } = opened;
+      const left = [...this.pendingGroupImageOperations.values(), ...this.retiringGroupMappings]
+        .filter((operation) => operation.registration.source === space && !operation.done)
+        .map(({ finished }) => finished);
+      const threads = [...this.#pendingGroupThreadRetirements]
+        .filter(({ receipt }) => receipt.pid === pid && receipt.generation === generation).map(({ finished }) => finished);
+      await Promise.all([...left, ...threads]);
+      await retryKernelEntryResult(() => this.#runImmediateKernelEntry("memory group place detachment", () => {
+        store.detachRetiringImage(opened.handle);
+        return undefined;
+      }));
+    }
+    const release = (surely: boolean): number => {
+      let status = 0;
+      this.#runImmediateKernelEntry(`memory group place release pid=${pid}`, (entry) => {
+        const release = this.#kernelInstanceForEntry(entry).exports.kernel_group_place_release as
+          (pid: number, generation: bigint, surely: number) => number;
+        status = release(pid, generation, surely ? 1 : 0);
+        return undefined;
+      });
+      return status;
+    };
+    let status = await this.#askMemoryGroups(() => release(surely), GROUP_PLACE_PATIENCE_MS);
+    if (status === -EINTR_ERRNO) {
+      console.warn(`[kernel-worker] pid=${pid}: something still uses its pages, so its memory group loses them`);
+      status = await this.#askMemoryGroups(() => release(false));
+    }
+    if (status < 0) throw new Error(`The kernel did not take back the place of pid ${pid}: errno ${-status}`);
+    if (!opened) return;
+    for (const replica of store.forgetRetiredExecution(opened.handle, true)) {
+      this.#memoryGroupReplicas.delete(replica);
+      this.#memoryGroupThreadControls.delete(replica);
+      const references = this.#groupWorkerReferences.get(replica);
+      if (!references) continue;
+      this.#groupWorkerReferences.delete(replica);
+      this.#groupWorkerReferenceKeys.delete(`${references.receipt.group}:${references.receipt.serial}`);
+      this.#disposedGroupWorkerReferences.add(replica);
+      references.dispose();
+    }
+  }
+
+  /** Tell every Worker of a memory group's program to leave. */
+  async #stopGroupProgram({ pid, execGeneration, grouped }: ProcessRegistration): Promise<void> {
+    if (!grouped) return;
+    const status = await this.#askMemoryGroups(() => {
+      let status = 0;
+      this.#runImmediateKernelEntry(`memory group program stop pid=${pid}`, (entry) => {
+        const stop = this.#kernelInstanceForEntry(entry).exports.kernel_group_place_stop as
+          (pid: number, generation: bigint) => number;
+        status = stop(pid, execGeneration);
+        return undefined;
+      });
+      return status;
+    }, GROUP_PLACE_PATIENCE_MS);
+    if (status < 0) console.warn(`[kernel-worker] pid=${pid}: its Workers were not all told to leave: errno ${-status}`);
   }
 
   /** Resources of the backings this adapter keeps a transport for. The
@@ -8649,9 +8681,7 @@ export class CentralizedKernelWorker {
         case e.forkObjects: await nativeAction(sequence, effect, () => platform.createObjects(pending.childReceipt!)); break;
         case e.forkPublish:
           await nativeAction(sequence, effect, () => {
-            const launch = pending.store.bindPublishedExecution(handle, reply.storage), image = pending.store.processRegistration(handle);
-            this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
-            platform.publishTransport(launch);
+            platform.publishTransport(pending.store.bindPublishedExecution(handle, reply.storage));
           });
           break;
         case e.forkBind: await scoped(sequence, effect, () => platform.bindWorker()); break;
@@ -8685,7 +8715,7 @@ export class CentralizedKernelWorker {
           if (!await this.releaseMemoryGroupWorkerReferences(handle)) throw Error('Kernel-selected fork references did not detach');
           break;
         case e.forkDeactivate:
-          if (!await scoped(sequence, effect, () => this.deactivateMemoryGroupProcess(handle))) throw Error('Kernel-selected fork channel detachment failed');
+          if (!await scoped(sequence, effect, () => this.#deactivateGroupProgram(handle))) throw Error('Kernel-selected fork channel detachment failed');
           break;
         case e.forkDispose: platform.disposeObjects(); break;
         default: this.#memoryGroupProtocolError('Unknown native fork platform effect');
@@ -8717,204 +8747,6 @@ export class CentralizedKernelWorker {
         });
       }));
     }
-  }
-
-  readonly #rootLaunchReceipts = new WeakMap<PreparedGroupReplica, MemoryGroupTaskReceipt>();
-  readonly #rootLaunchWakes = new Map<PreparedGroupReplica, { receipt: MemoryGroupTaskReceipt; wake: () => void }>();
-
-  async prepareMemoryGroupRoot(group: number, pid: number, maximumPages: number, defaultThreadSlots: number):
-    Promise<{ handle: PreparedGroupReplica; receipt: MemoryGroupTaskReceipt; layout: ProcessMemoryLayout } | number> {
-    if (!memoryGroupU32(group, pid, maximumPages, defaultThreadSlots)) return -EINVAL;
-    const store = this.#memoryGroupStores.get(group);
-    if (!store) return -ERRNO.ENOENT;
-    const call = (command: number, receipt?: MemoryGroupTaskReceipt): GroupExecControlEffect => {
-      let reply!: GroupExecControlEffect, refusal: GroupMemoryStorageRefusal | undefined;
-      this.#runImmediateKernelEntry('advance kernel-owned root admission', entry => {
-        try { reply = store.rootControl(pid, command, entry, receipt, receipt ? 0 : maximumPages, receipt ? 0 : defaultThreadSlots); }
-        catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = error; }
-        return undefined;
-      });
-      if (refusal) throw refusal;
-      return reply;
-    };
-    let reply: GroupExecControlEffect;
-    try { reply = await retryKernelEntryResult(() => call(MEMORY_GROUP_PROTOCOL.root_control.commands.begin)); }
-    catch (error) { if (error instanceof GroupMemoryStorageRefusal) return -error.errno; throw error; }
-    reply = await this.#driveRootControl(store, reply);
-    let result!: { handle: PreparedGroupReplica; receipt: MemoryGroupTaskReceipt; layout: ProcessMemoryLayout } | number;
-    await retryKernelEntryResult(() => {
-      this.#runImmediateKernelEntry('bind kernel-prepared root transport', entry => {
-        if (reply.errno || reply.value !== MEMORY_GROUP_PROTOCOL.root_control.phases.prepared) {
-          if (reply.value !== MEMORY_GROUP_PROTOCOL.root_control.phases.cancelled) this.#memoryGroupProtocolError('Root refusal retained unfinished custody');
-          store.rootControl(pid, MEMORY_GROUP_PROTOCOL.root_control.commands.ack, entry, reply.receipt);
-          result = -(reply.errno || ESRCH); return undefined;
-        }
-        const layout = this.#decodeKernelGroupLayout(reply.payload);
-        const handle = store.adoptExecution(reply.storage, reply.receipt);
-        this.#memoryGroupReplicas.set(handle, store); this.#rootLaunchReceipts.set(handle, reply.receipt);
-        result = { handle, receipt: reply.receipt, layout }; return undefined;
-      });
-    });
-    return result;
-  }
-
-  #rootControlCall(store: GroupMemoryTransport, receipt: MemoryGroupTaskReceipt, command: number, argument = 0, native?: () => void): GroupExecControlEffect {
-    let reply!: GroupExecControlEffect, refusal: GroupMemoryStorageRefusal | undefined;
-    this.#runImmediateKernelEntry('advance kernel-owned root launch', entry => {
-      try { reply = store.rootControl(receipt.pid, command, entry, receipt, argument); }
-      catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = error; return undefined; }
-      if (native && (reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute)) {
-        entry.deferProtocolTransactionStart(() => {
-          native();
-          return undefined;
-        });
-      }
-      return undefined;
-    });
-    if (refusal) throw refusal;
-    return reply;
-  }
-
-  /** Dispatch only effects issued by the actual ProcessTable. A stopped root
-   * retains its operation in Rust; the detached loop holds native objects and
-   * waits for kernel-selected progress, never a deferred constructor policy. */
-  async runMemoryGroupRootLaunch(handle: PreparedGroupReplica, platform: GroupedRootPlatformEffects): Promise<void> {
-    const store = this.#memoryGroupReplicas.get(handle), receipt = this.#rootLaunchReceipts.get(handle);
-    if (!store || !receipt) this.#memoryGroupProtocolError('Unknown root launch transport');
-    const root = MEMORY_GROUP_PROTOCOL.root_control, commands = root.commands, effects = root.effects;
-    const call = (command: number, argument = 0) => retryKernelEntryResult(() => this.#rootControlCall(store, receipt, command, argument));
-    let failure: unknown;
-    const drive = async (initial: GroupExecControlEffect, detached = false): Promise<GroupExecControlEffect> => {
-      let reply = initial;
-      while (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) {
-        if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.yield) {
-          if (!detached && reply.value === root.phases.waiting) {
-            this.#observeProtocolCompletionFailure(drive(reply, true));
-            return reply;
-          }
-          await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
-          reply = await call(commands.poll); continue;
-        }
-        const issued = reply.effect;
-        if (issued === effects.containFailure) return platform.containFailure(failure ?? Error('Kernel retained failed root launch'));
-        try {
-          switch (issued) {
-            case effects.publishTransport:
-              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('bind kernel-published root transport', () => {
-                const launch = store.bindPublishedExecution(handle, reply.storage);
-                const image = store.processRegistration(handle);
-                this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
-                platform.publishTransport(launch); return undefined;
-              }));
-              break;
-            case effects.bindWorker: await retryKernelEntryResult(() => platform.bindWorker()); break;
-            case effects.registerProcess: await retryKernelEntryResult(() => platform.registerProcess()); break;
-            case effects.connectImports: platform.connectImports(); break;
-            case effects.scheduleStart:
-            case effects.deliverLaunch: {
-              let completed!: () => void, failed!: (cause: unknown) => void;
-              const settlement = new this.#promiseReceiver<void>((resolve, reject) => { completed = resolve; failed = reject; });
-              void settlement.catch(() => {});
-              const next = await retryKernelEntryResult(() => this.#rootControlCall(store, receipt,
-                commands.enterNative, issued, () => {
-                  try {
-                    if (issued === effects.scheduleStart) platform.startWorker(); else platform.deliverLaunch();
-                    completed();
-                  } catch (cause) { failed(cause); }
-                }));
-              if (!(next.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute)) { reply = next; continue; }
-              await settlement;
-              break;
-            }
-            case effects.waitReady: {
-              const interrupted = new this.#promiseReceiver<false>(resolve => {
-                this.#rootLaunchWakes.set(handle, { receipt, wake: () => resolve(false) });
-              });
-              try {
-                const ready = platform.waitReady().then(() => true);
-                if (!await Promise.race([ready, interrupted])) {
-                  reply = await call(commands.poll); continue;
-                }
-              } finally { this.#rootLaunchWakes.delete(handle); }
-              break;
-            }
-            case effects.cancelPreparedWorker: {
-              await retryKernelEntryResult(() => this.#runImmediateKernelEntry('cancel kernel-selected prepared root Worker', entry => {
-                const binding = this.#memoryGroupWorkerBindings.get(handle);
-                if (!binding) {
-                  if (!store.replicaExecutionStopped(handle, entry)) this.#memoryGroupProtocolError('Root cancellation lost its actual Worker binding');
-                  return undefined;
-                }
-                entry.deferProtocolEffect(() => { binding.worker.postMessage(createGroupedWorkerCancellation(receipt)); return undefined; });
-                return undefined;
-              }));
-              await this.waitForMemoryGroupReplicaQuiescence(handle);
-              break;
-            }
-            case effects.sealAbsence:
-              if (!await retryKernelEntryResult(() => platform.sealAbsence())) throw Error('Root constructor absence is unproven');
-              break;
-            case effects.retireImage: await platform.retireImage(); break;
-            case effects.discardTransport: platform.discardTransport(); break;
-            default: this.#memoryGroupProtocolError('Unknown root platform effect');
-          }
-        } catch (cause) {
-          failure ??= cause;
-          reply = await call(commands.platformFailed, issued); continue;
-        }
-        reply = await call(commands.platformCompleted, issued);
-      }
-      if (reply.value !== root.phases.waiting) {
-        await call(commands.ack); this.#rootLaunchReceipts.delete(handle);
-      }
-      return reply;
-    };
-    const reply = await drive(await call(commands.launch));
-    if (reply.value === root.phases.waiting) return;
-    if (reply.value !== root.phases.finished) throw failure ?? Error(`Grouped root launch cancelled: errno ${reply.errno}`);
-  }
-
-  async #driveRootControl(store: GroupMemoryTransport, initial: GroupExecControlEffect): Promise<GroupExecControlEffect> {
-    let reply = initial;
-    while (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) {
-      if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.yield) this.#memoryGroupProtocolError('Unknown root platform effect');
-      await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
-      reply = await retryKernelEntryResult(() => {
-        let next!: GroupExecControlEffect;
-        this.#runImmediateKernelEntry('continue kernel-owned root admission', entry => {
-          next = store.rootControl(reply.receipt.pid, MEMORY_GROUP_PROTOCOL.root_control.commands.poll, entry, reply.receipt);
-          return undefined;
-        });
-        return next;
-      });
-    }
-    return reply;
-  }
-
-  #decodeKernelGroupLayout(payload: Uint8Array): ProcessMemoryLayout {
-    const values = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-    return Object.freeze(Object.fromEntries(Object.entries(MEMORY_GROUP_PROTOCOL.exec_control.layout_fields).map(([name, at]) => {
-      const value = Number(values.getBigUint64(at, true));
-      if (!Number.isSafeInteger(value)) this.#memoryGroupProtocolError('Invalid copied kernel layout field');
-      return [name, value];
-    })) as unknown as ProcessMemoryLayout);
-  }
-
-  prepareMemoryGroupImage(receipt: MemoryGroupTaskReceipt, layout: GroupImageLayout): PreparedGroupReplica | number {
-    let result: PreparedGroupReplica | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("allocate exact memory-group replica", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const store = this.#memoryGroupStores.get(receipt.group);
-      if (!store) { result = -ERRNO.ENOENT; return undefined; }
-      const admitted = this.#exactMemoryGroupReceiptWithinKernelEntry(receipt, entry);
-      if (typeof admitted === "number") { result = admitted; return undefined; }
-      try {
-        const handle = store.prepareImage(admitted, layout, entry);
-        this.#memoryGroupReplicas.set(handle, store); result = handle;
-      } catch (error) { if (error instanceof GroupMemoryStorageRefusal) result = -error.errno; else if (error instanceof RangeError) result = -ENOMEM; else throw error; }
-      return undefined;
-    });
-    return result;
   }
 
   /** Rust owns the complete control/preparation transaction; this transport
@@ -9117,385 +8949,11 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Get a place in its memory group for the program that exec request
-   * `request` of `pid` found. The kernel checks the caller again. */
-  async prepareGroupedExec(pid: number, request: number, target: number): Promise<PreparedExecBackend> {
-    return retryKernelEntryResult(() => this.#prepareGroupedExecBackend(pid, request, target));
-  }
-
-  #prepareGroupedExecBackend(pid: number, request: number, target: number): PreparedExecBackend | Promise<PreparedExecBackend> {
-    let state!: GroupedExecPreparationState, reply!: GroupExecControlEffect;
-    let refusal: PreparedExecTargetError | undefined, backend: PreparedExecBackend | undefined;
-    this.#runImmediateKernelEntry('prepare kernel-owned exec replacement', entry => {
-      try {
-        const registration = this.processes.get(pid), group = registration?.grouped;
-        const callerOf = this.#kernelInstanceForEntry(entry).exports.kernel_exec_request_caller as (pid: number, request: number) => number;
-        const callerTid = callerOf(pid, request);
-        if (!registration || !group || callerTid <= 0) {
-          throw new PreparedExecTargetError('Grouped exec caller changed during preparation', ESRCH);
-        }
-        const addressSpace = this.#prepareAddressSpaceForExecWithinKernelEntry(registration.pid, entry);
-        if (addressSpace < 0) throw new PreparedExecTargetError('Cannot prepare outgoing grouped mappings', -addressSpace);
-        const source = this.#readMemoryGroupReceiptWithinKernelEntry(registration.pid, callerTid, registration.execGeneration, entry);
-        if (typeof source === 'number') throw new PreparedExecTargetError('Cannot select grouped exec caller', -source);
-        try { reply = group.store.execControl(source, MEMORY_GROUP_PROTOCOL.exec_control.commands.begin, entry, target); }
-        catch (error) {
-          if (error instanceof GroupMemoryStorageRefusal) throw new PreparedExecTargetError('Kernel refused grouped exec preparation', error.errno);
-          throw error;
-        }
-        state = { registration, target, receipt: reply.receipt, store: group.store };
-        this.#preparedGroupExecReservations.add(state);
-        if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.complete) backend = this.#finishGroupedExecPreparation(state, reply, entry);
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        if (!(error instanceof PreparedExecTargetError)) throw error;
-        refusal = error;
-      }
-      return undefined;
-    });
-    if (refusal) {
-      if (state && !state.released) return this.#cancelGroupedExecPreparation(state, false).then(() => { throw refusal; });
-      throw refusal;
-    }
-    if (backend) return backend;
-    return this.#prepareGroupedExecAfterProgress(state, reply);
-  }
-
-  async #prepareGroupedExecAfterProgress(state: GroupedExecPreparationState, reply: GroupExecControlEffect): Promise<PreparedExecBackend> {
-    const ready = await this.#driveExecControl(state, reply);
-    try {
-      return await retryKernelEntryResult(() => {
-        let backend!: PreparedExecBackend, refusal: PreparedExecTargetError | undefined;
-        this.#runImmediateKernelEntry('bind prepared exec platform transport', entry => {
-          try { backend = this.#finishGroupedExecPreparation(state, ready, entry); }
-          catch (error) { if (!(error instanceof PreparedExecTargetError)) throw error; refusal = error; }
-          return undefined;
-        });
-        if (refusal) throw refusal;
-        return backend;
-      });
-    } catch (error) {
-      if (error instanceof PreparedExecTargetError && !state.released) await this.#cancelGroupedExecPreparation(state, false);
-      throw error;
-    }
-  }
-
-  #finishGroupedExecPreparation(state: GroupedExecPreparationState, reply: GroupExecControlEffect, entry: KernelWorkerEntryContext): PreparedExecBackend {
-    if (state.released) throw new PreparedExecTargetError('Exec transport already retired', ESRCH);
-    if (reply.errno !== 0 || reply.value !== MEMORY_GROUP_PROTOCOL.exec_control.phases.prepared) {
-      this.#disposeExecControlTransport(state, entry);
-      throw new PreparedExecTargetError('Kernel could not prepare grouped replacement', reply.errno || ESRCH);
-    }
-    const layout = this.#decodeKernelGroupLayout(reply.payload);
-    try {
-      state.store.execControl(state.receipt, MEMORY_GROUP_PROTOCOL.exec_control.commands.validate, entry);
-    } catch (error) {
-      if (error instanceof GroupMemoryStorageRefusal) throw new PreparedExecTargetError('Prepared exec caller changed', error.errno);
-      throw error;
-    }
-    state.handle = state.store.adoptExecution(reply.storage, state.receipt);
-    this.#memoryGroupReplicas.set(state.handle, state.store); this.#groupExecImages.set(state.handle, state);
-    const reservation: GroupedExecReservation = Object.freeze({ kind: 'memory-group-exec', layout });
-    state.reservation = reservation; this.#groupExecReservations.set(reservation, state);
-    return { reservation, rollback: () => this.#cancelGroupedExecPreparation(state, false) };
-  }
-
-  #execControlWithinKernelEntry(state: GroupedExecPreparationState, command: number, entry: KernelWorkerEntryContext, completedEffect = 0): GroupExecControlEffect {
-    return state.store.execControl(state.receipt, command, entry, completedEffect);
-  }
-
-  #execControlCall(state: GroupedExecPreparationState, command: number, completedEffect = 0, native?: () => void): GroupExecControlEffect {
-    let reply!: GroupExecControlEffect;
-    this.#runImmediateKernelEntry('report exact exec platform effect', entry => {
-      reply = this.#execControlWithinKernelEntry(state, command, entry, completedEffect);
-      if (command === MEMORY_GROUP_PROTOCOL.exec_control.commands.ack) {
-        // Drop this exact transport association before another ingress can
-        // query the Rust owner just consumed by ACK. A subsequent exec may
-        // already have replaced the PID association; never remove that one.
-        if (this.#committedGroupExecs.get(state.receipt.pid) === state) this.#committedGroupExecs.delete(state.receipt.pid);
-        if (state.reservation) this.#groupExecReservations.delete(state.reservation);
-        state.reservation = undefined;
-      }
-      if (native && (reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.nativeExecute)) {
-        entry.deferProtocolTransactionStart(() => {
-          native();
-          return undefined;
-        });
-      }
-      return undefined;
-    });
-    return reply;
-  }
-
-  async #driveExecControl(state: GroupedExecPreparationState, initial: GroupExecControlEffect, allowReleased = false): Promise<GroupExecControlEffect> {
-    let reply = initial;
-    const protocol = MEMORY_GROUP_PROTOCOL;
-    while (reply.effect !== protocol.driver.effects.complete) {
-      if (reply.progress) await reply.progress();
-      else if (reply.effect === protocol.driver.effects.yield) await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
-      else this.#memoryGroupProtocolError('Unknown exec platform effect');
-      if (state.released) {
-        if (allowReleased) return reply;
-        throw new PreparedExecTargetError('Exec transport already retired', ESRCH);
-      }
-      reply = await retryKernelEntryResult(() => this.#execControlCall(state, protocol.exec_control.commands.poll));
-    }
-    return reply;
-  }
-
-  #disposeExecControlTransport(state: GroupedExecPreparationState, entry: KernelWorkerEntryContext): void {
-    if (state.released) return;
-    if (state.handle) {
-      state.store.forgetCancelledReplica(state.handle, entry);
-      this.#memoryGroupReplicas.delete(state.handle); this.#groupExecImages.delete(state.handle);
-      state.store.releaseUnexposedImage(state.receipt);
-    }
-    state.store.execControl(state.receipt, MEMORY_GROUP_PROTOCOL.exec_control.commands.ack, entry);
-    if (state.reservation) this.#groupExecReservations.delete(state.reservation);
-    state.handle = undefined; state.reservation = undefined; state.released = true;
-    this.#preparedGroupExecReservations.delete(state);
-  }
-
-  async #cancelGroupedExecPreparation(state: GroupedExecPreparationState, uncertain: boolean): Promise<void> {
-    if (uncertain) this.#memoryGroupProtocolError('Uncertain grouped exec retains replacement storage');
-    if (state.released) return;
-    const initial = await retryKernelEntryResult(() => state.released ? undefined : this.#execControlCall(state, MEMORY_GROUP_PROTOCOL.exec_control.commands.cancel));
-    if (!initial) return;
-    await this.#driveExecControl(state, initial, true);
-    await retryKernelEntryResult(() => this.#runImmediateKernelEntry('discard cancelled exec platform transport', entry => {
-      this.#disposeExecControlTransport(state, entry); return undefined;
-    }));
-  }
-
-  /** Execute only the next platform effect selected by the actual kernel.
-   * Each acknowledgement names that exact effect and future receipt. */
-  async runMemoryGroupExecHandoff(request: PreparedExecLaunchRequest, platform: GroupedExecPlatformEffects): Promise<number> {
-    const reservation = request.groupedExec;
-    const state = reservation && this.#groupExecReservations.get(reservation);
-    if (!state || !state.handle || this.processes.get(state.registration.pid) !== state.registration) {
-      throw new MemoryGroupProtocolFault('Stale exec platform handoff');
-    }
-    const previous = state.registration.grouped!.handle;
-    const protocol = MEMORY_GROUP_PROTOCOL, commands = protocol.exec_control.commands, effects = protocol.exec_control.effects;
-    const initial = state.committedHandoff;
-    if (!initial) throw new MemoryGroupProtocolFault('Missing committed exec platform handoff');
-    state.committedHandoff = undefined;
-    let reply: GroupExecControlEffect = initial;
-    let secureExec = false, launch: GroupReplicaLaunch | undefined;
-    while (reply.effect !== protocol.driver.effects.complete) {
-      if (reply.progress) {
-        await reply.progress();
-        reply = await retryKernelEntryResult(() => this.#execControlCall(state, commands.poll));
-        continue;
-      }
-      if (reply.effect === protocol.driver.effects.yield) {
-        await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
-        reply = await retryKernelEntryResult(() => this.#execControlCall(state, commands.poll));
-        continue;
-      }
-      const issued = reply.effect;
-      try {
-        switch (issued) {
-          case effects.detachPrevious: {
-            // No yield before marking the old realm intentional: a real
-            // terminal message must not race the actual commit association.
-            const transition = this.takeCommittedExecTransition(state.registration.pid, state.registration.memory, state.registration.source);
-            if (transition.addressSpaceResult < 0 || !this.prepareProcessForExec(state.registration.pid, state.registration.memory)) {
-              this.#memoryGroupProtocolError('Cannot detach committed exec transport');
-            }
-            secureExec = transition.secureExec;
-            platform.detachPrevious(previous);
-            break;
-          }
-          case effects.waitWorkers:
-            await state.store.waitForImageQuiescence(previous);
-            break;
-          case effects.joinPrevious: {
-            // Resolve the predecessor's Workers at the kernel's post-stop
-            // effect. A pthread already disposed has passed containment.
-            const receipt = state.store.receipt(previous);
-            const joins: Promise<number>[] = [];
-            for (const objects of this.#groupWorkerReferences.values()) {
-              if (objects.store === state.store && objects.receipt.group === receipt.group && objects.receipt.pid === receipt.pid
-                  && objects.receipt.generation === receipt.generation) joins.push(objects.worker.terminate());
-            }
-            await Promise.all(joins);
-            await platform.previousWorkersJoined?.();
-            break;
-          }
-          case effects.installReplacement: {
-            const published = await retryKernelEntryResult(() => this.publishMemoryGroupReplica(state.handle!));
-            if (typeof published === 'number') throw Error(`Cannot publish grouped exec replacement: errno ${-published}`);
-            launch = published;
-            const layout = reservation!.layout;
-            await retryKernelEntryResult(() => this.registerMemoryGroupProcess(state.handle!, [layout.channelOffset], {
-              ...layout, ptrWidth: 4, preserveProcessState: true,
-            }));
-            break;
-          }
-          case effects.retirePrevious: {
-            const result = await retryKernelEntryResult(() => this.retireMemoryGroupImage(previous, platform.retirePreviousReferences));
-            if (result !== 0) throw Error(`Cannot retire old grouped exec image: errno ${-result}`);
-            break;
-          }
-          case effects.bindReplacement:
-            if (!launch) throw Error('Kernel requested an unbound exec launch');
-            await platform.bindReplacement(state.handle!, launch, secureExec);
-            break;
-          case effects.startReplacement:
-          case effects.deliverLaunch: {
-            let completed!: () => void, failed!: (cause: unknown) => void;
-            const settlement = new this.#promiseReceiver<void>((resolve, reject) => { completed = resolve; failed = reject; });
-            void settlement.catch(() => {});
-            const next = await retryKernelEntryResult(() => this.#execControlCall(state,
-              commands.enterNative, issued, () => {
-                try {
-                  if (issued === effects.startReplacement) platform.startReplacement(); else platform.deliverLaunch();
-                  completed();
-                } catch (cause) { failed(cause); }
-              }));
-            if (!(next.flags & protocol.driver.flags.nativeExecute)) { reply = next; continue; }
-            await settlement;
-            break;
-          }
-          case effects.waitReady: await platform.waitReady(); break;
-          case effects.sealReplacement:
-            await retryKernelEntryResult(() => this.#runImmediateKernelEntry('seal kernel-selected replacement absence', entry => {
-              const binding = this.#memoryGroupWorkerBindings.get(state.handle!);
-              if (binding && DeferredWorkerHandle.sealNeverStarted(binding.worker)) binding.reportAbsent();
-              else if (!state.store.replicaExecutionStopped(state.handle!, entry)) this.#memoryGroupProtocolError('Exec replacement absence is unproven');
-              return undefined;
-            }));
-            break;
-          case effects.cancelPreparation:
-          case effects.wakeReplacement:
-            await retryKernelEntryResult(() => this.#runImmediateKernelEntry('apply kernel-selected exec stop notification', entry => {
-              this.#applyExecStopNotification(state, issued, entry); return undefined;
-            }));
-            break;
-          case effects.waitReplacement:
-            await state.store.waitForImageQuiescence(state.handle!);
-            break;
-          case effects.joinReplacement:
-            await platform.joinReplacement();
-            break;
-          case effects.retireReplacement: {
-            const result = await retryKernelEntryResult(() => this.retireMemoryGroupImage(state.handle!));
-            if (result !== 0) throw Error(`Cannot retire exact exec replacement: errno ${-result}`);
-            break;
-          }
-          case effects.discardFuture:
-            await retryKernelEntryResult(() => this.#runImmediateKernelEntry('discard kernel-cancelled future platform objects', entry => {
-              state.store.forgetCancelledReplica(state.handle!, entry); this.#memoryGroupReplicas.delete(state.handle!);
-              state.store.releaseUnexposedImage(state.receipt); this.#groupExecImages.delete(state.handle!); state.handle = undefined;
-              return undefined;
-            }));
-            platform.discardFuture();
-            break;
-          case effects.finishHandoff:
-            await platform.finishHandoff?.();
-            break;
-          case effects.publishTermination: {
-            const parent = new DataView(reply.payload.buffer, reply.payload.byteOffset, reply.payload.byteLength)
-              .getUint32(protocol.exec_control.parent, true);
-            const signal = reply.length;
-            const status = new DataView(reply.payload.buffer, reply.payload.byteOffset, reply.payload.byteLength)
-              .getInt32(protocol.exec_control.exit_status, true);
-            await retryKernelEntryResult(() => this.#runImmediateKernelEntry('publish kernel-selected exec termination', entry => {
-              this.notifyParentOfExitedProcess(state.receipt.pid, entry, parent);
-              entry.deferProtocolEffect(() => { this.callbacks.onExit?.(state.receipt.pid, status); return undefined; });
-              return undefined;
-            }));
-            platform.publishTermination(signal, status);
-            break;
-          }
-          case effects.containFailure:
-            this.containMemoryGroupExecFailure(Error('Kernel retained failed exec platform action'));
-          default:
-            this.#memoryGroupProtocolError('Unknown exec platform effect');
-        }
-      } catch (cause) {
-        this.#rethrowKernelEntryFatal(cause);
-        const retained = await retryKernelEntryResult(() => this.#execControlCall(state, commands.platformFailed, issued));
-        if (retained.effect !== effects.containFailure) this.#memoryGroupProtocolError('Kernel lost failed exec custody');
-        return this.containMemoryGroupExecFailure(cause);
-      }
-      reply = await retryKernelEntryResult(() => this.#execControlCall(state, commands.platformCompleted, issued));
-    }
-    if (reply.value !== protocol.exec_control.phases.finished || reply.errno !== 0) this.#memoryGroupProtocolError('Exec driver did not finish');
-    await retryKernelEntryResult(() => this.#execControlCall(state, commands.ack));
-    return 0;
-  }
-
-  #applyExecStopNotification(state: GroupedExecPreparationState, effect: number, entry: KernelWorkerEntryContext): void {
-    const effects = MEMORY_GROUP_PROTOCOL.exec_control.effects;
-    if (effect === effects.cancelPreparation) {
-      const binding = this.#memoryGroupWorkerBindings.get(state.handle!);
-      if (!binding) {
-        if (!state.store.replicaExecutionStopped(state.handle!, entry)) this.#memoryGroupProtocolError('Exec cancellation lost its actual Worker binding');
-        return;
-      }
-      entry.deferProtocolEffect(() => {
-        binding.worker.postMessage(createGroupedWorkerCancellation(state.receipt)); return undefined;
-      });
-    } else if (effect === effects.wakeReplacement) {
-      const registration = this.processes.get(state.receipt.pid);
-      if (registration && state.handle && registration.grouped?.handle === state.handle) {
-        for (const channel of registration.channels) this.wakeExitedChannelForRetirement(channel, entry);
-      }
-    }
-  }
-
-  #holdCommittedGroupExecTermination(pid: number, entry: KernelWorkerEntryContext, _observedSignal?: number): number | undefined {
-    const state = this.#committedGroupExecs.get(pid);
-    if (!state) return undefined;
-    const protocol = MEMORY_GROUP_PROTOCOL.exec_control;
-    const reply = state.store.execControl(state.receipt, protocol.commands.status, entry);
-    if (!(reply.flags & protocol.flags.exitHeld)) return undefined;
-    this.#applyExecStopNotification(state, reply.effect, entry);
-    return reply.length;
-  }
-
   /** An attempted constructor/transport cannot be rolled back as unexposed.
    * Retain storage and fail this disposable kernel, rather than reporting a
    * reusable process slot or waiting forever for an unreachable stop fence. */
   containMemoryGroupLaunchFailure(cause: unknown): never {
     return this.#memoryGroupProtocolError('Grouped process launch failed; storage retained', cause);
-  }
-
-  /** Postcommit failure cannot restore the old image or prove page reuse. */
-  containMemoryGroupExecFailure(cause: unknown): never {
-    return this.#memoryGroupProtocolError('Committed grouped exec failed; storage retained', cause);
-  }
-
-  /** Returning a backing ends unconstructed rollback before any asynchronous
-   * postMessage/constructor. A later failure must quarantine, not return pages. */
-  publishMemoryGroupReplica(handle: PreparedGroupReplica): GroupReplicaLaunch | number {
-    let result: GroupReplicaLaunch | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("publish exact memory-group replica", entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (!store || !store.isUnexposed(handle, entry)) { result = -EINVAL; return undefined; }
-      const receipt = store.receipt(handle);
-      const admitted = this.#exactMemoryGroupReceiptWithinKernelEntry(receipt, entry);
-      if (typeof admitted === "number") { result = admitted; return undefined; }
-      const status = this.#memoryGroupTaskActionWithinKernelEntry(receipt, MEMORY_GROUP_PROTOCOL.task_actions.start, entry);
-      if (status < 0) { result = status; return undefined; }
-      try {
-        result = store.publish(handle, admitted, entry);
-        // Publication owns a kernel-realm image source even when subsequent
-        // channel registration fails before a concrete Worker can start.
-        if (receipt.pid === receipt.tid) {
-          const image = store.processRegistration(handle);
-          this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
-        }
-      }
-      catch (error) {
-        this.#quarantineStartedMemoryGroupReplica(store, handle, entry);
-        throw error;
-      }
-      return undefined;
-    });
-    return result;
   }
 
   /** Bind before starting the concrete Worker. Only a fence from this handle,
@@ -9529,8 +8987,15 @@ export class CentralizedKernelWorker {
         if (settled || this.#kernelFatalError !== null) return;
         this.#runOrDeferKernelEntry('report exact native grouped Worker fact', stopEntry => {
           if (settled) return undefined;
-          const reply = store.retirementControl(receipt, fact, stopEntry);
-          if (reply.flags & MEMORY_GROUP_PROTOCOL.retirement_control.stop_accepted) {
+          let accepted = true;
+          try {
+            accepted = (store.retirementControl(receipt, fact, stopEntry).flags
+              & MEMORY_GROUP_PROTOCOL.retirement_control.stop_accepted) !== 0;
+          } catch (error) {
+            // Its program has given back its place already.
+            if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== ESRCH) throw error;
+          }
+          if (accepted) {
             settled = true; this.#memoryGroupWorkerBindings.delete(handle);
             worker.off('message', onMessage); worker.off('exit', onExit);
             store.acceptReplicaStop(handle);
@@ -9559,29 +9024,6 @@ export class CentralizedKernelWorker {
     if (revoked) throw new GroupMemoryStorageRefusal(EBUSY);
   }
 
-  /** Cancel a published initial image only with its exact, never-started
-   * Deferred Worker. The caller still owns removal of the failed Process.
-   * Execution custody, channels and host references all retire before pages. */
-  async retireMemoryGroupUnstartedProcess(handle: PreparedGroupReplica, worker: WorkerHandle,
-    retireHostReferences: () => void | Promise<void> = () => {}): Promise<boolean> {
-    let sealed = false;
-    this.#runImmediateKernelEntry('retire exact unstarted grouped launch', entry => {
-      const store = this.#memoryGroupReplicas.get(handle), binding = this.#memoryGroupWorkerBindings.get(handle);
-      if (!store || binding?.worker !== worker) return undefined;
-      const receipt = store.receipt(handle), registration = this.processes.get(receipt.pid);
-      if (receipt.pid !== receipt.tid || registration && registration.grouped?.handle !== handle
-          || !DeferredWorkerHandle.sealNeverStarted(worker)) return undefined;
-      store.retirementControl(receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.noteWorkerAbsence, entry);
-      sealed = true; binding.reportAbsent();
-      return undefined;
-    });
-    if (!sealed) return false;
-    await this.waitForMemoryGroupReplicaQuiescence(handle);
-    const result = await retryKernelEntryResult(() => this.retireMemoryGroupImage(handle, retireHostReferences));
-    if (result !== 0) this.#memoryGroupProtocolError('Cannot retire exact unstarted image');
-    return true;
-  }
-
   /** Only the very same observed private Deferred handle can seal absence.
    * No constructor attempt, other handle or synthetic exit grants this proof. */
   sealMemoryGroupReplicaWorkerAbsence(handle: PreparedGroupReplica, worker: WorkerHandle): boolean {
@@ -9595,102 +9037,11 @@ export class CentralizedKernelWorker {
     return sealed;
   }
 
-  cancelUnexposedMemoryGroupReplica(handle: PreparedGroupReplica): number {
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("cancel unexposed memory-group replica", entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (!store || !store.isUnexposed(handle, entry)) { result = -EINVAL; return undefined; }
-      const receipt = store.receipt(handle);
-      result = this.#memoryGroupTaskActionWithinKernelEntry(receipt, MEMORY_GROUP_PROTOCOL.task_actions.cancelUnconstructed, entry);
-      if (result < 0) return undefined;
-      store.forgetCancelledReplica(handle, entry); this.#memoryGroupReplicas.delete(handle);
-      if (store.canReleaseUnexposedImage(receipt, entry)) {
-        const retire = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_retire_image;
-        if (typeof retire !== "function") this.#memoryGroupProtocolError("Missing memory-group image retirement export");
-        const status = this.#checkedMemoryGroupStatus(retire(receipt.pid,
-          Number(receipt.generation & 0xffffffffn), Number(receipt.generation >> 32n)));
-        if (status === 0) store.releaseUnexposedImage(receipt);
-        // Another Rust-owned replica may not have allocated host scratch yet.
-        // Keep the unpublished root and its budget until that owner retires.
-        else if (status !== -EBUSY) this.#memoryGroupProtocolError("Unexposed image custody could not be retired");
-      }
-      return undefined;
-    });
-    return result;
-  }
-
-  #quarantineStartedMemoryGroupReplica(store: GroupMemoryTransport, handle: PreparedGroupReplica,
-    entry: KernelWorkerEntryContext, allowRetired = false): void {
-    const receipt = store.receipt(handle);
-    const begin = this.#memoryGroupTaskActionWithinKernelEntry(receipt, MEMORY_GROUP_PROTOCOL.task_actions.beginRetirement, entry);
-    if (begin !== 0 && !(allowRetired && (begin === -EBUSY || begin === -ESRCH))) {
-      this.#memoryGroupProtocolError('Unable to begin exact failed replica retirement');
-    }
-    try { store.quarantine(handle, entry); }
-    finally {
-      // Even failed physical stop control must retain a truthful Rust ledger.
-      if (begin !== -ESRCH && this.#memoryGroupTaskActionWithinKernelEntry(receipt, MEMORY_GROUP_PROTOCOL.task_actions.quarantine, entry) !== 0) {
-        this.#memoryGroupProtocolError('Unable to quarantine exact failed replica');
-      }
-    }
-  }
-
   #observeSyscallBlocked(channel: ChannelInfo, syscallNr: number, first: ChannelScalarValue,
     owner: 'kernel' | 'pipe-read' | 'pipe-write', entry: KernelWorkerEntryContext): void {
     if (!this.callbacks.onSyscallBlocked) return;
     const pid = channel.pid, tid = this.guestTidForChannel(channel);
     entry.deferObserverEffect(() => { this.callbacks.onSyscallBlocked?.(pid, tid, syscallNr, first, owner); return undefined; });
-  }
-
-  /** Record a crash only for this currently registered execution image.
-   * A late old-Worker error cannot signal a replacement sharing its PID. */
-  recordMemoryGroupCrash(
-    handle: PreparedGroupReplica,
-    cause: HostProcessFailureCause = "workerLost",
-    trap?: WasmIndirectCallTrap,
-  ): number {
-    let result = -ESRCH;
-    this.#runImmediateKernelEntry('record exact grouped image crash', entry => {
-      const store = this.#memoryGroupReplicas.get(handle), image = this.#memoryGroupImageRegistrations.get(handle);
-      if (!store || !image) return undefined;
-      const receipt = store.receipt(handle), registration = this.processes.get(receipt.pid);
-      if (registration?.grouped?.handle !== handle || registration.source !== image.source) return undefined;
-      const generation = this.#processExecGenerationWithinKernelEntry(receipt.pid, entry);
-      if (generation instanceof Error) {
-        if (generation instanceof KernelTaskBindingError && generation.errno === ESRCH) return undefined;
-        throw generation;
-      }
-      if (generation !== receipt.generation) return undefined;
-      this.#notifyHostProcessCrashedWithinKernelEntry(receipt.pid, cause, entry, trap); result = 0;
-      return undefined;
-    });
-    return result;
-  }
-
-  /** Bounded guest-word inspection in the disposable kernel realm. The
-   * exact image capability is required; no backing or view crosses the API. */
-  inspectMemoryGroupWord(handle: PreparedGroupReplica, address: number): number {
-    if (!memoryGroupU32(address) || address % 4) return -EINVAL;
-    let result = -ESRCH;
-    this.#runImmediateKernelEntry('inspect exact grouped guest word', _entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (!store) return undefined;
-      try { result = store.imageSource(handle).atomicLoadI32(address) >>> 0; }
-      catch (error) { if (error instanceof ProcessAddressFault) result = -ERRNO.EFAULT; else throw error; }
-      return undefined;
-    });
-    return result;
-  }
-
-  /** Exact queue state only. Does not expose the node/target or prove stop. */
-  inspectMemoryGroupReplicaWait(handle: PreparedGroupReplica): 'none' | 'waiting' | 'returning' | 'busy' | number {
-    let result: 'none' | 'waiting' | 'returning' | 'busy' | number = -ESRCH;
-    this.#runImmediateKernelEntry('inspect exact grouped replica wait', entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (store) result = store.inspectReplicaWait(handle, entry);
-      return undefined;
-    });
-    return result;
   }
 
   /** Copy both ledgers under one kernel entry. Inspection grants no authority
@@ -10011,65 +9362,6 @@ export class CentralizedKernelWorker {
       key => current[key as keyof MemoryGroupTaskReceipt] === receipt[key as keyof MemoryGroupTaskReceipt]) ? current : -ERRNO.ESRCH;
   }
 
-  #memoryGroupTaskActionWithinKernelEntry(receipt: MemoryGroupTaskReceipt, action: number,
-    entry: KernelWorkerEntryContext): number {
-    return this.#requireMainScratchRegion().withLease(lease => {
-      const size = MEMORY_GROUP_PROTOCOL.receipt_bytes, f = MEMORY_GROUP_PROTOCOL.receipt_fields;
-      const bytes = new Uint8Array(size), data = new DataView(bytes.buffer);
-      data.setUint32(f.group, receipt.group, true); data.setUint32(f.pid, receipt.pid, true);
-      data.setUint32(f.tid, receipt.tid, true); data.setBigUint64(f.serial, receipt.serial, true);
-      data.setBigUint64(f.generation, receipt.generation, true);
-      lease.copyFrom(bytes, 0, 0, size);
-      return this.#checkedMemoryGroupStatus(this.#invokeEntryScratchExport(entry, lease,
-        "kernel_memory_group_task_action", [lease.exportPointer(0, size), size, action]));
-    });
-  }
-
-  prepareMemoryGroupProcess(group: number, pid: number): MemoryGroupTaskReceipt | number {
-    if (!memoryGroupU32(group, pid)) return -EINVAL;
-    let result: MemoryGroupTaskReceipt | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("prepare grouped process", entry => {
-      // Admission installs a new memory model before execution registration.
-      // A running ordinary image cannot become grouped in place.
-      if (this.processes.has(pid)) { result = -EBUSY; return undefined; }
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const generation = this.#processExecGenerationWithinKernelEntry(pid, entry);
-      if (generation instanceof KernelTaskBindingError) { result = -generation.errno; return undefined; }
-      if (generation instanceof Error) throw generation;
-      const prepare = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_prepare_process;
-      if (typeof prepare !== "function") this.#memoryGroupProtocolError("Missing group admission export");
-      // Reserve/copy scratch in this same entry. No callback/await separates
-      // reading the current image from admission and its exact receipt.
-      result = this.#requireMainScratchRegion().withLease(lease => {
-        const size = MEMORY_GROUP_PROTOCOL.receipt_bytes;
-        const output = lease.exportPointer(0, size);
-        const status = this.#checkedMemoryGroupStatus(prepare(group, pid,
-          Number(generation & 0xffffffffn), Number(generation >> 32n)));
-        if (status < 0) return status;
-        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_memory_group_task_receipt", [pid, pid, output, size]);
-        if (count !== size) this.#memoryGroupProtocolError("Admitted process has no exact task receipt");
-        try { return decodeMemoryGroupReceipt(lease.copyOut(0, size), { group, pid, tid: pid, generation }); }
-        catch (error) { return this.#memoryGroupProtocolError("Invalid admitted process receipt", error); }
-      });
-      return undefined;
-    });
-    return result;
-  }
-
-  readMemoryGroupTaskReceipt(pid: number, tid: number): MemoryGroupTaskReceipt | number {
-    if (!memoryGroupU32(pid, tid)) return -EINVAL;
-    let result: MemoryGroupTaskReceipt | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("read memory-group task receipt", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const generation = this.#processExecGenerationWithinKernelEntry(pid, entry);
-      if (generation instanceof KernelTaskBindingError) { result = -generation.errno; return undefined; }
-      if (generation instanceof Error) throw generation;
-      result = this.#readMemoryGroupReceiptWithinKernelEntry(pid, tid, generation, entry);
-      return undefined;
-    });
-    return result;
-  }
-
   #readMemoryGroupReceiptWithinKernelEntry(
     pid: number, tid: number, generation: bigint, entry: KernelWorkerEntryContext,
   ): MemoryGroupTaskReceipt | number {
@@ -10119,13 +9411,12 @@ export class CentralizedKernelWorker {
     this.#registerProcess(pid, memory, channelOffsets, options);
   }
 
-  /** Kernel-Worker integration only; public grouped launch remains gated.
-   * A raw Memory or caller-supplied receipt cannot select a virtual root.
-   */
-  registerMemoryGroupProcess(
+  /** The same for a program in a memory group. Its commit laid out its address
+   * space, unless it `inherits` that as a fork child. */
+  registerGroupProgram(
     handle: PreparedGroupReplica,
-    channelOffsets: number[],
-    options?: RegisterProcessOptions,
+    channelOffset: number,
+    { inherits = false, ...options }: RegisterProcessOptions & { readonly inherits?: boolean } = {},
   ): void {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -10137,11 +9428,7 @@ export class CentralizedKernelWorker {
       throw new Error("Grouped main replica has already installed its process image");
     }
     const image = store.processRegistration(handle);
-    const exec = this.#groupExecImages.get(handle);
-    this.#registerProcess(image.receipt.pid, image.memory, channelOffsets, options,
-      { store, handle, ...image }, exec);
-    this.#memoryGroupImageRegistrations.set(handle, { memory: image.memory, source: image.source });
-    if (exec) this.#groupExecImages.delete(handle);
+    this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, inherits, ...image });
   }
 
   #registerProcess(
@@ -10152,8 +9439,8 @@ export class CentralizedKernelWorker {
     grouped?: ReturnType<GroupMemoryTransport["processRegistration"]> & {
       readonly store: GroupMemoryTransport;
       readonly handle: PreparedGroupReplica;
+      readonly inherits: boolean;
     },
-    preparedExec?: GroupedExecPreparationState,
   ): void {
     if (!this.#initialized) throw new Error("Kernel not initialized");
     if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_KERNEL_TASK_ID) {
@@ -10192,21 +9479,11 @@ export class CentralizedKernelWorker {
     }
     const ptrWidth = options?.ptrWidth ?? 4;
     const preserveProcessState = options?.preserveProcessState === true;
-    const brkBase = options?.brkBase;
-    const mmapBase = options?.mmapBase;
-    const maxAddr = options?.maxAddr;
-    const brkLimit = options?.brkLimit;
-    const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
     const existingRegistration = this.processes.get(pid);
     const replacingExecImage = preserveProcessState && this.isExecHandoffActive(pid);
     if (existingRegistration && !replacingExecImage) {
       throw new Error(`Process ${pid} is already registered with the host`);
     }
-    if (preparedExec && (!replacingExecImage || existingRegistration !== preparedExec.registration
-        || grouped?.handle !== preparedExec.handle)) {
-      throw new MemoryGroupProtocolFault('Prepared exec map cannot replace this registration');
-    }
-
     if (argv !== undefined || env !== undefined) {
       const metadataResult = this.validateExecMetadata(
         argv ?? [],
@@ -10222,17 +9499,6 @@ export class CentralizedKernelWorker {
     if (grouped) {
       if (ptrWidth !== 4 || options?.borrowedAddressSpace === true) {
         throw new Error("Grouped registration requires wasm32 and an owned image");
-      }
-      const ceiling = grouped.maximumVirtualPages * 65536;
-      if (maxAddr !== undefined && maxAddr !== ceiling) throw new Error("Grouped process layout disagrees with its admitted virtual ceiling");
-      if ((!preserveProcessState || replacingExecImage && !preparedExec)
-          && (brkBase === undefined || controlBase === undefined || controlEnd === undefined)) {
-        throw new Error("Fresh grouped registration requires its heap and control layout");
-      }
-      for (const address of [brkBase, mmapBase, maxAddr, brkLimit, controlBase, controlEnd]) {
-        if (address !== undefined && (!Number.isSafeInteger(address) || address < 0 || address > ceiling)) {
-          throw new Error("Grouped process layout exceeds its admitted virtual ceiling");
-        }
       }
       for (const offset of stableChannelOffsets) {
         if (!Number.isSafeInteger(offset) || offset < 0 || offset % 4 !== 0) {
@@ -10288,12 +9554,6 @@ export class CentralizedKernelWorker {
           return undefined;
         }
 
-        if (preparedExec) preparedExec.store.execControl(preparedExec.receipt, MEMORY_GROUP_PROTOCOL.exec_control.commands.validateInstall, entry);
-        if (preparedExec && (this.processes.get(pid) !== preparedExec.registration || !this.isExecHandoffActive(pid)
-            || !preparedExec.store.imageExecutionStopped(preparedExec.registration.grouped!.handle, entry))) {
-          registrationPreconditionError = new MemoryGroupProtocolFault('Grouped exec registration lacks exact stopped predecessor');
-          return undefined;
-        }
         const execGeneration = this.#processExecGenerationWithinKernelEntry(
           pid, entry,
         );
@@ -10361,14 +9621,10 @@ export class CentralizedKernelWorker {
         // publishing a host registration. Complete that transaction before
         // mutating any layout field so a failed attempt leaves the whole
         // kernel Process unchanged and can be retried safely.
-        if (grouped) {
-          const inherited = preserveProcessState && (!replacingExecImage || preparedExec !== undefined);
+        if (grouped?.inherits) {
           const packet = encodeGroupMemoryLayout(grouped.receipt, {
             initialPages: processMemoryByteLength(source) / 65536, maximumPages: grouped.maximumVirtualPages,
-            channel: stableChannelOffsets[0]!, mode: inherited ? 'inherited' : 'fresh',
-            brkBase: inherited ? undefined : brkBase, mmapBase: inherited ? undefined : mmapBase ?? brkBase,
-            brkLimit: inherited ? undefined : brkLimit ?? grouped.maximumVirtualPages * 65536,
-            controlBase: inherited ? undefined : controlBase, controlEnd: inherited ? undefined : controlEnd,
+            channel: stableChannelOffsets[0]!, mode: 'inherited',
           });
           const status = this.#requireMainScratchRegion().withLease(lease => {
             lease.copyFrom(packet, 0, 0, packet.length);
@@ -10388,7 +9644,6 @@ export class CentralizedKernelWorker {
             { channel: channel.channelOffset });
           this.#groupChannelBindings.set(channel, { store: grouped.store, receipt: grouped.receipt });
         }
-        if (preparedExec) preparedExec.store.execControl(preparedExec.receipt, MEMORY_GROUP_PROTOCOL.exec_control.commands.installed, entry);
         entry.deferProtocolEffect(() => {
           // WHY: publish the replacement channel generation only after every
           // Rust mutation has completed and the entry scope is revoked. Host
@@ -11503,7 +10758,7 @@ export class CentralizedKernelWorker {
    */
   unregisterProcess(
     pid: number,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): boolean {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -11516,7 +10771,7 @@ export class CentralizedKernelWorker {
         result = this.#unregisterProcessWithinKernelEntry(
           pid,
           entry,
-          expectedMemory,
+          space,
         );
         return undefined;
       },
@@ -11530,13 +10785,13 @@ export class CentralizedKernelWorker {
   #unregisterProcessWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): boolean {
     const registration = this.processes.get(pid);
     if (!registration) return true;
-    if (expectedMemory && registration.memory !== expectedMemory) return false;
+    if (space && registration.source !== space) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
 
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
@@ -11544,7 +10799,7 @@ export class CentralizedKernelWorker {
     // Shared backing publication and SysV detach require the process memory and
     // kernel Process to remain available, so do this before either is removed.
     this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    this.releaseProcessViews(pid, registration.memory);
+    this.releaseProcessViews(pid, registration.source);
 
     // Remove channels from active list
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
@@ -11803,38 +11058,31 @@ export class CentralizedKernelWorker {
   /** Join the kernel observer's stop transition, which can run after another
    * listener receives the same Worker message. Message order grants no reuse. */
   waitForMemoryGroupReplicaQuiescence(handle: PreparedGroupReplica): Promise<void> {
-    if (this.#groupThreadRetirements.get(handle)?.released || this.#groupImageRetirements.get(handle)?.released) return Promise.resolve();
     const store = this.#memoryGroupReplicas.get(handle);
-    if (!store) return Promise.reject(new MemoryGroupProtocolFault('Unknown grouped Worker quiescence owner'));
+    // It has given back what it had.
+    if (!store) return Promise.resolve();
     return store.waitForReplicaQuiescence(handle);
   }
 
   /** The exact thread may recycle while its peers keep executing. This API
    * owns references and actual old-channel settlement, never just a numeric
-   * TID or a completed pthread_join. Whole-image retirement joins this owner. */
+   * TID or a completed pthread_join. The program's place waits for it. */
   retireMemoryGroupThread(handle: PreparedGroupReplica): Promise<number> {
     const previous = this.#groupThreadRetirements.get(handle);
     if (previous) return previous.finished;
-    let record: GroupThreadRetirement | undefined, image: Promise<void> | undefined, refusal = -EBUSY;
+    let record: GroupThreadRetirement | undefined, refusal = -EBUSY;
     this.#runImmediateKernelEntry('begin exact grouped thread retirement', entry => {
       const owner = this.#memoryGroupThreadControls.get(handle);
       if (!owner) { refusal = -EINVAL; return undefined; }
       const launch = this.#groupThreadNativeOperations.get(handle);
       try {
         const initial = owner.store.retirementControl(owner.receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.beginThread, entry);
-        if (initial.effect === MEMORY_GROUP_PROTOCOL.retirement_control.join_image_retirement) {
-          const root = this.#groupImageRetirements.get(owner.rootHandle);
-          if (!root) this.#memoryGroupProtocolError('Missing kernel-selected image retirement operation');
-          const selected = decodeMemoryGroupReceipt(initial.payload.slice(0, MEMORY_GROUP_PROTOCOL.receipt_bytes),
-            { group: owner.receipt.group, pid: owner.receipt.pid, tid: owner.receipt.pid, generation: owner.receipt.generation });
-          if (selected.serial !== root.receipt.serial) this.#memoryGroupProtocolError('Changed image retirement binding');
-          image = root.settled;
-        } else record = this.#beginGroupThreadRetirement(owner, launch && !launch.done ? launch.finished : undefined, initial, entry);
+        record = this.#beginGroupThreadRetirement(owner, launch && !launch.done ? launch.finished : undefined, initial, entry);
       }
       catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = -error.errno; }
       return undefined;
     });
-    return image ? image.then(() => 0) : record?.finished ?? Promise.resolve(refusal);
+    return record?.finished ?? Promise.resolve(refusal);
   }
 
   #beginGroupThreadRetirement(owner: GroupThreadControlOwner, launch: Promise<void> | undefined,
@@ -11864,7 +11112,7 @@ export class CentralizedKernelWorker {
         }
         return undefined;
       }));
-      await this.settleRetiredChannelListeners(owner.receipt.pid, owner.memory, owner.channelOffset, owner.source);
+      await this.settleRetiredChannelListeners(owner.receipt.pid, owner.source, owner.channelOffset);
     });
     await retryKernelEntryResult(() => this.#runImmediateKernelEntry('drop retired thread platform handles', entry => {
       owner.store.retirementControl(owner.receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.ack, entry);
@@ -11884,35 +11132,21 @@ export class CentralizedKernelWorker {
   }
 
   async #driveRetirementControl(store: GroupMemoryTransport, receipt: MemoryGroupTaskReceipt, initial: GroupOperationEffect,
-    detach?: () => void | Promise<void>, pollCommand: number = MEMORY_GROUP_PROTOCOL.retirement_control.commands.poll): Promise<void> {
+    detach: () => Promise<void>): Promise<void> {
     let reply = initial;
     const protocol = MEMORY_GROUP_PROTOCOL;
     while (reply.effect !== protocol.driver.effects.complete) {
-      let command = pollCommand;
-      if (reply.effect === protocol.retirement_control.contain_worker || reply.effect === protocol.retirement_control.wait_thread_retirement) {
+      let command: number = protocol.retirement_control.commands.poll;
+      if (reply.effect === protocol.retirement_control.contain_worker) {
         const wire = reply.payload.slice(0, protocol.receipt_bytes);
         const selected = decodeMemoryGroupReceipt(wire, { group: receipt.group, pid: receipt.pid, generation: receipt.generation,
           tid: new DataView(wire.buffer, wire.byteOffset, wire.byteLength).getUint32(protocol.receipt_fields.tid, true) });
-        if (reply.effect === protocol.retirement_control.contain_worker) {
-          const handle = this.#groupWorkerReferenceKeys.get(`${selected.group}:${selected.serial}`);
-          const objects = handle && this.#groupWorkerReferences.get(handle);
-          if (!objects || ['group', 'pid', 'tid', 'serial', 'generation'].some(key =>
-            selected[key as keyof MemoryGroupTaskReceipt] !== objects.receipt[key as keyof MemoryGroupTaskReceipt]))
-            this.#memoryGroupProtocolError('Missing kernel-selected containment binding');
-          await this.#containRetiringMemoryGroupWorker(handle!);
-        } else {
-          const pending = [...this.#pendingGroupThreadRetirements].find(candidate =>
-            ['group', 'pid', 'tid', 'serial', 'generation'].every(key => candidate.receipt[key as keyof MemoryGroupTaskReceipt] === selected[key as keyof MemoryGroupTaskReceipt]));
-          if (pending) await pending.finished;
-          else {
-            // A native completion can remove its binding after Rust issued
-            // this wait. Recheck Rust; missing host state proves nothing.
-            const next = await retryKernelEntryResult(() => this.#retirementControlCall(store, receipt, pollCommand));
-            if (next.effect === reply.effect && next.payload.every((value, index) => value === reply.payload[index]))
-              this.#memoryGroupProtocolError('Kernel retirement still owns an unbound native operation');
-            reply = next; continue;
-          }
-        }
+        const handle = this.#groupWorkerReferenceKeys.get(`${selected.group}:${selected.serial}`);
+        const objects = handle && this.#groupWorkerReferences.get(handle);
+        if (!objects || ['group', 'pid', 'tid', 'serial', 'generation'].some(key =>
+          selected[key as keyof MemoryGroupTaskReceipt] !== objects.receipt[key as keyof MemoryGroupTaskReceipt]))
+          this.#memoryGroupProtocolError('Missing kernel-selected containment binding');
+        await this.#containRetiringMemoryGroupWorker(handle!);
       } else if (reply.effect === protocol.retirement_control.detach_references) {
         const wire = reply.payload.slice(0, MEMORY_GROUP_PROTOCOL.receipt_bytes);
         const selected = decodeMemoryGroupReceipt(wire,
@@ -11924,15 +11158,7 @@ export class CentralizedKernelWorker {
           selected[key as keyof MemoryGroupTaskReceipt] !== objects.receipt[key as keyof MemoryGroupTaskReceipt])
             || !await this.#releaseGroupWorkerReferences(handle!, true)) this.#memoryGroupProtocolError('Kernel-selected reference objects are missing or unretired');
       } else if (reply.effect === protocol.retirement_control.detach_platform) {
-        if (!detach) this.#memoryGroupProtocolError('Missing retirement platform effect');
         await detach(); command = protocol.retirement_control.commands.platformDetached;
-      } else if (reply.effect === protocol.retirement_control.cancel_exec_transport) {
-        const future = decodeMemoryGroupReceipt(reply.payload.slice(0, protocol.receipt_bytes),
-          { group: receipt.group, pid: receipt.pid, tid: receipt.pid, generation: receipt.generation + 1n });
-        const state = [...this.#preparedGroupExecReservations].find(candidate => candidate.receipt.group === future.group
-          && candidate.receipt.pid === future.pid && candidate.receipt.serial === future.serial && candidate.receipt.generation === future.generation);
-        if (!state) this.#memoryGroupProtocolError('Kernel-requested exec transport is missing');
-        await this.#cancelGroupedExecPreparation(state, false);
       } else if (reply.progress) await reply.progress();
       else if (reply.effect === protocol.driver.effects.yield) await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
       else this.#memoryGroupProtocolError('Unknown retirement platform effect');
@@ -11941,89 +11167,17 @@ export class CentralizedKernelWorker {
     if (reply.errno !== 0) this.#memoryGroupProtocolError(`Kernel retirement failed: errno ${reply.errno}`);
   }
 
-  /** Release host reference owners once, then join exact channel/operation
-   * retirement. A busy queue/pool remains charged and may be retried. Neither
-   * PID disappearance nor a caller callback supplies the Worker stop proof. */
-  retireMemoryGroupImage(handle: PreparedGroupReplica, retireHostReferences: () => void | Promise<void> = () => {}): Promise<number> {
-    let record = this.#groupImageRetirements.get(handle);
-    if (record?.released) return Promise.resolve(0);
-    let refusal = -EBUSY;
-    if (!record) this.#runImmediateKernelEntry('begin kernel-owned image retirement', entry => {
-      const store = this.#memoryGroupReplicas.get(handle), image = this.#memoryGroupImageRegistrations.get(handle);
-      if (!store || !image) { refusal = -EINVAL; return undefined; }
-      const receipt = store.receipt(handle);
-      let initial: GroupOperationEffect;
-      try { initial = store.retirementControl(receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.beginImage, entry); }
-      catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = -error.errno; return undefined; }
-      let resolve!: () => void, reject!: (reason: unknown) => void;
-      const settled = new this.#promiseReceiver<void>((yes, no) => { resolve = yes; reject = no; });
-      record = { owner: { handle, store, pid: receipt.pid, ...image }, receipt, settled, released: false };
-      this.#groupImageRetirements.set(handle, record);
-      const ownedRecord = record;
-      entry.deferProtocolEffect(() => {
-        void this.#settleGroupImageRetirement(ownedRecord, receipt, initial, retireHostReferences).then(resolve, reject);
-        return undefined;
-      });
-      return undefined;
-    });
-    return record ? record.settled.then(() => 0) : Promise.resolve(refusal);
-  }
-
-  async #settleGroupImageRetirement(record: GroupImageRetirement, receipt: MemoryGroupTaskReceipt, initial: GroupOperationEffect,
-    retireHostReferences: () => void | Promise<void>): Promise<void> {
-    const owner = record.owner!;
-    await this.#driveRetirementControl(owner.store, receipt, initial, async () => {
-      const operations = new Set<Promise<void>>();
-      await retryKernelEntryResult(() => this.#runImmediateKernelEntry('detach retiring image platform bindings', entry => {
-        const registration = this.processes.get(owner.pid);
-        const exiting = this.#groupProcessExits.get(owner.handle);
-        if (exiting) operations.add(exiting.finished);
-        for (const pending of [...this.pendingGroupImageOperations.values(), ...this.retiringGroupMappings]) {
-          if (pending.registration.source === owner.source && !pending.done) operations.add(pending.finished);
-        }
-        if (registration?.source === owner.source) {
-          if (registration.grouped?.handle !== owner.handle) this.#memoryGroupProtocolError('Retiring image platform binding changed');
-          if (!this.#deactivateProcessWithinKernelEntry(owner.pid, entry, owner.memory)) this.#memoryGroupProtocolError('Cannot detach retiring image transport');
-        }
-        owner.store.detachRetiringImage(owner.handle); return undefined;
-      }));
-      await retireHostReferences(); await Promise.all(operations);
-      await this.settleRetiredChannelListeners(owner.pid, owner.memory, undefined, owner.source);
-    });
-    await retryKernelEntryResult(() => this.#runImmediateKernelEntry('drop retired image platform handles', entry => {
-      owner.store.retirementControl(receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.ack, entry);
-      for (const replica of owner.store.forgetRetiredExecution(owner.handle, true)) {
-        this.#memoryGroupReplicas.delete(replica); this.#memoryGroupThreadControls.delete(replica);
-      }
-      this.#memoryGroupImageRegistrations.delete(owner.handle);
-      record.owner = undefined; record.released = true; return undefined;
-    }));
-  }
-
-  deactivateMemoryGroupProcess(handle: PreparedGroupReplica): boolean | Promise<boolean> {
-    if (this.#groupImageRetirements.get(handle)?.released) return true;
-    let result = false, initial: GroupOperationEffect | undefined, owner: { store: GroupMemoryTransport; receipt: MemoryGroupTaskReceipt } | undefined;
-    this.#runImmediateKernelEntry('prepare grouped platform deactivation', entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (!store) return undefined;
-      const receipt = store.receipt(handle), registration = this.processes.get(receipt.pid);
-      if (!registration) { result = true; return undefined; }
-      if (registration.grouped?.handle !== handle) return undefined;
-      try { initial = store.retirementControl(receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry); }
-      catch (error) { if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== EBUSY) throw error; return undefined; }
-      if (initial.effect === MEMORY_GROUP_PROTOCOL.driver.effects.complete) result = this.#deactivateProcessWithinKernelEntry(receipt.pid, entry, registration.memory);
-      else owner = { store, receipt };
-      return undefined;
-    });
-    if (owner && initial) return this.#driveRetirementControl(owner.store, owner.receipt, initial, undefined,
-      MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation).then(async () =>
-        await retryKernelEntryResult(() => this.deactivateMemoryGroupProcess(handle)));
-    return result;
+  /** Detach a fork child that its parent will not get. */
+  #deactivateGroupProgram(handle: PreparedGroupReplica): boolean {
+    const store = this.#memoryGroupReplicas.get(handle);
+    if (!store) return true;
+    const { receipt, source } = store.processRegistration(handle);
+    return this.deactivateProcess(receipt.pid, source);
   }
 
   deactivateProcess(
     pid: number,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): boolean {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -12036,7 +11190,7 @@ export class CentralizedKernelWorker {
         result = this.#deactivateProcessWithinKernelEntry(
           pid,
           entry,
-          expectedMemory,
+          space,
         );
         return undefined;
       },
@@ -12050,22 +11204,17 @@ export class CentralizedKernelWorker {
   #deactivateProcessWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): boolean {
     const registration = this.processes.get(pid);
     if (!registration) return true;
-    if (expectedMemory && registration.memory !== expectedMemory) return false;
+    if (space && registration.source !== space) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    if (registration.grouped) {
-      const reply = registration.grouped.store.retirementControl(registration.grouped.store.receipt(registration.grouped.handle),
-        MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry);
-      if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) return false;
-    }
-    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.memory), entry);
+    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.releaseAllSharedMemoryForProcess(pid, true, entry);
-    this.releaseProcessViews(pid, registration.memory);
+    this.releaseProcessViews(pid, registration.source);
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
     this.processes.delete(pid);
@@ -12090,11 +11239,11 @@ export class CentralizedKernelWorker {
    */
   private releaseProcessViews(
     pid: number,
-    expectedMemory: WebAssembly.Memory,
+    space: ProcessMemorySource,
     transition: "exit" | "exec" = "exit",
   ): boolean {
     const registration = this.processes.get(pid);
-    if (!registration || registration.memory !== expectedMemory) return false;
+    if (!registration || registration.source !== space) return false;
     this.#kernel.releaseProcessViews(pid, transition);
     return true;
   }
@@ -12472,8 +11621,7 @@ export class CentralizedKernelWorker {
   /** Consume the post-commit state without opening another kernel entry. */
   takeCommittedExecTransition(
     pid: number,
-    expectedMemory: WebAssembly.Memory,
-    expectedSource?: ProcessMemorySource,
+    space: ProcessMemorySource,
   ): {
     readonly secureExec: boolean;
     readonly retiredChannelOffsets: ReadonlySet<number>;
@@ -12483,9 +11631,7 @@ export class CentralizedKernelWorker {
     if (transition === undefined) {
       throw new Error(`no committed exec transition for pid=${pid}`);
     }
-    if (transition.retirementMemory !== expectedMemory
-      || (expectedSource !== undefined && transition.retirementSource !== expectedSource)
-      || (transition.retirementSource instanceof GroupProcessAddressSpace && expectedSource === undefined)) {
+    if (transition.space !== space) {
       throw new Error(`committed exec transition changed generation for pid=${pid}`);
     }
     this.committedExecTransitions.delete(pid);
@@ -12494,40 +11640,6 @@ export class CentralizedKernelWorker {
       retiredChannelOffsets: new Set(transition.retiredChannelOffsets),
       addressSpaceResult: transition.addressSpaceResult,
     };
-  }
-
-  /**
-   * A member's exec committed to a program with no grouped build, so the
-   * kernel made the new image ordinary and the grouped image is superseded.
-   * Consume the commit's transition for that image, retire its host
-   * channels, and have the kernel stop its Workers through the same stop
-   * control an exited image uses. Rust permits that for a generation an exec
-   * has superseded and publishes no exit for it.
-   *
-   * The statements before the first await run on the commit stack, before
-   * any old Worker message can dispatch. Resolves once Rust reports every
-   * Worker of the image stopped; the caller then registers the ordinary
-   * image and retires the grouped one.
-   */
-  async supersedeMemoryGroupImageForExec(pid: number): Promise<{ readonly secureExec: boolean }> {
-    const registration = this.processes.get(pid);
-    const grouped = registration?.grouped;
-    if (!registration || !grouped) throw new Error(`pid ${pid} has no grouped image for exec to supersede`);
-    const transition = this.takeCommittedExecTransition(pid, registration.memory, registration.source);
-    if (!this.prepareProcessForExec(pid, registration.memory)) {
-      throw new Error(`Exec pid ${pid} changed generation during commit`);
-    }
-    if (transition.addressSpaceResult < 0) throw new Error("failed to detach the discarded address space");
-    let stopped: Promise<void> | undefined;
-    await retryKernelEntryResult(() => {
-      this.#runImmediateKernelEntry('stop exec-superseded grouped image', entry => {
-        this.#beginGroupProcessExit(registration, undefined, entry);
-        stopped = this.#groupProcessExits.get(grouped.handle)?.finished;
-        return undefined;
-      });
-    });
-    await stopped;
-    return { secureExec: transition.secureExec };
   }
 
   /** Snapshot stable accept-queue identities before CLOEXEC closes aliases. */
@@ -12964,18 +12076,18 @@ export class CentralizedKernelWorker {
   */
   prepareProcessForExec(
     pid: number,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): boolean {
     const registration = this.processes.get(pid);
     if (
-      expectedMemory
-      && (!registration || registration.memory !== expectedMemory)
+      space
+      && (!registration || registration.source !== space)
     ) {
       return false;
     }
     if (registration) {
       this.#revokeStatLeaseBinding(pid, registration.memory);
-      this.releaseProcessViews(pid, registration.memory, "exec");
+      this.releaseProcessViews(pid, registration.source, "exec");
     }
     for (const channel of registration?.channels ?? []) {
       this.retireChannelListener(channel);
@@ -13460,39 +12572,20 @@ export class CentralizedKernelWorker {
    *
    * The exact retired token remains until every pending listener callback has
    * run and acknowledged the stale generation. Pool owners can await the
-   * returned Promise before reusing the backing or pthread slot. A grouped
-   * caller must also name its exact image source: one backing may contain
-   * multiple exec generations with the same PID and channel offset.
+   * returned Promise before reusing the backing or pthread slot.
    */
   settleRetiredChannelListeners(
     pid: number,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
     expectedChannelOffset?: number,
-    expectedSource?: ProcessMemorySource,
   ): Promise<void> {
     const retired = this.retiredChannelListeners;
     if (!retired || retired.size === 0) return Promise.resolve();
     const settlements: Promise<void>[] = [];
     const selected = Array.from(retired).filter(channel => channel.pid === pid
-      && (!expectedMemory || channel.memory === expectedMemory)
-      && (expectedChannelOffset === undefined || channel.channelOffset === expectedChannelOffset)
-      && (!expectedSource || channel.source === expectedSource));
-    // A backing can contain old and replacement images at the same PID/offset.
-    // Refuse an ambiguous grouped fence before waking any selected observer.
-    if (!expectedSource && selected.some(channel => channel.source instanceof GroupProcessAddressSpace)) {
-      throw new MemoryGroupProtocolFault('Grouped listener settlement requires its exact image source');
-    }
-
+      && (!space || channel.source === space)
+      && (expectedChannelOffset === undefined || channel.channelOffset === expectedChannelOffset));
     for (const channel of selected) {
-      if (channel.pid !== pid) continue;
-      if (expectedMemory && channel.memory !== expectedMemory) continue;
-      if (
-        expectedChannelOffset !== undefined
-        && channel.channelOffset !== expectedChannelOffset
-      ) {
-        continue;
-      }
-
       // The Worker is gone, so no further request can come from it.
       channel.replacedImageGeneration = undefined;
       const state = this.retiredListenerSettlement(channel);
@@ -13629,18 +12722,18 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Whether process `pid` may get a Worker that runs on `memory`: not if it
+   * Whether process `pid` may get a Worker that runs in `space`: not if it
    * ended, which returns its exit status, or if exec gave it another memory or
    * it is gone (`stale`).
    * A stopped process may. Its Worker waits at its first system call, as one
    * does that was computing when the process was stopped.
    */
-  workerMayStart(pid: number, memory: WebAssembly.Memory): "running" | "stale" | number {
+  workerMayStart(pid: number, space: ProcessMemorySource): "running" | "stale" | number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError("process Worker start");
     }
-    if (this.processes.get(pid)?.memory !== memory) return "stale";
+    if (this.processes.get(pid)?.source !== space) return "stale";
     let state: "running" | "stale" | number = "stale";
     this.#runImmediateKernelEntry("process Worker start", (entry) => {
       state = this.#processExitStatusWithinKernelEntry(pid, entry)
@@ -18224,11 +17317,19 @@ export class CentralizedKernelWorker {
   killBlockedProcessForTeardown(
     pid: number,
     /** Leave the process alone if it runs another image by now. */
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): Promise<Set<number>> {
     if (this.#kernelFatalError !== null) {
       return this.#resolvePromise(new Set<number>());
     }
+    const registration = this.processes.get(pid);
+    const woken = this.#wakeBlockedProcessForTeardown(pid, space);
+    if (!registration?.grouped || (space && registration.source !== space)) return woken;
+    // Its threads also wait where only their group can wake them.
+    return this.#continuePromise(this.#stopGroupProgram(registration), () => woken, () => woken) as Promise<Set<number>>;
+  }
+
+  #wakeBlockedProcessForTeardown(pid: number, space?: ProcessMemorySource): Promise<Set<number>> {
     return new this.#promiseReceiver<Set<number>>((resolve, reject) => {
       try {
         this.#runOrDeferKernelEntry(
@@ -18237,7 +17338,7 @@ export class CentralizedKernelWorker {
             const woken = this.#killBlockedProcessForTeardownWithinKernelEntry(
               pid,
               entry,
-              expectedMemory,
+              space,
             );
             entry.deferProtocolEffect(() => {
               resolve(woken);
@@ -18256,12 +17357,12 @@ export class CentralizedKernelWorker {
   #killBlockedProcessForTeardownWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
-    expectedMemory?: WebAssembly.Memory,
+    space?: ProcessMemorySource,
   ): Set<number> {
     const woken = new Set<number>();
     const registration = this.processes.get(pid);
     if (!registration) return woken;
-    if (expectedMemory && registration.memory !== expectedMemory) return woken;
+    if (space && registration.source !== space) return woken;
 
     // Drop this pid's pending-retry bookkeeping so a timer cannot re-arm a
     // syscall behind the wake. Scoped to the target's channels — sibling
@@ -18340,8 +17441,7 @@ export class CentralizedKernelWorker {
    */
   wakeProcessWorkersForExecRetirement(
     pid: number,
-    expectedMemory: WebAssembly.Memory,
-    expectedSource?: ProcessMemorySource,
+    space: ProcessMemorySource,
   ): Set<number> {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
@@ -18351,9 +17451,7 @@ export class CentralizedKernelWorker {
     }
     const registration = this.processes.get(pid);
     if (!registration) return new Set<number>();
-    if (registration.memory !== expectedMemory
-      || (expectedSource !== undefined && registration.source !== expectedSource)
-      || (registration.source instanceof GroupProcessAddressSpace && expectedSource === undefined)) {
+    if (registration.source !== space) {
       // A stale entry adapter request is an ordinary generation mismatch, not
       // a kernel failure. Reject it before opening an entry scope so it cannot
       // poison the current kernel generation.
@@ -18365,9 +17463,8 @@ export class CentralizedKernelWorker {
       (entry) => {
         result = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
           pid,
-          expectedMemory,
+          space,
           entry,
-          expectedSource,
         );
         return undefined;
       },
@@ -18382,16 +17479,13 @@ export class CentralizedKernelWorker {
 
   #wakeProcessWorkersForExecRetirementWithinKernelEntry(
     pid: number,
-    expectedMemory: WebAssembly.Memory,
+    space: ProcessMemorySource,
     entry: KernelWorkerEntryContext,
-    expectedSource?: ProcessMemorySource,
   ): Set<number> {
     const wokenOffsets = new Set<number>();
     const registration = this.processes.get(pid);
     if (!registration) return wokenOffsets;
-    if (registration.memory !== expectedMemory
-      || (expectedSource !== undefined && registration.source !== expectedSource)
-      || (registration.source instanceof GroupProcessAddressSpace && expectedSource === undefined)) {
+    if (registration.source !== space) {
       throw new Error(
         `Exec retirement generation changed for pid ${pid}`,
       );
@@ -18406,7 +17500,7 @@ export class CentralizedKernelWorker {
       return wokenOffsets;
     }
     const execCallers = registration.channels.filter((channel) => {
-      if (channel.memory !== expectedMemory || channel.source !== registration.source) return false;
+      if (channel.source !== space) return false;
       const view = processDataView(channel.source, channel.channelOffset);
       const syscall = view.getUint32(CH_SYSCALL, true);
       const status = this.loadChannelStatus(channel);
@@ -18419,7 +17513,7 @@ export class CentralizedKernelWorker {
       );
     }
     for (const channel of registration.channels) {
-      if (channel.memory !== expectedMemory || channel.source !== registration.source) {
+      if (channel.source !== space) {
         throw new Error(
           `Exec retirement found a mixed memory generation for pid ${pid}`,
         );
@@ -18603,7 +17697,7 @@ export class CentralizedKernelWorker {
     }
     if (channel.kernelWaitGeneration !== undefined) {
       const registration = this.processes.get(channel.pid);
-      if (!registration || registration.memory !== channel.memory
+      if (!registration || registration.source !== channel.source
         || !this.isRegisteredChannel(channel)) return false;
       const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
       if (generation instanceof Error) {
@@ -22247,8 +21341,6 @@ export class CentralizedKernelWorker {
         const handle = pending.store.adoptExecution(reply.storage, child);
         pending.prepared = handle; this.#memoryGroupReplicas.set(handle, pending.store);
         this.#groupForkLaunches.set(handle, pending);
-        const nativeImage = pending.store.processRegistration(handle);
-        this.#memoryGroupImageRegistrations.set(handle, { memory: nativeImage.memory, source: nativeImage.source });
         this.inheritHostFdMirrors(pending.receipt.pid, child.pid, entry);
         const wire = this.#decodeKernelGroupWords(reply.payload.subarray(protocol.fork_layout_offset), protocol.fork_layout);
         pending.childChannelOffset = wire.channelOffset;
@@ -22272,12 +21364,13 @@ export class CentralizedKernelWorker {
       if (!handle) this.#memoryGroupProtocolError('Fork retirement lost its platform image handle');
       pending.scheduled = true;
       entry.deferProtocolEffect(() => {
-        void retryKernelEntryResult(() => this.retireMemoryGroupImage(handle, () => {})).then(retirement => retirement).then(status => {
-          if (status !== 0 && status !== -EBUSY) this.#memoryGroupProtocolError('Fork image transport retirement refused');
+        const { pid, generation } = pending.childReceipt!;
+        const { source: space } = pending.store.processRegistration(handle);
+        void this.releaseGroupPlace({ pid, generation, store: pending.store, opened: { handle, space } }, true).then(() => {
           this.#runOrDeferAllocatedForkCompletionKernelEntry(pending.childReceipt!.pid, 'report fork image retirement', next => {
             pending.scheduled = false;
             const result = pending.store.operation(pending.receipt, protocol.commands.forkImageRetired,
-              pending.operation!, -status, next);
+              pending.operation!, 0, next);
             if (!result) this.#memoryGroupProtocolError('Missing fork retirement result');
             this.#consumeGroupForkEffect(pending, result, next); return undefined;
           }, pending);
@@ -22293,7 +21386,6 @@ export class CentralizedKernelWorker {
         pending.store.forgetCancelledReplica(handle, entry); this.#memoryGroupReplicas.delete(handle);
         pending.store.releaseUnexposedImage(child);
       }
-      if (handle) this.#memoryGroupImageRegistrations.delete(handle);
       this.#cleanupProcessNetworkWithinKernelEntry(child.pid, entry);
       const detached = pending.store.operation(pending.receipt, protocol.commands.forkDetached, pending.operation!, 0, entry);
       if (!detached) this.#memoryGroupProtocolError('Missing fork transport detachment result');
@@ -22576,7 +21668,7 @@ export class CentralizedKernelWorker {
           }, pending);
         };
         if (offset === undefined) report();
-        else this.settleRetiredChannelListeners(thread!.pid, thread!.memory, offset, thread!.source)
+        else this.settleRetiredChannelListeners(thread!.pid, thread!.source, offset)
           .then(report).catch(error => this.#failKernelInstance(error));
         return undefined;
       });
@@ -23680,56 +22772,9 @@ export class CentralizedKernelWorker {
     // Drop the now-dead image's detached plans without issuing a second
     // numeric release against an Exited process.
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    const registration = this.processes.get(channel.pid);
-    if (registration?.grouped) registration.exitingTid = this.guestTidForChannel(channel);
     // The kernel reports the end as it does any other, and that answers this
     // channel too.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-  }
-
-  /** Rust has committed exit, but a grouped image can still execute.
-   * Keep exact image custody through cooperative stop and every Worker fence
-   * before publishing SIGCHLD/onExit. The natural actor keeps its exit handshake. */
-  #beginGroupProcessExit(registration: ProcessRegistration, naturalExitTid: number | undefined, entry: KernelWorkerEntryContext): void {
-    const group = registration.grouped!;
-    if (this.#groupProcessExits.has(group.handle)) return;
-    if (this.#holdCommittedGroupExecTermination(registration.pid, entry) !== undefined) return;
-    const receipt = group.store.receipt(group.handle);
-    const initial = group.store.retirementControl(receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.beginStop, entry, naturalExitTid ?? 0);
-    let resolve!: () => void, reject!: (cause: unknown) => void;
-    const finished = new this.#promiseReceiver<void>((yes, no) => { resolve = yes; reject = no; });
-    const record: GroupProcessExit = { registration, finished };
-    this.#groupProcessExits.set(group.handle, record);
-    entry.deferProtocolEffect(() => {
-      void this.#settleGroupProcessExit(record, receipt, initial).then(() => {
-        record.registration = undefined; resolve();
-      }, reject);
-      this.#observeProtocolCompletionFailure(finished);
-      return undefined;
-    });
-  }
-
-  async #settleGroupProcessExit(record: GroupProcessExit, receipt: MemoryGroupTaskReceipt, initial: GroupOperationEffect): Promise<void> {
-    const registration = record.registration!, group = registration.grouped!, protocol = MEMORY_GROUP_PROTOCOL;
-    let reply = initial;
-    while (reply.effect !== protocol.driver.effects.complete) {
-      let command: number = protocol.retirement_control.commands.pollStop;
-      if (reply.effect === protocol.retirement_control.wait_workers) {
-        await group.store.waitForImageQuiescence(group.handle);
-        command = protocol.retirement_control.commands.workersStopped;
-      } else if (reply.progress) await reply.progress();
-      else if (reply.effect === protocol.driver.effects.yield) await new this.#promiseReceiver<void>(resolve => this.#registerTimeout(resolve, reply.delay));
-      else this.#memoryGroupProtocolError('Unknown process-stop platform effect');
-      reply = await retryKernelEntryResult(() => this.#retirementControlCall(group.store, receipt, command));
-    }
-    await retryKernelEntryResult(() => this.#runImmediateKernelEntry('transport kernel-owned stopped exit event', entry => {
-      group.store.retirementControl(receipt, protocol.retirement_control.commands.ackStop, entry);
-      if (reply.flags & protocol.retirement_control.publish_exit) {
-        this.notifyParentOfExitedProcess(registration.pid, entry, reply.length || undefined);
-        entry.deferProtocolEffect(() => { this.callbacks.onExit?.(registration.pid, reply.value); return undefined; });
-      }
-      return undefined;
-    }));
   }
 
   /**
@@ -23741,22 +22786,14 @@ export class CentralizedKernelWorker {
     pid: number, parentPid: number, status: number, entry: KernelWorkerEntryContext,
   ): void {
     const registration = this.processes.get(pid);
-    if (registration?.ended !== undefined
-      || this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
+    if (registration?.ended !== undefined) return;
     // First, because writing back what it shared enters the kernel again.
     if (registration) registration.ended = status;
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.releaseAllSharedMemoryForProcess(pid, true, entry);
     const running = registration !== undefined && registration.channels.length > 0;
-    if (running && registration.grouped) {
-      this.#retireExitedProcessChannels(registration, entry);
-      this.#beginGroupProcessExit(registration, registration.exitingTid, entry);
-      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
-      return;
-    }
-    if (registration?.grouped) this.notifyParentOfExitedProcess(pid, entry, parentPid);
-    else this.#wakeParentForSigchld(parentPid, entry);
+    this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
       // The kernel closed its descriptors, which others may wait for.
@@ -23845,9 +22882,6 @@ export class CentralizedKernelWorker {
     trap?: WasmIndirectCallTrap,
   ): void {
     if (this.#processExitStatusWithinKernelEntry(pid, entry) !== undefined) return;
-    // A late old-Worker error cannot overwrite an already recorded exec
-    // signal, or re-enter Rust after the cancelled future permits reaping.
-    if (this.#holdCommittedGroupExecTermination(pid, entry) !== undefined) return;
     const markFailed = entry.instance.exports
       .kernel_mark_process_failed as
       ((pid: number, cause: number, trap: number) => number) | undefined;
@@ -23899,52 +22933,6 @@ export class CentralizedKernelWorker {
     ) => number;
     const result = getParentPid(pid);
     return result > 0 ? result : undefined;
-  }
-
-  /**
-   * Acknowledge one observed exit to Rust. Returns how many processes
-   * applied exits have sent SIGHUP and SIGCONT since the last
-   * acknowledgement. A kernel built before this optional export existed
-   * does not reparent orphans; publication is then a no-op.
-   */
-  #publishKernelProcessExit(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const publish = this.#kernelInstanceForEntry(entry).exports
-      .kernel_publish_process_exit as ((pid: number) => number) | undefined;
-    if (typeof publish !== "function") return 0;
-    const result = publish(pid);
-    // ESRCH: a guest wait or init already consumed this zombie. Any other
-    // failure means the host published an exit Rust does not hold.
-    if (result === -ESRCH) return 0;
-    if (result < 0) {
-      throw new Error(
-        `Kernel rejected exit publication for process ${pid}: errno ${-result}`,
-      );
-    }
-    return result;
-  }
-
-  /**
-   * The Workers of a program in a memory group have stopped, so its exit
-   * counts from now on. The kernel publishes other exits by itself, once it
-   * has told the host.
-   */
-  private notifyParentOfExitedProcess(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    parentPid: number | undefined,
-  ): void {
-    if (this.#publishKernelProcessExit(pid, entry) > 0) {
-      // An applied exit made the kernel send SIGHUP and SIGCONT to a newly
-      // orphaned stopped group. Apply the same follow-up as a guest group
-      // kill(): resume continued members, retry their blocked syscalls, and
-      // retire any member the default SIGHUP action terminated.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      this.scheduleWakeBlockedRetries(entry);
-    }
-    this.#wakeParentForSigchld(parentPid, entry);
   }
 
   /**
@@ -27624,7 +26612,7 @@ export class CentralizedKernelWorker {
    * generation is its pid and process Memory (a vfork child shares its
    * parent's Memory under its own pid).
    */
-  #directOwners = new Map<number, { pid: number; tid: number; memory: WebAssembly.Memory }>();
+  #directOwners = new Map<number, { pid: number; tid: number; space: ProcessMemorySource }>();
   #nextDirectOwner = 1;
   /**
    * Names this kernel's life locks (`DirectKernelAttachment.lifeLock`). Web
@@ -27635,20 +26623,20 @@ export class CentralizedKernelWorker {
 
   /**
    * Free the in-thread kernel descriptors of the retired generation (`pid`,
-   * `memory`). The host's generation ledger calls this once that exact
+   * `space`). The host's generation ledger calls this once that exact
    * generation's Worker is retired, including an exec's superseded image,
    * which never reaches a kernel detach.
    */
-  releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
-    this.#releaseDirectOwners(pid, memory);
+  releaseDirectGeneration(pid: number, space: ProcessMemorySource): void {
+    this.#releaseDirectOwners(pid, space);
   }
 
   /**
    * Free the descriptors of thread `tid`'s Worker in the generation (`pid`,
-   * `memory`) once that thread's Worker is gone; the process keeps running.
+   * `space`) once that thread's Worker is gone; the process keeps running.
    */
-  releaseDirectThread(pid: number, tid: number, memory: WebAssembly.Memory): void {
-    this.#releaseDirectOwners(pid, memory, tid);
+  releaseDirectThread(pid: number, tid: number, space: ProcessMemorySource): void {
+    this.#releaseDirectOwners(pid, space, tid);
   }
 
   /** The process (and thread) of Worker `owner`, for failure messages. */
@@ -27661,7 +26649,7 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * A Worker of generation (`pid`, `memory`) (only thread `tid`'s, when
+   * A Worker of generation (`pid`, `space`) (only thread `tid`'s, when
    * given) has ended or failed. If it still holds the kernel lock it died
    * inside kernel code, and the kernel state it was changing is unknown:
    * poison the lock, fail the kernel instance, and return true.
@@ -27673,10 +26661,10 @@ export class CentralizedKernelWorker {
    * that Worker's behalf, which would trap on the poisoned lock. Lock-free:
    * it reads the lock word and touches only the lock's atomics.
    */
-  failIfDirectWorkerHeldLock(pid: number, memory: WebAssembly.Memory, tid?: number): boolean {
+  failIfDirectWorkerHeldLock(pid: number, space: ProcessMemorySource, tid?: number): boolean {
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (generation.pid !== pid || generation.space !== space) continue;
       if (tid !== undefined && generation.tid !== tid) continue;
       if (access.directPoisonIfHolder(owner)) {
         this.#failKernelInstance(new Error(
@@ -27689,12 +26677,12 @@ export class CentralizedKernelWorker {
     return false;
   }
 
-  #releaseDirectOwners(pid: number, memory: WebAssembly.Memory, tid?: number): void {
+  #releaseDirectOwners(pid: number, space: ProcessMemorySource, tid?: number): void {
     // Checked before the locked entry below (see failIfDirectWorkerHeldLock).
-    if (this.failIfDirectWorkerHeldLock(pid, memory, tid)) return;
+    if (this.failIfDirectWorkerHeldLock(pid, space, tid)) return;
     const owners: number[] = [];
     for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid !== pid || generation.memory !== memory) continue;
+      if (generation.pid !== pid || generation.space !== space) continue;
       if (tid !== undefined && generation.tid !== tid) continue;
       owners.push(owner);
     }
@@ -27705,11 +26693,11 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Every owner (process and thread Workers) of the generation (`pid`, `memory`). */
-  #directOwnersOf(pid: number, memory: WebAssembly.Memory): number[] {
+  /** Every owner (process and thread Workers) of the generation (`pid`, `space`). */
+  #directOwnersOf(pid: number, space: ProcessMemorySource): number[] {
     const owners: number[] = [];
     for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid === pid && generation.memory === memory) owners.push(owner);
+      if (generation.pid === pid && generation.space === space) owners.push(owner);
     }
     return owners;
   }
@@ -27841,7 +26829,7 @@ export class CentralizedKernelWorker {
   directAttachment(
     pid: number,
     tid: number,
-    processMemory: WebAssembly.Memory,
+    space: ProcessMemorySource,
   ): DirectKernelAttachment | undefined {
     const preparation = this.directPreparation();
     if (preparation === undefined) return undefined;
@@ -27852,7 +26840,7 @@ export class CentralizedKernelWorker {
     let owner = this.#nextDirectOwner;
     do owner = owner >= 0x7fff_ffff ? 2 : owner + 1; while (this.#directOwners.has(owner));
     this.#nextDirectOwner = owner;
-    this.#directOwners.set(owner, { pid, tid, memory: processMemory });
+    this.#directOwners.set(owner, { pid, tid, space });
     // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
     // on this Worker's time base, so a direct clock_gettime agrees with one
     // the channel answers.
@@ -27878,7 +26866,7 @@ export class CentralizedKernelWorker {
   directAttachmentForGroupedTask(pid: number, tid: number): DirectKernelAttachment | undefined {
     const registration = this.processes.get(pid);
     if (!registration?.grouped) return undefined;
-    return this.directAttachment(pid, tid, registration.memory);
+    return this.directAttachment(pid, tid, registration.source);
   }
 
   /**
@@ -27889,7 +26877,7 @@ export class CentralizedKernelWorker {
    */
   releaseDirectGroupedThread(pid: number, tid: number): void {
     const registration = this.processes.get(pid);
-    if (registration?.grouped) this.releaseDirectThread(pid, tid, registration.memory);
+    if (registration?.grouped) this.releaseDirectThread(pid, tid, registration.source);
   }
 
   /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
@@ -29258,22 +28246,17 @@ export class CentralizedKernelWorker {
   #retireReplacedImageWithinKernelEntry(pid: number, target: number, secureExec: boolean, entry: KernelWorkerEntryContext): void {
     const registration = this.processes.get(pid);
     if (!registration) throw new Error(`exec commit has no registered old image for pid=${pid}`);
-    for (const prepared of this.#preparedGroupExecReservations) {
-      if (prepared.registration !== registration || prepared.target !== target) continue;
-      this.#preparedGroupExecReservations.delete(prepared);
-      this.#committedGroupExecs.set(pid, prepared);
-      prepared.committedHandoff = this.#execControlWithinKernelEntry(
-        prepared, MEMORY_GROUP_PROTOCOL.exec_control.commands.handoff, entry,
-      );
-    }
-    const { memory: retirementMemory, source: retirementSource } = registration;
+    const { source: space } = registration;
     const retiredChannelOffsets = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
-      pid, retirementMemory, entry, retirementSource,
+      pid, space, entry,
     );
     this.committedExecTransitions.set(pid, {
-      secureExec, retirementMemory, retirementSource, retiredChannelOffsets,
+      secureExec, space, retiredChannelOffsets,
       addressSpaceResult: this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry),
     });
+    if (registration.grouped) {
+      entry.deferProtocolEffect(() => { void this.#stopGroupProgram(registration); return undefined; });
+    }
   }
 
   /** Reap one exited top-level process through the serialized kernel entry. */

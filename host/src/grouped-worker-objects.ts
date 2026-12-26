@@ -2,7 +2,8 @@ import type { GroupReplicaLaunch, PreparedGroupReplica } from './group-memory-tr
 import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerWorker } from './fork-host-import-runtime';
 import type { MemoryGroupTaskReceipt } from './memory-group-protocol';
-import { DeferredWorkerHandle } from './deferred-worker-handle';
+import { createWorkerAbsence, DeferredWorkerHandle, type WorkerAbsence } from './deferred-worker-handle';
+import { createWorkerQuiescence } from './worker-quiescence';
 import { createGroupedWorkerCancellation, createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady, type GroupedWorkerInit } from './grouped-worker-initialization';
 import type { ProcessMemoryEnvelope } from './process-memory-descriptor';
 import type { WasmModuleCache } from './wasm-module-cache';
@@ -18,7 +19,11 @@ interface WorkerPreparation {
  * not grant release permission: the kernel invokes disposeReferences only
  * through its reference-detachment effect (or unconstructed cancellation). */
 export class GroupedWorkerObjects {
-  private stopped = false;
+  /** Its Worker's last word. Nothing else makes a Worker of a memory group's
+   * program leave than its group, so this proves the same about an exec. */
+  readonly workerQuiescence = createWorkerQuiescence();
+  readonly execRetirement = this.workerQuiescence;
+  readonly workerAbsence: WorkerAbsence;
   private absent = false;
   private disposed = false;
   private endpoint?: ForkHostImportOwnerWorker;
@@ -47,6 +52,7 @@ export class GroupedWorkerObjects {
       this.initialization = { readiness, envelope: launch.envelope };
       return worker;
     });
+    this.workerAbsence = createWorkerAbsence(this.worker, () => {});
   }
 
   get constructorUncertain(): boolean { return this.constructorFailed; }
@@ -76,7 +82,7 @@ export class GroupedWorkerObjects {
   }
   get pid(): number { return this.receipt.pid; }
   get tid(): number { return this.receipt.tid; }
-  get quiescent(): boolean { return this.stopped || this.absent; }
+  get quiescent(): boolean { return this.workerQuiescence.settled || this.absent; }
   get executionAbsent(): boolean { return this.absent; }
   get referencesDisposed(): boolean { return this.disposed; }
   attachEndpoint(endpoint: ForkHostImportOwnerWorker): void {
@@ -95,7 +101,7 @@ export class GroupedWorkerObjects {
     for (const key of ['group', 'pid', 'tid', 'serial', 'generation'] as const) {
       if (message.memoryGroup?.[key] !== this.receipt[key]) throw Error('Wrong terminal grouped Worker receipt');
     }
-    this.stopped = true;
+    this.workerQuiescence.settle();
   }
   async contain(): Promise<void> {
     await this.worker.terminate();

@@ -4,8 +4,8 @@
 //! The host waits for bytes that are not here yet, compiles, makes the memory
 //! and starts the Worker. Nothing about the child is final before the commit,
 //! and once that is done the caller has its answer: whatever happens to the
-//! Worker after that happens to the child. Only a memory group can still have
-//! no room for the program then, so the caller waits for its start.
+//! Worker after that happens to the child. The memory of a program for a
+//! memory group is a place there (`group_place`), and is reserved as early.
 //!
 //! A `fork` child goes on in the program of its parent, so there is nothing to
 //! find or to commit. The host rebuilds the caller's stack in a new Worker,
@@ -97,6 +97,9 @@ pub trait LaunchKernel {
     fn find(&mut self, order: &Order, image_tried: bool) -> Result<Found, Errno>;
     /// Whether process `pid` ended.
     fn ended(&mut self, pid: u32) -> bool;
+    /// Whether a program of process `pid` is in a memory group. It can be
+    /// after the process is gone.
+    fn in_group(&mut self, pid: u32) -> bool;
     /// Make the program the image of the process. Returns whether it runs with
     /// more rights than its caller has (`AT_SECURE`).
     fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno>;
@@ -120,9 +123,6 @@ enum Phase {
     AwaitingImage,
     Preparing { target: u32, group: u32 },
     Prepared { target: u32, group: u32 },
-    /// Committed, for a memory group. The host puts it there.
-    Joining,
-    Joined,
     /// The `vfork` child runs, or did, on its caller's memory.
     Lent,
     /// It uses that memory no more, or nobody knows.
@@ -177,7 +177,6 @@ impl Launch {
             (Phase::Preparing { .. } | Phase::Lent, fact::RETURNED) if self.order.place == Place::Vfork => {
                 Phase::Returned { exact: fact.a == 1 }
             }
-            (Phase::Joining, fact::STARTED) => errno(fact.a).map_or(Phase::Joined, Phase::Failed),
             // It answers something this launch no longer waits for.
             (phase, _) => phase,
         };
@@ -269,14 +268,9 @@ impl Launch {
                         tell(effect::START, group, u32::from(secure), replaces);
                         return true;
                     }
-                    if group != 0 && !ended {
-                        tell(effect::START, group, u32::from(secure), 0);
-                        self.phase = Phase::Joining;
-                        return false;
-                    }
                     let kept = kernel.answer(&order, Ok(()), false);
                     if kept && !ended {
-                        tell(effect::START, 0, u32::from(secure), 0);
+                        tell(effect::START, group, u32::from(secure), 0);
                     } else {
                         tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
                     }
@@ -287,7 +281,7 @@ impl Launch {
                     tell(effect::CONTAIN, caller, 0, 0);
                     return true;
                 }
-                Phase::Joined | Phase::Returned { exact: true } => {
+                Phase::Returned { exact: true } => {
                     kernel.answer(&order, Ok(()), true);
                     return true;
                 }
@@ -302,7 +296,6 @@ impl Launch {
                 Phase::AwaitingContent
                 | Phase::AwaitingImage
                 | Phase::Preparing { .. }
-                | Phase::Joining
                 | Phase::Lent => return false,
             }
         }

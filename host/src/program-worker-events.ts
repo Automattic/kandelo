@@ -106,64 +106,69 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
   function listen(worker: WorkerHandle, pid: number): void {
     host.kernel().sharedLibraries.listen(worker);
 
-    worker.on("error", (error: Error) => {
-      const image = running(pid, worker);
-      if (image?.borrows !== undefined) {
-        host.traceVfork("worker_crashed", `child=${pid}`);
-      }
-      const cause = classifiedFailureCauseOrFallback(error);
-      fail(pid, worker, cause, hostProcessFailureExitStatus(cause), "worker error",
-        `[process-worker] pid=${pid}: ${error?.message ?? String(error)}`, observeWasmIndirectCallTrap(error));
-    });
-
-    // A Worker that ends normally posts `exit` first. In a browser nothing
-    // reports a Worker's end; its handle makes this event up after an error.
-    worker.on("exit", (code: number) =>
-      fail(pid, worker, "workerLost", hostProcessFailureExitStatus("workerLost"), "worker exit event",
-        `[process-worker] pid=${pid} crashed (worker exit code=${code}, no exit message from its program)`));
-
-    worker.on("message", (raw: unknown) => {
-      const image = host.current(pid);
-      if (image === undefined || image.worker !== worker) return;
-      const message = raw as WorkerToHostMessage;
-      // The Worker is the right one; the pid and the missing tid complete the
-      // proof. A foreign or malformed message must not give up this image's
-      // memory. Fences count from a Worker that was told to leave, too.
-      if (message.type === "memory_quiescent" && message.pid === pid && message.tid === undefined) {
-        if (image.borrows !== undefined) host.traceVfork("memory_quiescent", `child=${pid}`);
-        host.observations.mainQuiescent(image);
-        image.workerQuiescence.settle();
-        return;
-      }
-      if (message.type === "exec_retired" && message.pid === pid && message.tid === undefined) {
-        image.execRetirement.settle();
-        return;
-      }
-      if (host.intentionallyTerminated.has(worker)) return;
-      if (message.type === "error" && message.pid === pid) {
-        const reason = message.importFailureTrap ?? message.message;
-        // An error that is no known trap keeps -1: the program may never
-        // have started. The kernel still records a signal death.
-        fail(pid, worker, classifiedFailureCauseOrFallback(reason), classifiedTrapExitStatus(reason) ?? -1,
-          "worker-main error message", `[process-worker] ${message.message ?? "unknown error"}`,
-          message.wasmIndirectCallTrap);
-      } else if (message.type === "exit" && message.pid === pid) {
-        // Normally the kernel recorded this exit before. One that it does not
-        // know of is a lost Worker.
-        const status = message.status ?? 0;
-        void host.programs.failed(pid, image, "workerLost", status, undefined,
-          signalFromExitStatus(status) === null ? "exit" : "signal");
-      } else if (message.type === "vm_interrupt_timer" && message.pid === pid) {
-        host.handleVmInterruptTimer(message, pid, image);
-      } else if (message.type === "fork_host_import") {
-        host.dispatchForkHostImport(worker, message);
-      } else if (message.type === "fork_resume_connect") {
-        host.kernel().connectForkResume(message);
-      } else if (message.type === "fork_resume_module" && message.pid === pid) {
-        host.kernel().rememberForkResumeModule(image.programModule, message);
-      }
-    });
+    worker.on("error", (reason: Error) => error(worker, pid, reason));
+    worker.on("exit", (code: number) => exit(worker, pid, code));
+    worker.on("message", (raw: unknown) => message(worker, pid, raw));
   }
 
-  return { listen, failStart };
+  function error(worker: WorkerHandle, pid: number, error: Error): void {
+    const image = running(pid, worker);
+    if (image?.borrows !== undefined) {
+      host.traceVfork("worker_crashed", `child=${pid}`);
+    }
+    const cause = classifiedFailureCauseOrFallback(error);
+    fail(pid, worker, cause, hostProcessFailureExitStatus(cause), "worker error",
+      `[process-worker] pid=${pid}: ${error?.message ?? String(error)}`, observeWasmIndirectCallTrap(error));
+  }
+
+  // A Worker that ends normally posts `exit` first. In a browser nothing
+  // reports a Worker's end; its handle makes this event up after an error.
+  function exit(worker: WorkerHandle, pid: number, code: number): void {
+    fail(pid, worker, "workerLost", hostProcessFailureExitStatus("workerLost"), "worker exit event",
+      `[process-worker] pid=${pid} crashed (worker exit code=${code}, no exit message from its program)`);
+  }
+
+  function message(worker: WorkerHandle, pid: number, raw: unknown): void {
+    const image = host.current(pid);
+    if (image === undefined || image.worker !== worker) return;
+    const message = raw as WorkerToHostMessage;
+    // The Worker is the right one; the pid and the missing tid complete the
+    // proof. A foreign or malformed message must not give up this image's
+    // memory. Fences count from a Worker that was told to leave, too.
+    if (message.type === "memory_quiescent" && message.pid === pid && message.tid === undefined) {
+      if (image.borrows !== undefined) host.traceVfork("memory_quiescent", `child=${pid}`);
+      host.observations.mainQuiescent(image);
+      image.workerQuiescence.settle();
+      return;
+    }
+    if (message.type === "exec_retired" && message.pid === pid && message.tid === undefined) {
+      image.execRetirement.settle();
+      return;
+    }
+    if (host.intentionallyTerminated.has(worker)) return;
+    if (message.type === "error" && message.pid === pid) {
+      const reason = message.importFailureTrap ?? message.message;
+      // An error that is no known trap keeps -1: the program may never
+      // have started. The kernel still records a signal death.
+      fail(pid, worker, classifiedFailureCauseOrFallback(reason), classifiedTrapExitStatus(reason) ?? -1,
+        "worker-main error message", `[process-worker] ${message.message ?? "unknown error"}`,
+        message.wasmIndirectCallTrap);
+    } else if (message.type === "exit" && message.pid === pid) {
+      // Normally the kernel recorded this exit before. One that it does not
+      // know of is a lost Worker.
+      const status = message.status ?? 0;
+      void host.programs.failed(pid, image, "workerLost", status, undefined,
+        signalFromExitStatus(status) === null ? "exit" : "signal");
+    } else if (message.type === "vm_interrupt_timer" && message.pid === pid) {
+      host.handleVmInterruptTimer(message, pid, image);
+    } else if (message.type === "fork_host_import") {
+      host.dispatchForkHostImport(worker, message);
+    } else if (message.type === "fork_resume_connect") {
+      host.kernel().connectForkResume(message);
+    } else if (message.type === "fork_resume_module" && message.pid === pid) {
+      host.kernel().rememberForkResumeModule(image.programModule, message);
+    }
+  }
+
+  return { listen, message, error, exit, failStart };
 }

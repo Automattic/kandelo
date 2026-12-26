@@ -8269,13 +8269,10 @@ fn memory_group_contract() -> Value {
     json!({
         "version":group::PROTOCOL_VERSION,
         "capability_admission":group::CAPABILITY_ADMISSION,
-        "exec_preparation": {
-            "version": shared::group_exec::VERSION,
+        "place": {
             "capability": shared::group_exec::CAPABILITY,
-            "bytes": shared::group_exec::PREPARATION_BYTES,
-            "fields": fields(shared::group_exec::PREPARATION_FIELDS),
-            "actions": shared::group_exec::ACTIONS.iter().map(|(name, action)|
-                ((*name).to_string(), json!(*action))).collect::<BTreeMap<_,_>>(),
+            "reserved_bytes": shared::group_place::RESERVED_BYTES,
+            "layout_offset": shared::group_place::LAYOUT_OFFSET,
         },
         "layout": {
             "version": shared::group_memory_layout::VERSION,
@@ -8321,31 +8318,25 @@ fn memory_group_contract() -> Value {
         "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
         "retirement_control": {
             "worker_messages": shared::retirement_control::WORKER_MESSAGES.iter().copied().collect::<BTreeMap<_, _>>(),
-            "commands": { "beginImage": shared::retirement_control::command::BEGIN_IMAGE, "beginThread": shared::retirement_control::command::BEGIN_THREAD, "poll": shared::retirement_control::command::POLL, "platformDetached": shared::retirement_control::command::PLATFORM_DETACHED, "ack": shared::retirement_control::command::ACK, "noteWorkerAbsence": shared::retirement_control::command::NOTE_WORKER_ABSENCE, "prepareDeactivation": shared::retirement_control::command::PREPARE_DEACTIVATION, "beginStop": shared::retirement_control::command::BEGIN_STOP, "workersStopped": shared::retirement_control::command::WORKERS_STOPPED, "pollStop": shared::retirement_control::command::POLL_STOP, "ackStop": shared::retirement_control::command::ACK_STOP, "bindReferences": shared::retirement_control::command::BIND_REFERENCES, "beginReferences": shared::retirement_control::command::BEGIN_REFERENCES, "referencesDetached": shared::retirement_control::command::REFERENCES_DETACHED, "workerFence": shared::retirement_control::command::WORKER_FENCE, "nativeJoin": shared::retirement_control::command::NATIVE_JOIN, "sealedAbsence": shared::retirement_control::command::SEALED_ABSENCE, "workerContained": shared::retirement_control::command::WORKER_CONTAINED },
+            "commands": {
+                "beginThread": shared::retirement_control::command::BEGIN_THREAD,
+                "poll": shared::retirement_control::command::POLL,
+                "platformDetached": shared::retirement_control::command::PLATFORM_DETACHED,
+                "ack": shared::retirement_control::command::ACK,
+                "bindReferences": shared::retirement_control::command::BIND_REFERENCES,
+                "beginReferences": shared::retirement_control::command::BEGIN_REFERENCES,
+                "referencesDetached": shared::retirement_control::command::REFERENCES_DETACHED,
+                "workerFence": shared::retirement_control::command::WORKER_FENCE,
+                "nativeJoin": shared::retirement_control::command::NATIVE_JOIN,
+                "sealedAbsence": shared::retirement_control::command::SEALED_ABSENCE,
+                "workerContained": shared::retirement_control::command::WORKER_CONTAINED,
+            },
             "detach_platform": shared::retirement_control::DETACH_PLATFORM,
             "detach_references": shared::retirement_control::DETACH_REFERENCES,
             "native_join_capability": shared::retirement_control::NATIVE_JOIN_CAPABILITY,
             "stop_accepted": shared::retirement_control::STOP_ACCEPTED,
-            "cancel_exec_transport": shared::retirement_control::CANCEL_EXEC_TRANSPORT,
-            "wait_workers": shared::retirement_control::WAIT_WORKERS,
-            "publish_exit": shared::retirement_control::PUBLISH_EXIT,
             "contain_worker": shared::retirement_control::CONTAIN_WORKER,
-            "wait_thread_retirement": shared::retirement_control::WAIT_THREAD_RETIREMENT,
-            "join_image_retirement": shared::retirement_control::JOIN_IMAGE_RETIREMENT,
             "worker_joined": shared::retirement_control::WORKER_JOINED,
-        },
-        "root_control": {
-            "commands": {"begin": shared::root_control::command::BEGIN, "poll": shared::root_control::command::POLL, "cancel": shared::root_control::command::CANCEL, "ack": shared::root_control::command::ACK, "launch": shared::root_control::command::LAUNCH, "platformCompleted": shared::root_control::command::PLATFORM_COMPLETED, "platformFailed": shared::root_control::command::PLATFORM_FAILED, "enterNative": shared::root_control::command::ENTER_NATIVE},
-            "phases": {"preparing": shared::root_control::phase::PREPARING, "prepared": shared::root_control::phase::PREPARED, "cancelling": shared::root_control::phase::CANCELLING, "cancelled": shared::root_control::phase::CANCELLED, "launching": shared::root_control::phase::LAUNCHING, "waiting": shared::root_control::phase::WAITING, "finished": shared::root_control::phase::FINISHED, "contained": shared::root_control::phase::CONTAINED},
-            "effects": shared::root_control::EFFECTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
-        },
-        "exec_control": {
-            "commands": { "begin": shared::exec_control::command::BEGIN, "poll": shared::exec_control::command::POLL, "cancel": shared::exec_control::command::CANCEL, "validate": shared::exec_control::command::VALIDATE, "handoff": shared::exec_control::command::HANDOFF, "validateInstall": shared::exec_control::command::VALIDATE_INSTALL, "installed": shared::exec_control::command::INSTALLED, "ack": shared::exec_control::command::ACK, "status": shared::exec_control::command::STATUS, "platformCompleted": shared::exec_control::command::PLATFORM_COMPLETED, "platformFailed": shared::exec_control::command::PLATFORM_FAILED, "enterNative": shared::exec_control::command::ENTER_NATIVE },
-            "phases": { "preparing": shared::exec_control::phase::PREPARING, "prepared": shared::exec_control::phase::PREPARED, "committed": shared::exec_control::phase::COMMITTED, "handoff": shared::exec_control::phase::HANDOFF, "oldStopped": shared::exec_control::phase::OLD_STOPPED, "cancelling": shared::exec_control::phase::CANCELLING, "cancelled": shared::exec_control::phase::CANCELLED, "terminating": shared::exec_control::phase::TERMINATING, "terminatedFuture": shared::exec_control::phase::TERMINATED_FUTURE, "installed": shared::exec_control::phase::INSTALLED, "finished": shared::exec_control::phase::FINISHED, "contained": shared::exec_control::phase::CONTAINED, "retiringInstalled": shared::exec_control::phase::RETIRING_INSTALLED },
-            "effects": shared::exec_control::EFFECTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
-            "layout_fields": fields(shared::exec_control::LAYOUT_FIELDS),
-            "source": shared::exec_control::SOURCE, "parent": shared::exec_control::PARENT, "signal": shared::exec_control::SIGNAL, "exit_status": shared::exec_control::EXIT_STATUS,
-            "flags": {"exitHeld": shared::exec_control::flags::EXIT_HELD},
         },
         "storage": {
             "snapshot_bytes": shared::group_storage::SNAPSHOT_BYTES,
@@ -8411,7 +8402,7 @@ fn program_control() -> Value {
             "memoryUnwanted": fact::MEMORY_UNWANTED, "memoryEnded": fact::MEMORY_ENDED,
             "memoryCollected": fact::MEMORY_COLLECTED,
             "content": fact::CONTENT, "imageTried": fact::IMAGE_TRIED,
-            "prepared": fact::PREPARED, "started": fact::STARTED,
+            "prepared": fact::PREPARED,
             "returned": fact::RETURNED,
         },
         "effects": {

@@ -6,10 +6,9 @@
 // Results are owned scalars and copied strings, never a guest Memory.
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
-import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
-import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
+import { CentralizedKernelWorker } from '../../src/kernel-worker';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
-import { kernelLaunches } from '../support/kernel-launches';
+import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -48,14 +47,11 @@ function completion(kind: number, context: number, seqno: number): Uint8Array {
 }
 
 async function execute() {
-  let session!: GroupedSessionRuntime, exitResolve!: (code: number) => void;
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
-  const exited = new Promise<number>(resolve => { exitResolve = resolve; });
-  const launches = kernelLaunches(() => kernel, async request => ({ start: () => session.exec(request) }));
+  const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
   const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024 }, new NodePlatformIO(), {
-    onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
-    onLaunch: launches.onLaunch, onThreadExit: (pid, tid) => session.threadExit(pid, tid),
+    ...programs.callbacks,
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     // The contract: record the kick, never re-enter the kernel from it.
     onKgpuKick: () => { kicks++; },
@@ -69,11 +65,10 @@ async function execute() {
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
   finishRootfs();
   kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
-  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
-    (_pid, code) => exitResolve(code), (_pid, error) => diagnostics.push(error.message));
+  programs.open();
   note('group');
   // The group the GPU serves.
-  const { group, join } = await fixtureMemoryGroup(kernel,
+  const { group } = await fixtureMemoryGroup(kernel,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
   // R3: without a renderer, context creation is ENODEV.
   await retry(() => kernel.setKgpuRenderer(true));
@@ -98,12 +93,8 @@ async function execute() {
   const complete = (bytes: Uint8Array) => retry(() => kernel.completeKgpu(bytes));
 
   note('launch');
-  const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
-  await retry(() => kernel.installHostStdinPipe(pid));
-  await join(pid);
-  const found = await launches.first(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)]);
-  await session.launch(pid, found.memoryGroup!, found.targetBytes, found.targetModule, found.argv, found.envp,
-    { maximumPages: 2048, threads: 8 }, found.secureExec, true);
+  const pid = await programs.launch({ path: '/bin/kgpu-boundary', argv: ['kgpu-boundary', String(workerData.fill)],
+    memoryGroup: { name: 'display' } });
 
   // 1. Create, submit and wait: one kick, then both records in order, then
   //    a Retired completion answers the parked wait.
@@ -155,11 +146,11 @@ async function execute() {
   debug = () => ({ ...result, stdout, stderr, diagnostics, fatal, kicks,
     pinned: kernel.devicePinnedFrames(), group: kernel.inspectMemoryGroup(group) });
   go();
-  const code = await exited;
+  const code = await programs.exited(pid);
   // Exit destroys the process's contexts through the device.
   await sleep(50);
   const afterExit = await drainAll();
-  await session.destroy();
+  await programs.close();
   kernel.stopPolling();
   return { ...result, code, kicks, afterExit };
 }

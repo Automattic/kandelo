@@ -95,8 +95,6 @@ pub struct ProcessTable {
     memory_groups: crate::memory_group::MemoryGroups,
     group_operations: crate::group_operation::Operations,
     group_completions: crate::group_completion::Completions,
-    exec_controls: crate::exec_control::Controls,
-    root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
     program_control: crate::program_control::ProgramControl,
     /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
@@ -746,20 +744,12 @@ impl ProcessTable {
         (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
     }
 
-    /// Test support: let `pid`'s current image be admitted to `group`. The
-    /// kernel admits an image only to the group its process names: a first
-    /// image by the exec memory group a launched root was given
-    /// (`kernel_memory_group_launch_join`), a later one by the group its
-    /// exec committed into.
+    /// Test support: let `pid`'s current image be admitted to `group`, as a
+    /// launched root is (`kernel_memory_group_launch_join`).
     #[cfg(test)]
     pub(crate) fn join_memory_group_for_test(&mut self, group: crate::memory_group::MemoryGroupId, pid: u32) {
         let hold = self.memory_groups.hold(group).expect("the test's group exists");
-        let process = self.get_mut(pid).expect("the test's process exists");
-        if process.exec_generation == 0 {
-            process.exec_memory_group = Some(hold);
-        } else {
-            process.committed_memory_group = Some(hold);
-        }
+        self.get_mut(pid).expect("the test's process exists").exec_memory_group = Some(hold);
     }
 
     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
@@ -792,9 +782,6 @@ impl ProcessTable {
         &mut self.program_control
     }
     pub(crate) fn retirement_controls(&mut self) -> &mut crate::retirement_control::Controls { &mut self.retirement_controls }
-    pub(crate) fn root_controls(&mut self) -> &mut crate::root_control::Roots { &mut self.root_controls }
-    pub(crate) fn exec_controls_ref(&self) -> &crate::exec_control::Controls { &self.exec_controls }
-    pub(crate) fn exec_controls(&mut self) -> &mut crate::exec_control::Controls { &mut self.exec_controls }
     pub(crate) fn group_completions(&mut self) -> &mut crate::group_completion::Completions { &mut self.group_completions }
     pub(crate) fn group_completions_ref(&self) -> &crate::group_completion::Completions { &self.group_completions }
     pub(crate) fn group_operations(&mut self) -> &mut crate::group_operation::Operations {
@@ -903,42 +890,6 @@ impl ProcessTable {
         Ok(())
     }
 
-    /// Validation only for an explicitly selected host group. Initial commit
-    /// advances generation, so reserve the execution receipt afterward instead
-    /// of minting a stale generation-zero task during artifact inspection.
-    pub fn admit_initial_group_exec_target(
-        &self, group: u32, pid: u32, token: u32, expected_abi: u32,
-    ) -> Result<crate::exec_target::Admission, Errno> {
-        let group = self.memory_groups.resolve_group(group)?;
-        self.validate_task(pid, pid)?;
-        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
-        if proc.exec_generation != 0 || proc.exe.is_some() || proc.main_channel_addr != 0
-            || !proc.threads.is_empty()
-            || self.process_memory_group(pid)?.is_some() {
-            return Err(Errno::EBUSY);
-        }
-        match proc.prepared_exec_targets.get(token)?.owner() {
-            crate::exec_target::PreparedExecOwner::Process { .. } => {
-                if proc.spawn_publication_pending { return Err(Errno::EBUSY); }
-                proc.prepared_exec_targets.get(token)?.owner()
-                    .validate_process(pid, pid, proc.exec_generation)?;
-            }
-            crate::exec_target::PreparedExecOwner::Spawn { parent_pid, .. } => {
-                if !proc.spawn_publication_pending || proc.ppid != parent_pid
-                    || self.process_memory_group(parent_pid)? != Some(group) {
-                    return Err(Errno::EPERM);
-                }
-                proc.prepared_exec_targets.get(token)?.owner()
-                    .validate_spawn(parent_pid, pid, proc.exec_generation)?;
-            }
-        }
-        // Opting into support must not move ordinary programs to the backend.
-        match crate::exec_target::admit(proc, pid, token, expected_abi)? {
-            crate::exec_target::Admission::Refused(_) => crate::exec_target::admit_grouped(proc, pid, token, expected_abi),
-            admission => Ok(admission),
-        }
-    }
-
     pub fn prepare_process_memory_group(
         &mut self,
         group: crate::memory_group::MemoryGroupId,
@@ -957,12 +908,8 @@ impl ProcessTable {
         self.validate_memory_group_admission(group, pid)?;
         let generation = process.exec_generation;
         let admission = self.memory_groups.prepare_image(group, pid, generation)?;
-        // The image is a member now; membership keeps the group alive. An
-        // attached root's exec memory group was applied by this admission.
-        let process = self.processes.get_mut(&pid).expect("validated process vanished");
-        if process.committed_memory_group.take().is_none() && generation == 0 {
-            process.exec_memory_group = None;
-        }
+        // The image is a member now; membership keeps the group alive.
+        self.processes.get_mut(&pid).expect("validated process vanished").exec_memory_group = None;
         Ok(admission)
     }
 
@@ -974,11 +921,6 @@ impl ProcessTable {
     ) -> Result<Option<crate::memory_group::MemoryGroupId>, Errno> {
         let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
         Ok(self.memory_groups.image_group(pid, process.exec_generation))
-    }
-
-    pub fn memory_group_removal_pending(&self, pid: u32) -> bool {
-        self.get(pid).is_some_and(|proc| proc.pending_grouped_exec.is_some())
-            || !self.memory_groups.can_remove_process(pid)
     }
 
     /// Thread creation reserves membership itself; host registration only
@@ -1012,10 +954,6 @@ impl ProcessTable {
         Ok(())
     }
 
-    pub(crate) fn memory_groups_validate_exec(&self, receipt: crate::memory_group::GroupAdmission) -> Result<(), Errno> {
-        self.memory_groups.validate_exec_image(receipt)
-    }
-
     pub(crate) fn memory_group_prepared_admission(&self, execution: crate::memory_group::GroupExecution)
         -> Result<crate::memory_group::GroupAdmission, Errno> {
         self.memory_groups.prepared_image_task(execution)
@@ -1030,8 +968,6 @@ impl ProcessTable {
     ) -> Result<(), Errno> {
         let receipt = self.memory_groups.resolve_receipt(record)?;
         if action == wasm_posix_shared::memory_group::TaskAction::Start {
-            self.validate_exec_control_start(record)?;
-            self.validate_root_control_start(record)?;
             self.validate_fork_control_start(record)?;
             self.validate_clone_control_start(record)?;
             self.validate_task(record.pid, record.tid)?;
@@ -1046,12 +982,6 @@ impl ProcessTable {
             }
         }
         self.memory_groups.apply_task_action(receipt, action)?;
-        if action == wasm_posix_shared::memory_group::TaskAction::RetireQuiescent {
-            // Exited grouped children remain waitable but unobservable until
-            // every exact execution admission has stopped. Revisit parked
-            // waits after the stop receipt, even with no later guest syscall.
-            crate::wait_park::note_children_changed();
-        }
         Ok(())
     }
 
@@ -1062,8 +992,6 @@ impl ProcessTable {
             memory_groups: crate::memory_group::MemoryGroups::new(),
             group_operations: crate::group_operation::Operations::new(),
             group_completions: crate::group_completion::Completions::new(),
-            exec_controls: crate::exec_control::Controls::new(),
-            root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
             program_control: crate::program_control::ProgramControl::new(),
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
@@ -1273,13 +1201,7 @@ impl ProcessTable {
             // the uncertain executable close resolves; IDs are not custody.
             return None;
         }
-        if self.memory_group_removal_pending(pid) {
-            return None;
-        }
-        // Kernel-only fork/launch rollback can discard an unconstructed image.
-        // Running, stopping or quarantined Workers must first supply their
-        // exact receipts. Do this before removing the Process or any OFDs.
-        self.memory_groups.rollback_removed_process(pid).ok()?;
+        self.memory_groups.rollback_removed_process(pid);
         let mut removed = self.processes.remove_entry(&pid)?;
         let mut proc = removed.value_mut();
         crate::wait_park::retire_process(pid);
@@ -2050,9 +1972,7 @@ impl ProcessTable {
         }
         if let Err(error) = retain_inherited_resources(parent_pid, entry.value(), InheritedSockets::SharedEndpoint) {
             if memory_group.is_some() {
-                self.memory_groups
-                    .rollback_unconstructed_image(child_pid, generation)
-                    .expect("unpublished fork image must roll back exactly");
+                self.memory_groups.rollback_removed_process(child_pid);
             }
             return Err(error);
         }
@@ -2707,9 +2627,6 @@ impl ProcessTable {
                 continue;
             };
             if event.event_mask & event_mask == 0 {
-                continue;
-            }
-            if event.event_mask == EVENT_EXITED && !self.memory_groups.can_remove_process(child_pid) {
                 continue;
             }
             selected = Some((child_pid, event));

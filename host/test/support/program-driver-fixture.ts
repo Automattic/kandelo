@@ -80,6 +80,7 @@ export async function programDriverFixture() {
       log.push(`end ${thread?.tid ?? pid}${fenced ? "" : " without fence"}`);
       await (thread?.worker ?? image.worker).terminate();
       log.push(`gone ${thread?.tid ?? pid}`);
+      return false;
     },
     releaseViews: vi.fn(() => true),
     forget: (pid) => { images.delete(pid); },

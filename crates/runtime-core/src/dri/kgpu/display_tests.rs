@@ -768,7 +768,7 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
     // applied the commit queues its records and kicks before it returns
     // (`kgpu_queue_noted_display`, which the kernel runs after every
     // channel dispatch).
-    use crate::exec_control::tests::take_kgpu_kicks;
+    use crate::group_test_host::take_kgpu_kicks;
     const ALLOW_MODESET: u32 = 0x0400;
     let (_g, mut d) = machine();
     d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();

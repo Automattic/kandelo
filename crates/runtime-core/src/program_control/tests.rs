@@ -498,6 +498,28 @@ fn a_worker_that_was_still_loading_gets_longer() {
 }
 
 #[test]
+fn pages_of_a_memory_group_are_worth_a_longer_wait() {
+    use super::launching_tests::IN_GROUP;
+    for (task, joined, wait) in [(IN_GROUP, 0, 5000), (IN_GROUP, 1, 5000), (100, 1, 100)] {
+        let mut control = ProgramControl::new();
+        let mut woken = effects(&mut control, &[
+            Record { b: 9, ..fact(fact::ENDED, 5, task, reason::EXITED) },
+            fact(fact::WORKER, 5, task, fence::NONE_YET),
+        ]);
+        let wake = woken.pop().unwrap();
+        let waiting = effects(&mut control, &[fact(fact::WOKEN, 5, task, wake.a)]);
+        assert_eq!(timer(&waiting), Some(wait));
+        // The fence never comes. An engine that ended the thread for sure
+        // makes up for it.
+        effects(&mut control, &[fact(fact::TIMER, 5, task, waiting[0].a)]);
+        effects(&mut control, &[fact(fact::WORKER_GONE, 5, task, joined)]);
+        effects(&mut control, &[fact(fact::DETACHED, 5, task, detached::DONE)]);
+        let release = effects(&mut control, &[fact(fact::VIEWS_RELEASED, 5, task, 1)]);
+        assert_eq!((release[0].kind, release[0].a), (effect::RELEASE_MEMORY, joined));
+    }
+}
+
+#[test]
 fn an_exit_is_published_before_anything_is_stopped() {
     let mut control = ProgramControl::new();
     let out = effects(&mut control, &[

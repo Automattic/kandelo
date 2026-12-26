@@ -9,11 +9,12 @@
  */
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch } from "./memory-group-root-launch";
-import { GroupedLaunchRefusal, type GroupedSessionRuntime } from "./grouped-session-runtime";
+import type { OpenGroupPlace } from "./group-place";
+import type { GroupedSessionRuntime } from "./grouped-session-runtime";
 import { isWasmModuleBytes, WASM_PAGE_SIZE } from "./constants";
 import { DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
 import {
-  PreparedExecTargetError, ProgramRefusedError, type PreparedExecBackend, type PreparedProgram,
+  PreparedExecTargetError, ProgramRefusedError, type PreparedProgram,
 } from "./exec-target";
 import type { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
@@ -34,7 +35,7 @@ import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { prepareChannel } from "./process-memory-views";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
-import type { createProcessLifecycle, ProcessGenerationOwnership } from "./process-lifecycle";
+import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
 import type { ProgramRecord } from "./program-records";
@@ -156,7 +157,6 @@ const START_FAULTS: Partial<Record<StartKind, readonly [variable: string, messag
 /** The errno of a step that failed. Only an unexpected failure is news. */
 function launchErrno(error: unknown, unexpected = EIO): number {
   if (error instanceof PreparedExecTargetError || error instanceof ProcessMemoryRefusedError) return error.errno;
-  if (error instanceof GroupedLaunchRefusal) return error.errno;
   if (!isProcessMemoryCreatorAdmissionClosed(error)) {
     console.error(`[kernel-worker] a launch failed: ${formatHostErrorDiagnostic(error)}`);
   }
@@ -171,6 +171,8 @@ interface Start {
   readonly programModule: WebAssembly.Module;
   readonly libraries: readonly LibraryImage[];
   readonly memoryLease: ProcessGenerationOwnership["memoryLease"];
+  /** For a program in a memory group. */
+  readonly place?: OpenGroupPlace;
   readonly layout: ProcessLayout;
   readonly channelOffset: number;
   readonly secureExec: boolean;
@@ -204,9 +206,7 @@ interface Prepared<Image> {
 /** The first program of a process, once it is its program. */
 interface FirstLaunch {
   readonly program: PreparedProgram;
-  /** Its memory, unless it will run in memory group `group`. */
-  readonly fresh?: FreshProcessMemory;
-  readonly group: number;
+  readonly fresh: FreshProcessMemory;
   readonly secureExec: boolean;
 }
 
@@ -229,12 +229,7 @@ interface KernelLaunch<Image> {
   error?: unknown;
   /** The image that it replaces, if any. */
   readonly old?: Image;
-  /** Whether it replaces one that runs in a memory group. */
-  readonly leaves?: boolean;
-  /** Its place in the memory group of the image that it replaces. */
-  place?: PreparedExecBackend;
   program?: PreparedProgram;
-  /** Its memory, unless it runs in a memory group. */
   fresh?: FreshProcessMemory;
   /** Lets the machine shut down again. */
   release?: () => void;
@@ -296,11 +291,47 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
+  /** Get a place in memory group `group` for exec target `target` of `pid`, or
+   * for the program that `pid` was given if that is 0. */
+  async #makePlace(pid: number, target: number, group: number, limits?: ProcessMemoryLimits): Promise<FreshProcessMemory> {
+    const place = await this.#kernel.reserveGroupPlace(pid, target, group, limits);
+    return { memory: place.memory, memoryLease: place, layout: place.layout, place };
+  }
+
+  /** Have the kernel serve a new image of `pid`, unless the process ended. No
+   * Worker of the image before may be left. */
+  #register(
+    pid: number, { memory, layout: { ptrWidth, channelOffset }, place }: FreshProcessMemory,
+    options: Parameters<CentralizedKernelWorker["registerProcess"]>[3],
+  ): Promise<{ readonly ended?: number; readonly place?: OpenGroupPlace }> {
+    const kernel = this.#kernel;
+    // In one go, so that nothing ends it in between.
+    return this.#host.programs.enterKernel(() => {
+      const ended = kernel.processExitStatus(pid);
+      if (ended !== undefined) return { ended };
+      if (place === undefined) {
+        kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
+        return {};
+      }
+      const opened = place.open();
+      kernel.registerGroupProgram(opened.handle, channelOffset, options);
+      return { place: opened };
+    });
+  }
+
+  /** The same for a process that must not have ended. */
+  async #registerNew(pid: number, fresh: FreshProcessMemory, options: Parameters<CentralizedKernelWorker["registerProcess"]>[3]): Promise<OpenGroupPlace | undefined> {
+    const { ended, place } = await this.#register(pid, fresh, options);
+    if (ended !== undefined) throw new Error(`Pid ${pid} ended before its program started`);
+    return place;
+  }
+
   /** Describe the image and its Worker, and make neither run yet. */
   #prepare(start: Start): Prepared<Image> {
     const host = this.#host, kernel = this.#kernel;
-    const { kind, pid, programBytes, programModule, libraries, memoryLease, layout, channelOffset, secureExec } = start;
+    const { kind, pid, programBytes, programModule, memoryLease, place, layout, channelOffset, secureExec } = start;
     const { memory } = memoryLease;
+    const space = place?.space ?? memory;
     const { ptrWidth } = layout;
     let worker: DeferredWorkerHandle;
     const hostImports = host.forkHostImports.createWorker({
@@ -313,20 +344,21 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         }
       },
     });
-    const init: CentralizedWorkerInitMessage = {
+    const init = {
       type: "centralized_init",
       syscallSubmit: kernel.syscallSubmitModules(),
       forkResumeStatus: kernel.forkResumeStatus(),
       retirementChecks: kernel.retirementChecksModule(),
       forkResumeModules: kernel.forkResumeModules(programModule),
-      libraries,
+      libraries: start.libraries,
       realtimeClock: kernel.getWorkerRealtimeClock(),
-      direct: kernel.directAttachment(pid, pid, memory),
+      direct: kernel.directAttachment(pid, pid, space),
       pid,
       programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(programBytes),
       programModule,
-      memory,
+      // The Worker finds the memory with what it hears of its place.
+      ...(place ? { grouped: place.launch } : { memory }),
       channelOffset,
       secureExec,
       externrefGenerationId: start.externrefs.id,
@@ -335,21 +367,22 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       kernelAbiVersion: kernel.getKernelAbiVersion(),
       kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
       programArtifactPolicy: kernel.programArtifactPolicy(programModule, programBytes),
-      ...(start.init.isForkChild ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
+      ...(start.init.isForkChild || place ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
       ...start.init,
-    };
+    } as CentralizedWorkerInitMessage;
     worker = new DeferredWorkerHandle(() => {
       return host.createWorker(this.#withStartFault(kind, init));
     });
     host.lifecycle.bindForkHostImports(worker, hostImports);
     const image = host.complete({
       memory,
+      ...(place ? { space: place.space } : {}),
       memoryLease,
       workerQuiescence: createWorkerQuiescence(),
       execRetirement: createWorkerQuiescence(),
       programBytes,
       programModule,
-      libraries,
+      libraries: start.libraries,
       worker,
       argv: start.argv,
       channelOffset,
@@ -385,7 +418,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     pid: number, { image, worker, hostImports }: Prepared<Image>, { starting, refused, failed }: StartHooks,
   ): Promise<"running" | number> {
     const kernel = this.#kernel;
-    const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, image.memory));
+    const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, addressSpaceOf(image)));
     const cancel = () => {
       hostImports.close();
       void worker.terminate();
@@ -435,24 +468,16 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       await relayMemoryGroupLaunch(kernel, pid, program.memoryGroup, host.grouped() !== undefined);
       ready = await (supplied ? this.#readyBytes(pid, supplied, program) : this.#launchFile(pid, programPath!, program));
       const { targetBytes: programBytes, targetModule: programModule, argv } = ready.program;
-      if (ready.group !== 0) {
-        await program.connect(pid);
-        await host.grouped()!.launch(pid, ready.group, programBytes, programModule, argv, program.env,
-          program.limits, ready.secureExec, !supplied);
-        return pid;
-      }
-      const { memory, memoryLease, layout } = ready.fresh!;
-      const { ptrWidth, channelOffset } = layout;
-      await retryKernelEntryResult(() =>
-        kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, argv, env: program.env }));
+      const { memoryLease, layout } = ready.fresh;
+      const place = await this.#registerNew(pid, ready.fresh, { argv, env: program.env });
       registered = true;
       if (program.maxAddr != null) kernel.setMaxAddr(pid, program.maxAddr);
       await program.connect(pid);
       const externrefs = started.externrefs = host.externrefs.startGeneration(pid);
       const prepared = this.#prepare({
-        kind: "first", pid, programBytes, programModule, memoryLease, layout, channelOffset,
+        kind: "first", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
         secureExec: ready.secureExec, argv, externrefs,
-        libraries: kernel.sharedLibraries.forProgram(programModule),
+        libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env: program.env, cwd: program.cwd },
       });
       started = { ...started, ...prepared };
@@ -467,7 +492,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     } catch (error) {
       started.hostImports?.close();
       if (started.externrefs) host.externrefs.releaseGeneration(started.externrefs);
-      const memoryLease = ready?.fresh?.memoryLease;
+      const memoryLease = ready?.fresh.memoryLease;
       const image = started.image ?? (memoryLease && { memory: memoryLease.memory, memoryLease });
       if (image) await host.programs.abandoned(pid, image, true);
       if (!registered) {
@@ -508,13 +533,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   ): Promise<FirstLaunch> {
     const host = this.#host, kernel = this.#kernel;
     const group = await byteLaunchMemoryGroup(kernel, pid, host.grouped()?.accepts(module) ?? false) ?? 0;
-    const layout = group === 0 ? await this.#attach(pid, bytes, argv, limits) : undefined;
-    const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
+    await this.#attach(pid, bytes, argv);
+    const fresh = group === 0
+      ? await this.#makeMemory(pid, "spawn", await this.#layout(pid, limits), argv)
+      : await this.#makePlace(pid, 0, group, limits);
     return {
       program: { diagnosticPath: "", argv, envp: env, targetBytes: bytes, targetModule: module },
-      group,
-      secureExec,
-      ...(layout ? { fresh: await this.#makeMemory(pid, "spawn", layout, argv) } : {}),
+      fresh,
+      secureExec: await retryKernelEntryResult(() => kernel.processSecureExec(pid)),
     };
   }
 
@@ -534,17 +560,19 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /**
    * Tell the kernel what `pid` runs, before it runs: it keeps the program open
-   * as `/proc/<pid>/exe`, and says how its memory is laid out. A program that
-   * the host has as bytes is a handle onto those, never a kernel copy.
+   * as `/proc/<pid>/exe`. A program that the host has as bytes is a handle onto
+   * those, never a kernel copy.
    */
-  async #attach(
-    pid: number, programBytes: SharedArrayBuffer, argv: ProcessMetadataEntry[], limits: ProcessMemoryLimits,
-  ): Promise<ProcessLayout> {
+  async #attach(pid: number, programBytes: SharedArrayBuffer, argv: ProcessMetadataEntry[]): Promise<void> {
     const kernel = this.#kernel;
     const attached = await retryKernelEntryResult(() => kernel.attachProgram(
       pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" }));
     if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
-    const layout = await retryKernelEntryResult(() => kernel.hostProgramLayout(pid, limits));
+  }
+
+  /** How the memory of the program that `pid` was given is laid out. */
+  async #layout(pid: number, limits: ProcessMemoryLimits): Promise<ProcessLayout> {
+    const layout = await retryKernelEntryResult(() => this.#kernel.hostProgramLayout(pid, limits));
     if (typeof layout === "number") throw new PreparedExecTargetError("the program does not fit in a process", -layout);
     return layout;
   }
@@ -589,8 +617,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // No child was made for it.
       const { images } = this.#host;
       const first = this.#firsts.get(pid);
-      launch = first ? { pid, first }
-        : { pid, old: images.get(pid), leaves: this.#host.grouped()?.has(pid) === true };
+      launch = first ? { pid, first } : { pid, old: images.get(pid) };
       this.#launches.set(id, launch);
     }
     if (launch === undefined) {
@@ -610,7 +637,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         .then((errno) => { if (errno !== undefined) programs.launchFact({ kind: FACT.prepared, program: id, a: errno }); });
     } else if (kind === EFFECT.prepare) {
       const preparing = launch;
-      answer(FACT.prepared, () => this.#prepareLaunch(preparing, b, a, c !== 0).catch((error) => {
+      answer(FACT.prepared, () => this.#prepareLaunch(preparing, b, a, c).catch((error) => {
         preparing.error = error;
         throw error;
       }));
@@ -623,24 +650,17 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       launch.release?.();
     } else if (kind === EFFECT.start && c === 1) {
       this.#launches.delete(id);
-      void this.#startReplacement(launch, a, b === 1);
+      void this.#startReplacement(launch);
     } else if (kind === EFFECT.start && launch.first) {
       this.#launches.delete(id);
-      launch.first.resolve({ program: launch.program!, fresh: launch.fresh, group: a, secureExec: b === 1 });
-    } else if (kind === EFFECT.start && a !== 0) {
-      const joining = launch;
-      answer(FACT.started, async () => {
-        await this.#joinLaunch(joining, a, b === 1);
-        this.#launches.delete(id);
-      });
+      launch.first.resolve({ program: launch.program!, fresh: launch.fresh!, secureExec: b === 1 });
     } else if (kind === EFFECT.start) {
       this.#launches.delete(id);
       void this.#startLaunch(launch, b === 1);
     } else if (kind === EFFECT.drop) {
       this.#launches.delete(id);
       if (launch.first) {
-        launch.fresh?.memoryLease.release();
-        launch.first.reject(launch.error ?? b);
+        void this.#dropFirst(launch, launch.error ?? b);
       } else if (a === DROP.stays) void this.#dropReplacement(launch);
       else void this.#dropLaunch(launch, a === DROP.removed);
     } else {
@@ -648,30 +668,18 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
-  async #prepareLaunch(launch: KernelLaunch<Image>, request: number, target: number, grouped: boolean): Promise<void> {
+  async #prepareLaunch(launch: KernelLaunch<Image>, request: number, target: number, group: number): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
-    const { pid, parentPid, first, leaves } = launch;
-    if (first) {
-      // The embedder's request keeps the machine up, and `first` connects
-      // what a group needs before it starts anything there.
-      const program = launch.program = await kernel.prepareProgram(pid, request, target, grouped, first.limits);
-      if (!grouped) launch.fresh = await this.#makeMemory(pid, "spawn", program.layout, program.argv);
-      return;
-    }
-    launch.release = host.admit("a process that the kernel launches");
-    const program = launch.program = await kernel.prepareProgram(pid, request, target, grouped);
-    if (parentPid !== undefined) {
-      if (grouped) return;
-      await host.startDelay();
-      launch.fresh = await this.#makeMemory(pid, "posix_spawn", program.layout, program.argv);
-      return;
-    }
-    if (grouped && leaves) {
-      launch.place = await kernel.prepareGroupedExec(pid, request, target);
-      return;
-    }
-    if (!grouped) launch.fresh = await this.#makeMemory(pid, "exec", program.layout, program.argv);
-    if (leaves) return;
+    const { pid, parentPid, first } = launch;
+    // The embedder's request keeps the machine up for a first program.
+    if (!first) launch.release = host.admit("a process that the kernel launches");
+    const program = launch.program = await kernel.prepareProgram(pid, request, target, group !== 0, first?.limits);
+    if (parentPid !== undefined) await host.startDelay();
+    const operation = first ? "spawn" : parentPid !== undefined ? "posix_spawn" : "exec";
+    launch.fresh = group === 0
+      ? await this.#makeMemory(pid, operation, program.layout, program.argv)
+      : await this.#makePlace(pid, target, group, first?.limits);
+    if (first || parentPid !== undefined) return;
     // Last, because the other threads of the old image run on.
     const published = await retryKernelEntryResult(() => kernel.prepareAddressSpaceForExec(pid));
     if (published < 0) throw new PreparedExecTargetError("the old image cannot give up its memory", -published);
@@ -684,17 +692,17 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { pid, parentPid } = launch;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp: env } = launch.program!;
     const { memory, memoryLease, layout } = launch.fresh!;
-    const { ptrWidth, channelOffset } = layout;
     let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
     let ended = false;
     try {
       host.childStarts(parentPid!, pid);
-      await host.programs.enterKernel(() => kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth }));
+      const place = await this.#registerNew(pid, launch.fresh!, {});
       externrefs = host.externrefs.startGeneration(pid);
       const { image, worker } = prepared = this.#prepare({
-        kind: "spawn", pid, programBytes, programModule, memoryLease, layout, channelOffset, secureExec, argv, externrefs,
-        libraries: kernel.sharedLibraries.forProgram(programModule),
+        kind: "spawn", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
+        secureExec, argv, externrefs,
+        libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env },
       });
       host.publish(pid, image);
@@ -720,25 +728,12 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
-  /** Put a committed program into its memory group, which can refuse it. */
-  async #joinLaunch(launch: KernelLaunch<Image>, group: number, secureExec: boolean): Promise<void> {
-    const host = this.#host;
-    const { pid, parentPid } = launch;
-    const { targetBytes, targetModule, argv, envp } = launch.program!;
-    // The grouped session owns this child's launch and its exit.
-    host.programs.launched(pid);
-    host.childStarts(parentPid!, pid);
-    await host.grouped()!.launch(
-      pid, group, targetBytes, targetModule, argv, envp, this.#kernel.processLimits, secureExec, true);
-    launch.release?.();
-  }
-
   /** The program will not start. Its process is gone if `removed`; otherwise it
    * ended, and its parent waits for it. */
   async #dropLaunch({ pid, parentPid, fresh, release, forked }: KernelLaunch<Image>, removed: boolean): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     try {
-      fresh?.memoryLease.release();
+      await fresh?.memoryLease.release();
       if (removed) {
         await host.programs.enterKernel(() => kernel.deactivateProcess(pid));
         host.childTakenBack(pid);
@@ -753,13 +748,22 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
+  /** The first program of a process will not start, because of `error`. */
+  async #dropFirst({ pid, first, fresh }: KernelLaunch<Image>, error: unknown): Promise<void> {
+    try {
+      await fresh?.memoryLease.release();
+    } catch (error) {
+      console.error(`[kernel-worker] giving up the first program of pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
+    }
+    first!.reject(error);
+  }
+
   // ── exec ──────────────────────────────────────────────────────────────────
 
   /** The program will not replace the one that runs. */
-  async #dropReplacement({ pid, fresh, place, release }: KernelLaunch<Image>): Promise<void> {
+  async #dropReplacement({ pid, fresh, release }: KernelLaunch<Image>): Promise<void> {
     try {
-      fresh?.memoryLease.release();
-      await place?.rollback();
+      await fresh?.memoryLease.release();
     } catch (error) {
       console.error(`[kernel-worker] giving up an exec of pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
     } finally {
@@ -769,15 +773,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** The kernel committed the program in the place of what `pid` ran. Must not
    * yield before the old Workers are marked. */
-  async #startReplacement(launch: KernelLaunch<Image>, group: number, secureExec: boolean): Promise<void> {
-    const { pid, old, leaves } = launch;
+  async #startReplacement(launch: KernelLaunch<Image>): Promise<void> {
+    const { pid, old } = launch;
     try {
-      if (group === 0) await (leaves ? this.#leaveGroup(launch) : this.#replace(launch));
-      else if (!leaves) await this.#joinGroup(launch, group);
-      else {
-        const { reservation: groupedExec } = launch.place!;
-        await this.#host.grouped()!.exec({ ...launch.program!, pid, groupedExec, memoryGroup: group });
-      }
+      await this.#replace(launch);
       await this.#host.execed(pid, old);
     } catch (error) {
       this.#execFailed(pid, error);
@@ -797,10 +796,13 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     // An error of the discarded image must not end its replacement.
     this.#ignoreWorkersOf(pid, old);
     old.threaded = false;
+    const space = addressSpaceOf(old);
     const { secureExec, retiredChannelOffsets, addressSpaceResult } =
-      kernel.takeCommittedExecTransition(pid, old.memory);
-    if (!kernel.prepareProcessForExec(pid, old.memory)) throw new Error(`Exec pid ${pid} changed generation during commit`);
-    return { secureExec, mainLeaves: retiredChannelOffsets.has(old.channelOffset), detached: addressSpaceResult >= 0 };
+      kernel.takeCommittedExecTransition(pid, space);
+    if (!kernel.prepareProcessForExec(pid, space)) throw new Error(`Exec pid ${pid} changed generation during commit`);
+    // Its group tells every Worker of a program that runs in one.
+    const mainLeaves = old.space !== undefined || retiredChannelOffsets.has(old.channelOffset);
+    return { secureExec, mainLeaves, detached: addressSpaceResult >= 0 };
   }
 
   #ignoreWorkersOf(pid: number, image: Image): void {
@@ -810,54 +812,46 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   }
 
   /** The old image is gone and the new one cannot run: the process ends. */
-  #execFailed(pid: number, error: unknown, detail = ""): void {
+  #execFailed(pid: number, error: unknown): void {
     const host = this.#host;
     const status = hostProcessFailureExitStatus("execTransitionFailed");
     try {
       host.lifecycle.reportHostDiagnostic({
         pid, status, source: "exec post-commit transition",
-        message: `[exec] post-commit transition${detail} failed: ${formatHostErrorDiagnostic(error)}`,
+        message: `[exec] post-commit transition failed: ${formatHostErrorDiagnostic(error)}`,
       });
     } catch { /* a closed port must not keep the kernel from ending it */ }
     try { this.#kernel.notifyHostProcessCrashed(pid, "execTransitionFailed"); } catch { /* best effort */ }
     host.exited(pid, status);
   }
 
-  /** Exec of an ordinary program by an ordinary program. */
   async #replace({ pid, old: oldImage, program, fresh }: KernelLaunch<Image>): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const old = oldImage!;
     const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
     const { memory, memoryLease, layout } = fresh!;
-    const { ptrWidth, channelOffset } = layout;
     let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
-    let registered = false, published = false, released = false;
+    let published = false, released = false;
     try {
       const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
       externrefs = host.externrefs.replaceGeneration(old.externrefGeneration);
       if (!detached) throw new Error("failed to detach the discarded address space");
       await host.programs.replaced(pid, old, mainLeaves);
-      const ended = await retryKernelEntryResult(() => {
-        const ended = kernel.processExitStatus(pid);
-        if (ended === undefined) {
-          kernel.registerProcess(pid, memory, [channelOffset], { preserveProcessState: true, ptrWidth });
-        }
-        return ended;
-      });
+      const { ended, place } = await this.#register(pid, fresh!, { preserveProcessState: true });
       if (ended !== undefined) {
-        memoryLease.release();
+        await memoryLease.release();
         released = true;
         host.externrefs.releaseGeneration(externrefs);
         externrefs = undefined;
         await host.programs.exited(pid, ended, undefined, old);
         return;
       }
-      registered = true;
       const startupPermit = createProcessWorkerStartupPermit();
       const { image, worker } = prepared = this.#prepare({
-        kind: "exec", pid, programBytes, programModule, memoryLease, layout, channelOffset, secureExec, argv, externrefs,
-        libraries: kernel.sharedLibraries.forProgram(programModule),
+        kind: "exec", pid, programBytes, programModule, memoryLease, place, layout, channelOffset: layout.channelOffset,
+        secureExec, argv, externrefs,
+        libraries: kernel.sharedLibraries.forProgram(programModule, place !== undefined),
         init: { argv, env: envp, startupPermit },
         keep: { startupPermit },
       });
@@ -878,112 +872,13 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       // the caller: invalidate the old image and report a signal death.
       host.intentionallyTerminated.add(old.worker);
       try {
-        kernel.prepareProcessForExec(pid, registered ? memory : old.memory);
+        kernel.prepareProcessForExec(pid);
       } catch { /* go on to end the process */ }
       if (prepared && !published) await host.endWorker(prepared.worker);
       // Its Worker was never started.
       if (!published && !released) await host.programs.abandoned(pid, { memory, memoryLease });
       if (published) await host.programs.succeeded(pid, old);
       this.#execFailed(pid, error);
-    }
-  }
-
-  /**
-   * Exec of an ordinary process into a memory group. The outgoing image
-   * retires as for any exec. The incoming one then starts as a root of the
-   * group with its executable already committed, as a spawned grouped child
-   * does.
-   */
-  async #joinGroup({ pid, old: oldImage, program }: KernelLaunch<Image>, memoryGroup: number): Promise<void> {
-    const host = this.#host, kernel = this.#kernel;
-    const old = oldImage!;
-    const { targetBytes, targetModule, argv, envp } = program!;
-    let retired = false;
-    const retire = async (): Promise<void> => {
-      if (retired) return;
-      retired = true;
-      // Before its memory is released, so that nothing takes the pid for an
-      // ordinary image any more.
-      host.withdraw(pid, old);
-      host.externrefs.releaseGeneration(old.externrefGeneration);
-      await host.programs.succeeded(pid, old);
-    };
-    try {
-      const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
-      if (!detached) throw new Error("failed to detach the discarded address space");
-      await host.programs.replaced(pid, old, mainLeaves);
-      const ended = await retryKernelEntryResult(() => kernel.processExitStatus(pid));
-      if (ended !== undefined) {
-        await host.programs.exited(pid, ended, undefined, old);
-        return;
-      }
-      // The group admits this exact committed image, constructs its backing
-      // if this is its first launch, and starts the root Worker.
-      await host.grouped()!.launch(pid, memoryGroup, targetBytes, targetModule, argv, envp, kernel.processLimits, secureExec, true, true);
-      await retire();
-    } catch (error) {
-      // The group filled or was sealed after the decision, or the host
-      // failed.
-      host.intentionallyTerminated.add(old.worker);
-      try { kernel.prepareProcessForExec(pid, old.memory); } catch { /* go on to end the process */ }
-      try { await retire(); } catch { /* the end below still reports */ }
-      this.#execFailed(pid, error, " into a memory group");
-    }
-  }
-
-  /**
-   * Exec of a program that has no grouped build, by a member of a group. The
-   * kernel stops the grouped image's Workers, the new image starts as an
-   * ordinary one in the same process, and the old one leaves its group.
-   */
-  async #leaveGroup({ pid, program, fresh }: KernelLaunch<Image>): Promise<void> {
-    const host = this.#host, kernel = this.#kernel;
-    const { targetBytes: programBytes, targetModule: programModule, argv, envp } = program!;
-    const { memory, memoryLease, layout } = fresh!;
-    const { ptrWidth, channelOffset } = layout;
-    const session = host.grouped()!;
-    let superseded: ReturnType<GroupedSessionRuntime["supersede"]>;
-    let externrefs: ForkExternrefGeneration | undefined;
-    let prepared: Prepared<Image> | undefined;
-    let published = false;
-    try {
-      // Before any message of an old Worker is delivered.
-      superseded = session.supersede(pid);
-      if (!superseded) throw new Error(`Exec pid ${pid} lost its grouped image during commit`);
-      const { secureExec } = await kernel.supersedeMemoryGroupImageForExec(pid);
-      const ended = await retryKernelEntryResult(() => kernel.processExitStatus(pid));
-      if (ended !== undefined) {
-        // The grouped image retires, and its exit is published, as a group's.
-        memoryLease.release();
-        superseded.restore();
-        host.exited(pid, ended);
-        return;
-      }
-      await retryKernelEntryResult(() => kernel.registerProcess(
-        pid, memory, [channelOffset], { preserveProcessState: true, ptrWidth }));
-      externrefs = host.externrefs.startGeneration(pid);
-      const { image, worker } = prepared = this.#prepare({
-        kind: "exec", pid, programBytes, programModule, memoryLease, layout, channelOffset, secureExec, argv, externrefs,
-        libraries: kernel.sharedLibraries.forProgram(programModule),
-        init: { argv, env: envp },
-      });
-      host.threads.forgetModule(pid);
-      host.publish(pid, image);
-      published = true;
-      // The ordinary image owns the pid now, so the grouped one can leave
-      // its group without touching that.
-      await superseded.retire();
-      host.listen(worker, pid);
-      const outcome = await this.#run(pid, prepared, {
-        failed: (error) => host.failStart(pid, worker, "exec post-commit transition", error),
-      });
-      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, image);
-    } catch (error) {
-      prepared?.hostImports.close();
-      if (externrefs) host.externrefs.releaseGeneration(externrefs);
-      if (!published) await host.programs.abandoned(pid, { memory, memoryLease });
-      if (session.has(pid)) superseded?.restore();
-      this.#execFailed(pid, error, " out of a memory group");
     }
   }
 

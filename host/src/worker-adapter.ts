@@ -14,6 +14,8 @@ export interface WorkerAdapter {
   /**
    * Start a Worker with `workerData`. `transfer` moves objects in it (the
    * Worker supervisor's `KernelPortMessage` port) instead of copying them.
+   * If this throws, no Worker got `workerData`: whoever owns a memory in it
+   * can use that again.
    */
   createWorker(workerData: unknown, transfer?: Transferable[]): WorkerHandle;
   /**

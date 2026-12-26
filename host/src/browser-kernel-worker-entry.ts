@@ -2,7 +2,6 @@ import { processMetadataText, type ProcessMetadataEntry } from "./process-metada
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
-import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { AudioActivityLatch } from "./audio/audio-activity-latch";
@@ -88,7 +87,7 @@ import { ProgramRuntime } from "./program-runtime";
 const PAGE_SIZE = 65536;
 // State
 let kernelWorker: CentralizedKernelWorker;
-let groupedSession: GroupedSessionRuntime | undefined;
+let hasMemoryGroups = false;
 let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayIndex: PersistentOverlayStorage | null = null;
 let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
@@ -183,7 +182,7 @@ function formatProcessFailureContext(pid: number): string {
 const runtime = new ProgramRuntime<ProcessInfo>({
   kernel: () => kernelWorker,
   memories: () => processMemories,
-  grouped: () => groupedSession,
+  hasMemoryGroups: () => hasMemoryGroups,
   createWorker: (init) => workerAdapter.createWorker(init),
   post: (message) => post(message),
   publishExit: (pid, image, status) => post({
@@ -618,10 +617,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     const configured = await retryKernelEntryResult(() =>
       kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups, platformFlags));
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
-    groupedSession = new GroupedSessionRuntime(
-      kernelWorker, workerAdapter, false,
-      (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
-      (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
+    hasMemoryGroups = true;
   }
   if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
 
@@ -1263,8 +1259,6 @@ async function performDestroy() {
   // Stop admitting frames immediately, but drain process owners in parallel.
   // Observe rejection now and report it only after all other cleanup runs.
   // An early image failure can leave storage open before the kernel exists.
-  await groupedSession?.destroy();
-  groupedSession = undefined;
   await liveOverlayCompactor?.stop();
   liveOverlayCompactor = null;
   await storageCloseLedger.beginRetirement();
@@ -1365,8 +1359,8 @@ async function handleDestroy(
     // handler yields. The shared gate closes admission synchronously, drains
     // every creator already in flight, and runs this terminal sweep only once.
     // Browser main still terminates this whole worker realm on timeout.
-    const groupedShutdown = groupedSession?.requestShutdown();
-    void groupedShutdown?.catch(() => {});
+    const groupedShutdown = runtime.closeMemoryGroups();
+    void groupedShutdown.catch(() => {});
     const destroy = processMemoryCreators.closeAndRunAfterDrain(async () => {
       await groupedShutdown;
       return performDestroy();
@@ -1651,7 +1645,7 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     }
     case "get_memory_group_usage": {
-      void (groupedSession?.usage() ?? Promise.resolve([])).then(
+      void runtime.memoryGroupUsage().then(
         usage => respond(msg.requestId, usage),
         error => respondError(msg.requestId, formatError(error)),
       );

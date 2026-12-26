@@ -32,10 +32,7 @@ function signatures(
   const i32 = "i32" as const;
   const i64 = "i64" as const;
   return {
-    kernel_memory_group_storage_prepare: { parameters: [pointer, i32, i32, i32, i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_action: { parameters: [pointer, i32, i32, i64, i32, pointer, i32], result: i32 },
-    kernel_memory_group_storage_fork: { parameters: [pointer, i32, pointer, i32, i32, pointer, i32], result: i32 },
-    kernel_memory_group_storage_mapping: { parameters: [pointer, i32, i32, i64, i32, i64, i32], result: i32 },
     kernel_memory_group_storage_snapshot: { parameters: [i32, pointer, i32], result: i32 },
     kernel_alloc_scratch: {
       parameters: [i32],
@@ -210,38 +207,20 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_group_memory_thread_control_reuse: { parameters: [i32, i32, i32], result: i64 },
-    kernel_group_memory_thread_control_release: { parameters: [i32, i32, i32, i32, i32, i32, i32], result: i32 },
-    kernel_group_memory_change_prepare: { parameters: [i32, i32, pointer, i32, pointer, i32], result: i32 },
-    kernel_group_owned_mapping_prepare: { parameters: [i32, i32, i32, pointer, i32, pointer, i32], result: i32 },
-    kernel_group_owned_mapping_validate: { parameters: [i32, i32, i32, i64, pointer, i32], result: i32 },
     kernel_group_memory_change_read: { parameters: [i32, i32, i32, i32, i32, i32, pointer, i32], result: i32 },
     kernel_group_memory_layout_install: { parameters: [pointer, i32], result: i32 },
-    kernel_group_memory_exec_prepare: { parameters: [i32, i32, i32, pointer, i32], result: i32 },
-    kernel_group_memory_exec_layout: { parameters: [pointer, i32], result: i32 },
-    kernel_group_memory_exec_action: { parameters: [pointer, i32, i32], result: i32 },
     kernel_group_memory_break: { parameters: [i32, i32], result: i64 },
-    kernel_group_memory_fork: { parameters: [i32, i32, i32, i32, i32, i32, i32, i32], result: i32 },
-    kernel_group_memory_change_validate: { parameters: [i32, i32, i32, i32, pointer, i32], result: i32 },
-    kernel_group_memory_change_commit: { parameters: [i32, i32, i32, i32], result: i32 },
-    kernel_group_memory_change_cancel: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_memory_group_protocol_version: { parameters: [], result: i32 },
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_configure_machine: { parameters: [i64, i32, i32], result: i32 },
     kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
     kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
-    kernel_memory_group_prepare_process: { parameters: [i32, i32, i32, i32], result: i32 },
-    kernel_memory_group_retire_image: { parameters: [i32, i32, i32], result: i32 },
     kernel_memory_group_snapshot: {
       parameters: [i32,pointer,i32],
       result:i32,
     },
     kernel_memory_group_task_receipt: {
       parameters: [i32,i32,pointer,i32],
-      result:i32,
-    },
-    kernel_memory_group_task_action: {
-      parameters: [pointer,i32,i32],
       result:i32,
     },
     kernel_get_process_state: {
@@ -443,7 +422,6 @@ function signatures(
       result: i64,
     },
     kernel_launch_first: { parameters: [i32, pointer, pointer], result: i32 },
-    kernel_exec_request_caller: { parameters: [i32, i32], result: i32 },
     kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
     kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
     kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },

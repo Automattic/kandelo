@@ -13,13 +13,12 @@
  * objects that only the JavaScript hosts can reach (Implementation Language
  * Contract).
  */
-import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
 import { PROGRAM_CONTROL } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { ProcessMemories, type ProcessMemoriesOptions } from "./process-memories";
-import type { ProcessGenerationOwnership } from "./process-lifecycle";
+import { addressSpaceOf, type ProcessGenerationOwnership } from "./process-lifecycle";
 import { encodeProgramRecords, type ProgramRecord } from "./program-records";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import {
@@ -88,13 +87,14 @@ export interface ProgramDriverHost<Info extends ProgramImage> {
   /** `image` began to end. `done` settles when it is gone. */
   onEnding(pid: number, image: Info, done: Promise<void>): void;
   publishExit(pid: number, image: Info | undefined, status: number): void;
-  /** End one Worker. `thread` is undefined for the main one. */
+  /** End one Worker. `thread` is undefined for the main one. Resolves to
+   * whether its thread is known to have ended. */
   endWorker(
     pid: number,
     image: Info,
     thread: ProgramThreadWorker | undefined,
     fenced: boolean,
-  ): Promise<void>;
+  ): Promise<boolean>;
   /**
    * Drop what refers to the image's memory outside its Workers. Resolves to
    * whether nothing can reach it any more.
@@ -132,6 +132,7 @@ interface Ending<Info> {
   detachError?: unknown;
   releaseFailed?: boolean;
   reaped?: Promise<void>;
+  released?: Promise<void>;
 }
 
 export class ProgramDriver<Info extends ProgramImage> {
@@ -263,7 +264,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       !this.hasEnded(image)
       // Before any kernel entry for this process: a Worker that died holding
       // the kernel lock would make that entry wait forever.
-      && this.#host.kernel().failIfDirectWorkerHeldLock(pid, image.memory)
+      && this.#host.kernel().failIfDirectWorkerHeldLock(pid, addressSpaceOf(image))
     ) return;
     const failure = hostProcessFailureCode(cause) | (trap ?? 0) << 8;
     await this.#end(pid, image, reason, { a: REASON.failed, b: status, c: failure });
@@ -295,7 +296,10 @@ export class ProgramDriver<Info extends ProgramImage> {
     await this.#begin(pid, image, { kind: FACT.ended, a: REASON.replaced }, mainLeaves).stopped;
     // The new image's channel is often at the same address. Threads settled
     // their own listeners when they ended.
-    if (image.workerAbsence?.proven || (image.workerQuiescence?.settled && image.execRetirement?.settled)) {
+    if (image.space) {
+      // Those of the threads keep pages in use as well.
+      await this.#host.kernel().settleRetiredChannelListeners(pid, image.space);
+    } else if (image.workerAbsence?.proven || (image.workerQuiescence?.settled && image.execRetirement?.settled)) {
       await this.#host.kernel().settleRetiredChannelListeners(pid, image.memory, image.channelOffset);
     }
   }
@@ -339,7 +343,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       // along; what must not outlive it are the Workers.
       await Promise.all(live.flatMap(([pid, image]) =>
         [undefined, ...this.#host.takeThreads(pid)].map((thread) =>
-          this.#host.endWorker(pid, image, thread, false).catch(() => {}))));
+          this.#host.endWorker(pid, image, thread, false).catch(() => false))));
       return live.length;
     }
     const done = new Promise<number>((resolve) => { this.#shutdown = resolve; });
@@ -415,12 +419,14 @@ export class ProgramDriver<Info extends ProgramImage> {
     leaves: boolean,
   ): number {
     // From here on no Worker of the image may start any more. One that was
-    // never constructed cannot reach the memory either.
+    // never constructed, or that the engine refused, cannot reach the memory
+    // either.
     if (sealProcessWorkerAbsence(worker)) return FENCE.proven;
-    // Its listeners were never attached, so no fence can be heard.
-    if (DeferredWorkerHandle.factoryThrew(worker.worker) || !leaves) return FENCE.never;
+    if (!leaves) return FENCE.never;
     let left = [worker.workerQuiescence];
-    if (replaced) {
+    // The Workers of a memory group's program leave when their group says so,
+    // and nothing else makes them.
+    if (replaced && !this.#endings.get(program)!.image.space) {
       // It must also say that it left because of the exec, or because its
       // thread had just exited: a Worker that crashed proves neither.
       left = [worker.workerQuiescence, worker.threadExit === undefined
@@ -505,17 +511,19 @@ export class ProgramDriver<Info extends ProgramImage> {
         }
         break;
       case EFFECT.wake:
-        this.#wake(program, a, this.#host.kernel().killBlockedProcessForTeardown(pid, image.memory));
+        this.#wake(program, a, this.#host.kernel().killBlockedProcessForTeardown(pid, addressSpaceOf(image)));
         break;
       case EFFECT.clearTimer:
         this.#clearTimer(program);
         break;
       case EFFECT.endWorker:
         void this.#host.endWorker(pid, image, ending.threads.get(task), a === 1)
-          .catch((error) => console.warn(
-            `[kernel-worker] pid=${pid} task=${task}: ending the Worker failed: ${formatHostErrorDiagnostic(error)}`,
-          ))
-          .then(() => this.#report([{ kind: FACT.workerGone, program, task }]));
+          .catch((error) => {
+            console.warn(
+              `[kernel-worker] pid=${pid} task=${task}: ending the Worker failed: ${formatHostErrorDiagnostic(error)}`);
+            return false;
+          })
+          .then((joined) => this.#report([{ kind: FACT.workerGone, program, task, a: joined ? 1 : 0 }]));
         break;
       case EFFECT.stopped:
         ending.settleStopped();
@@ -531,7 +539,11 @@ export class ProgramDriver<Info extends ProgramImage> {
         break;
       case EFFECT.releaseMemory:
         ending.exact = a === 1;
-        ending.releaseFailed = !this.#try(pid, "process memory retirement", () => image.memoryLease.release());
+        ending.releaseFailed = !this.#try(pid, "process memory retirement", () => {
+          ending.released = Promise.resolve(image.memoryLease.release(a === 1)).catch((error) => {
+            this.#diagnose(pid, "process memory retirement", error);
+          });
+        });
         break;
       case EFFECT.reap:
         ending.reaped = this.enterKernel(() =>
@@ -572,16 +584,17 @@ export class ProgramDriver<Info extends ProgramImage> {
   }
 
   async #detach(ending: Ending<Info>, keepProcess: boolean): Promise<void> {
-    const { id: program, pid, image: { memory } } = ending;
+    const { id: program, pid, image } = ending, space = addressSpaceOf(image);
     const kernel = this.#host.kernel();
     let a: number = DETACHED.failed;
     try {
       // Another entry may own the kernel on this turn (an HTTP pump, a
-      // process Worker holding the in-thread kernel's lock). The memory
-      // keeps the call about this image, whichever runs as `pid` by then.
+      // process Worker holding the in-thread kernel's lock). The address
+      // space keeps the call about this image, whichever runs as `pid` by
+      // then.
       ending.superseded ??= !await this.enterKernel(() =>
-        keepProcess ? kernel.deactivateProcess(pid, memory) : kernel.unregisterProcess(pid, memory));
-      await kernel.settleRetiredChannelListeners(pid, memory);
+        keepProcess ? kernel.deactivateProcess(pid, space) : kernel.unregisterProcess(pid, space));
+      await kernel.settleRetiredChannelListeners(pid, space);
       a = ending.superseded ? DETACHED.superseded : DETACHED.done;
     } catch (error) {
       ending.detachError = error;
@@ -609,7 +622,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     this.#try(pid, "process end", () => {
       // The image's Workers are gone: free their in-thread kernel
       // descriptors. An exec's old image never had a kernel detach do it.
-      this.#host.kernel().releaseDirectGeneration(pid, image.memory);
+      this.#host.kernel().releaseDirectGeneration(pid, addressSpaceOf(image));
       this.#host.observations.retired(image, {
         leaseDisposition: result.exact ? "quiescent" : "forced",
         postCommitFailed: ending.releaseFailed === true,
@@ -617,7 +630,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       });
       this.#host.onEnded(pid, image, result);
     });
-    void (ending.reaped ?? Promise.resolve()).then(() => {
+    void Promise.all([ending.reaped, ending.released]).then(() => {
       if (!superseded && reason !== undefined) this.#host.onDetached(pid);
       ending.settle(result);
     });

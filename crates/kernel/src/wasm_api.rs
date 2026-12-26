@@ -1669,11 +1669,6 @@ unsafe impl Sync for KernelCounter {}
 
 static GKL_DEPTH: KernelCounter = KernelCounter(core::cell::UnsafeCell::new(0));
 
-/// Count of processes sent SIGHUP/SIGCONT by applied exits that the host has
-/// not yet been told about. `kernel_publish_process_exit` reports and clears
-/// it so the host can apply its group-`kill()` follow-up.
-static ORPHANED_GROUP_SIGNALS: KernelCounter = KernelCounter(core::cell::UnsafeCell::new(0));
-
 #[inline(always)]
 fn gkl_acquire() {
     let depth = unsafe { &mut *GKL_DEPTH.0.get() };
@@ -1716,8 +1711,6 @@ fn apply_queued_process_exits() {
     for reap in application.reaped {
         finish_init_reap(reap);
     }
-    let signaled = unsafe { &mut *ORPHANED_GROUP_SIGNALS.0.get() };
-    *signaled = signaled.saturating_add(application.signaled.len() as u32);
 }
 
 #[cold]
@@ -4056,40 +4049,17 @@ fn reap_process_and_cleanup(pid: u32) -> i32 {
     }
 }
 
-/// Acknowledge that the host has observed `pid`'s exit and begun retiring
-/// its workers.
-///
-/// The kernel already reparented `pid`'s children and hung up any newly
-/// orphaned stopped group when `pid` became Exited. What waits for the host
-/// is reaping: until this call the host still needs the zombie record to
-/// discover the death. If synthetic init is `pid`'s parent, init reaps `pid`
-/// now, and `kernel_get_parent_pid` then reports `ESRCH`, so no parent is
-/// notified.
-///
-/// Returns how many processes applied exits have sent SIGHUP and SIGCONT
-/// since the previous call; when positive, the host applies the same
-/// follow-up as a group `kill()`. Returns `-EINVAL` when `pid` has not exited.
-///
-/// An absent `pid` counts as already published and still returns the count.
-/// The kernel decides parked `wait4`/`waitid` calls itself
-/// (`runtime_core::wait_child`), so a waiting parent, or the SA_NOCLDWAIT
-/// auto-reap, can consume a zombie before the host's exit path reaches this
-/// call. Failing then would leave an orphaned group's SIGHUP/SIGCONT
-/// follow-up unreported until some later exit.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_publish_process_exit(pid: u32) -> i32 {
+/// The host has the record of `pid`'s end. Until then it needs the process to
+/// see that it ended, so only now can synthetic init reap it, if it is the
+/// parent.
+fn publish_process_exit(pid: u32) {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let publication = match table.publish_process_exit_with_io(pid, &mut WasmHostIO) {
-        Ok(publication) => Some(publication),
-        Err(Errno::ESRCH) => None,
-        Err(error) => return -(error as i32),
-    };
+    // A parent that waited may have reaped it already.
+    let publication = table.publish_process_exit_with_io(pid, &mut WasmHostIO).ok();
     if let Some(reap) = publication.and_then(|publication| publication.reaped_by_init) {
         finish_init_reap(reap);
     }
-    let signaled = unsafe { core::mem::take(&mut *ORPHANED_GROUP_SIGNALS.0.get()) };
-    signaled.min(i32::MAX as u32) as i32
 }
 
 /// Remove a process from the process table.
@@ -4205,54 +4175,6 @@ pub extern "C" fn kernel_memory_group_capabilities() -> u32 {
         | wasm_posix_shared::group_memory_layout::CAPABILITY | wasm_posix_shared::group_exec::CAPABILITY
 }
 
-/// Bounded kernel-scratch output only. Future identity is kernel minted; no
-/// prepared target or old MM is consumed by allocation admission failure.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_exec_prepare(pid: u32, tid: u32, target: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
-    use wasm_posix_shared::group_exec::{PREPARATION_BYTES, Preparation};
-    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if out_len as usize != PREPARATION_BYTES { return -(Errno::EINVAL as i32); }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let prepared = match table.prepare_grouped_exec(pid, tid, target) {
-        Ok(prepared) => prepared, Err(error) => return -(error as i32),
-    };
-    let output = unsafe { core::slice::from_raw_parts_mut(out_ptr, PREPARATION_BYTES) };
-    Preparation { receipt: prepared.receipt.record(), initial_pages: prepared.initial_pages, maximum_pages: prepared.maximum_pages }
-        .encode(output).map(|()| PREPARATION_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_exec_layout(record_ptr: *const u8, record_len: u32) -> i32 {
-    use wasm_posix_shared::group_memory_layout::{BYTES, Record};
-    if record_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if record_len as usize != BYTES { return -(Errno::EINVAL as i32); }
-    let record = match Record::decode(unsafe { core::slice::from_raw_parts(record_ptr, BYTES) }) {
-        Ok(record) => record, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.configure_grouped_exec(record).map(|()| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_exec_action(receipt_ptr: *const u8, receipt_len: u32, action: u32) -> i32 {
-    use wasm_posix_shared::{memory_group::{RECEIPT_BYTES, ReceiptRecord}, group_exec};
-    if receipt_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES { return -(Errno::EINVAL as i32); }
-    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(receipt) => receipt, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match action {
-        group_exec::VALIDATE => table.validate_grouped_exec(receipt),
-        group_exec::CANCEL => table.cancel_grouped_exec(receipt, &mut WasmHostIO),
-        group_exec::FINISH_CANCELLATION => table.finish_grouped_exec_cancellation(receipt),
-        _ => Err(Errno::EINVAL),
-    }.map(|()| 0).unwrap_or_else(|error| -(error as i32))
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_group_memory_layout_install(record_ptr: *const u8, record_len: u32) -> i32 {
     use wasm_posix_shared::group_memory_layout::{BYTES, Record};
@@ -4273,175 +4195,6 @@ pub extern "C" fn kernel_group_memory_break(pid: u32, tid: u32) -> i64 {
     table.group_memory_break(pid, tid).map(|address| address as i64).unwrap_or_else(|error| -(error as i64))
 }
 
-/// Private grouped fork after an acknowledged host-owned image barrier. All
-/// identity words are copied scalars, never guest pointers or caller PIDs to
-/// allocate. The normal fork export remains unchanged for ordinary execution.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_fork(group: u32, pid: u32, tid: u32,
-    serial_lo: u32, serial_hi: u32, generation_lo: u32, generation_hi: u32, observed_pages: u32,
-) -> i32 {
-    let receipt = wasm_posix_shared::memory_group::ReceiptRecord { group, pid, tid,
-        serial: serial_lo as u64 | ((serial_hi as u64) << 32),
-        generation: generation_lo as u64 | ((generation_hi as u64) << 32) };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.fork_group_memory_process(receipt, observed_pages)
-        .map(|child| child as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_owned_mapping_prepare(pid: u32, tid: u32, observed_pages: u32,
-    packet_ptr: *mut u8, packet_len: u32, out_ptr: *mut u8, out_capacity: u32) -> i32 {
-    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
-    if packet_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if packet_len != 320 || out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let packet = unsafe { core::slice::from_raw_parts_mut(packet_ptr, packet_len as usize) };
-    match table.prepare_group_owned_mapping(pid, tid, observed_pages, packet, &mut WasmHostIO) {
-        Ok(None) => 0,
-        Ok(Some(description)) => {
-            // Exact constants and a Rust-produced record make encoding infallible.
-            // Never erase custody if that internal invariant is broken.
-            description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
-                .expect("valid grouped driver mapping description");
-            DESCRIPTION_BYTES as i32
-        }
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_owned_mapping_validate(pid: u32, tid: u32, token: u32, transaction: u64,
-    out_ptr: *mut u8, out_capacity: u32) -> i32 {
-    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
-    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.validate_group_owned_mapping(pid, tid, token, transaction) {
-        Ok(description) => description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
-            .map(|()| DESCRIPTION_BYTES as i32).unwrap_or_else(|error| -(error as i32)),
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_change_prepare(
-    pid: u32, tid: u32, request_ptr: *const u8, request_len: u32,
-    out_ptr: *mut u8, out_capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::group_memory_change::{DESCRIPTION_BYTES, REQUEST_BYTES, Request};
-    if request_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if out_capacity as usize != DESCRIPTION_BYTES || request_len as usize != REQUEST_BYTES {
-        return -(Errno::EINVAL as i32);
-    }
-    let request = match Request::decode(unsafe { core::slice::from_raw_parts(request_ptr, request_len as usize) }) {
-        Ok(request) => request, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let description = match table.prepare_group_memory_change_with_io(pid, tid, request.syscall, request.args, request.observed_pages, &mut WasmHostIO) {
-        Ok(description) => description, Err(error) => return -(error as i32),
-    };
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) };
-    match description.record().encode(out) {
-        Ok(()) => DESCRIPTION_BYTES as i32,
-        Err(error) => match table.cancel_group_memory_change_with_io(pid, tid, description.token, &mut WasmHostIO) {
-            Ok(()) => -(error as i32), Err(_) => -(Errno::EIO as i32),
-        },
-    }
-}
-
-/// A virtual slot selected by Rust, or a negative errno. No kernel pointer.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_thread_control_reuse(pid: u32, caller_tid: u32, thread_tid: u32) -> i64 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.reuse_group_thread_control(pid, caller_tid, thread_tid).map(|address| address as i64)
-        .unwrap_or_else(|error| -(error as i64))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_thread_control_release(group: u32, pid: u32, tid: u32,
-    serial_lo: u32, serial_hi: u32, generation_lo: u32, generation_hi: u32) -> i32 {
-    let receipt = wasm_posix_shared::memory_group::ReceiptRecord { group, pid, tid,
-        serial: (u64::from(serial_hi) << 32) | u64::from(serial_lo),
-        generation: (u64::from(generation_hi) << 32) | u64::from(generation_lo) };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if table.retirement_control_retains(receipt) { return -(Errno::EBUSY as i32); }
-    table.release_group_storage_control(receipt, &mut WasmHostIO).map(|()| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_thread_control_prepare(
-    pid: u32, caller_tid: u32, thread_tid: u32, observed_pages: u32,
-    out_ptr: *mut u8, out_capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
-    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let description = match table.prepare_group_thread_control(pid, caller_tid, thread_tid, observed_pages) {
-        Ok(value) => value, Err(error) => return -(error as i32),
-    };
-    match description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) }) {
-        Ok(()) => DESCRIPTION_BYTES as i32,
-        Err(error) => match table.cancel_group_memory_change_with_io(pid, caller_tid, description.token, &mut WasmHostIO) {
-            Ok(()) => -(error as i32), Err(_) => -(Errno::EIO as i32),
-        },
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_change_validate(
-    pid: u32, tid: u32, token_lo: u32, token_hi: u32, out_ptr: *mut u8, out_capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
-    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
-    let token = (u64::from(token_hi) << 32) | u64::from(token_lo);
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let description = match table.validate_group_memory_change(pid, tid, token) {
-        Ok(description) => description, Err(error) => return -(error as i32),
-    };
-    description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
-        .map(|()| DESCRIPTION_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_prepare(receipt_ptr: *const u8, receipt_len: u32,
-    initial: u32, maximum: u32, scratch: u32, out_ptr: *mut u8, capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::REPLY_BYTES};
-    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let record = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(record) => record, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = (|| {
-        let descriptor = if record.pid == record.tid {
-            let groups = table.memory_groups();
-            let admission = groups.resolve_receipt(record)?;
-            groups.prepare_storage_image(admission, runtime_core::memory_group::ImageLayout {
-                initial_pages: initial, maximum_pages: maximum, scratch_bytes: scratch,
-            }, &mut WasmHostIO)?
-        } else {
-            if initial != 0 || maximum != 0 || scratch != 0 { return Err(Errno::EINVAL); }
-            table.prepare_group_storage_thread(record, &mut WasmHostIO)?
-        };
-        let reply = runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None };
-        reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
-        Ok(REPLY_BYTES as i32)
-    })();
-    result.unwrap_or_else(|error| -(error as i32))
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, receipt_len: u32,
     action: u32, token: u64, argument: u32, out_ptr: *mut u8, capacity: u32,
@@ -4455,7 +4208,7 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
     let action = match Action::try_from(action) { Ok(action) => action, Err(error) => return -(error as i32) };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage && (table.exec_control_retains_image(record) || table.retirement_control_retains(record)) { return -(Errno::EAGAIN as i32); }
+    if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage && table.retirement_control_retains(record) { return -(Errno::EAGAIN as i32); }
     let result = if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage {
         table.release_group_storage_image(record, &mut WasmHostIO)
     } else {
@@ -4464,26 +4217,6 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
     result
         .and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) }))
         .map(|()| REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_fork(parent_ptr: *const u8, parent_len: u32,
-    child_ptr: *const u8, child_len: u32, epoch: u32, out_ptr: *mut u8, capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::REPLY_BYTES};
-    if parent_ptr.is_null() || child_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if parent_len as usize != RECEIPT_BYTES || child_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let result = (|| {
-        let parent = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(parent_ptr, RECEIPT_BYTES) })?;
-        let child = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(child_ptr, RECEIPT_BYTES) })?;
-        let _gkl = GklGuard::acquire();
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &mut WasmHostIO)?;
-        runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None }
-            .encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
-        Ok(REPLY_BYTES as i32)
-    })();
-    result.unwrap_or_else(|error: Errno| -(error as i32))
 }
 
 #[unsafe(no_mangle)]
@@ -4542,47 +4275,6 @@ pub extern "C" fn kernel_group_retirement_control(receipt_ptr: *const u8, receip
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.retirement_control(receipt, command, argument, &mut WasmHostIO)
         .and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
-        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_root_control(group: u32, pid: u32, receipt_ptr: *const u8, receipt_len: u32,
-    command: u32, ceiling: u32, default_slots: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
-    use wasm_posix_shared::{root_control::command as C, group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
-    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = if command == C::BEGIN {
-        if unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }.iter().any(|v| *v != 0) { return -(Errno::EINVAL as i32); }
-        table.begin_root_control(group, pid, ceiling, default_slots, &mut WasmHostIO)
-    } else {
-        if default_slots != 0 || (!matches!(command, C::PLATFORM_COMPLETED | C::PLATFORM_FAILED | C::ENTER_NATIVE) && ceiling != 0) { return -(Errno::EINVAL as i32); }
-        let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-            Ok(receipt) if receipt.group == group && receipt.pid == pid && receipt.tid == pid => receipt,
-            _ => return -(Errno::EINVAL as i32),
-        };
-        table.root_control_effect(receipt, command, ceiling, &mut WasmHostIO)
-    };
-    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
-        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_exec_control(receipt_ptr: *const u8, receipt_len: u32,
-    command: u32, target: u32, out_ptr: *mut u8, capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::{exec_control as C, group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
-    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(receipt) => receipt, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = if command == C::command::BEGIN { table.begin_exec_control(receipt, target, &mut WasmHostIO) }
-        else { table.exec_control_effect(receipt, command, target, &mut WasmHostIO) };
-    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
         .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
@@ -4688,22 +4380,6 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_mapping(receipt_ptr: *const u8, receipt_len: u32,
-    command: u32, token: u64, driver: u32, transaction: u64, argument: u32,
-) -> i32 {
-    use wasm_posix_shared::memory_group::{ReceiptRecord, RECEIPT_BYTES};
-    if receipt_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES { return -(Errno::EINVAL as i32); }
-    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(receipt) => receipt, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.group_storage_mapping_action(receipt, command, token, driver, transaction, argument, &mut WasmHostIO)
-        .map(|value| value as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
     use wasm_posix_shared::group_storage::SNAPSHOT_BYTES;
     if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
@@ -4763,34 +4439,6 @@ pub extern "C" fn kernel_launch_exec_target_bind_image(owner_pid: u32, target: u
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
-}
-
-/// Make sure `group` has its backing. The kernel chooses how much to
-/// provision at construction; the host only constructs the memory through
-/// `host_group_memory_create`. Returns 1 when the backing was created now, 0
-/// when it already existed, or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_ensure(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    let id = match groups.resolve_group(group) {
-        Ok(id) => id,
-        Err(error) => return -(error as i32),
-    };
-    if groups.has_storage(id) {
-        return 0;
-    }
-    if let Err(error) = groups
-        .initial_backing_pages(id)
-        .and_then(|initial| groups.create_storage(id, initial, &mut WasmHostIO))
-    {
-        return -(error as i32);
-    }
-    // If this is the GPU's group, the device's restart begins now.
-    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
-    table.kgpu_follow_backing(now);
-    1
 }
 
 /// The resource the kernel issued for `group`'s backing, or a negated
@@ -4944,31 +4592,6 @@ pub extern "C" fn kernel_memory_group_snapshot(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_prepare_process(
-    group: u32,
-    pid: u32,
-    generation_lo: u32,
-    generation_hi: u32,
-) -> i32 {
-    let generation = (u64::from(generation_hi) << 32) | u64::from(generation_lo);
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.exec_generation(pid) {
-        Ok(current) if current == generation => {}
-        Ok(_) => return -(Errno::EAGAIN as i32),
-        Err(e) => return -(e as i32),
-    }
-    let group = match table.memory_groups().resolve_group(group) {
-        Ok(group) => group,
-        Err(e) => return -(e as i32),
-    };
-    table
-        .prepare_process_memory_group(group, pid)
-        .map(|_| 0)
-        .unwrap_or_else(|e| -(e as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_task_receipt(
     pid: u32,
     tid: u32,
@@ -4995,85 +4618,6 @@ pub extern "C" fn kernel_memory_group_task_receipt(
         .encode(out)
         .map(|()| RECEIPT_BYTES as i32)
         .unwrap_or_else(|e| -(e as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_task_action(
-    receipt_ptr: *const u8,
-    receipt_len: u32,
-    action: u32,
-) -> i32 {
-    use wasm_posix_shared::memory_group::{RECEIPT_BYTES, ReceiptRecord, TaskAction};
-    if receipt_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if receipt_len as usize != RECEIPT_BYTES {
-        return -(Errno::EINVAL as i32);
-    }
-    let action = match TaskAction::try_from(action) {
-        Ok(action) => action,
-        Err(e) => return -(e as i32),
-    };
-    let record = match ReceiptRecord::decode(unsafe {
-        core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES)
-    }) {
-        Ok(record) => record,
-        Err(e) => return -(e as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = if action == TaskAction::CancelUnconstructed {
-        let groups = table.memory_groups();
-        groups.resolve_receipt(record).and_then(|receipt| groups.cancel_unconstructed_with_storage(receipt, &mut WasmHostIO))
-    } else {
-        table.memory_group_task_action(record, action)
-    };
-    if let Err(e) = result {
-        return -(e as i32);
-    }
-    // Init has no waiter to retry a reap which was blocked by execution
-    // custody at exit publication. Only the last exact stop may finish it;
-    // unpublished exits must remain for the host's normal exit observer.
-    if action == TaskAction::RetireQuiescent
-        && !table.memory_group_removal_pending(record.pid)
-        && table.get(record.pid).is_some_and(|p| {
-            p.ppid == crate::process_table::SYNTHETIC_INIT_PID
-                && p.state == ProcessState::Exited && p.exit_published
-        })
-    {
-        return reap_for_init_and_cleanup(record.pid);
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_retire_image(
-    pid: u32,
-    generation_lo: u32,
-    generation_hi: u32,
-) -> i32 {
-    let generation = (u64::from(generation_hi) << 32) | u64::from(generation_lo);
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = table
-        .memory_groups()
-        .retire_image(pid, generation)
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32));
-    if result == 0 {
-        // Cancelling a committed, never-started exec may remove the last
-        // host hold after all outgoing execution receipts already retired.
-        runtime_core::wait_park::note_children_changed();
-        if !table.memory_group_removal_pending(pid)
-            && table.get(pid).is_some_and(|p| {
-                p.ppid == crate::process_table::SYNTHETIC_INIT_PID
-                    && p.state == ProcessState::Exited && p.exit_published
-            })
-        {
-            return reap_for_init_and_cleanup(pid);
-        }
-    }
-    result
 }
 
 /// Copy the exact unsigned image generation into an owned host scratch lease.
@@ -5756,17 +5300,6 @@ pub(crate) fn signal_dequeue_has_work(pid: u32, tid: u32, may_be_grouped: bool) 
             crate::signal::caught_signal_dequeue_has_work(proc, tid) as u32
         }
         _ => 1,
-    }
-}
-
-/// The thread whose call made one exec request, or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_caller(pid: u32, token: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let request = table.get(pid).ok_or(Errno::ESRCH).and_then(|proc| proc.exec_requests.get(token));
-    match request.and_then(|request| request.caller()) {
-        Ok(tid) => tid as i32,
-        Err(error) => -(error as i32),
     }
 }
 
@@ -18621,12 +18154,8 @@ pub extern "C" fn kernel_drain_wait_completions(
     for record in out[..drained as usize * wire::RECORD_BYTES].chunks_exact(wire::RECORD_BYTES) {
         let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
         let pid = word(wire::PID_OFFSET);
-        // A program in a memory group counts until its Workers have stopped.
-        // Its host says so (`kernel_publish_process_exit`).
-        if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0
-            && !matches!(unsafe { &*PROCESS_TABLE.0.get() }.process_memory_group(pid), Ok(Some(_)))
-        {
-            kernel_publish_process_exit(pid);
+        if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0 {
+            publish_process_exit(pid);
         }
     }
     drained
@@ -19343,4 +18872,5 @@ pub extern "C" fn kernel_rootfs_stat_lease(
 
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;
+mod group_place;
 mod program_launch;
