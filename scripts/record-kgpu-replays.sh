@@ -10,8 +10,8 @@
 # built the programs):
 #   scripts/record-kgpu-replays.sh [name...]
 # With no names, every replay is recorded. Re-record after any change to
-# KGPU_STREAM_VERSION, KGPU_PROTOCOL_VERSION or the GPU worker shell
-# interface: the executor refuses a replay recorded at another version.
+# KGPU_STREAM_VERSION, KGPU_PROTOCOL_VERSION or REPLAY_MIN_INTERFACE
+# (crates/gpu-executor): the executor refuses a replay recorded before it.
 #
 # Expected images are not written here: run test/kgpu-replay.spec.ts with
 # KANDELO_KGPU_REPLAY_REVIEW_DIR=<dir>, have a person review each image, and

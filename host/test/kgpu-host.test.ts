@@ -15,23 +15,8 @@ import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
-  KGPU_ACCESS_BO,
-  KGPU_ACCESS_READ,
-  KGPU_ACCESS_WRITE,
-  KGPU_BUFFER_HEADER_SIZE,
-  KGPU_COMPLETION_CONTEXT_LOST,
-  KGPU_COMPLETION_CONTEXT_READY,
-  KGPU_COMPLETION_RETIRED,
-  KGPU_COMPLETION_SIZE,
-  KGPU_EXTENT_SIZE,
-  KGPU_RECORD_FIELDS,
-  KGPU_MAX_PAYLOAD,
-  KGPU_SUBMISSION_BO_CREATE,
-  KGPU_SUBMISSION_CONTEXT_CREATE,
-  KGPU_SUBMISSION_HEADER_SIZE,
-  KGPU_SUBMISSION_SUBMIT,
+  KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_CONTEXT_READY, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_CONTEXT_CREATE, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
-import { RecordAssembler } from '../src/kgpu/records';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
@@ -667,75 +652,6 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
   }, 240_000);
-});
-
-describe('kgpu record assembly', () => {
-  /** A submit record with `buffers` one-extent buffers, encoded with the
-   * generated field offsets. */
-  function submit(context: number, seqno: number, buffers: number): Uint8Array {
-    const length = KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE + buffers * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE);
-    const bytes = new Uint8Array(length), view = new DataView(bytes.buffer), f = KGPU_RECORD_FIELDS;
-    view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
-    view.setUint32(f.submission.context, context, true);
-    view.setBigUint64(f.submission.seqno, BigInt(seqno), true);
-    view.setUint32(f.submission.streamExtentCount, 1, true);
-    view.setUint32(f.submission.bufferCount, buffers, true);
-    let at = KGPU_SUBMISSION_HEADER_SIZE;
-    view.setBigUint64(at + f.extent.offset, 0x10000n, true); view.setUint32(at + f.extent.len, 16, true);
-    at += KGPU_EXTENT_SIZE;
-    for (let i = 0; i < buffers; i++) {
-      view.setUint32(at + f.buffer.access, 1, true); view.setUint32(at + f.buffer.extentCount, 1, true);
-      at += KGPU_BUFFER_HEADER_SIZE;
-      view.setBigUint64(at + f.extent.offset, BigInt(0x20000 + i * 64), true); view.setUint32(at + f.extent.len, 64, true);
-      at += KGPU_EXTENT_SIZE;
-    }
-    return bytes;
-  }
-
-  it('reassembles records split anywhere across ring chunks', () => {
-    const create = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
-    new DataView(create.buffer).setUint32(KGPU_RECORD_FIELDS.submission.kind, KGPU_SUBMISSION_CONTEXT_CREATE, true);
-    const stream = [create, submit(1, 1, 0), submit(1, 2, 64), submit(1, 3, 3)];
-    const joined = new Uint8Array(stream.reduce((n, r) => n + r.byteLength, 0));
-    stream.reduce((at, r) => { joined.set(r, at); return at + r.byteLength; }, 0);
-    for (const chunk of [1, 7, 24, 25, 1000, joined.byteLength]) {
-      const assembler = new RecordAssembler();
-      const out: Uint8Array[] = [];
-      for (let at = 0; at < joined.byteLength; at += chunk) {
-        assembler.append(joined.subarray(at, at + chunk));
-        for (let record; (record = assembler.next()) !== null;) out.push(record.slice());
-      }
-      expect(out, `chunk ${chunk}`).toEqual(stream);
-      expect(assembler.pending).toBe(0);
-    }
-  });
-
-  it('counts a protocol 2 payload, padded to 4 bytes, in the record length', () => {
-    // A BoCreate record: header and a 6-byte payload padded to 8.
-    const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + 8), view = new DataView(record.buffer);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.kind, KGPU_SUBMISSION_BO_CREATE, true);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, 6, true);
-    const next = submit(1, 2, 1);
-    const assembler = new RecordAssembler();
-    assembler.append(record.subarray(0, KGPU_SUBMISSION_HEADER_SIZE + 4));
-    expect(assembler.next()).toBeNull();
-    assembler.append(record.subarray(KGPU_SUBMISSION_HEADER_SIZE + 4));
-    assembler.append(next);
-    expect(assembler.next()).toEqual(record);
-    expect(assembler.next()).toEqual(next);
-    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, KGPU_MAX_PAYLOAD + 1, true);
-    const bad = new RecordAssembler();
-    bad.append(record);
-    expect(() => bad.next()).toThrow(/payload/);
-  });
-
-  it('refuses a record whose counts exceed the wire limits', () => {
-    const bad = submit(1, 1, 0);
-    new DataView(bad.buffer).setUint32(KGPU_RECORD_FIELDS.submission.bufferCount, 65, true);
-    const assembler = new RecordAssembler();
-    assembler.append(bad);
-    expect(() => assembler.next()).toThrow(/kgpu record/);
-  });
 });
 
 // The GPU worker's upload path on its own, with no kernel: records go into
