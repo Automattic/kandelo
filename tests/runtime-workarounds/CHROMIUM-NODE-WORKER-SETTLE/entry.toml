@@ -1,6 +1,7 @@
 id = "CHROMIUM-NODE-WORKER-SETTLE"
 kind = "bug"
-status = "suspected"
+status = "retired"
 runtimes = ["chromium"]
 summary = "Suspected overlap between termination and a subsequent Node guest launch"
 reports = "human-only"
+retired_reason = "delay removed: it stood in for ownership rules that Kandelo now enforces; 77 rapid Node relaunches in three browsers succeeded without it"

@@ -69,8 +69,6 @@ export type ThreadedImage = ProgramImage & {
   readonly ptrWidth: 4 | 8;
   readonly secureExec: boolean;
   readonly externrefGeneration: { readonly id: number };
-  /** Whether this image ever started a thread. */
-  threaded?: boolean;
 };
 
 export interface ThreadWorkersHost<Image extends ThreadedImage> {
@@ -150,7 +148,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot } = attachment;
     const image = host.images.get(pid);
     if (!image) throw new Error(`Unknown pid ${pid} for clone`);
-    image.threaded = true;
     /** Another thread may commit an exec whenever this launch waits. The old
      * program must then not get a thread in the new one. */
     const isCurrentImage = () =>

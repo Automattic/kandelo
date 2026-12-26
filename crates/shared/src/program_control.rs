@@ -143,6 +143,9 @@ pub mod fact {
     /// ended or execed: `a` is 1. It is 0 if that cannot be told, and never
     /// will be.
     pub const RETURNED: u32 = 24;
+    /// `RELEASE_MEMORY` was done. If that ended the memory, `MEMORY_ENDED`
+    /// came before.
+    pub const MEMORY_RELEASED: u32 = 25;
 }
 
 /// Effects, kernel to host.
@@ -160,8 +163,7 @@ pub mod effect {
     /// timer.
     pub const SET_TIMER: u32 = 5;
     pub const CLEAR_TIMER: u32 = 6;
-    /// End the Worker and answer with `WORKER_GONE`. `a` is 1 if its fence
-    /// came.
+    /// End the Worker and answer with `WORKER_GONE`.
     pub const END_WORKER: u32 = 7;
     /// Take the program's image from the kernel's process `task`. `a` is a
     /// [`super::detach`]. Answer with `DETACHED`.
@@ -170,6 +172,7 @@ pub mod effect {
     /// with `VIEWS_RELEASED`.
     pub const RELEASE_VIEWS: u32 = 9;
     /// Give up the program's memory. `a` is 1 if nothing can still use it.
+    /// Answer with `MEMORY_RELEASED`.
     pub const RELEASE_MEMORY: u32 = 10;
     /// Reap process `task` if nobody in the machine will.
     pub const REAP: u32 = 11;

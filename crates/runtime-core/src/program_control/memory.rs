@@ -9,6 +9,13 @@
 //! collect.
 //!
 //! A host whose engine frees memory at once says so, and none of this waits.
+//!
+//! What the machine's programs may have together is a limit of its own. A
+//! request over it fails only when nothing is on its way out any more. Until
+//! then it waits for the programs that are ending: a parent has often been
+//! told of a child's end, and starts the next, while the first still has its
+//! memory. No timer is needed for that, because every program that ends gets
+//! there in bounded time.
 
 use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
 use wasm_posix_shared::Errno;
@@ -87,7 +94,8 @@ impl Memories {
         }
     }
 
-    pub fn learn(&mut self, fact: &Record, sequence: &mut u32, out: &mut Vec<Record>) {
+    /// `more` is whether programs that are ending will give up memory.
+    pub fn learn(&mut self, fact: &Record, more: bool, sequence: &mut u32, out: &mut Vec<Record>) {
         let memory = fact.program;
         match fact.kind {
             fact::MEMORY_LIMITS => {
@@ -103,7 +111,7 @@ impl Memories {
                     self.live_pages += u64::from(fact.a);
                 }
             }
-            fact::MEMORY_REFUSED => self.refused(memory, sequence, out),
+            fact::MEMORY_REFUSED => self.refused(memory, more, sequence, out),
             fact::MEMORY_UNWANTED => {
                 self.wanted.remove(&memory);
                 self.making.remove(&memory);
@@ -163,8 +171,8 @@ impl Memories {
         }
     }
 
-    /// Let the host make what there is room for.
-    pub fn advance(&mut self, sequence: &mut u32, out: &mut Vec<Record>) {
+    /// Let the host make what there is room for. `more` is as in `learn`.
+    pub fn advance(&mut self, more: bool, sequence: &mut u32, out: &mut Vec<Record>) {
         self.forget_ended();
         let Some(limits) = self.limits.clone() else { return };
         let room = self.has_room(&limits);
@@ -174,9 +182,15 @@ impl Memories {
             .filter(|(_, wanted)| !wanted.refused)
             .map(|(memory, _)| *memory)
             .collect();
+        let mut behind = false;
         for memory in ready {
             let wanted = self.wanted.get_mut(&memory).expect("just listed");
-            if !room {
+            let possible = wanted.pages <= limits.pages;
+            if possible && behind {
+                wanted.timer = None;
+                continue;
+            }
+            if possible && !room {
                 if wanted.timer.is_none() {
                     wanted.timer = Some(set_timer(memory, ROOM_MS, sequence, out));
                 }
@@ -185,6 +199,13 @@ impl Memories {
             let pages: u64 = self.making.values().map(|made| u64::from(made.pages)).sum();
             let fits = self.live.len() + self.making.len() < limits.memories as usize
                 && self.live_pages + pages + u64::from(wanted.pages) <= u64::from(limits.pages);
+            if possible && !fits && more {
+                // Those asked for later wait behind it. They would otherwise
+                // take what it waits for, again and again.
+                wanted.timer = None;
+                behind = true;
+                continue;
+            }
             let mut wanted = self.wanted.remove(&memory).expect("just listed");
             if fits {
                 wanted.timer = None;
@@ -204,9 +225,9 @@ impl Memories {
     }
 
     /// The engine refused to make it.
-    fn refused(&mut self, memory: u64, sequence: &mut u32, out: &mut Vec<Record>) {
+    fn refused(&mut self, memory: u64, more: bool, sequence: &mut u32, out: &mut Vec<Record>) {
         let Some(mut wanted) = self.making.remove(&memory) else { return };
-        if self.ended.iter().all(|ended| ended.collected) {
+        if !more && self.ended.iter().all(|ended| ended.collected) {
             // Programs that run have it all.
             return refuse(memory, Errno::ENOMEM, out);
         }

@@ -9,13 +9,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROCESS_MEMORY_BYTES = 512 * 65536;
 
 describe("fork churn", () => {
-  it("delays forks behind retiring process memory instead of failing them", async () => {
-    // The budget also caps the retired-memory backlog in bytes, so three
-    // children exiting within the retirement window fill it.
+  // Three memories: the budget also caps the retired-memory backlog in bytes,
+  // so three children exiting within the retirement window fill it. Two: a
+  // child fits only once the one before it, which the parent has just reaped,
+  // has given its memory back.
+  it.each([3, 2])("delays forks behind retiring process memory instead of failing them (%i memories)", async (memories) => {
     const result = await runCentralizedProgram({
       programPath: join(__dirname, "fixtures/fork-churn.wasm"),
       argv: ["fork-churn"],
-      maxProcessMemoryBytes: 3 * PROCESS_MEMORY_BYTES,
+      maxProcessMemoryBytes: memories * PROCESS_MEMORY_BYTES,
       timeout: 60_000,
     });
 
