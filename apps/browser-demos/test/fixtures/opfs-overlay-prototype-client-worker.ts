@@ -1,5 +1,4 @@
-import { OpfsFileSystem } from "../../../../host/src/vfs/opfs";
-import { OverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 
 type PrototypeExports = {
   prototype_scratch(length: number): number;
@@ -28,7 +27,7 @@ function ignoreFailure(action: () => void): void {
 
 async function openPrototype(
   wasm: ArrayBuffer,
-  storage: OverlayStorageFile,
+  storage: OpfsOverlayStorageFile,
   digest: Uint8Array,
 ): Promise<{ exports: PrototypeExports; memory: WebAssembly.Memory }> {
   const memory = new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true });
@@ -102,16 +101,15 @@ function readBytes(
 }
 
 self.onmessage = async (event: MessageEvent<{
-  buffer: SharedArrayBuffer;
-  path: string;
+  name: string;
   wasmUrl: string;
   mode: "write" | "verify";
 }>) => {
-  const { buffer, path, wasmUrl, mode } = event.data;
-  const backend = OpfsFileSystem.create(buffer);
-  let storage: OverlayStorageFile | null = null;
+  const { name: diskName, wasmUrl, mode } = event.data;
+  const remove = () => OpfsOverlayStorageFile.removeFile(diskName, "legacy", "journal");
+  let storage: OpfsOverlayStorageFile | null = null;
   try {
-    storage = OverlayStorageFile.open(backend, path);
+    storage = await OpfsOverlayStorageFile.open(diskName);
     const response = await fetch(wasmUrl);
     if (!response.ok) throw new Error(`Wasm fetch failed: ${response.status}`);
     const wasm = await response.arrayBuffer();
@@ -128,8 +126,9 @@ self.onmessage = async (event: MessageEvent<{
       assertResult(exports.prototype_create(1n, 8n, name.length), 0);
       scratchBytes(exports, memory, new TextEncoder().encode("hello"));
       assertResult(exports.prototype_write(8n, 0n, 0n, 5), 5);
+      const journalBytes = storage.len();
       storage.close();
-      self.postMessage({ type: "written", baseBefore, journalBytes: backend.stat(path).size });
+      self.postMessage({ type: "written", baseBefore, journalBytes });
       return;
     }
     const changed = readBytes(exports, memory, 7n, BigInt(base.length), 4092n, 8);
@@ -141,7 +140,7 @@ self.onmessage = async (event: MessageEvent<{
     const createdData = readBytes(exports, memory, 8n, 0n, 0n, 5);
     const logicalSize = exports.prototype_size(7n, BigInt(base.length)).toString();
     storage.close();
-    storage = OverlayStorageFile.open(backend, path);
+    storage = await OpfsOverlayStorageFile.open(diskName);
     const wrongDigest = Uint8Array.from(digest);
     wrongDigest[0] ^= 1;
     let wrongBaseStatus = 0;
@@ -151,12 +150,13 @@ self.onmessage = async (event: MessageEvent<{
       wrongBaseStatus = error instanceof Error && error.message.includes("got -5") ? -5 : -1;
     }
     storage.close();
-    backend.unlink(path);
+    storage = null;
+    await remove();
     self.postMessage({ type: "result", changed, sparse, untouched, logicalSize, createdInode, createdData, wrongBaseStatus });
   } catch (error) {
     const opened = storage;
     if (opened !== null) ignoreFailure(() => opened.close());
-    ignoreFailure(() => backend.unlink(path));
+    await remove().catch(() => {});
     self.postMessage({ type: "error", error: error instanceof Error ? error.message : String(error) });
   } finally {
     self.close();

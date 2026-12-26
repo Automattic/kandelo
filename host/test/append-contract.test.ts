@@ -19,12 +19,6 @@ import {
   createWasmPosixKernelTestHarness,
   type WasmPosixKernel,
 } from "../src/kernel";
-import {
-  OPFS_APPEND_CONTRACT_FAILURE,
-  OpfsChannelStatus,
-} from "../src/vfs/opfs-channel";
-import { OpfsFileSystem } from "../src/vfs/opfs";
-import { opfsAppendWritableLength } from "../src/vfs/opfs-append";
 import { createSessionOwnedHostFileSystem } from "../src/vfs/host-fs";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
@@ -185,61 +179,6 @@ describe("append outcome authority", () => {
 
     expect(String(unsafeError)).toMatch(/EOVERFLOW/);
     expect(narrowed).toBe(123);
-  });
-
-  it("promotes malformed OPFS completion outcomes to the fatal contract", () => {
-    const dataBuffer = new Uint8Array(16);
-    const makeChannel = (
-      status: OpfsChannelStatus,
-      result: number,
-      getI64Arg: () => number,
-    ) => ({
-      dataBuffer,
-      result,
-      status: OpfsChannelStatus.Idle,
-      opcode: 0,
-      setArg: () => {},
-      setI64Arg: () => {},
-      setPending: () => {},
-      waitForComplete: () => status,
-      getI64Arg,
-    });
-
-    for (const channel of [
-      makeChannel(
-        OpfsChannelStatus.Error,
-        OPFS_APPEND_CONTRACT_FAILURE,
-        () => 0,
-      ),
-      makeChannel(
-        OpfsChannelStatus.Complete,
-        1,
-        () => {
-          throw new RangeError("inexact end");
-        },
-      ),
-    ]) {
-      let thrown: unknown;
-      try {
-        new OpfsFileSystem(channel as any).append(
-          1,
-          new Uint8Array([0x41]),
-          1,
-          null,
-        );
-      } catch (error) {
-        thrown = error;
-      }
-      expect(isHostAppendContractError(thrown)).toBe(true);
-    }
-  });
-
-  it("preflights the complete number-only OPFS append window", () => {
-    const max = Number.MAX_SAFE_INTEGER;
-    expect(opfsAppendWritableLength(max - 1, 1, null)).toBe(1);
-    expect(opfsAppendWritableLength(max - 1, 2, null)).toBeNull();
-    expect(opfsAppendWritableLength(max - 1, 2, max)).toBe(1);
-    expect(opfsAppendWritableLength(max, 1, max)).toBe(0);
   });
 
   it("makes a failed post-write native verification fatal", () => {
