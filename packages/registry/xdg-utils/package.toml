@@ -1,0 +1,24 @@
+kind = "program"
+name = "xdg-utils"
+version = "1.2.1"
+kernel_abi = 56
+depends_on = []
+
+# freedesktop.org xdg-utils: xdg-open, xdg-mime, xdg-settings and the other desktop integration commands. Shell scripts, installed as a ZIP mounted at /usr; they run the guest's /bin/sh.
+[source]
+url = "https://gitlab.freedesktop.org/xdg/xdg-utils/-/archive/v1.2.1/xdg-utils-v1.2.1.tar.gz"
+sha256 = "f6b648c064464c2636884c05746e80428110a576f8daacf46ef2e554dcfdae75"
+provider = "archive"
+
+[license]
+spdx = "MIT"
+url = "https://gitlab.freedesktop.org/xdg/xdg-utils/-/blob/v1.2.1/LICENSE"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/xdg-utils/build-xdg-utils.sh"
+
+[[outputs]]
+name = "xdg-utils"
+wasm = "xdg-utils.zip"
+fork_instrumentation = "disabled"

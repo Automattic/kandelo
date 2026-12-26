@@ -1,0 +1,11 @@
+script_path = "packages/registry/xdg-utils-docs/build-xdg-utils-docs.sh"
+inputs = [
+  "packages/registry/xdg-utils-docs/build-xdg-utils-docs.sh",
+  "packages/registry/dbus-docs/release-date.xsl",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-package-man-pages.sh",
+  "scripts/package-build-roots.sh",
+]
+repo_url    = "https://github.com/Automattic/kandelo.git"
+commit      = "UNPUBLISHED"
+revision    = 1

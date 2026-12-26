@@ -89,6 +89,22 @@ const PROBES: Record<string, string> = {
   ].join("\n"),
   "zigcli-docs": "for tool in tree loc hexdump; do MANPAGER=cat man 1 \"$tool\"; done",
   "wasm-tools": "wasm-tools --version; wasm-tools validate /usr/bin/wasm-tools && echo wasm-tools-validate-ok",
+  // xdg-open reaches the image's kandelo-open both ways: through the
+  // desktop entry when a display is named, and through BROWSER without one.
+  // A stand-in kandelo-publish keeps the URI list each would publish; the
+  // real publish needs a page (apps/browser-demos/test/kandelo-exchange-link.spec.ts).
+  "xdg-utils": [
+    "mkdir -p /tmp/xdg-test",
+    "printf '#!/bin/sh\\nfor last; do :; done\\ncp \"$last\" /tmp/xdg-test/published\\n' > /tmp/xdg-test/kandelo-publish",
+    "chmod +x /tmp/xdg-test/kandelo-publish",
+    'echo "xdg-default $(xdg-mime query default x-scheme-handler/https)"',
+    'echo "xdg-browser $(xdg-settings get default-web-browser)"',
+    "PATH=/tmp/xdg-test:$PATH WAYLAND_DISPLAY=foo xdg-open https://example.com/foo",
+    'echo "xdg-desktop-entry $(cat /tmp/xdg-test/published)"',
+    "bash -lc 'PATH=/tmp/xdg-test:$PATH xdg-open https://example.com/bar'",
+    'echo "xdg-envvar $(cat /tmp/xdg-test/published)"',
+    'xdg-open file:///nonexistent 2>/dev/null || echo "xdg-refused $?"',
+  ].join("\n"),
   toybox: "dmesg -r | head -n 1; dmesg -S | head -n 1 | sed 's/^/klog: /'; logger -s -t probe hello 2>&1",
 };
 
@@ -230,6 +246,13 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toContain("probe: hello");
       }
       if (manifest!.packages.includes("patch")) expect(stdout).toContain("GNU patch 2.8");
+      if (manifest!.packages.includes("xdg-utils")) {
+        expect(stdout).toContain("xdg-default kandelo-open.desktop\n");
+        expect(stdout).toContain("xdg-browser kandelo-open.desktop\n");
+        expect(stdout).toContain("xdg-desktop-entry https://example.com/foo\r\n");
+        expect(stdout).toContain("xdg-envvar https://example.com/bar\r\n");
+        expect(stdout).toMatch(/^xdg-refused [1-4]$/m);
+      }
       if (manifest!.packages.includes("clang")) {
         for (const tool of ["ar", "ranlib", "nm", "strip", "objcopy", "objdump", "llvm-readelf", "size", "strings", "c++filt", "addr2line"]) {
           expect(stdout).toContain(`llvm-tool-ok ${tool}\n`);

@@ -6632,8 +6632,10 @@ to do with. It is independent of drag and drop; the design is
   a download. The browser app opens an output of type
   `application/x-kandelo-terminal-command`, emitted by the shell
   `kandelo-page-terminal` helper, as a terminal running the command it carries instead of offering it in its tray (see "Terminal
-  requests" in `docs/browser-support.md`); that is the app's use of an
-  output, not a platform behavior.
+  requests" in `docs/browser-support.md`), and shows a small `text/uri-list`
+  output, emitted by the shell `kandelo-open` helper, as a link the user may
+  open (see "Link requests" there); those are the app's uses of an
+  output, not platform behavior.
 - **Quotas.** `work/` and `outbox/` together hold at most min(256 MiB, a
   quarter of the kernel's maximum memory), because those bytes live in
   kernel memory; past it writes fail with `ENOSPC`. The kernel stages at

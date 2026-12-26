@@ -1,0 +1,33 @@
+#!/bin/sh
+# kandelo-open URL
+#
+# Ask the page showing this machine to open URL in the user's browser. The
+# machine has no browser of its own that reaches the user's screen, so this
+# is its web browser: /usr/share/applications/kandelo-open.desktop names it
+# as the handler for http and https links, and BROWSER names it for programs
+# without a display. xdg-open (the xdg-utils package) runs it through either.
+#
+# The request is a Kandelo exchange output of type text/uri-list holding
+# URL. The page shows the link in full and opens it only when the user
+# chooses to. Publishing fails, and so does this command (exit 1), when
+# nothing outside the machine takes outputs. Exit 2: not one http or https
+# URL.
+#
+# WHY shell: a thin entry point around kandelo-publish, like
+# kandelo-page-terminal beside it.
+usage() {
+    echo "usage: kandelo-open URL" >&2
+    exit 2
+}
+[ $# -eq 1 ] || usage
+case "$1" in
+    *[![:print:]]*) echo "kandelo-open: a URL cannot contain control characters" >&2; exit 2 ;;
+    [Hh][Tt][Tt][Pp]://?*|[Hh][Tt][Tt][Pp][Ss]://?*) ;;
+    *) echo "kandelo-open: only http and https URLs are supported" >&2; exit 2 ;;
+esac
+file=$(mktemp "${KANDELO_WORK:-${TMPDIR:-/tmp}}/link.XXXXXX") || exit 1
+printf '%s\r\n' "$1" > "$file" || { rm -f "$file"; exit 1; }
+kandelo-publish --mime text/uri-list --name "link-${file##*.}.uri" "$file" >/dev/null
+rc=$?
+rm -f "$file"
+exit $rc

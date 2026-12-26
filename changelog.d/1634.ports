@@ -1,0 +1,1 @@
+xdg-utils 1.2.1 is available in the shell: `xdg-open`, `xdg-mime`, `xdg-settings` and the other freedesktop.org desktop commands, with their manual pages. Programs that run `xdg-open` to show a web page now work as they do on other desktops.

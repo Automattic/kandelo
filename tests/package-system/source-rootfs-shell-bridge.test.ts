@@ -12,7 +12,7 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import { zipSync } from "fflate";
@@ -573,6 +573,19 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
   return JSON.parse(readFileSync(out, "utf8"));
 }
 
+/** Run the image's kandelo-open with a stand-in publisher and return its
+ * exit status and the URI list it would publish. */
+function openRequest(root: string, script: string, args: string[]): { status: number | null; published: string | null } {
+  const dir = mkdtempSync(join(root, "open-"));
+  writeFileSync(join(dir, "kandelo-open"), script, { mode: 0o755 });
+  writeFileSync(join(dir, "kandelo-publish"), '#!/bin/sh\n[ "$2" = text/uri-list ] || exit 1\nfor last; do :; done\ncp "$last" "$KANDELO_TEST_REQUEST"\n', { mode: 0o755 });
+  const out = join(dir, "request.uri");
+  const { status } = spawnSync("sh", [join(dir, "kandelo-open"), ...args], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, KANDELO_WORK: dir, KANDELO_TEST_REQUEST: out },
+  });
+  return { status, published: existsSync(out) ? readFileSync(out, "utf8") : null };
+}
+
 describe("canonical source-rootfs shell", () => {
   // WHY a warm-up with its own deadline: without WASM_POSIX_XTASK_BIN the
   // first build compiles xtask. Paying that here, once, lets every case keep
@@ -820,6 +833,21 @@ describe("canonical source-rootfs shell", () => {
     expect(pageTerminalRequest(root, script, ["--display", "fbdoom"]))
       .toEqual({ version: 1, command: "fbdoom", title: "fbdoom", display: "framebuffer" });
     expect(pageTerminalRequest(root, script, ["ls"])).toEqual({ version: 1, command: "ls", title: "ls" });
+    const open = "/usr/bin/kandelo-open";
+    expect(fs.stat(open).mode & 0o777).toBe(0o755);
+    expect(fs.isPathDeferred(open)).toBe(false);
+    const openScript = text(readVfsFile(fs, open));
+    expect(openRequest(root, openScript, ["https://example.com/foo?bar=baz"]))
+      .toEqual({ status: 0, published: "https://example.com/foo?bar=baz\r\n" });
+    expect(openRequest(root, openScript, ["HTTP://localhost:8080/"]))
+      .toEqual({ status: 0, published: "HTTP://localhost:8080/\r\n" });
+    for (const refused of [[], ["https://example.com/", "https://example.com/"], ["file:///etc/passwd"],
+      ["mailto:foo@example.com"], ["https://"], ["https://example.com/\nfoo"]]) {
+      expect(openRequest(root, openScript, refused)).toEqual({ status: 2, published: null });
+    }
+    expect(text(readVfsFile(fs, "/usr/share/applications/kandelo-open.desktop")))
+      .toContain("Exec=kandelo-open %u\nNoDisplay=true\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n");
+    expect(text(readVfsFile(fs, "/etc/profile.d/browser.sh"))).toContain("export BROWSER=kandelo-open\n");
     const config = parseKandeloDemoConfig(text(readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH)))!;
     expect(Object.keys(config.profiles!)).toEqual(expect.arrayContaining([
       "freeciv", "scummvm", "modeset", "sdl2",

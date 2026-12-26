@@ -2317,6 +2317,35 @@ request as an ordinary output in the tray, and with no output listener at
 all the publish fails with `ENXIO`, so `kandelo-page-terminal` exits 1 and its
 caller can fall back.
 
+#### Link requests
+
+A program in the machine can ask the page to open a web link in the user's
+browser: `kandelo-open URL` (`/usr/bin/kandelo-open` in the shell image).
+It is the machine's web browser. The shell image's
+`/usr/share/applications/kandelo-open.desktop` registers it as the handler
+for `x-scheme-handler/http` and `https`, and `/etc/profile.d/browser.sh`
+sets `BROWSER=kandelo-open`, so the xdg-utils package's `xdg-open` reaches
+it with a display (through the desktop entry) and without one (through
+`BROWSER`), as do programs that read either themselves.
+
+`kandelo-open` publishes a stored Kandelo exchange output of type
+`text/uri-list` holding the URL, and exits 2 for anything but one `http`
+or `https` URL. The app shows such an output of at most 8 KiB as a link
+toast instead of a file to save: it names the machine, shows every URL in
+full, and opens nothing until the user clicks Open. A larger
+`text/uri-list` output stays an ordinary output.
+
+The list is untrusted input, and the terminal link policy
+(`web-libs/kandelo-session/src/terminal-links.ts`) decides where each URL
+goes, exactly as for a URL printed in a terminal. A loopback URL names the
+machine: it opens through the web bridge when the bridge forwards that
+port, and is otherwise shown as unreachable with the reason and never
+opened on the user's own computer. Other sites open in a new tab without
+this page's URL as the referrer. A URL of any other scheme is shown and
+not opened. `apps/browser-demos/test/kandelo-exchange-link.spec.ts` covers
+the toast. With no output listener the publish fails with `ENXIO`, so
+`kandelo-open` exits 1 and `xdg-open` reports the failure.
+
 ### Kandelo session UI
 
 #### Computer library and retention
