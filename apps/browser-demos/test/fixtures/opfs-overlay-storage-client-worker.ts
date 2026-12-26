@@ -1,5 +1,4 @@
-import { OpfsFileSystem } from "../../../../host/src/vfs/opfs";
-import { OverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 
 function ignoreFailure(action: () => void): void {
   try {
@@ -9,14 +8,12 @@ function ignoreFailure(action: () => void): void {
   }
 }
 
-self.onmessage = (
-  event: MessageEvent<{ buffer: SharedArrayBuffer; path: string; mode: "write" | "verify" }>,
-) => {
-  const { buffer, path, mode } = event.data;
-  const backend = OpfsFileSystem.create(buffer);
-  let storage: OverlayStorageFile | null = null;
+self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "verify" }>) => {
+  const { name, mode } = event.data;
+  const remove = () => OpfsOverlayStorageFile.removeFile(name, "legacy", "journal");
+  let storage: OpfsOverlayStorageFile | null = null;
   try {
-    storage = OverlayStorageFile.open(backend, path);
+    storage = await OpfsOverlayStorageFile.open(name);
     if (mode === "write") {
       storage.writeAllAt(0, Uint8Array.of(1, 2, 3, 4));
       storage.writeAllAt(8192, Uint8Array.of(5, 6, 7));
@@ -33,15 +30,16 @@ self.onmessage = (
     storage.truncate(4);
     storage.flush();
     storage.close();
-    storage = OverlayStorageFile.open(backend, path);
+    storage = await OpfsOverlayStorageFile.open(name);
     const truncatedSize = storage.len();
     storage.close();
-    backend.unlink(path);
+    storage = null;
+    await remove();
     self.postMessage({ type: "result", size, truncatedSize, header: [...header], tail: [...tail] });
   } catch (error) {
     const opened = storage;
     if (opened !== null) ignoreFailure(() => opened.close());
-    ignoreFailure(() => backend.unlink(path));
+    await remove().catch(() => {});
     self.postMessage({
       type: "error",
       error: error instanceof Error ? error.message : String(error),

@@ -95,12 +95,6 @@
         "default": "./dist/node-kernel-worker-entry.cjs"
       }
     },
-    "./vfs/opfs-worker": {
-      "import": {
-        "types": "./dist/vfs/opfs-worker.d.ts",
-        "default": "./dist/vfs/opfs-worker.js"
-      }
-    },
     "./wasm": "./wasm/kernel.wasm",
     "./kernel.wasm": "./wasm/kernel.wasm",
     "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",

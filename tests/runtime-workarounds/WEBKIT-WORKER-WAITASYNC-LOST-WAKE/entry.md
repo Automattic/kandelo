@@ -118,12 +118,6 @@ benchmark (see Evidence).
 Other engines are unaffected and get no timer. Bun shares JavaScriptCore but
 not WebKit's worker event loop, and has not been tested; it gets no timer.
 
-`host/src/vfs/opfs-worker.ts` waits the same way (an idle worker with an
-unbounded `Atomics.waitAsync`, woken by another thread's notify) and has no
-bound of its own. The turns it takes after each request for
-`WEBKIT-WORKER-OVERDUE-TIMER-STALL` deliver a stranded wake, but they end.
-Whether it meets the defect in practice has not been tested.
-
 ## Evidence
 
 All on Playwright WebKit 27.2 (`webkit-2388`), macOS 27.2.1, Apple M3 Max,

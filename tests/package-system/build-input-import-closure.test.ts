@@ -64,7 +64,6 @@ describe("package build input import closure", () => {
         "scripts/check-shell-image.ts",
       ),
     ).toContain("shell");
-    expect(packagesAffectedBy("host/src/vfs/tar.ts")).toContain("shell");
   });
 
   it("keeps local WordPress setup aliases outside product VFS builds", () => {

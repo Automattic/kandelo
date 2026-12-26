@@ -1,0 +1,1 @@
+**Remove imports of `OpfsFileSystem`, `OpfsChannel` and `parseTarGzip` from the host package.** No machine could mount `OpfsFileSystem`, so nothing changes for people using Kandelo: saved computers keep their disks in browser storage through other code. The `./vfs/opfs-worker` entry point is gone too. To read a tar archive in your own code, use a tar library.
