@@ -84,12 +84,8 @@ describe("process memory creator destroy gate", () => {
     const source = readFileSync(new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url), "utf8");
     const initialization = source.slice(source.indexOf("async function handleInit("), source.indexOf("async function compileTopLevelProgram("));
     expect(source).toContain('void processMemoryCreators.run("kernel initialization",');
-    const compactorCheck = initialization.indexOf('assertOpen("persistent compactor initialization")');
-    const compactorCreation = initialization.indexOf("new LiveOverlayCompactor(");
-    expect(compactorCheck).toBeGreaterThan(0);
-    expect(compactorCreation).toBeGreaterThan(compactorCheck);
     const readinessCheck = initialization.indexOf('assertOpen("kernel readiness")');
-    expect(readinessCheck).toBeGreaterThan(compactorCreation);
+    expect(readinessCheck).toBeGreaterThan(0);
     expect(initialization.indexOf("initReady = true")).toBeGreaterThan(readinessCheck);
     expect(source).toContain("processMemoryCreators.closeAndRunAfterDrain(");
   });

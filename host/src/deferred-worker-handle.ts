@@ -12,7 +12,7 @@ export class DeferredWorkerHandle implements WorkerHandle {
   private worker: WorkerHandle | null = null;
   private retiredWorker?: WeakRef<WorkerHandle>;
   #constructionAttempted = false;
-  #factoryThrew = false;
+  #refused = false;
   #absenceSealed = false;
   #backingTerminationCompleted = false;
   private terminated = false;
@@ -37,15 +37,15 @@ export class DeferredWorkerHandle implements WorkerHandle {
     // retain that generation after start or a synchronous constructor failure.
     this.create = null;
 
-    // WHY: construction can publish a realm before throwing or reentering
-    // host cleanup. Mark the attempt BEFORE factory entry; a null backing
-    // handle, a constructor exception, and terminate() never prove absence.
+    // WHY: construction can reenter host cleanup. Mark the attempt BEFORE
+    // factory entry; a null backing handle and terminate() never prove
+    // absence.
     this.#constructionAttempted = true;
     let worker: WorkerHandle;
     try {
       worker = create();
     } catch (error) {
-      this.#factoryThrew = true;
+      this.#refused = true;
       this.terminated = true;
       this.pendingMessages.splice(0);
       // Construction is part of fork/spawn/exec/clone setup. Propagate a
@@ -66,14 +66,16 @@ export class DeferredWorkerHandle implements WorkerHandle {
     return true;
   }
 
-  /** Atomically seal only the exact implementation whose start we own. */
+  /** Atomically seal only the exact implementation whose start we own. True if
+   * no Worker got, or ever gets, what it was to start with: none was made, or
+   * the engine refused it (`WorkerAdapter.createWorker`). */
   static sealNeverStarted(worker: WorkerHandle): boolean {
     // WHY: an unknown, proxied or derived handle can construct outside this
     // private start path. Do not trust a public "not started" claim or call a
     // virtual terminate method before accepting absence as ownership proof.
     if (!(#constructionAttempted in worker)
         || Object.getPrototypeOf(worker) !== DeferredWorkerHandle.prototype
-        || worker.#constructionAttempted) return false;
+        || (worker.#constructionAttempted && !worker.#refused)) return false;
     // Seal before releasing init roots. A later continue wake must never
     // construct a realm after absence allowed its slot/backing to be reused.
     worker.#absenceSealed = true;
@@ -82,13 +84,6 @@ export class DeferredWorkerHandle implements WorkerHandle {
     worker.pendingMessages.splice(0);
     worker.handlers.clear();
     return true;
-  }
-
-  /** No backing handle was returned to receive a fence. Ownership is still uncertain. */
-  static factoryThrew(worker: WorkerHandle): boolean {
-    return #factoryThrew in worker
-      && Object.getPrototypeOf(worker) === DeferredWorkerHandle.prototype
-      && worker.#factoryThrew;
   }
 
   /** Fulfillment of a returned backing's terminate promise, never an ACK.

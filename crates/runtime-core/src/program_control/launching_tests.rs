@@ -10,10 +10,14 @@ impl LaunchKernel for NoLaunches {
     fn open(&mut self, _: &Order) -> Result<(u32, u32), Errno> { unreachable!() }
     fn find(&mut self, _: &Order, _: bool) -> Result<Found, Errno> { unreachable!() }
     fn ended(&mut self, _: u32) -> bool { unreachable!() }
+    fn in_group(&mut self, pid: u32) -> bool { pid == IN_GROUP }
     fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { unreachable!() }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { unreachable!() }
     fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
 }
+
+/// A process whose programs are in a memory group.
+pub(super) const IN_GROUP: u32 = 77;
 
 const PARENT: u32 = 7;
 const CHILD: u32 = 8;
@@ -52,6 +56,7 @@ impl LaunchKernel for Fake {
         assert_eq!(pid, if self.place.makes_child() { CHILD } else { PARENT });
         self.ended
     }
+    fn in_group(&mut self, _: u32) -> bool { false }
     fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
         assert_eq!(target, TARGET);
         assert!(!self.ended, "an ended child gets no program");
@@ -232,22 +237,12 @@ fn a_program_for_a_memory_group_is_looked_for_first() {
         assert_eq!(effects, [MADE, (effect::TRY_IMAGE, TARGET)]);
         assert_eq!(machine.tell(&[(fact::IMAGE_TRIED, 0, 0)]), [PREPARE]);
         assert_eq!(machine.tell(&[PREPARED]), [(effect::START, group)]);
-        // A group may have no room, so the caller hears only once it started.
-        assert_eq!((machine.kernel.answers.is_empty(), machine.over()), (group != 0, group == 0));
-        assert_eq!(machine.tell(&[(fact::STARTED, 0, 0)]), []);
         assert_eq!((&machine.kernel.answers[..], machine.over()), (&[Ok(())][..], true));
     }
-    let start = |change: fn(&mut Fake)| {
-        let (mut machine, _) = Machine::new(|kernel| kernel.find = vec![Ok(Backend::Group(3))]);
-        machine.tell(&[PREPARED]);
-        change(&mut machine.kernel);
-        machine
-    };
-    let mut full = start(|_| {});
-    assert_eq!(full.tell(&[(fact::STARTED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
-    assert_eq!((&full.kernel.answers[..], full.over()), (&[Err(Errno::ENOMEM)][..], true));
-    let mut orphan = start(|kernel| kernel.caller_lives = false);
-    assert_eq!((orphan.tell(&[(fact::STARTED, 0, 0)]), orphan.over()), (vec![], true));
+    // A group without room for it says so before the commit.
+    let (mut full, _) = Machine::new(|kernel| kernel.find = vec![Ok(Backend::Group(3))]);
+    assert_eq!(full.tell(&[(fact::PREPARED, Errno::ENOMEM as u32, 0)]), [TAKEN_BACK]);
+    assert_eq!((&full.kernel.answers[..], full.kernel.committed), (&[Err(Errno::ENOMEM)][..], 0));
 }
 
 #[test]

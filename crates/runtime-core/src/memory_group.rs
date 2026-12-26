@@ -219,13 +219,6 @@ struct ImageKey {
 
 struct Image {
     group: MemoryGroupId,
-    // An uncommitted exec may reuse its proposed generation after rollback.
-    // Keep its exact serial even after the prepared task is cancelled.
-    exec_serial: Option<u64>,
-    // A committed but unexposed replacement still has a host owner. Parent
-    // reaping must not erase its cancellation authority before that owner
-    // either publishes Start or retires the exact unconstructed image.
-    committed_exec_serial: Option<u64>,
 }
 
 impl MapMemory for ImageKey {
@@ -778,7 +771,7 @@ impl MemoryGroups {
             .checked_add(1)
             .ok_or(Errno::EOVERFLOW)?;
         let slot = PreparedMapSlot::new_in(&IO_MEMORY, 0)?;
-        let entry = slot.finish(key, Image { group, exec_serial: None, committed_exec_serial: None })?;
+        let entry = slot.finish(key, Image { group })?;
         let receipt = self.prepare_process(group, pid, generation)?;
         self.images.publish_io(entry);
         self.groups
@@ -789,41 +782,30 @@ impl MemoryGroups {
         Ok(receipt)
     }
 
-    pub(crate) fn prepare_exec_image(&mut self, group: MemoryGroupId, pid: u32, generation: u64) -> Result<GroupAdmission, Errno> {
-        let receipt = self.prepare_image(group, pid, generation)?;
-        self.images.get_mut(&ImageKey { pid, generation }).unwrap().exec_serial = Some(receipt.serial);
-        Ok(receipt)
-    }
-
-    pub(crate) fn validate_exec_image(&self, receipt: GroupAdmission) -> Result<(), Errno> {
-        if self.prepared_image_task(receipt.execution)? != receipt { return Err(Errno::ESRCH); }
-        self.exec_image(receipt)?;
-        Ok(())
-    }
-
-    fn exec_image(&self, receipt: GroupAdmission) -> Result<&Image, Errno> {
-        self.images.get(&ImageKey { pid: receipt.execution.pid, generation: receipt.execution.exec_generation })
-            .filter(|image| image.group == receipt.group && image.exec_serial == Some(receipt.serial))
-            .ok_or(Errno::ESRCH)
-    }
-
-    pub(crate) fn commit_exec_image(&mut self, receipt: GroupAdmission) -> Result<(), Errno> {
-        self.validate_exec_image(receipt)?;
-        let image = self.images.get_mut(&ImageKey { pid: receipt.execution.pid, generation: receipt.execution.exec_generation }).unwrap();
-        image.exec_serial = None;
-        image.committed_exec_serial = Some(receipt.serial);
-        Ok(())
-    }
-
-    pub(crate) fn finish_exec_image_cancellation(&mut self, receipt: GroupAdmission) -> Result<(), Errno> {
-        self.exec_image(receipt)?;
-        self.retire_image_inner(receipt.execution.pid, receipt.execution.exec_generation, true)
-    }
-
     pub fn image_group(&self, pid: u32, generation: u64) -> Option<MemoryGroupId> {
         self.images
             .get(&ImageKey { pid, generation })
             .map(|image| image.group)
+    }
+
+    /// The programs of `group`, by process and exec generation, whose places
+    /// can come back: not those that may still have a Worker for good.
+    pub(crate) fn returnable_images(&self, group: MemoryGroupId) -> impl Iterator<Item = (u32, u64)> {
+        self.images.iter().filter(move |(_, image)| image.group == group).map(|(key, _)| (key.pid, key.generation))
+            .filter(|&(pid, generation)| !self.tasks.values().any(|task| {
+                let execution = task.receipt.execution;
+                (execution.pid, execution.exec_generation) == (pid, generation) && task.phase == Phase::Quarantined
+            }))
+    }
+
+    /// Whether a descriptor or a process that will exec keeps `group`.
+    pub(crate) fn is_held(&self, group: MemoryGroupId) -> bool {
+        hold::held(group.0)
+    }
+
+    /// Whether a program of process `pid` is still in a group.
+    pub fn has_image_of(&self, pid: u32) -> bool {
+        self.images.keys().any(|key| key.pid == pid)
     }
 
     pub fn image_task(&self, execution: GroupExecution) -> Option<GroupAdmission> {
@@ -870,18 +852,9 @@ impl MemoryGroups {
     /// Drop image custody only after every one of its exact Worker receipts
     /// has retired. Old-generation cleanup remains valid after exec advances.
     pub fn retire_image(&mut self, pid: u32, generation: u64) -> Result<(), Errno> {
-        self.retire_image_inner(pid, generation, false)
-    }
-
-    fn retire_image_inner(&mut self, pid: u32, generation: u64, exec_cleanup: bool) -> Result<(), Errno> {
         let key = ImageKey { pid, generation };
-        let image = self.images.get(&key).ok_or(Errno::ENOENT)?;
-        if image.exec_serial.is_some() && !exec_cleanup { return Err(Errno::EBUSY); }
-        let group = image.group;
-        if self.tasks.iter().any(|(_, task)| {
-            task.receipt.execution.pid == pid
-                && task.receipt.execution.exec_generation == generation
-        }) {
+        let group = self.images.get(&key).ok_or(Errno::ENOENT)?.group;
+        if self.image_receipt(pid, generation).is_some() {
             return Err(Errno::EBUSY);
         }
         self.images.remove(&key).expect("validated image vanished");
@@ -899,54 +872,42 @@ impl MemoryGroups {
         Ok(())
     }
 
-    /// Once an admission has escaped to a Worker, PID removal is not proof
-    /// that it stopped. Only prepared, unconstructed admissions can roll back.
-    pub(crate) fn can_remove_process(&self, pid: u32) -> bool {
-        !self.images.iter().any(|(key, image)| key.pid == pid
-            && (image.exec_serial.is_some() || image.committed_exec_serial.is_some()))
-            && self.tasks.iter().all(|(_, task)| task.receipt.execution.pid != pid || task.phase == Phase::Prepared)
+    /// One of the tasks that the image still has, if any.
+    fn image_receipt(&self, pid: u32, generation: u64) -> Option<GroupAdmission> {
+        self.tasks.values().map(|task| task.receipt).find(|receipt| {
+            receipt.execution.pid == pid && receipt.execution.exec_generation == generation
+        })
     }
 
-    pub(crate) fn rollback_unconstructed_image(
-        &mut self,
-        pid: u32,
-        generation: u64,
-    ) -> Result<(), Errno> {
-        let image = self.images.get(&ImageKey { pid, generation }).ok_or(Errno::ENOENT)?;
-        if image.exec_serial.is_some() || image.committed_exec_serial.is_some() { return Err(Errno::EBUSY); }
-        if self.tasks.iter().any(|(_, task)| {
-            task.receipt.execution.pid == pid
-                && task.receipt.execution.exec_generation == generation
-                && task.phase != Phase::Prepared
-        }) {
-            return Err(Errno::EBUSY);
-        }
-        loop {
-            let receipt = self.tasks.iter().find_map(|(_, task)| {
-                (task.receipt.execution.pid == pid
-                    && task.receipt.execution.exec_generation == generation)
-                    .then_some(task.receipt)
-            });
-            let Some(receipt) = receipt else { break };
-            self.cancel_unconstructed(receipt)
-                .expect("prepared admission changed during rollback");
+    /// Drop an image and its tasks. Its pages went back before.
+    fn forget_image(&mut self, pid: u32, generation: u64) -> Result<(), Errno> {
+        while let Some(receipt) = self.image_receipt(pid, generation) {
+            self.release(receipt)?;
         }
         self.retire_image(pid, generation)
     }
 
-    pub(crate) fn rollback_removed_process(&mut self, pid: u32) -> Result<(), Errno> {
-        if !self.can_remove_process(pid) {
-            return Err(Errno::EBUSY);
+    /// Forget an image that got no pages.
+    pub(crate) fn forget_image_without_pages(&mut self, pid: u32, generation: u64) {
+        if !self.image_has_pages(ImageKey { pid, generation }) {
+            self.forget_image(pid, generation).expect("an admitted image vanished");
         }
+    }
+
+    /// Process `pid` goes. An image of it that has pages stays until its host
+    /// gives them back (`group_place`). One that never got any goes now.
+    pub(crate) fn rollback_removed_process(&mut self, pid: u32) {
         loop {
-            let key = self
-                .images
-                .iter()
-                .find_map(|(key, _)| (key.pid == pid).then_some(*key));
-            let Some(key) = key else { break };
-            self.rollback_unconstructed_image(pid, key.generation)?;
+            let left = self.images.keys().find(|key| key.pid == pid && !self.image_has_pages(**key));
+            let Some(ImageKey { generation, .. }) = left.copied() else { break };
+            self.forget_image(pid, generation).expect("an image without pages vanished");
         }
-        Ok(())
+    }
+
+    fn image_has_pages(&self, key: ImageKey) -> bool {
+        self.images.get(&key)
+            .and_then(|image| self.groups.get(&image.group.0)?.storage.as_deref())
+            .is_some_and(|storage| storage.has_image(key))
     }
 
     fn owns_process(&self, group: MemoryGroupId, pid: u32) -> bool {
@@ -1085,17 +1046,7 @@ impl MemoryGroups {
 
     pub fn start(&mut self, receipt: GroupAdmission) -> Result<(), Errno> {
         if self.task(receipt)?.phase != Phase::Prepared { return Err(Errno::EINVAL); }
-        // Exec's new main may become current before the outgoing Workers have
-        // actually stopped. No successor can run while any older exact task
-        // still owns execution custody, including a never-started sibling.
-        if self.tasks.iter().any(|(_, task)| task.receipt.execution.pid == receipt.execution.pid
-            && task.receipt.execution.exec_generation < receipt.execution.exec_generation) {
-            return Err(Errno::EBUSY);
-        }
         self.tasks.get_mut(&receipt.serial).unwrap().phase = Phase::Running;
-        if let Some(image) = self.images.get_mut(&ImageKey { pid: receipt.execution.pid, generation: receipt.execution.exec_generation }) {
-            if image.committed_exec_serial == Some(receipt.serial) { image.committed_exec_serial = None; }
-        }
         Ok(())
     }
 
@@ -1222,9 +1173,8 @@ mod tests {
         assert!(!after.accepting);
         assert_eq!(after.tasks, before.tasks);
         assert_eq!(after.images, before.images);
-        // Signal death is not the exact Worker/native-wait retirement proof.
-        assert!(table.memory_group_removal_pending(main.execution.pid));
-        assert!(table.remove_process(main.execution.pid).is_none());
+        // A program's place outlives its process: its Workers may still run.
+        assert!(table.remove_process(main.execution.pid).is_some());
         assert_eq!(table.get(ordinary).unwrap().state, ProcessState::Running);
         assert_eq!(table.get(other).unwrap().state, ProcessState::Running);
         assert!(table.memory_groups().snapshot(other_group).unwrap().accepting);
@@ -1467,29 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn process_removal_waits_for_running_stopping_and_quarantined_workers() {
-        let (mut table, group, main) = grouped_table();
-        let pid = main.execution.pid;
-        assert!(table.remove_process(pid).is_none());
-        table.memory_groups().begin_retirement(main).unwrap();
-        assert!(table.remove_process(pid).is_none());
-        table.memory_groups().quarantine(main).unwrap();
-        assert!(table.remove_process(pid).is_none());
-        table.memory_groups().retire_quiescent(main).unwrap();
-        let snapshot = table.memory_groups().snapshot(group).unwrap();
-        assert_eq!(
-            (snapshot.processes, snapshot.images, snapshot.tasks),
-            (1, 1, 0)
-        );
-        table.memory_groups().seal(group).unwrap();
-        assert_eq!(table.memory_groups().remove_empty(group), Err(Errno::EBUSY));
-        table.remove_process(pid).unwrap();
-        table.memory_groups().remove_empty(group).unwrap();
-        assert_eq!(table.memory_groups().reserved_pages(), 0);
-    }
-
-    #[test]
-    fn grouped_exit_wait_preserves_status_until_every_exact_worker_retires() {
+    fn a_parent_learns_of_an_end_before_the_workers_have_stopped() {
         use wasm_posix_shared::memory_group::TaskAction;
         use wasm_posix_shared::wait::{EVENT_EXITED, WNOWAIT};
         let (mut table, group, parent) = grouped_table();
@@ -1497,32 +1425,13 @@ mod tests {
         let child = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
         let main = table.memory_group_task(child, child).unwrap().unwrap();
         table.memory_group_task_action(main.record(), TaskAction::Start).unwrap();
-        let tid = table.create_thread(child, child, 0x8000, 0, 0).unwrap();
-        let thread = table.memory_group_task(child, tid).unwrap().unwrap();
-        table.memory_group_task_action(thread.record(), TaskAction::Start).unwrap();
         assert!(table.get_mut(child).unwrap().record_normal_exit(23));
-        for flags in [0, WNOWAIT] {
-            assert_eq!(table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, flags), Ok(None));
-        }
-        for receipt in [main, thread] {
-            assert_eq!(table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, 0), Ok(None));
-            table.memory_group_task_action(receipt.record(), TaskAction::BeginRetirement).unwrap();
-            table.memory_group_task_action(receipt.record(), TaskAction::Quarantine).unwrap();
-            assert_eq!(table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, 0), Ok(None));
-            // Another receipt, even one in the same group, proves no stop.
-            let forged = wasm_posix_shared::memory_group::ReceiptRecord { generation: 1, ..receipt.record() };
-            assert_eq!(table.memory_group_task_action(forged, TaskAction::RetireQuiescent), Err(Errno::ESRCH));
-            table.memory_group_task_action(receipt.record(), TaskAction::RetireQuiescent).unwrap();
-        }
-        for _ in 0..2 {
-            let (_, event) = table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, WNOWAIT).unwrap().unwrap();
+        for flags in [WNOWAIT, 0] {
+            let (_, event) = table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, flags).unwrap().unwrap();
             assert_eq!(event.wait_status, 23 << 8);
         }
-        let (_, event) = table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, 0).unwrap().unwrap();
-        assert_eq!(event.wait_status, 23 << 8);
-        assert_eq!(table.poll_wait_event(parent_pid, child as i32, EVENT_EXITED, 0), Ok(None));
-        table.remove_process(child).unwrap();
-        assert_eq!(table.memory_groups().snapshot(group).unwrap().tasks, 1);
+        assert_eq!(table.memory_groups().snapshot(group).unwrap().tasks, 2);
+        finish_member(&mut table, main);
         finish_member(&mut table, parent);
     }
 
@@ -1623,11 +1532,9 @@ mod tests {
         table.join_memory_group_for_test(group, pid);
         assert_eq!(table.process_memory_group(pid), Ok(None));
         let new = table.prepare_process_memory_group(group, pid).unwrap();
-        assert_eq!(table.memory_groups().start(new), Err(Errno::EBUSY));
-        table.memory_groups().begin_retirement(old).unwrap();
-        assert_eq!(table.memory_groups().start(new), Err(Errno::EBUSY));
-        table.memory_groups().retire_quiescent(old).unwrap();
         table.memory_groups().start(new).unwrap();
+        table.memory_groups().begin_retirement(old).unwrap();
+        table.memory_groups().retire_quiescent(old).unwrap();
         table.memory_groups().retire_image(pid, 0).unwrap();
         assert_eq!(table.process_memory_group(pid), Ok(Some(group)));
         assert_eq!(
@@ -1794,9 +1701,8 @@ mod tests {
         groups.start(old).unwrap();
         groups.begin_retirement(old).unwrap();
         let new = groups.prepare_process(id, 100, 1).unwrap();
-        assert_eq!(groups.start(new), Err(Errno::EBUSY));
-        groups.retire_quiescent(old).unwrap();
         groups.start(new).unwrap();
+        groups.retire_quiescent(old).unwrap();
         assert_eq!(groups.retire_quiescent(old), Err(Errno::ESRCH));
         assert_eq!(groups.snapshot(id).unwrap().tasks, 1);
         assert_eq!(groups.snapshot(id).unwrap().processes, 1);
@@ -2023,9 +1929,9 @@ mod tests {
         let pid = table.create_process().unwrap();
         // A host cannot admit an image to a group its commit did not select.
         assert_eq!(table.prepare_process_memory_group(group, pid), Err(Errno::EPERM));
-        table.note_exec_committed(pid, crate::memgroup::Backend::Grouped(group));
+        table.join_memory_group_for_test(group, pid);
         let main = table.prepare_process_memory_group(group, pid).unwrap();
-        assert!(table.get(pid).unwrap().committed_memory_group.is_none());
+        assert!(table.get(pid).unwrap().exec_memory_group.is_none());
         table.memory_groups().start(main).unwrap();
         let _ = take_settle_request();
 

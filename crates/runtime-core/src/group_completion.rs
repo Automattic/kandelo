@@ -883,6 +883,8 @@ impl ProcessTable {
             };
             let value = match grown {
                 Ok(old) => i64::from(old),
+                Err(Errno::ENOMEM) if self.group_growth_awaits_room(receipt, delta) =>
+                    return Ok(Effect::Retry { delay: 1 }),
                 Err(Errno::ENOMEM | Errno::EINVAL) => -1,
                 Err(Errno::EAGAIN) => return Ok(Effect::Retry { delay: 1 }),
                 Err(Errno::EIO) => return self.fail_group_completion_image(receipt, host),

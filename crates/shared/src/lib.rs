@@ -14,8 +14,7 @@ pub mod memgroup;
 pub mod group_storage;
 pub mod group_operation;
 pub mod group_completion;
-pub mod exec_control;
-pub mod root_control;
+pub mod group_place;
 pub mod retirement_control;
 pub mod program_control;
 pub mod group_access;
@@ -3455,7 +3454,10 @@ pub mod abi {
     /// 113: a host cannot mount a bare volume file any more.
     /// 114: `host_net_close` says whether to reset the connection, and
     ///     `kernel_tcp_connection_owner_reset` says it of an accepted one.
-    pub const HOST_ADAPTER_VERSION: u32 = 114;
+    /// 115: a program in a memory group starts and ends like any other; its
+    ///     memory is a place in the group's (`kernel_group_place_reserve`,
+    ///     `_open`, `_stop`, `_release`).
+    pub const HOST_ADAPTER_VERSION: u32 = 115;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3618,7 +3620,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_stream_read"),
         HostAdapterKernelExport::required("kernel_exchange_stream_start"),
         HostAdapterKernelExport::required("kernel_exchange_take_pending"),
-        HostAdapterKernelExport::required("kernel_exec_request_caller"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
@@ -3636,23 +3637,14 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
-        HostAdapterKernelExport::optional("kernel_group_exec_control"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
-        HostAdapterKernelExport::optional("kernel_group_memory_change_prepare"),
-        HostAdapterKernelExport::optional("kernel_group_memory_change_validate"),
-        HostAdapterKernelExport::optional("kernel_group_memory_exec_action"),
-        HostAdapterKernelExport::optional("kernel_group_memory_exec_layout"),
-        HostAdapterKernelExport::optional("kernel_group_memory_exec_prepare"),
-        HostAdapterKernelExport::optional("kernel_group_memory_fork"),
         HostAdapterKernelExport::optional("kernel_group_memory_layout_install"),
-        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_prepare"),
-        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_release"),
-        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_reuse"),
         HostAdapterKernelExport::optional("kernel_group_operation"),
-        HostAdapterKernelExport::optional("kernel_group_owned_mapping_prepare"),
-        HostAdapterKernelExport::optional("kernel_group_owned_mapping_validate"),
+        HostAdapterKernelExport::optional("kernel_group_place_open"),
+        HostAdapterKernelExport::optional("kernel_group_place_release"),
+        HostAdapterKernelExport::optional("kernel_group_place_reserve"),
+        HostAdapterKernelExport::optional("kernel_group_place_stop"),
         HostAdapterKernelExport::optional("kernel_group_retirement_control"),
-        HostAdapterKernelExport::optional("kernel_group_root_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
@@ -3681,17 +3673,11 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
-        HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
-        HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
         HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_fork"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_mapping"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
-        HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
@@ -3710,7 +3696,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
         HostAdapterKernelExport::required("kernel_program_report"),
-        HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),

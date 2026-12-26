@@ -192,7 +192,7 @@ fn a_stalled_host_gives_the_restart_its_time_again() {
 
 #[test]
 fn a_hang_is_judged_after_the_host_was_asked_for_unread_completions() {
-    use crate::exec_control::tests::take_kgpu_kicks;
+    use crate::group_test_host::take_kgpu_kicks;
     let mut f = hosted();
     let context = f.first_worker();
     let (_, first) = f.submit(context, 0);
@@ -384,9 +384,9 @@ fn the_worker_keeps_the_time_once_it_serves() {
     assert!(d.f.deadline().is_some_and(|due| due < SECOND + 100 * MILLI), "vblanks, before the restart");
     d.f.expire(SECOND + 100 * MILLI);
     orders();
-    crate::exec_control::tests::take_kgpu_kicks();
+    crate::group_test_host::take_kgpu_kicks();
     d.f.ready(2, SECOND + 110 * MILLI);
-    assert_eq!(crate::exec_control::tests::take_kgpu_kicks(), 1, "the host is told of the replayed state");
+    assert_eq!(crate::group_test_host::take_kgpu_kicks(), 1, "the host is told of the replayed state");
     d.f.drain_at(2 * SECOND);
     assert_eq!(d.f.deadline(), None);
 }

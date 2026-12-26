@@ -378,9 +378,9 @@ fn restart_recreates_live_bos() {
     // The replacement executor first gets every live BO, zeroed, in id
     // order, then the display state (Task 8a: here a dark CRTC, no LUT,
     // no cursor); the in-flight hold on `a` died with the dead executor.
-    crate::exec_control::tests::take_kgpu_kicks();
+    crate::group_test_host::take_kgpu_kicks();
     f.table.kgpu_set_renderer(&f.host, true);
-    assert_eq!(crate::exec_control::tests::take_kgpu_kicks(), 1, "the host is told of the replay");
+    assert_eq!(crate::group_test_host::take_kgpu_kicks(), 1, "the host is told of the replay");
     let replay = decoded(&f.drain());
     assert_eq!(replay[..2], [
         (SubmissionKind::BoCreate, create_payload(a, DRM_FORMAT_ARGB8888), vec![]),

@@ -1,3 +1,4 @@
+import type { GroupReplicaLaunch } from "./group-memory-transport";
 import type { WasmArtifactPolicyInspection, WasmFunctionImportType } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
@@ -102,6 +103,9 @@ export interface CentralizedWorkerInitMessage {
    * because the loader state they share names a library by its image. */
   libraries?: readonly LibraryImage[];
   type: "centralized_init";
+  /** The program's place in the memory of its memory group, which comes with
+   * it instead of `memory`. */
+  grouped?: GroupReplicaLaunch;
   realtimeClock?: RealtimeClockBinding;
   pid: number;
   /** Per-image startup arbitration for ordinary exec replacements. */
@@ -249,10 +253,9 @@ export interface CentralizedThreadInitMessage {
   programModule?: WebAssembly.Module;
   /**
    * The function imports of `programBytes`, from the kernel host's policy
-   * check of them. That check runs once per module: when the process starts,
-   * or in a memory group when its first thread does. Undefined for a program
-   * with no fork support or other extension: the check reads no list for it,
-   * so the thread does.
+   * check of them, which runs once per module, when the process starts.
+   * Undefined for a program with no fork support or other extension: the check
+   * reads no list for it, so the thread does.
    *
    * WHY: reading them parses the whole program and leaves about 50 MB of
    * garbage for a 36 MB one. A thread soon blocks in a syscall, and an engine

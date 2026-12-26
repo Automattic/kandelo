@@ -127,25 +127,31 @@ describe("sealed absence of a never-constructed Worker", () => {
     expect(roots.pendingMessages).toEqual([]);
   });
 
-  it.each(["started", "constructor-failure", "unknown"] as const)(
-    "does not turn %s or termination into absence", async (mode) => {
-      const backing = new MockWorkerAdapter().createWorker({});
-      const worker: WorkerHandle = mode === "unknown" ? backing : new DeferredWorkerHandle(() => {
-        if (mode === "constructor-failure") throw Error("constructor published then threw");
-        return backing;
-      });
-      if (worker instanceof DeferredWorkerHandle) {
-        if (mode === "constructor-failure") expect(() => worker.start()).toThrow("published then threw");
-        else expect(worker.start()).toBe(true);
-      }
-      const reported = vi.fn(), absent = createWorkerAbsence(worker, reported);
-      expect(absent.seal()).toBe(false);
-      await worker.terminate();
-      expect(absent.seal()).toBe(false);
-      expect(absent.proven).toBe(false);
-      expect(reported).not.toHaveBeenCalled();
-    },
-  );
+  it("knows that a Worker which the engine refused is absent, but not while it is asked for", () => {
+    const early: boolean[] = [], reported = vi.fn();
+    const worker: DeferredWorkerHandle = new DeferredWorkerHandle(() => {
+      early.push(absent.seal());
+      throw Error("no room for a Worker");
+    });
+    const absent = createWorkerAbsence(worker, reported);
+    expect(() => worker.start()).toThrow("no room for a Worker");
+    expect(early).toEqual([false]);
+    expect(reported).not.toHaveBeenCalled();
+    expect(absent.seal()).toBe(true);
+    expect(reported).toHaveBeenCalledOnce();
+  });
+
+  it.each(["started", "unknown"] as const)("does not turn %s or termination into absence", async (mode) => {
+    const backing = new MockWorkerAdapter().createWorker({});
+    const worker: WorkerHandle = mode === "unknown" ? backing : new DeferredWorkerHandle(() => backing);
+    if (worker instanceof DeferredWorkerHandle) expect(worker.start()).toBe(true);
+    const reported = vi.fn(), absent = createWorkerAbsence(worker, reported);
+    expect(absent.seal()).toBe(false);
+    await worker.terminate();
+    expect(absent.seal()).toBe(false);
+    expect(absent.proven).toBe(false);
+    expect(reported).not.toHaveBeenCalled();
+  });
 
   it("rejects prototype claims, proxies and derived implementations without calling their seal claim", async () => {
     const claimed = vi.fn(() => true), onProven = vi.fn();

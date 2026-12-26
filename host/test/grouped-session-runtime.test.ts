@@ -6,6 +6,7 @@ import { NodeKernelHost } from '../src/node-kernel-host';
 import { resolveBinary } from '../src/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { reaped } from './support/grouped-programs';
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 // Exercise the public launch attribute, not the separate internal-admission fixture.
@@ -71,8 +72,7 @@ it.each([
       ? 'OK fixed PRIME replacement preserves alias storage across fork' : `grouped-sdk-${name} PASS`);
     if (compatible) {
       expect(rootPid).toBeDefined();
-      // enumProcs intentionally hides zombies and cannot prove reclamation.
-      expect(await host.readFileFromVfs(`/proc/${rootPid}/stat`)).toBeNull();
+      expect(await reaped(host, rootPid!)).toBe(true);
     }
     await host.destroy(); host = undefined;
   } finally { await host?.destroy(); fixture.cleanup(); }
@@ -104,7 +104,7 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
         memoryGroup, stdin: new Uint8Array(), onStarted: pid => { rootPid = pid; },
       })).toBe(0); // The C fixture verifies its child's exact wait status 23.
       expect(rootPid).toBeDefined();
-      expect(await host.readFileFromVfs(`/proc/${rootPid}/stat`)).toBeNull();
+      expect(await reaped(host, rootPid!)).toBe(true);
       const report = await host.readFileFromVfs('/proc/kandelo/fs_memory');
       expect(report).not.toBeNull();
       const io = /^io live=(\d+) /m.exec(new TextDecoder().decode(report!));
@@ -142,7 +142,7 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
       // image's allocation is refused.
       await expect(host.spawnFromVfs('/bin/grouped', ['grouped', 'grouped'], {
         memoryGroup: memoryGroupOfPages(2, { maximumProcesses: 1, maximumTasks: 1 }), stdin: new Uint8Array() }))
-        .rejects.toThrow(/grouped root preparation: errno 12/);
+        .rejects.toThrow('the memory group has no place for the program (errno 12)');
       expect((await host.enumProcs()).filter(process => process.pid !== 1)).toEqual([]);
     }
     const child = await host.spawnFromVfs('/bin/ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
@@ -211,7 +211,7 @@ it('inspects independent group counters without allocation or double-counting sh
     await expect.poll(() => host!.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
     expect(stdout).toContain('grouped-sdk-inspection PASS');
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });
-    expect(await host.readFileFromVfs(`/proc/${child.pid}/stat`)).toBeNull();
+    expect(await reaped(host, child.pid)).toBe(true);
   } finally { await host?.destroy(); fixture.cleanup(); }
 }, 90_000);
 

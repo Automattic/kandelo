@@ -168,7 +168,7 @@ describe("production vfork lifecycle", () => {
   );
 
   it(
-    "contains a compute-running borrower after an external fatal signal",
+    "goes on after a compute-running borrower was killed, which Node joins",
     async () => {
       const result = await runCentralizedProgram({
         programPath: externalSignalProgram,
@@ -178,23 +178,18 @@ describe("production vfork lifecycle", () => {
         maxProcessMemoryBytes: await initialAddressSpaceBytes(externalSignalProgram),
       });
 
-      expect(result.exitCode, result.stderr).toBe(139);
+      expect(result.exitCode, result.stderr).toBe(0);
       expect(result.stderr).toBe("");
+      // `CHILD_HAS_STOPPED` says that it no longer wrote to their memory.
       expectOrdered(result.stdout, [
         "VFORK_EXTERNAL_SIGNAL_BEGIN",
         "KILLER_THREAD_READY",
         "CHILD_COMPUTE_LOOP",
         "KILLER_SENT_SIGKILL",
+        "PARENT_RESUMED",
+        "CHILD_HAS_STOPPED",
       ]);
-      expect(result.stdout).not.toContain("PARENT_RESUMED");
-      expect(result.hostDiagnostics).toHaveLength(1);
-      expect(result.hostDiagnostics[0]).toMatchObject({
-        status: 139,
-        source: "vfork address-space containment",
-      });
-      expect(result.hostDiagnostics[0].message).toMatch(
-        /ambiguous child teardown/,
-      );
+      expect(result.hostDiagnostics).toEqual([]);
     },
     20_000,
   );

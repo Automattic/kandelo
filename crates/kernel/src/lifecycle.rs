@@ -84,11 +84,6 @@ fn check(table: &ProcessTable, request: Request) -> Result<(), Errno> {
     if proc.prepared_exec_targets.has_retiring() {
         return Err(Errno::EBUSY);
     }
-    if matches!(request, Request::Remove { .. } | Request::ReapInit { .. })
-        && table.memory_group_removal_pending(request.pid())
-    {
-        return Err(Errno::EBUSY);
-    }
     match request {
         Request::SpawnExec { parent, .. } => {
             if table.get(parent).is_none() || proc.ppid != parent {
@@ -268,7 +263,6 @@ mod tests {
                 .retire_image(pid, main.execution().exec_generation),
             Err(Errno::EBUSY)
         );
-        assert!(table.remove_process_with_io(pid, &mut host).is_none());
         table.memory_groups().retire_quiescent(receipt).unwrap();
         assert_eq!(table.memory_groups().snapshot(group).unwrap().tasks, 1);
         table.memory_groups().begin_retirement(main).unwrap();

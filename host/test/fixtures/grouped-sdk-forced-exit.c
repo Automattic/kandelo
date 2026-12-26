@@ -21,7 +21,6 @@ int main(void) {
     CHECK(close(ready[1]) == 0 && close(blocked[0]) == 0);
     CHECK(read(ready[0], &token, 1) == 1 && close(ready[0]) == 0);
     printf("blocked-ready pid=%d fd=%d\n", child, blocked[0]); fflush(stdout);
-    /* Host sends k only after observing this exact registered read wait. */
     CHECK(read(0, &token, 1) == 1 && token == 'k');
     CHECK(kill(child, SIGKILL) == 0);
     int status; CHECK(waitpid(child, &status, 0) == child);
@@ -34,7 +33,6 @@ int main(void) {
     }
     CHECK(close(ready[1]) == 0 && read(ready[0], &token, 1) == 1 && close(ready[0]) == 0);
     printf("busy-ready pid=%d address=%lu\n", child, (unsigned long)(uintptr_t)&counter); fflush(stdout);
-    /* Host must observe the child counter advance before sending k. */
     CHECK(read(0, &token, 1) == 1 && token == 'k');
     CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
@@ -42,6 +40,6 @@ int main(void) {
     child = fork(); CHECK(child >= 0);
     if (child == 0) __builtin_trap();
     CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGILL);
     puts("wait-crash PASS"); puts("grouped-sdk-forced-exit PASS"); return 0;
 }

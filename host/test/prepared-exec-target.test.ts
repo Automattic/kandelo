@@ -2,10 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS } from "../src/generated/abi";
-import type { PreparedExecLaunchRequest } from "../src/exec-target";
 
 const PREPARED_EXEC_EXPORTS = [
-  "kernel_exec_request_caller",
   "kernel_exec_request_resolve_image",
   "kernel_exec_request_read",
   "kernel_exec_target_size",
@@ -25,30 +23,6 @@ const LEGACY_PATHNAME_EXEC_EXPORTS = [
 ] as const;
 
 describe("prepared exec target ABI", () => {
-  it("keeps kernel commit authority out of the async launch request", () => {
-    type NoCommitAuthority = Extract<
-      "commit" | "target" | "ownerPid" | "callerTid",
-      keyof PreparedExecLaunchRequest
-    > extends never
-      ? "sealed"
-      : never;
-    const noCommitAuthority: NoCommitAuthority = "sealed";
-    const source = readFileSync(
-      new URL("../src/exec-target.ts", import.meta.url),
-      "utf8",
-    );
-    const requestStart = source.indexOf(
-      "export interface PreparedExecLaunchRequest",
-    );
-    const requestEnd = source.indexOf("\n}", requestStart);
-
-    expect(noCommitAuthority).toBe("sealed");
-    expect(requestStart).toBeGreaterThanOrEqual(0);
-    const requestSource = source.slice(requestStart, requestEnd);
-    expect(requestSource).not.toContain("commit");
-    expect(requestSource).not.toMatch(/\b(target|ownerPid|callerTid)\b/);
-  });
-
   it("requires every exact-target operation and no targetless exec authority", () => {
     expect(HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS).toEqual(
       expect.arrayContaining(PREPARED_EXEC_EXPORTS),
@@ -71,7 +45,6 @@ describe("prepared exec target ABI", () => {
       )
       .map(({ name, signature }) => ({ name, signature }));
     expect(execExports).toEqual([
-      { name: "kernel_exec_request_caller", signature: "(i32,i32) -> (i32)" },
       { name: "kernel_exec_request_read", signature: "(i32,i32,i32,i32,i32,i32) -> (i32)" },
       { name: "kernel_exec_request_resolve_image", signature: "(i32,i32,i32,i32) -> (i32)" },
       { name: "kernel_exec_target_cancel", signature: "(i32,i32) -> (i32)" },
