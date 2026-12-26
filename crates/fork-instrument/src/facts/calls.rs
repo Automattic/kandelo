@@ -415,6 +415,12 @@ impl FactsStore {
             }
         }
         self.db.execute_batch("UPDATE wasm_function SET bound_count=(SELECT COUNT(*) FROM bound_definition b WHERE b.caller=wasm_function.id);")?;
+        // The facts that are not about one definition (types, casts, address
+        // flow, setjmp buffers) name a function as its source does. Give a
+        // function that link-time optimization renamed that name again; its
+        // linked name stays in binding_name.
+        self.db.execute_batch("UPDATE wasm_function SET name=(SELECT d.name FROM bound_definition b JOIN definition d ON d.id=b.definition WHERE b.caller=wasm_function.id AND d.renamed LIMIT 1)
+            WHERE EXISTS(SELECT 1 FROM bound_definition b JOIN definition d ON d.id=b.definition WHERE b.caller=wasm_function.id AND d.renamed);")?;
         Ok(())
     }
 
