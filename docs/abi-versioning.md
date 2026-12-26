@@ -4924,3 +4924,10 @@ In the image module, `sm_saved_computer_check` is gone with its imports, and
 `sm_image_policy` keeps only its digest operations.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 113
+
+`kernel_rootfs_mount_kifs_v3`, which mounted a bare volume file, is gone. A
+host loads an image or opens a saved computer.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

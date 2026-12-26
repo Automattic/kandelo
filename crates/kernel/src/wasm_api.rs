@@ -2481,28 +2481,6 @@ fn host_storage() -> Result<(), Errno> {
     Ok(())
 }
 
-/// Mount the standalone KIFS v3 volume in the open file `handle` as `/`.
-/// Success returns 1: the volume's checksum is CRC32C. The retired SHA-256
-/// revision, reported as 0 before, is refused with `EOPNOTSUPP`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_mount_kifs_v3(
-    handle: u32,
-    identity0: u32,
-    identity1: u32,
-    identity2: u32,
-    identity3: u32,
-    identity4: u32,
-    identity5: u32,
-    identity6: u32,
-    identity7: u32,
-) -> i32 {
-    let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
-    match crate::rootfs::mount_kifs_v3(Box::new(HostFile(handle)), identity) {
-        Ok(()) => 1,
-        Err(error) => -(error as i32),
-    }
-}
-
 fn volume_identity(words: [u32; 8]) -> [u8; 32] {
     let mut identity = [0; 32];
     for (word, bytes) in words.into_iter().zip(identity.chunks_exact_mut(4)) {

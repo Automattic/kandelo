@@ -8,7 +8,7 @@ import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
 
-test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume", async ({ page, baseURL }) => {
+test("boots a portable VFS image exported from a saved OPFS computer", async ({ page, baseURL }) => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-portable-opfs-"));
   try {
     const fixture = buildKifsGuestFixture(directory);
@@ -19,7 +19,7 @@ test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume"
     await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, identity, assets }) => {
+    const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, assets }) => {
       const { BrowserKernel } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `portable-kifs-${crypto.randomUUID()}`;
@@ -32,7 +32,8 @@ test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume"
       try {
         await (await fetch(imageUrl)).body!.pipeTo(await file.createWritable());
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-        await source.initFromOpfsImage({ kernelWasm, vfsImageFile: file, experimentalKifsV3Identity: identity, closedLazyAssets });
+        await source.initFromOpfsImage({ kernelWasm, vfsImageFile: file, closedLazyAssets,
+          persistentComputerName: name, experimentalResizablePersistenceName: name });
         await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
         await source.exportBootableImage(portable);
         await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
@@ -44,8 +45,10 @@ test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume"
         await Promise.all([source.destroy(), restored.destroy()]);
         await root.removeEntry(name + ".vfs");
         await root.removeEntry(name);
+        const disks = await root.getDirectoryHandle("kandelo-persistent-overlay");
+        for await (const entry of (disks as any).keys()) if (entry.startsWith(name)) await disks.removeEntry(entry);
       }
-    }, { imageUrl, kernelUrl, adapterUrl, identity: fixture.identity,
+    }, { imageUrl, kernelUrl, adapterUrl,
       assets: fixture.assets.map(asset => ({ ...asset, bytes: Array.from(asset.bytes) })) });
     expect(result).toEqual({ marker: [7], member: "deferred KIFS guest file\n" });
   } finally {
@@ -53,21 +56,19 @@ test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume"
   }
 });
 
-test("preserves guest file and directory identities across namespace changes and restart on a KIFS v3 OPFS volume", async ({ page, baseURL }, testInfo) => {
+test("preserves guest file and directory identities across namespace changes and restart on a saved OPFS computer", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(120_000);
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-opfs-"));
   try {
     const fixture = buildKifsGuestFixture(directory);
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-guest.kifs", baseURL).href;
-    const capacityUrl = new URL("/kifs-capacity.wasm", baseURL).href;
-    await page.route(capacityUrl, route => route.fulfill({ body: inputs.guest }));
     const kernelUrl = new URL("/kifs-v3-guest-kernel.wasm", baseURL).href;
     const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(imageUrl, (route) => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, (route) => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ imageUrl, kernelUrl, capacityUrl, adapterUrl, identity, program, assets }) => {
+    const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, program, assets }) => {
       const { BrowserKernel } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-v3-guest-${crypto.randomUUID()}`;
@@ -77,6 +78,7 @@ test("preserves guest file and directory identities across namespace changes and
       await writer.close();
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       const snapshot = await root.getFileHandle(name + "-snapshot", { create: true });
+      const disk = (image: FileSystemFileHandle) => image === snapshot ? `${name}-copy` : name;
       const boot = async (volume: FileSystemFileHandle, ...args: string[]) => {
         const decoder = new TextDecoder();
         let output = "";
@@ -87,10 +89,8 @@ test("preserves guest file and directory identities across namespace changes and
         });
         try {
           await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
-            // The computer's disk has an identity. What it exports is an image, which another computer starts from.
-            ...(volume === snapshot
-              ? { persistentComputerName: name, experimentalResizablePersistenceName: name }
-              : { experimentalKifsV3Identity: identity }),
+            // The computer exports an image, which another computer starts from.
+            persistentComputerName: disk(volume), experimentalResizablePersistenceName: disk(volume),
             closedLazyAssets: assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) })) });
           if (args[0] === "snapshot") {
             const exported = await kernel.exportRootfsImageToFile(snapshot);
@@ -99,9 +99,7 @@ test("preserves guest file and directory identities across namespace changes and
             if (bytes.byteLength !== exported.length || saved.byteLength !== bytes.byteLength ||
                 saved.some((byte, index) => byte !== bytes[index])) throw new Error("Snapshot contents differ");
           } else {
-            const status = args[0] === "fill"
-              ? await kernel.spawn(await (await fetch(capacityUrl)).arrayBuffer(), ["kifs-capacity", "fill", "/opt"], { uid: 0, gid: 0 })
-              : await (await kernel.spawnFromVfs(program, [program, ...args], { uid: 0, gid: 0 })).exit;
+            const status = await (await kernel.spawnFromVfs(program, [program, ...args], { uid: 0, gid: 0 })).exit;
             if (status !== 0) throw new Error(`Guest exited with ${status}: ${output}`);
           }
         } finally {
@@ -112,19 +110,19 @@ test("preserves guest file and directory identities across namespace changes and
         return output.trim();
       };
       try {
-        const fill = await boot(file, "fill");
         const created = await boot(file, "create");
         const inode = created.match(/^KIFS v3 guest persisted inode ([0-9]+)$/m)?.[1];
         if (inode === undefined) throw new Error(`Missing guest inode from create run: ${created}`);
         await boot(file, "snapshot");
-        return { fill, created, inode, copy: await boot(snapshot, "verify", inode), reopened: await boot(file, "verify", inode) };
+        return { created, inode, copy: await boot(snapshot, "verify", inode), reopened: await boot(file, "verify", inode) };
       } finally {
         await root.removeEntry(name + "-snapshot");
         await root.removeEntry(name);
+        const disks = await root.getDirectoryHandle("kandelo-persistent-overlay");
+        for await (const entry of (disks as any).keys()) if (entry.startsWith(name)) await disks.removeEntry(entry);
       }
-    }, { imageUrl, kernelUrl, capacityUrl, adapterUrl, identity: fixture.identity, program: kifsGuestPath,
+    }, { imageUrl, kernelUrl, adapterUrl, program: kifsGuestPath,
       assets: fixture.assets.map(asset => ({ ...asset, bytes: Array.from(asset.bytes) })) });
-    expect(result.fill).toContain("capacity exhaustion passed");
     expect(result.created).toContain(kifsGuestSuccess);
     expect(result.created).toContain("KIFS v3 guest directory descriptors passed");
     expect(result.copy).toBe(result.reopened);
@@ -152,7 +150,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
     await page.route(url("/capacity.wasm"), route => route.fulfill({ body: inputs.guest }));
     await page.route(url("/capacity-kernel.wasm"), route => route.fulfill({ body: inputs.kernel }));
     await page.goto(url("/trap-signal-test.html"));
-    const result = await page.evaluate(async ({ adapterUrl, identity, count }) => {
+    const result = await page.evaluate(async ({ adapterUrl, count }) => {
       const { BrowserKernel } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-shell-${crypto.randomUUID()}`;
@@ -174,7 +172,8 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           try {
             const start = performance.now();
             await host.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
-              experimentalKifsV3Identity: round === "snapshot" ? undefined : identity });
+              persistentComputerName: round === "snapshot" ? `${name}-copy` : name,
+              experimentalResizablePersistenceName: round === "snapshot" ? `${name}-copy` : name });
             const bootMs = performance.now() - start;
             const bootPages = await host.getKernelMemoryPages();
             if (round === "restart") {
@@ -198,18 +197,20 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           const failure = host.getPersistenceShutdownFailure();
           if (failure !== null) throw new Error(failure);
         }
-        return { rounds, checkpoint, fileBytes: (await file.getFile()).size };
+        return { rounds, checkpoint };
       } finally {
         await root.removeEntry(name + "-snapshot");
         await root.removeEntry(name);
+        const disks = await root.getDirectoryHandle("kandelo-persistent-overlay");
+        for await (const entry of (disks as any).keys()) if (entry.startsWith(name)) await disks.removeEntry(entry);
       }
-    }, { adapterUrl: url("/@fs/" + join(repository, "host/src/browser-kernel-host.ts")), identity: fixture.identity, count: count! });
+    }, { adapterUrl: url("/@fs/" + join(repository, "host/src/browser-kernel-host.ts")), count: count! });
     expect(result.rounds[0]!.output).toContain(`capacity entries=${count} `);
     expect(result.rounds[1]!.output).toContain("restart-passed");
     expect(result.rounds[2]!.output).toContain("restart-passed");
-    console.info("KIFS shell capacity " + JSON.stringify({ source: fixture.identity, startingBytes: image.length, ...result }));
+    console.info("KIFS shell capacity " + JSON.stringify({ source: fixture.source, startingBytes: image.length, ...result }));
     await testInfo.attach("KIFS shell capacity", {
-      body: JSON.stringify({ source: fixture.identity, startingBytes: image.length, ...result }), contentType: "application/json",
+      body: JSON.stringify({ source: fixture.source, startingBytes: image.length, ...result }), contentType: "application/json",
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });

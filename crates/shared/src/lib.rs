@@ -3452,7 +3452,8 @@ pub mod abi {
     ///     `kernel_overlay_activation_codec` is gone.
     /// 112: the kernel no longer reads images and disks from before KIFS v3
     ///     (`DONE_OLDER_FORMAT`).
-    pub const HOST_ADAPTER_VERSION: u32 = 112;
+    /// 113: a host cannot mount a bare volume file any more.
+    pub const HOST_ADAPTER_VERSION: u32 = 113;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3720,7 +3721,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
-        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),

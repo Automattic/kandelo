@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,6 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 const roots = {
   image: { reads: true, paths: true },
   "image file": { reads: true, paths: true },
-  "KIFS volume": { reads: true, paths: true },
   "journaled KIFS computer": { reads: true, paths: true },
   // A path might name the host mount, but an open image file does not.
   "image beside a host mount": { reads: true, paths: false },
@@ -59,10 +58,6 @@ function options(root: Root, state: string): NodeKernelHostOptions {
       rootfsImage: storage.image,
       extraMounts: [{ mountPoint: "/mnt/session", hostPath: state }],
     };
-    case "KIFS volume":
-      // The program changes the volume, so each run has its own.
-      copyFileSync(join(directory, "volume"), join(state, "volume"));
-      return { rootfsImageFile: join(state, "volume"), experimentalKifsV3Identity: storage.volumeIdentity };
     case "journaled KIFS computer": return {
       rootfsImageFile: join(directory, "image"),
       experimentalResizablePersistencePath: join(state, "computer"),

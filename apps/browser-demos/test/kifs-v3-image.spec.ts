@@ -16,7 +16,7 @@ const repository = resolve(import.meta.dirname, "../../..");
 test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and exports its disk", async ({ page, baseURL }) => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-image-"));
   try {
-    const fixture = buildKifsGuestFixture(directory, imageIdentity);
+    const fixture = buildKifsGuestFixture(directory);
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-image.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-v3-image-kernel.wasm", baseURL).href;
@@ -103,7 +103,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
   test.setTimeout(120_000);
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-disk-"));
   try {
-    const fixture = buildKifsGuestFixture(directory, imageIdentity);
+    const fixture = buildKifsGuestFixture(directory);
     const bodies: Record<string, Buffer> = {
       "/kifs-v3-disk.kifs": fixture.image,
       "/kifs-v3-disk-kernel.wasm": Buffer.from(readSavedShellPrograms(capacityProgram).kernel),

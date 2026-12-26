@@ -1016,10 +1016,9 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   eventfd or a pipe, while the other watches for the store.
 - `host/test/direct-file-reads.test.ts` and
   `apps/browser-demos/test/direct-file-reads.spec.ts`: a program checks every
-  byte it reads from an image, an image file, a KIFS volume and a journaled
-  saved computer, with direct syscalls on and off, and the counters show
-  which path ran. On Node also an unrelated host mount and a file still to be
-  downloaded. The unit test
+  byte it reads from an image, an image file and a journaled saved computer,
+  with direct syscalls on and off, and the counters show which path ran. On
+  Node also an unrelated host mount and a file still to be downloaded. The unit test
   `a_refused_kifs_read_leaves_nothing_behind` refuses each storage access of
   every such call in turn.
 

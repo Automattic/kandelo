@@ -199,7 +199,6 @@ export interface InitMessage {
    */
   rootfsImage?: ArrayBuffer;
   rootfsImageFile?: string;
-  experimentalKifsV3Identity?: string;
   rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
   experimentalResizablePersistencePath?: string;
   requireExistingRootfsPersistence?: boolean;

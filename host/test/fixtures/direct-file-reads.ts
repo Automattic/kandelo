@@ -1,9 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../src/binary-resolver";
-import { nodeStorage } from "../../src/vfs/node-overlay-storage";
-import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export const DIRECT_FILE_READS_SOURCE = new URL("./direct-file-reads.c", import.meta.url);
 
@@ -27,23 +24,11 @@ export const LAZY_FILE = {
   contents: "a file fetched on first use\n".repeat(5000),
 };
 
-/**
- * The same files as a boot image (`image`) and as a disposable volume
- * (`volume`), in `directory`.
- */
+/** The same files as the boot image `image` in `directory`. */
 export async function buildDirectFileReadsStorage(directory: string, program: Uint8Array) {
   const created = KandeloImageFs.create();
   fillDirectFileReadsImage(created, program);
   const image = await created.saveImage();
   writeFileSync(join(directory, "image"), image);
-
-  const module = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
-  const volumeIdentity = Buffer.alloc(32, 0x51);
-  const filesystem = KandeloImageFs.createPositioned(module);
-  const target = OverlayStorageFile.open(nodeStorage(directory), "volume");
-  try {
-    fillDirectFileReadsImage(filesystem, program);
-    filesystem.stageKifsV3To(target, 65536, volumeIdentity);
-  } finally { target.close(); filesystem.reset(); }
-  return { image, volumeIdentity: volumeIdentity.toString("hex") };
+  return { image };
 }
