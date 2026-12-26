@@ -2701,20 +2701,10 @@
       "kernel_memory_group_task_receipt",
       "kernel_owned_mapping_finish",
       "kernel_reserve_host_region_at",
-      "kernel_rootfs_activate_kifs_handoff",
-      "kernel_rootfs_activate_kifs_journal_handoff",
-      "kernel_rootfs_cancel_kifs_handoff",
-      "kernel_rootfs_cancel_kifs_journal_handoff",
       "kernel_rootfs_format_version",
       "kernel_rootfs_initialize_saved_kifs_journal",
       "kernel_rootfs_inspect_file_version",
-      "kernel_rootfs_install_image",
-      "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
-      "kernel_rootfs_mount_kifs_v3_journaled",
-      "kernel_rootfs_prepare_kifs_handoff",
-      "kernel_rootfs_prepare_kifs_journal_checkpoint",
-      "kernel_rootfs_prepare_kifs_journal_log",
       "kernel_rootfs_rename_file",
       "kernel_rootfs_stage_saved_kifs_v3",
       "kernel_rootfs_stat_lease",
@@ -2809,6 +2799,12 @@
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
+      "kernel_disk_compact",
+      "kernel_disk_maintain",
+      "kernel_disk_name",
+      "kernel_disk_open",
+      "kernel_disk_reply",
+      "kernel_disk_stop",
       "kernel_drain_wait_completions",
       "kernel_entropy_read_cancel",
       "kernel_entropy_read_step",
@@ -4468,6 +4464,36 @@
     },
     {
       "kind": "func",
+      "name": "kernel_disk_compact",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_maintain",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_name",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_open",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_reply",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_stop",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_drain_audio",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5583,27 +5609,7 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_activate_kifs_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_activate_kifs_journal_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_activate_persistence_compaction",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_cancel_kifs_handoff",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_cancel_kifs_journal_handoff",
       "signature": "() -> (i32)"
     },
     {
@@ -5693,11 +5699,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_install_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_io_limit_bytes",
       "signature": "() -> (i32)"
     },
@@ -5714,11 +5715,6 @@
     {
       "kind": "func",
       "name": "kernel_rootfs_journal_state_used_bytes",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_kifs_compaction_needed",
       "signature": "() -> (i32)"
     },
     {
@@ -5748,11 +5744,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_mount_kifs_v3_journaled",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_persistence_recovery_is_pristine",
       "signature": "() -> (i32)"
     },
@@ -5760,21 +5751,6 @@
       "kind": "func",
       "name": "kernel_rootfs_prepare_directory",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_handoff",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_journal_checkpoint",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_prepare_kifs_journal_log",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -6346,6 +6322,84 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_disk_close",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_done",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_flush",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_flush_names",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_len",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_list",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_load_image",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_note",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_open",
+      "signature": "(i32,i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_read",
+      "signature": "(i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_remove",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_truncate",
+      "signature": "(i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_disk_write",
+      "signature": "(i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_exchange_source_read",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -6911,7 +6965,7 @@
       "kind": "memory",
       "maximum_pages": 16384,
       "memory64": false,
-      "minimum_pages": 36,
+      "minimum_pages": 37,
       "module": "env",
       "name": "memory",
       "shared": true

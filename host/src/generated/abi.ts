@@ -908,6 +908,12 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_create_process_with_stdio",
   "kernel_dequeue_signal",
   "kernel_device_pinned_frames",
+  "kernel_disk_compact",
+  "kernel_disk_maintain",
+  "kernel_disk_name",
+  "kernel_disk_open",
+  "kernel_disk_reply",
+  "kernel_disk_stop",
   "kernel_drain_wait_completions",
   "kernel_entropy_read_cancel",
   "kernel_entropy_read_step",
@@ -1088,20 +1094,10 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_memory_group_task_receipt",
   "kernel_owned_mapping_finish",
   "kernel_reserve_host_region_at",
-  "kernel_rootfs_activate_kifs_handoff",
-  "kernel_rootfs_activate_kifs_journal_handoff",
-  "kernel_rootfs_cancel_kifs_handoff",
-  "kernel_rootfs_cancel_kifs_journal_handoff",
   "kernel_rootfs_format_version",
   "kernel_rootfs_initialize_saved_kifs_journal",
   "kernel_rootfs_inspect_file_version",
-  "kernel_rootfs_install_image",
-  "kernel_rootfs_kifs_compaction_needed",
   "kernel_rootfs_mount_kifs_v3",
-  "kernel_rootfs_mount_kifs_v3_journaled",
-  "kernel_rootfs_prepare_kifs_handoff",
-  "kernel_rootfs_prepare_kifs_journal_checkpoint",
-  "kernel_rootfs_prepare_kifs_journal_log",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_stage_saved_kifs_v3",
   "kernel_rootfs_stat_lease",
@@ -1464,6 +1460,21 @@ export const PROCESS_MEMORY_PAGES_PER_THREAD_SLOT = 4 as const;
 
 export const THREAD_SLOT_RECORD_BYTES = 40 as const;
 export const THREAD_SLOT_LAUNCH_RECORD_BYTES = 96 as const;
+export const DISK_OPEN_INSTALL = 1 as const;
+export const DISK_OPEN_WITHOUT_IMAGE = 2 as const;
+export const DISK_OPEN_REQUIRE_EXISTING = 4 as const;
+export const DISK_OPEN_CONVERT_IMAGE = 8 as const;
+export const DISK_OPEN_HAS_BASE = 16 as const;
+export const DISK_OPEN_NOSUID = 32 as const;
+export const DISK_DONE_MOUNTED = 0 as const;
+export const DISK_DONE_JOURNAL = 1 as const;
+export const DISK_DONE_NO_GENERATION = 2 as const;
+export const DISK_DONE_UNFINISHED = 3 as const;
+export const DISK_DONE_UNCONFIRMED = 4 as const;
+export const DISK_DONE_MOUNT_FAILED = 5 as const;
+export const DISK_DONE_INSTALL_FAILED = 6 as const;
+export const DISK_DONE_FAILED = 7 as const;
+export const DISK_DONE_STOPPED = 8 as const;
 export const PROCESS_LAYOUT_RECORD_BYTES = 32 as const;
 
 export const CH_SIG_BASE = 65552 as const;

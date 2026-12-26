@@ -1,4 +1,4 @@
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
@@ -74,14 +74,15 @@ import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { isImageIntegrity, sha256Words, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedDiskSource, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
+import { bootOverlayPersistence, closeSelectedGeneration, NoValidOverlayGenerationError, overlayGenerationFiles, type OverlayGenerationFiles, type PersistenceBootReport, RejectedOverlayGenerationError, type SavedDiskSource, type SavedKifsProfile, UnfinishedDiskError, upgradeSavedComputer } from "./vfs/overlay-generation-selection";
+import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
+import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
   materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
-import { digestOverlayStoragePrefix } from "./vfs/overlay-generation-seal";
 import { createOverlaySealCodec, type OverlaySealCodec } from "./vfs/overlay-seal-codec";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
@@ -92,6 +93,7 @@ import { LongTimeouts, MAX_ENGINE_TIMER_DELAY_MS } from "./long-timeout";
 import {
   getWasmPosixKernelRuntimeAccess,
   negErrno,
+  storageErrno,
   WasmPosixKernel,
   type KernelPointer,
   type KmsDisplayGrid,
@@ -264,6 +266,20 @@ import {
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
+  DISK_DONE_INSTALL_FAILED,
+  DISK_DONE_JOURNAL,
+  DISK_DONE_MOUNTED,
+  DISK_DONE_MOUNT_FAILED,
+  DISK_DONE_NO_GENERATION,
+  DISK_DONE_STOPPED,
+  DISK_DONE_UNCONFIRMED,
+  DISK_DONE_UNFINISHED,
+  DISK_OPEN_CONVERT_IMAGE,
+  DISK_OPEN_HAS_BASE,
+  DISK_OPEN_INSTALL,
+  DISK_OPEN_NOSUID,
+  DISK_OPEN_REQUIRE_EXISTING,
+  DISK_OPEN_WITHOUT_IMAGE,
   THREAD_SLOT_RECORD_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
@@ -3017,6 +3033,14 @@ function preservePersistentOverlayQuotaCode(error: Error, cause: unknown): Error
   return error;
 }
 
+function refusedVolume(errno: number): Error {
+  const reason = errno === ERRNO.EOPNOTSUPP
+    ? "the volume uses the retired SHA-256 format from a development build"
+    : errno === ERRNO.EPROTO ? OTHER_ABI_IMAGE
+    : `errno ${errno}`;
+  return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno });
+}
+
 const OTHER_ABI_IMAGE = `the image was built for a different kernel ABI than this build runs (ABI ${ABI_VERSION}); rebuild the image`;
 
 export class CentralizedKernelWorker {
@@ -3248,7 +3272,6 @@ export class CentralizedKernelWorker {
    */
   #rootfsImageLength = 0;
   #rootfsFormatVersion: number | undefined;
-  #rootfsChecksum: "crc32c" | undefined;
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   /** What the image must be. The kernel checks it before it loads the image. */
   #rootfsImageIntegrity: ImageIntegrity | null = null;
@@ -3281,8 +3304,6 @@ export class CentralizedKernelWorker {
   #positionedRootfs: {
     storage: PersistentOverlayStorage;
     identity: readonly number[];
-    writebackIntervalMs: number;
-    journal?: { storage: PersistentOverlayStorage; initialize: boolean };
   } | null = null;
   /**
    * A positioned reader over the `/` image, in container coordinates. The
@@ -5441,6 +5462,7 @@ export class CentralizedKernelWorker {
     this.#httpAdmission.close(error);
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
+    for (const { reject } of this.#diskWaiters.splice(0)) reject(error);
     for (const store of this.#memoryGroupStores.values()) store.close();
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
@@ -5648,57 +5670,217 @@ export class CentralizedKernelWorker {
     return this.#rootfsTransportMetadata;
   }
 
-  bootComputerPersistence(
-    files: OverlayGenerationFiles, resizable: boolean, requireExisting: boolean | undefined,
+  /**
+   * Open the saved computer in `directory`, or make one. Null when the kernel
+   * owns its disk; otherwise the older journal it keeps, which the host owns.
+   */
+  async bootComputerPersistence(
+    directory: DiskDirectory, older: Pick<OverlayGenerationFiles, "activationCodec" | "sealCodec" | "metadata">,
+    resizable: boolean, requireExisting: boolean | undefined,
     report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
     journalEnabled = false, disk?: SavedDiskSource,
   ) {
-    if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount,
-      journalEnabled, disk);
-    if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
-    return bootOverlayPersistence(this, files, false, requireExisting, report);
+    const files = overlayGenerationFiles(directory, older);
+    if (!resizable) {
+      if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
+      return bootOverlayPersistence(this, files, false, requireExisting, report);
+    }
+    const base = disk?.installImageSha256 ?? this.#rootfsPersistentImageBinding?.identitySha256;
+    const development = profile === "development" && journalEnabled;
+    const install = disk?.installImageSha256 !== undefined;
+    const opened = await this.openSavedDisk(directory, report, {
+      install, withoutImage: disk !== undefined && !install,
+      requireExisting: requireExisting === true, convertImage: development, base,
+    });
+    if (opened) return null;
+    afterLegacyMount();
+    const journal = await bootOverlayPersistence(this, files, true, requireExisting, report);
+    if (profile === undefined || profile === "legacy") return journal;
+    let upgraded = false;
+    try {
+      // 2026-12-02: First initialization can opt into redo. Opening an
+      // existing save selects its format from the durable authority.
+      upgraded = await upgradeSavedComputer(this, files, journal.active, profile, report,
+        development && requireExisting !== true);
+    } catch (error) {
+      closeSelectedGeneration(journal.active);
+      throw error;
+    }
+    if (!upgraded) return journal;
+    closeSelectedGeneration(journal.active);
+    if (!await this.openSavedDisk(directory, report, { withoutImage: true, base })) {
+      throw new Error("The upgraded filesystem was not opened");
+    }
+    return null;
   }
 
-  loadConfiguredRootfs(): "crc32c" | undefined {
+  /** Whether the kernel owns the disk of a saved computer. */
+  get hasSavedDisk(): boolean {
+    return this.#savedDisk !== null;
+  }
+
+  #savedDisk: { journaled: boolean } | null = null;
+  #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
+  #diskFiles: DiskFiles | null = null;
+
+  /** False when the image is loaded and the computer has an older journal, or is to have one. */
+  async openSavedDisk(directory: DiskDirectory, report: PersistenceBootReport, options: {
+    install?: boolean; withoutImage?: boolean; requireExisting?: boolean; convertImage?: boolean; base?: string;
+  }): Promise<boolean> {
+    const files = this.#diskFiles = new DiskFiles(directory, {
+      name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
+        const bytes = new TextEncoder().encode(name);
+        return this.#requireMainScratchRegion().withLease((lease) => {
+          lease.copyFrom(bytes, 0, 0, bytes.byteLength);
+          return this.#invokeEntryScratchExport(entry, lease, "kernel_disk_name",
+            [request, lease.exportPointer(0, bytes.byteLength), bytes.byteLength]);
+        });
+      }),
+      reply: (request, answer) => this.#resolutionEntry("disk file answer", (entry) => {
+        const reply = this.#kernelInstanceForEntry(entry).exports.kernel_disk_reply as
+          (request: number, answer: number) => number;
+        return reply(request, answer);
+      }),
+    }, storageErrno);
+    this.#kernel.setDisk({
+      files,
+      loadImage: () => { this.loadConfiguredRootfs(); },
+      note: (text, upgrade) => report(text, upgrade ? "Filesystem upgrade" : undefined),
+      done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
+    });
+    const flags = (options.install ? DISK_OPEN_INSTALL : 0)
+      | (options.withoutImage ? DISK_OPEN_WITHOUT_IMAGE : 0)
+      | (options.requireExisting ? DISK_OPEN_REQUIRE_EXISTING : 0)
+      | (options.convertImage ? DISK_OPEN_CONVERT_IMAGE : 0)
+      | (options.base !== undefined ? DISK_OPEN_HAS_BASE : 0)
+      | (this.#rootfsNosuid ? DISK_OPEN_NOSUID : 0);
+    const base = sha256Words(options.base ?? "0".repeat(64));
+    let failure: Error | undefined;
+    await this.#diskOperation("open the saved computer", () => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry("open the saved computer", (entry) => {
+        const instance = this.#kernelInstanceForEntry(entry);
+        failure = this.#configureRootfs(instance);
+        if (failure !== undefined) return;
+        const open = instance.exports.kernel_disk_open as (...args: number[]) => number;
+        status = open(flags, ...base);
+      });
+      return status;
+    }).catch((error: unknown) => { throw failure ?? error; });
+    if (this.#savedDisk === null) return false;
+    // The older journal's files, if there was one, are closed.
+    this.#kernel.setPersistentOverlayStorage(null);
+    this.#kernel.setPersistentOverlayTargetStorage(null);
+    this.#kernel.setPersistentOverlayCompactionStorage(null);
+    this.#persistentOverlayActiveStorage = null;
+    this.#persistentOverlayImportSlot = 0;
+    this.#persistentOverlayIndexSlot = null;
+    this.setRootfsCompactionHandler(() => this.compactSavedDisk());
+    return true;
+  }
+
+  /** Compact the disk now, or wait for the compaction under way. */
+  compactSavedDisk(): Promise<void> {
+    return this.#diskOperation("compact the saved computer", () => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry("compact the saved computer", (entry) => {
+        const compact = this.#kernelInstanceForEntry(entry).exports.kernel_disk_compact as () => number;
+        status = compact();
+      });
+      return status;
+    });
+  }
+
+  /** Start no compaction any more, and wait for the one under way. */
+  async stopSavedDisk(): Promise<void> {
+    if (this.#savedDisk === null || this.#kernelFatalError !== null) return;
+    let running = 0;
+    this.#runImmediateKernelEntry("stop compacting", (entry) => {
+      const stop = this.#kernelInstanceForEntry(entry).exports.kernel_disk_stop as () => number;
+      running = stop();
+    });
+    // Its end was reported already.
+    if (running === 1) await this.#diskDone().catch(() => {});
+  }
+
+  #diskDone(): Promise<void> {
+    return new Promise((resolve, reject) => { this.#diskWaiters.push({ resolve, reject }); });
+  }
+
+  /** `start` gives 0 or a negated errno. */
+  #diskOperation(label: string, start: () => number): Promise<void> {
+    // It can end before the call that starts it returns.
+    const done = this.#diskDone();
+    const waiter = this.#diskWaiters[this.#diskWaiters.length - 1]!;
+    let status = -EIO;
+    try {
+      status = start();
+      if (status !== 0) waiter.reject(new KernelScratchError(`Could not ${label} (errno ${-status})`, -status));
+    } catch (error) {
+      waiter.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (status !== 0) this.#diskWaiters = this.#diskWaiters.filter((other) => other !== waiter);
+    return done;
+  }
+
+  /** `host_disk_done`. This runs inside a kernel call, so everything that follows waits for a later turn. */
+  #onDiskDone(operation: number, how: number, detail: number): void {
+    const waiters = this.#diskWaiters;
+    this.#diskWaiters = [];
+    const opening = operation === 0;
+    if (how === DISK_DONE_MOUNTED) this.#savedDisk = { journaled: detail === 1 };
+    const failure = how === DISK_DONE_MOUNTED || how === DISK_DONE_JOURNAL ? null : this.#diskFailure(how, detail);
+    void Promise.resolve().then(() => {
+      if (failure instanceof UnconfirmedOverlayActivationError) this.failPersistenceWriter(failure);
+      if (opening && how === DISK_DONE_MOUNTED) {
+        this.#runImmediateKernelEntry("adopt the mounted filesystem", (entry) => {
+          this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
+        });
+      }
+      if (!opening && failure !== null && how !== DISK_DONE_STOPPED) {
+        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `KIFS compaction failed: ${failure}` });
+      }
+      for (const { resolve, reject } of waiters) failure === null ? resolve() : reject(failure);
+    });
+  }
+
+  #diskFailure(how: number, errno: number): Error {
+    const cause = this.#diskFiles?.failure;
+    if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
+    if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
+    if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedOverlayActivationError(cause ?? new Error(`errno ${errno}`));
+    if (how === DISK_DONE_MOUNT_FAILED) return refusedVolume(errno);
+    const what = how === DISK_DONE_STOPPED ? "The computer stopped before its disk was compacted"
+      : how === DISK_DONE_INSTALL_FAILED ? `Filesystem installation failed (errno ${errno})`
+      : `The computer's disk could not be read or written (errno ${errno})`;
+    const error = new KernelScratchError(what, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
+    return Object.assign(error, { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
+  }
+
+  loadConfiguredRootfs(): void {
     let failure: Error | undefined;
     this.#runImmediateKernelEntry("mount selected boot filesystem", entry => {
       failure = this.#maybeLoadKernelRootfs(this.#kernelInstanceForEntry(entry));
     });
     if (failure !== undefined) throw failure;
-    return this.#rootfsChecksum;
-  }
-
-  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string, checksum?: "crc32c",
-    redo?: PersistentOverlayStorage): void {
-    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid,
-      redo === undefined ? undefined : { storage: redo, initialize: false });
-    if (this.loadConfiguredRootfs() !== checksum) {
-      throw new Error("The saved KIFS volume and activation record use different checksum formats");
-    }
-    this.#kernel.setPersistentOverlayTargetStorage(null);
-    if (redo === undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
-    this.#persistentOverlayActiveStorage = null;
-    this.#persistentOverlayIndexSlot = null;
   }
 
   configureKifsV3Root(
     storage: PersistentOverlayStorage,
     identity: string,
     nosuid: boolean,
-    journal?: { storage: PersistentOverlayStorage; initialize: boolean },
   ): void {
-    this.#positionedRootfs = {
-      storage,
-      identity: sha256Words(identity),
-      writebackIntervalMs: 2000,
-      journal,
-    };
+    this.#positionedRootfs = { storage, identity: sha256Words(identity) };
     this.#rootfsNosuid = nosuid;
   }
 
+  /** `/` is a KIFS volume that the kernel writes changes to. */
+  get #volumeMounted(): boolean {
+    return this.#positionedRootfs !== null || this.#savedDisk !== null;
+  }
+
   hasRootfs(): boolean {
-    return this.#rootfsImageLength !== 0 || this.#positionedRootfs !== null;
+    return this.#rootfsImageLength !== 0 || this.#volumeMounted;
   }
 
   getRootfsFormatVersion(): number | undefined {
@@ -5706,18 +5888,23 @@ export class CentralizedKernelWorker {
   }
 
   getRootfsJournalEnabled(): boolean {
-    return this.#positionedRootfs?.journal !== undefined;
+    return this.#savedDisk?.journaled === true;
   }
 
   startRootfsWriteback(): void {
-    const interval = this.#positionedRootfs?.writebackIntervalMs;
-    if (interval === undefined || this.#rootfsWritebackTimer !== undefined) return;
+    if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
     this.#rootfsWritebackTimer = this.#registerInterval(() => {
-      try { this.syncRootfsPersistence(); }
-      catch (error) {
+      let status = 0;
+      try {
+        this.#runImmediateKernelEntry("write the disk's changes back", (entry) => {
+          const maintain = this.#kernelInstanceForEntry(entry).exports.kernel_disk_maintain as () => number;
+          status = maintain();
+        });
+        if (status !== 0) throw new Error(`errno ${-status}`);
+      } catch (error) {
         this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `rootfs writeback failed: ${error}` });
       }
-    }, interval);
+    }, 2_000);
   }
 
   stopRootfsWriteback(): void {
@@ -5972,186 +6159,6 @@ export class CentralizedKernelWorker {
     if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
   }
 
-  /**
-   * Make a computer's disk of the loaded image, in two empty files. The volume
-   * may already hold the bytes of a KIFS v3 image.
-   */
-  installRootfsImage(volume: PersistentOverlayStorage, redo: PersistentOverlayStorage, identity: string): void {
-    const words = sha256Words(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    let status: number = -ERRNO.EIO;
-    this.#runImmediateKernelEntry("install the rootfs image", entry => {
-      const install = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_install_image;
-      if (typeof install !== "function") throw new Error("kernel lacks KIFS image installation");
-      status = this.#kernel.withInactiveKifsPair(
-        this.#monitorPersistentOverlayStorage(volume, observed),
-        this.#monitorPersistentOverlayStorage(redo, observed),
-        () => install(...words),
-      );
-    });
-    if (observed.failure !== null) throw observed.failure.cause;
-    if (status !== 0) {
-      throw new KernelScratchError(`Filesystem installation failed (errno ${-status})`, -status);
-    }
-  }
-
-  /** The SHA-256 of the loaded `/` image, which names what a saved computer started from. */
-  rootfsImageDigest(): Uint8Array {
-    if (this.#rootfsPersistentImageBinding !== null) {
-      return hexToBytes(this.#rootfsPersistentImageBinding.identitySha256);
-    }
-    const read = this.#rootfsImageRead;
-    if (read === null) throw new Error("no rootfs image to identify");
-    return digestOverlayStoragePrefix(this.overlaySealCodec(), {
-      readExactAt(offset, output) {
-        for (let done = 0; done < output.length;) {
-          const count = read(Number(offset) + done, output.subarray(done));
-          if (count <= 0) throw new KernelScratchError("Reading the rootfs image failed", count < 0 ? -count : ERRNO.EIO);
-          done += count;
-        }
-      },
-    }, this.#rootfsImageLength);
-  }
-
-  createLiveKifsCompactor(
-    active: SavedKifsGeneration, files: OverlayGenerationFiles,
-    onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
-    onError: (error: unknown) => void,
-  ) {
-    return liveKifsCompactor(active, files, this, onGeneration, onError);
-  }
-
-  kifsCompactionNeeded(): boolean {
-    let result = false;
-    this.#runImmediateKernelEntry("check KIFS compaction", entry => {
-      const needed = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_kifs_compaction_needed;
-      if (typeof needed !== "function") throw new Error("kernel lacks KIFS compaction support");
-      const status = needed();
-      if (status < 0) throw new KernelScratchError("KIFS compaction check failed", -status);
-      result = status === 1;
-    });
-    return result;
-  }
-
-  prepareKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
-    const words = sha256Words(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(target, observed));
-    try {
-      let status: number = -ERRNO.EIO;
-      this.#runImmediateKernelEntry("prepare KIFS handoff", entry => {
-        const prepare = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_prepare_kifs_handoff;
-        if (typeof prepare !== "function") throw new Error("kernel lacks KIFS generation handoff");
-        status = prepare(...words);
-      });
-      if (observed.failure !== null) throw observed.failure.cause;
-      if (status !== 0) throw new KernelScratchError("KIFS compaction preparation failed", -status);
-    } finally { this.#kernel.setPersistentOverlayTargetStorage(null); }
-  }
-
-  cancelKifsHandoff(): void {
-    this.#runImmediateKernelEntry("cancel KIFS handoff", entry => {
-      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_cancel_kifs_handoff;
-      if (typeof cancel !== "function") throw new Error("kernel lacks KIFS generation handoff");
-      const status = cancel();
-      if (status !== 0) throw new KernelScratchError("KIFS handoff cancellation failed", -status);
-    });
-  }
-
-  activateKifsHandoff(target: PersistentOverlayStorage, identity: string): void {
-    const volume = this.#positionedRootfs;
-    if (volume === null) throw new Error("KIFS generation handoff requires a mounted volume");
-    const words = sha256Words(identity);
-    this.#runImmediateKernelEntry("activate KIFS handoff", entry => {
-      const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_handoff;
-      if (typeof activate !== "function") throw new Error("kernel lacks KIFS generation handoff");
-      this.#kernel.setPersistentOverlayStorage(target);
-      const status = activate();
-      if (status !== 0) throw new KernelScratchError("KIFS handoff activation failed", -status);
-      this.#positionedRootfs = { ...volume, storage: target, identity: words };
-    });
-  }
-
-  /** The generation owner publishes and confirms authority synchronously.
-   * It retains both pairs on an uncertain publication and retires the old
-   * pair only after this call succeeds. */
-  rotateKifsJournal(
-    checkpoint: PersistentOverlayStorage, journal: PersistentOverlayStorage,
-    identity: string, publish: () => true,
-  ): void {
-    const volume = this.#positionedRootfs;
-    if (!volume?.journal) throw new Error("KIFS journal handoff requires a journaled mount");
-    const identityWords = sha256Words(identity);
-    const observed = { failure: null as { cause: unknown } | null };
-    const check = (status: number, operation: string): void => {
-      if (observed.failure !== null) throw observed.failure.cause;
-      if (status !== 0) throw new KernelScratchError(`${operation} (errno ${-status})`, -status);
-    };
-    let publishing = false;
-    let prepared = false;
-    try {
-      let preparation: number = -ENOSYS;
-      this.#runImmediateKernelEntry("prepare KIFS journal handoff", entry => {
-        const exports = this.#kernelInstanceForEntry(entry).exports;
-        const prepareCheckpoint = exports.kernel_rootfs_prepare_kifs_journal_checkpoint;
-        const prepareLog = exports.kernel_rootfs_prepare_kifs_journal_log;
-        const cancel = exports.kernel_rootfs_cancel_kifs_journal_handoff;
-        const activate = exports.kernel_rootfs_activate_kifs_journal_handoff;
-        if (typeof prepareCheckpoint !== "function" || typeof prepareLog !== "function"
-          || typeof cancel !== "function" || typeof activate !== "function") {
-          return;
-        }
-        try {
-          // 2026-11-30: Keep both active handles available for recovery.
-          // The spare slot serves each inert successor file in turn.
-          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(checkpoint, observed));
-          preparation = prepareCheckpoint(...identityWords);
-          prepared = preparation === 0;
-          if (!prepared || observed.failure !== null) return;
-          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(journal, observed));
-          preparation = prepareLog();
-        } finally {
-          this.#kernel.setPersistentOverlayTargetStorage(null);
-        }
-      });
-      check(preparation, "KIFS journal handoff preparation failed");
-      // 2026-11-30: Publication can use the kernel's activation codec in
-      // its own entry. Keep the whole sequence in this synchronous turn.
-      publishing = true;
-      if (publish() !== true) throw new Error("KIFS journal authority was not acknowledged");
-      let activation: number = -ENOSYS;
-      this.#runImmediateKernelEntry("activate KIFS journal handoff", entry => {
-        const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_journal_handoff;
-        if (typeof activate !== "function") return;
-        this.#kernel.setPersistentOverlayStorage(checkpoint);
-        this.#kernel.setPersistentOverlayCompactionStorage(journal);
-        activation = activate();
-      });
-      check(activation, "KIFS journal activation failed");
-      this.#positionedRootfs = {
-        ...volume, storage: checkpoint, identity: identityWords,
-        journal: { storage: journal, initialize: false },
-      };
-    } catch (error) {
-      if (!publishing && prepared) {
-        try {
-          let status: number = -ENOSYS;
-          this.#runImmediateKernelEntry("cancel KIFS journal handoff", entry => {
-            const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_cancel_kifs_journal_handoff;
-            if (typeof cancel === "function") status = cancel();
-          });
-          if (status !== 0) throw new KernelScratchError("KIFS journal cancellation failed", -status);
-        } catch (cancelError) {
-          const failed = new AggregateError([error, cancelError], "KIFS journal cancellation failed");
-          this.failPersistenceWriter(failed);
-          throw failed;
-        }
-      }
-      if (publishing) this.failPersistenceWriter(new Error("KIFS journal publication is unconfirmed", { cause: error }));
-      throw error;
-    }
-  }
-
   prepareRootfsPersistenceCompaction(target: PersistentOverlayStorage): void {
     if (this.#preparedOverlayImportSlot !== null) throw new Error("rootfs persistence compaction is already prepared");
     const targetSlot = this.#freePersistentOverlaySlot();
@@ -6310,7 +6317,6 @@ export class CentralizedKernelWorker {
   #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
-    this.#rootfsChecksum = undefined;
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     const resolution = this.#rootfsResolution;
@@ -6320,27 +6326,113 @@ export class CentralizedKernelWorker {
     const memory = this.#kernelMemory;
     if (memory === null) return;
 
-    const setNow = instance.exports.kernel_set_rootfs_now as
-      | ((secLo: number, secHi: number, nsec: number) => number)
-      | undefined;
-    const alloc = instance.exports.kernel_alloc_scratch as
-      | ((size: number) => KernelPointer)
-      | undefined;
     const enable = instance.exports.kernel_set_rootfs_enabled as
       | ((enabled: number) => number)
       | undefined;
     const loadImage = instance.exports.kernel_rootfs_load_image as
       | ((lenLo: number, lenHi: number) => number)
       | undefined;
+    if (typeof enable !== "function" || typeof loadImage !== "function") {
+      throw new Error("kernel wasm is missing the rootfs overlay exports required to own `/`");
+    }
+    const refused = this.#configureRootfs(instance);
+    if (refused !== undefined) return refused;
+
+    // The image byte window is installed FIRST, because
+    // `kernel_rootfs_load_image` calls straight back out through it.
+    if (imageRead !== null) {
+      this.#kernel.setRootfsImageProvider((offset, dest) => {
+        const start = Number(offset);
+        if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
+        if (start >= imageLength) return 0; // end of image
+        return imageRead(start, dest);
+      });
+    }
+    const imageLenLo = imageLength >>> 0;
+    const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
+    let loaded: number;
+    const binding = this.#rootfsPersistentImageBinding;
+    if (volume !== null) {
+      this.#kernel.setPersistentOverlayStorage(volume.storage);
+      const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
+        ((...identity: number[]) => number) | undefined;
+      if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
+      loaded = mountVolume(...volume.identity);
+      if (loaded < 0) {
+        this.#kernel.setPersistentOverlayStorage(null);
+        return refusedVolume(-loaded);
+      }
+    } else if (binding === null) {
+      const integrity = this.#rootfsImageIntegrity;
+      if (integrity !== null) {
+        const checkImage = instance.exports.kernel_rootfs_check_image as
+          ((...args: number[]) => number) | undefined;
+        if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
+        const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
+          sha256Words(integrity.imageSha256);
+        const intact = integrity.length !== imageLength ? 0
+          : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
+        if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
+        if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
+      }
+      loaded = loadImage(imageLenLo, imageLenHi);
+    } else {
+      const loadPersistentImage = instance.exports.kernel_rootfs_load_persistent_image as
+        ((...args: number[]) => number) | undefined;
+      if (typeof loadPersistentImage !== "function") {
+        return new Error("kernel lacks demand-verified persistent image support");
+      }
+      const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
+        sha256Words(binding.identitySha256);
+      const dataCachePages = binding.dataCachePages;
+      const indexCachePages = binding.indexCachePages;
+      loaded = loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages);
+    }
+    if (loaded < 0) {
+      // `-EINVAL` here is most often a stale image: one whose body declares no
+      // `SDEF` deferred-file section, which the kernel refuses rather than
+      // reading best-effort into a tree where every deferred file reports
+      // size 0, or one that still carries the retired `KLZY` section. Say
+      // so, because "rebuild the image" is the fix and a bare errno is not a
+      // hint. Every other code is a real image or transport defect.
+      const hint = loaded === -ERRNO.ENOMEM
+        ? `; rootfs metadata budget is ${selectRootfsMetadataBytes(this.config.rootfsMetadataBytes, this.config.kernelMaxPages)} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
+        : loaded === -ERRNO.EINVAL
+          ? binding === null
+            ? "; an image without SDEF, or with the retired KLZY section, must be rebuilt"
+            : "; persistent base format, geometry or verified metadata is invalid"
+          : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
+          : "";
+      return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
+    }
+    // Publish the `/` mount's set-ID policy before enabling authority. A kernel
+    // that predates the export keeps its built-in default (set-ID honoring),
+    // visible as the real behavior it is rather than silently patched. Only a
+    // `nosuid` mount needs the call; the honoring default matches the kernel's.
+    const setNosuid = instance.exports.kernel_set_rootfs_nosuid as
+      | ((nosuid: number) => number)
+      | undefined;
+    if (typeof setNosuid === "function") {
+      setNosuid(this.#rootfsNosuid ? 1 : 0);
+    }
+    enable(1);
+    this.#adoptRootfs(instance);
+
+    // The positioned reader remains installed for image-backed files and
+    // the fixed-persistence digest of the complete container.
+  }
+
+  /** What the kernel needs before it mounts any `/`. */
+  #configureRootfs(instance: WebAssembly.Instance): Error | undefined {
+    const setNow = instance.exports.kernel_set_rootfs_now as
+      | ((secLo: number, secHi: number, nsec: number) => number)
+      | undefined;
     const setMetadataBudget = instance.exports.kernel_rootfs_set_metadata_budget_bytes as
       | ((limit: number) => number)
       | undefined;
     if (
       typeof setNow !== "function" ||
-      typeof alloc !== "function" ||
-      typeof enable !== "function" ||
-      typeof setMetadataBudget !== "function" ||
-      typeof loadImage !== "function"
+      typeof setMetadataBudget !== "function"
     ) {
       throw new Error(
         "kernel wasm is missing the rootfs overlay exports required to own `/`",
@@ -6376,119 +6468,20 @@ export class CentralizedKernelWorker {
     const rootfsNowSecHi = Math.floor(nowSec / 0x1_0000_0000);
     const rootfsNowNsec = (nowMs % 1000) * 1_000_000;
     setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec);
+    const resolution = this.#rootfsResolution;
+    if (resolution !== null) this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
+  }
 
-    // The image byte window is installed FIRST, because
-    // `kernel_rootfs_load_image` calls straight back out through it.
-    if (imageRead !== null) {
-      this.#kernel.setRootfsImageProvider((offset, dest) => {
-        const start = Number(offset);
-        if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
-        if (start >= imageLength) return 0; // end of image
-        return imageRead(start, dest);
-      });
-    }
-    const imageLenLo = imageLength >>> 0;
-    const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
-    let loaded: number;
-    const binding = this.#rootfsPersistentImageBinding;
-    if (volume !== null) {
-      this.#kernel.setPersistentOverlayStorage(volume.storage);
-      if (volume.journal !== undefined) {
-        const mountJournal = instance.exports.kernel_rootfs_mount_kifs_v3_journaled;
-        if (typeof mountJournal !== "function") return new Error("kernel lacks KIFS v3 journal support");
-        const initialize = volume.journal.initialize ? 1 : 0;
-        const words = volume.identity;
-        // 2026-11-30: The two handles use existing positioned callbacks so
-        // the kernel owns order, admission, checksums and replay on every host.
-        this.#kernel.setPersistentOverlayCompactionStorage(volume.journal.storage);
-        loaded = mountJournal(initialize, ...words);
-      } else {
-        const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
-          ((...identity: number[]) => number) | undefined;
-        if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
-        loaded = mountVolume(...volume.identity);
-      }
-      if (loaded < 0) {
-        this.#kernel.setPersistentOverlayStorage(null);
-        if (volume.journal !== undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
-        const reason = -loaded === ERRNO.EOPNOTSUPP
-          ? "the volume uses the retired SHA-256 format from a development build"
-          : -loaded === ERRNO.EPROTO ? OTHER_ABI_IMAGE
-          : `errno ${-loaded}`;
-        return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno: -loaded });
-      }
-      // 2026-12-01: Carry the admitted disk policy from Rust to the owner
-      // so generation publication needs no separate read of the volume.
-      // Every admitted KIFS v3 volume is CRC32C (1).
-      this.#rootfsChecksum = loaded === 1 ? "crc32c" : undefined;
-    } else if (binding === null) {
-      const integrity = this.#rootfsImageIntegrity;
-      if (integrity !== null) {
-        const checkImage = instance.exports.kernel_rootfs_check_image as
-          ((...args: number[]) => number) | undefined;
-        if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
-        const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-          sha256Words(integrity.imageSha256);
-        const intact = integrity.length !== imageLength ? 0
-          : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
-        if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
-        if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
-      }
-      loaded = loadImage(imageLenLo, imageLenHi);
-    } else {
-      const loadPersistentImage = instance.exports.kernel_rootfs_load_persistent_image as
-        ((...args: number[]) => number) | undefined;
-      if (typeof loadPersistentImage !== "function") {
-        return new Error("kernel lacks demand-verified persistent image support");
-      }
-      const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-        sha256Words(binding.identitySha256);
-      const dataCachePages = binding.dataCachePages;
-      const indexCachePages = binding.indexCachePages;
-      loaded = loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages);
-    }
-    if (loaded < 0) {
-      // `-EINVAL` here is most often a stale image: one whose body declares no
-      // `SDEF` deferred-file section, which the kernel refuses rather than
-      // reading best-effort into a tree where every deferred file reports
-      // size 0, or one that still carries the retired `KLZY` section. Say
-      // so, because "rebuild the image" is the fix and a bare errno is not a
-      // hint. Every other code is a real image or transport defect.
-      const hint = loaded === -ERRNO.ENOMEM
-        ? `; rootfs metadata budget is ${metadataBudgetBytes} bytes (kernel ceiling is ${this.config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES} pages)`
-        : loaded === -ERRNO.EINVAL
-          ? binding === null
-            ? "; an image without SDEF, or with the retired KLZY section, must be rebuilt"
-            : "; persistent base format, geometry or verified metadata is invalid"
-          : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
-          : "";
-      return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
-    }
-    if (resolution !== null) {
-      this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
-    }
-    // Publish the `/` mount's set-ID policy before enabling authority. A kernel
-    // that predates the export keeps its built-in default (set-ID honoring),
-    // visible as the real behavior it is rather than silently patched. Only a
-    // `nosuid` mount needs the call; the honoring default matches the kernel's.
-    const setNosuid = instance.exports.kernel_set_rootfs_nosuid as
-      | ((nosuid: number) => number)
-      | undefined;
-    if (typeof setNosuid === "function") {
-      setNosuid(this.#rootfsNosuid ? 1 : 0);
-    }
-    enable(1);
-    const rootfsFormatVersion = instance.exports.kernel_rootfs_format_version;
+  /** Ask what the kernel mounted. */
+  #adoptRootfs({ exports }: WebAssembly.Instance): void {
+    const rootfsFormatVersion = exports.kernel_rootfs_format_version;
     if (typeof rootfsFormatVersion === "function") {
       this.#rootfsFormatVersion = rootfsFormatVersion() >>> 0 || undefined;
     }
-    const supportsStatLease = instance.exports.kernel_rootfs_supports_stat_lease;
+    const supportsStatLease = exports.kernel_rootfs_supports_stat_lease;
     this.#statLeaseSupported = typeof supportsStatLease === "function"
-      && typeof instance.exports.kernel_rootfs_stat_lease === "function"
+      && typeof exports.kernel_rootfs_stat_lease === "function"
       && supportsStatLease() === 1;
-
-    // The positioned reader remains installed for image-backed files and
-    // the fixed-persistence digest of the complete container.
   }
 
   /**
@@ -6680,7 +6673,7 @@ export class CentralizedKernelWorker {
   /** The image as bytes. Nothing may run meanwhile. */
   async exportRootfsImageBytes(openTemporary: () => TemporaryImageStorage | Promise<TemporaryImageStorage>) {
     // An unsaved computer may have no place for files.
-    const file = this.#positionedRootfs === null ? memoryImageStorage() : await openTemporary();
+    const file = !this.#volumeMounted ? memoryImageStorage() : await openTemporary();
     return materializeTemporaryImage(file, storage => this.#writeRootfsImage(storage).length);
   }
 
@@ -6715,7 +6708,7 @@ export class CentralizedKernelWorker {
     if (this.#preparedOverlayImportSlot !== null) {
       throw new KernelScratchError("The computer is compacting its journal; try the export again", EAGAIN);
     }
-    const slot = this.#positionedRootfs === null ? this.#freePersistentOverlaySlot() : 1;
+    const slot = !this.#volumeMounted ? this.#freePersistentOverlaySlot() : 1;
     let storage = onProgress === undefined ? destination : reportImageWrites(destination, onProgress);
     let imageSha256 = "";
     const observed = { failure: null as { cause: unknown } | null };

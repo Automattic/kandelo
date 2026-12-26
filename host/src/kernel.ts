@@ -36,6 +36,7 @@ import type {
 } from "./types";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
+import type { DiskFiles } from "./vfs/disk-files";
 import type { RootfsResolution } from "./vfs/deferred-fetch";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
@@ -632,6 +633,12 @@ const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
   EINPROGRESS: -115,
 };
 
+/** {@link negErrno} for a file of a saved computer: no quota left is no space left. */
+export function storageErrno(error: unknown): number {
+  const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
+  return quota ? -28 : negErrno(error);
+}
+
 export function negErrno(err: unknown): number {
   if (err && typeof err === "object" && "code" in err) {
     const code = (err as { code: string | number }).code;
@@ -763,6 +770,14 @@ export interface KernelCallbacks {
   onKgpuKick?: () => void;
 }
 
+/** What the kernel's `host_disk_*` imports reach. */
+export interface DiskHost {
+  files: DiskFiles;
+  loadImage(): void;
+  note(text: string, upgrade: boolean): void;
+  done(operation: number, how: number, detail: number): void;
+}
+
 export class WasmPosixKernel {
   private config: KernelConfig;
   private io: PlatformIO;
@@ -849,6 +864,7 @@ export class WasmPosixKernel {
   #persistentOverlayStorage: PersistentOverlayStorage | null = null;
   #persistentOverlayTargetStorage: PersistentOverlayStorage | null = null;
   #persistentOverlayCompactionStorage: PersistentOverlayStorage | null = null;
+  #disk: DiskHost | null = null;
   #reportedStorageReadFailure = false;
   #reportedStorageSpaceFailure = false;
   #storageReadStaging: Uint8Array | null = null;
@@ -1040,6 +1056,15 @@ export class WasmPosixKernel {
     provider: (offset: bigint, dest: Uint8Array) => number,
   ): void {
     this.#rootfsImageProvider = provider;
+  }
+
+  /**
+   * The files behind the kernel's `host_disk_*` imports. `loadImage` serves
+   * `host_disk_load_image` on a later turn. `done` runs inside a kernel call,
+   * so it may only record.
+   */
+  setDisk(disk: DiskHost): void {
+    this.#disk = disk;
   }
 
   setPersistentOverlayStorage(storage: PersistentOverlayStorage | null): void {
@@ -1986,6 +2011,61 @@ export class WasmPosixKernel {
           } catch {
             return -14; // EFAULT
           }
+        },
+        host_disk_open: (request: number, namePtr: KernelPointer, nameLen: number, create: number): void => {
+          this.#requireDisk().files.open(request, this.#readComponentFromMemory(namePtr, nameLen), create !== 0);
+        },
+        host_disk_remove: (request: number, namePtr: KernelPointer, nameLen: number): void => {
+          this.#requireDisk().files.remove(request, this.#readComponentFromMemory(namePtr, nameLen));
+        },
+        host_disk_list: (request: number): void => {
+          this.#requireDisk().files.list(request);
+        },
+        host_disk_load_image: (request: number): void => {
+          const { files, loadImage } = this.#requireDisk();
+          files.ask(request, () => { loadImage(); return 0; });
+        },
+        host_disk_len: (handle: number): bigint => {
+          try { return BigInt(this.#requireDisk().files.file(handle).len()); }
+          catch (error) { return BigInt(this.#diskErrno("read", error)); }
+        },
+        host_disk_read: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
+          try {
+            const destination = this.#rustLentKernelDestination(ptr, len, "host_disk_read destination");
+            return this.#readOverlayIntoDestination("disk", this.#requireDisk().files.file(handle), offset, destination);
+          } catch (error) {
+            this.#reportStorageReadFailure("disk read", offset, len, error);
+            return this.#diskErrno("read", error);
+          }
+        },
+        host_disk_write: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
+          try { this.#requireDisk().files.file(handle).writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
+          catch (error) { return this.#diskErrno("write", error); }
+        },
+        host_disk_flush: (handle: number): number => {
+          try { this.#requireDisk().files.file(handle).flush(); return 0; }
+          catch (error) { return this.#diskErrno("flush", error); }
+        },
+        host_disk_truncate: (handle: number, length: bigint): number => {
+          try { this.#requireDisk().files.file(handle).truncate(length); return 0; }
+          catch (error) { return this.#diskErrno("truncate", error); }
+        },
+        host_disk_close: (handle: number): void => {
+          // The storage close ledger remembers a file that did not close.
+          try { this.#requireDisk().files.close(handle); }
+          catch (error) { console.error("A disk file could not be closed", error); }
+        },
+        host_disk_flush_names: (): number => {
+          try { this.#requireDisk().files.flushNames(); return 0; }
+          catch (error) { return this.#diskErrno("flush", error); }
+        },
+        host_disk_note: (upgrade: number, textPtr: KernelPointer, textLen: number): void => {
+          const text = this.#readComponentFromMemory(textPtr, textLen);
+          try { this.#requireDisk().note(text, upgrade !== 0); }
+          catch (error) { console.error("A disk message could not be delivered", text, error); }
+        },
+        host_disk_done: (operation: number, how: number, detail: number): void => {
+          this.#requireDisk().done(operation, how, detail);
         },
         host_overlay_len: (): bigint => {
           const storage = this.#persistentOverlayStorage;
@@ -3191,8 +3271,7 @@ export class WasmPosixKernel {
   }
 
   #persistentWriteErrno(operation: string, error: unknown): number {
-    const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
-    const status = quota ? -28 : negErrno(error);
+    const status = storageErrno(error);
     if (status === -28 && !this.#reportedStorageSpaceFailure) {
       this.#reportedStorageSpaceFailure = true;
       const message = `Host storage refused a filesystem ${operation} because its available space or quota was exhausted.`;
@@ -3202,6 +3281,17 @@ export class WasmPosixKernel {
       } catch { /* Keep the original storage errno if a diagnostic sink fails. */ }
     }
     return status;
+  }
+
+  #requireDisk(): DiskHost {
+    if (this.#disk === null) throw new Error("the kernel has no saved computer");
+    return this.#disk;
+  }
+
+  /** The kernel gets an errno. What happened stays with the files, for people. */
+  #diskErrno(operation: string, error: unknown): number {
+    if (this.#disk !== null) this.#disk.files.failure = error;
+    return operation === "read" ? negErrno(error) : this.#persistentWriteErrno(operation, error);
   }
 
   #readOverlayIntoDestination(stage: string, storage: PersistentOverlayStorage, offset: bigint, destination: RustLentKernelDestination): number {

@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
@@ -94,3 +94,25 @@ if [ "$status" -ne 0 ] || [ "$(cat "$work/shared/from-host")" != $'host\nguest' 
     exit 1
 fi
 echo "Wasmtime guest read and wrote a directory of this machine"
+mkdir "$work/saved"
+expected='kandelo'
+for round in one two three four; do
+    compact=()
+    if [ "$round" = two ]; then compact=(--compact); fi
+    status=0
+    "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+        --saved-computer "$work/saved" ${compact[@]+"${compact[@]}"} -- saved-guest "$round" \
+        > "$work/stdout" || status=$?
+    slot=g1
+    if [ "$round" = one ]; then slot=g0; fi
+    if [ "$status" -ne 0 ] || [ "$(cat "$work/stdout")" != "$expected" ] || \
+        { [ "$round" != two ] && [ ! -f "$work/saved/$slot.volume" ]; } || \
+        [ "$(cd "$work/saved" && echo *.volume | wc -w)" -ne 1 ]; then
+        echo "Wasmtime saved computer was not right in round $round (status $status)" >&2
+        cat "$work/stdout" >&2
+        ls -l "$work/saved" >&2
+        exit 1
+    fi
+    expected="$expected"$'\n'"$round"
+done
+echo "Wasmtime guest found its changes on the saved computer, also after it was compacted"

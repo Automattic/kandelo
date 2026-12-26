@@ -148,6 +148,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_clipboard_guest_read",
   "kernel_clipboard_stage",
   "kernel_dequeue_signal",
+  "kernel_disk_name",
   "kernel_drain_audio",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
@@ -405,6 +406,9 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_rootfs_storage_digest":
       // the slot at arg 0, the digest out at arg 1.
       return REQUIRED_POINTER_1;
+    case "kernel_disk_name":
+      // request at arg 0, the name at arg 1.
+      return REQUIRED_POINTER_1;
     case "kernel_resolve_data":
       // request at arg 0, the resolved bytes at arg 1.
       return REQUIRED_POINTER_1;
@@ -592,6 +596,7 @@ function isKernelScratchExportName(
     case "kernel_pty_master_write":
     case "kernel_read_proc_maps":
     case "kernel_recv":
+    case "kernel_disk_name":
     case "kernel_resolve_data":
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":

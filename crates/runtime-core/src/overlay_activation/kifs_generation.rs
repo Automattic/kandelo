@@ -7,7 +7,7 @@ use super::{ActivationRecord, Checksum, WIRE_BYTES, from_wire, next_activation, 
 use crate::kifs_v3::checksum;
 use wasm_posix_shared::Errno;
 
-const SEAL_BYTES: usize = 136;
+pub(crate) const SEAL_BYTES: usize = 136;
 // Seal version 1 and receipt revision 1 named SHA-256 KIFS volumes, which
 // only development builds made from 2026-11-27 to 2026-12-03 wrote.
 const RETIRED_SHA256_SEAL: u32 = 1;
@@ -48,7 +48,35 @@ fn seal_format(seal: &[u8]) -> Result<Checksum, Errno> {
     }
 }
 
-fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord), Errno> {
+/// The seal of the generation after `source`. `journaled` binds the need for a
+/// redo journal to it: older readers can select its record and refuse to mount.
+pub(crate) fn seal(source: &ActivationRecord, nonce: &[u8; 32], journaled: bool) -> [u8; SEAL_BYTES] {
+    let version = match (source.checksum, journaled) {
+        (Checksum::Sha256, false) => FROM_SHA,
+        (Checksum::Crc32c, false) => FROM_CRC,
+        (Checksum::Sha256, true) => JOURNALED_FROM_SHA,
+        (Checksum::Crc32c, true) => JOURNALED_FROM_CRC,
+    };
+    let mut out = [0; SEAL_BYTES];
+    out[..4].copy_from_slice(b"KIFG");
+    out[4..8].copy_from_slice(&version.to_le_bytes());
+    out[8..16].copy_from_slice(&target_slot(source).to_le_bytes());
+    out[16..24].copy_from_slice(&source.sequence.to_le_bytes());
+    out[24..32].copy_from_slice(&source.generation.to_le_bytes());
+    out[32..40].copy_from_slice(&source.slot.map_or(0, |slot| slot + 1).to_le_bytes());
+    out[40..72].copy_from_slice(&source.base_digest);
+    out[72..104].copy_from_slice(&source.seal_digest);
+    out[104..].copy_from_slice(nonce);
+    out
+}
+
+/// Whether a disk with this seal needs its redo journal.
+pub(crate) fn journaled(seal: &[u8; SEAL_BYTES]) -> bool {
+    matches!(u32::from_le_bytes(seal[4..8].try_into().unwrap()), JOURNALED_FROM_SHA | JOURNALED_FROM_CRC)
+}
+
+/// The generation before a seal, and the one it seals.
+pub(crate) fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord), Errno> {
     let previous_checksum = seal_format(seal)?;
     let source = ActivationRecord {
         sequence: read_u64(seal, 16),
@@ -83,6 +111,18 @@ fn retirement_binding(receipt: &[u8]) -> Result<[u8; 32], Errno> {
     Ok(binding(receipt, &receipt[8..40]))
 }
 
+/// The digests of the older journal, and of its index if it had one, that
+/// `receipt` allows to be removed. `EIO` when it is not the receipt that the
+/// seal of `active` names.
+pub(crate) fn retired_digests<'a>(
+    active: &ActivationRecord, seal: &[u8], receipt: &'a [u8],
+) -> Result<&'a [u8], Errno> {
+    if lineage(seal)?.1 != *active || retirement_binding(receipt)?[..] != seal[104..] {
+        return Err(Errno::EIO);
+    }
+    Ok(&receipt[40..])
+}
+
 pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
     // KIFR carries fresh entropy and the digests of the complete legacy
     // predecessor journal and optional index. KIFG binds the receipt
@@ -109,26 +149,14 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
         26 => {
             // A legacy predecessor names its CRC32C successor explicitly
             // (`[1]`); the retired SHA-256 successor had no marker.
-            let version = match (authority.checksum, payload.get(32..)) {
-                (Checksum::Sha256, Some([1])) => FROM_SHA,
-                (Checksum::Crc32c, Some([])) => FROM_CRC,
-                // 2026-12-02: Bind replay support to the selected seal.
-                // Older readers can select its control and refuse the mount.
-                (Checksum::Sha256, Some([2])) => JOURNALED_FROM_SHA,
-                (Checksum::Crc32c, Some([2])) => JOURNALED_FROM_CRC,
+            let journaled = match (authority.checksum, payload.get(32..)) {
+                (Checksum::Sha256, Some([1])) | (Checksum::Crc32c, Some([])) => false,
+                (_, Some([2])) => true,
                 _ => return Err(Errno::EINVAL),
             };
             if output.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
-            let out = &mut output[..SEAL_BYTES];
-            out[..4].copy_from_slice(b"KIFG");
-            out[4..8].copy_from_slice(&version.to_le_bytes());
-            out[8..16].copy_from_slice(&target_slot(&authority).to_le_bytes());
-            out[16..24].copy_from_slice(&authority.sequence.to_le_bytes());
-            out[24..32].copy_from_slice(&authority.generation.to_le_bytes());
-            out[32..40].copy_from_slice(&authority.slot.map_or(0, |slot| slot + 1).to_le_bytes());
-            out[40..72].copy_from_slice(&authority.base_digest);
-            out[72..104].copy_from_slice(&authority.seal_digest);
-            out[104..].copy_from_slice(&payload[..32]);
+            let nonce = payload[..32].try_into().unwrap();
+            output[..SEAL_BYTES].copy_from_slice(&seal(&authority, nonce, journaled));
             Ok(SEAL_BYTES)
         }
         27 | 28 => {
@@ -140,8 +168,7 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
                 _ => return Err(Errno::EIO),
             };
             output[..WIRE_BYTES].copy_from_slice(&to_wire(&record));
-            let version = u32::from_le_bytes(payload[4..8].try_into().unwrap());
-            if op == 27 && matches!(version, JOURNALED_FROM_SHA | JOURNALED_FROM_CRC) {
+            if op == 27 && journaled(payload.try_into().map_err(|_| Errno::EIO)?) {
                 let flags = u32::from_le_bytes(output[28..32].try_into().unwrap());
                 output[28..32].copy_from_slice(&(flags | REQUIRED_JOURNAL).to_le_bytes());
             }
@@ -150,12 +177,7 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
         30 => {
             if payload.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
             let (seal, receipt) = payload.split_at(SEAL_BYTES);
-            if lineage(seal)?.1 != authority
-                || retirement_binding(receipt)?[..] != seal[104..]
-            {
-                return Err(Errno::EIO);
-            }
-            let digests = &receipt[40..];
+            let digests = retired_digests(&authority, seal, receipt)?;
             if output.len() < digests.len() { return Err(Errno::EINVAL); }
             output[..digests.len()].copy_from_slice(digests);
             Ok(digests.len())

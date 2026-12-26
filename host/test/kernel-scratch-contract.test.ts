@@ -1045,19 +1045,19 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.convertUnindexedRootfsPersistence::kernel-pointer-export-bypass::convert()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setJournalBudget(journalBudgetBytes)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setJournalBudget(journalBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::supportsStatLease()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::rootfsFormatVersion()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::rootfsFormatVersion()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsJournalStateMemory::kernel-export-direct-use::used()",
@@ -1489,48 +1489,32 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(...volume.identity)",
   ),
-  // Journal control passes only the initialization flag and copied identity
-  // words. Mount and handoff move file bytes through the positioned storage
-  // imports, which retain custody of the checkpoint and redo handles.
+  // A saved computer's exports take flags, a digest's words, a request number
+  // and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountJournal(initialize, ...words)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedDisk::kernel-export-direct-use::open(flags, ...base)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedDisk::kernel-export-direct-use::reply(request, answer)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.compactSavedDisk::kernel-export-direct-use::compact()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.startRootfsWriteback::kernel-export-direct-use::maintain()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.initializeSavedKifsJournal::kernel-export-direct-use::initialize(...words)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.installRootfsImage::kernel-export-direct-use::install(...words)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareCheckpoint(...identityWords)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareLog()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::activate()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::cancel()",
   ),
   // The image export takes a storage slot and a flag. Its bytes cross only the
   // positioned-storage imports.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(slot, portable ? 1 : 0)",
   ),
-  // Generation handoff uses scalar status, identity words and positioned I/O.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kifsCompactionNeeded::kernel-export-direct-use::needed()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareKifsHandoff::kernel-export-direct-use::prepare(...words)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.activateKifsHandoff::kernel-export-direct-use::activate()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.cancelKifsHandoff::kernel-export-direct-use::cancel()",
-  ),
+  // An upgrade uses scalar status, identity words and positioned I/O.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stageSavedKifsV3::kernel-export-direct-use::stage(targetSlot, profile, ...words)",
   ),
@@ -2975,6 +2959,11 @@ const auditAllowances: AuditAllowance[] = [
   },
 
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_disk_read destination")',
+    disposition: "rust-lent",
+    why: "The disk file read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_overlay_read destination")',
     disposition: "rust-lent",
     why: "The active journal read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
@@ -3141,7 +3130,7 @@ const auditAllowances: AuditAllowance[] = [
   },
   // The rootfs and tmpfs boot path passes control scalars only.
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
     disposition: "kernel-control",
     why: "kernel_set_rootfs_now receives only host clock control scalars (seconds high/low and nanoseconds); it borrows no kernel-memory pointer.",
   },

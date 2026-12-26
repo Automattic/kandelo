@@ -123,6 +123,7 @@ pub mod pty;
 pub mod resolved;
 pub mod rootfs;
 mod rootfs_image;
+pub mod saved_computer;
 mod verified_read_cache;
 pub mod scratch_alloc;
 pub mod sdef;

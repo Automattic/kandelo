@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { StorageCloseLedger } from "../storage-close-ledger";
 import { translateOpenFlags } from "./host-directories";
+import type { DiskDirectory } from "./disk-files";
 import { OverlayStorageFile, type OverlayStorageBackend } from "./overlay-storage";
 
 /**
@@ -41,4 +42,27 @@ export function openNodeOverlayStorage(
   ledger?: StorageCloseLedger,
 ): OverlayStorageFile {
   return OverlayStorageFile.open(nodeStorage(directory), name, create, true, ledger);
+}
+
+/** The files of the saved computer at `path`: its first journal is `path`, and every other file `path.<name>`. */
+export function nodeDiskDirectory(path: string, ledger?: StorageCloseLedger): DiskDirectory {
+  const directory = dirname(path);
+  const file = (name: string) => name === "journal" ? basename(path) : `${basename(path)}.${name}`;
+  return {
+    *list() {
+      const prefix = `${basename(path)}.`;
+      for (const name of fs.readdirSync(directory)) {
+        if (name.startsWith(prefix)) yield name.slice(prefix.length);
+      }
+    },
+    async open(name, create) {
+      if (!create && !fs.existsSync(join(directory, file(name)))) return null;
+      return openNodeOverlayStorage(directory, file(name), create, ledger);
+    },
+    async remove(name) {
+      fs.rmSync(join(directory, file(name)), { force: true });
+    },
+    flushNames: process.platform === "linux" || process.platform === "darwin"
+      ? () => nodeStorage(directory).flushDirectory() : undefined,
+  };
 }

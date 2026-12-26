@@ -58,15 +58,15 @@ try {
       throw new Error("paused storage owner resumed");
     }
   };
+  const fileName = (name: string) => name.includes(".") ? name : `legacy.${name}`;
   const result = await runUpgradeOwner(worker, {
-    activationCodec: worker.overlayActivationCodec(), sealCodec: worker.overlaySealCodec(),
-    flushDirectory: process.platform === "linux" || process.platform === "darwin" ? () => {
+    flushNames: process.platform === "linux" || process.platform === "darwin" ? () => {
       backend.flushDirectory();
       if (traceStorage) trace.push({ kind: "directory-flush" });
     } : undefined,
-    listSlots: () => readdirSync(directory).flatMap(name => /^(g[0-9]+)\.(?:journal|index|seal)$/.exec(name)?.[1] ?? []),
-    open: async (slot, kind, create) => {
-      const name = `${slot}.${kind}`;
+    list: () => readdirSync(directory).map(name => name.replace(/^legacy\./, "")),
+    open: async (entry, create) => {
+      const name = fileName(entry);
       const exists = existsSync(join(directory, name));
       if (!create && !exists) return null;
       const storage = orderAddon === undefined
@@ -76,8 +76,8 @@ try {
       if (!exists) trace.push({ kind: "create", file: name });
       return recordStorage(storage, name, trace);
     },
-    remove: async (slot, kind) => {
-      const name = `${slot}.${kind}`;
+    remove: async entry => {
+      const name = fileName(entry);
       const path = join(directory, name);
       const existed = traceStorage && existsSync(path);
       rmSync(path, { force: true });

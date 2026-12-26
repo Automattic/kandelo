@@ -16,7 +16,8 @@ for (const damage of ["magic", "version", "checksum", "short"] as const) {
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/persistence-overwrite", readFileSync(persistenceOverwriteProgramPath), 0o755);
     filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-    const image = await filesystem.saveImage();
+    // The older format: only its computers keep a journal.
+    const image = await filesystem.exportContainer();
     const kernelUrl = new URL("/header-policy-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/header-policy-image.vfs", baseURL).href;
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
@@ -89,7 +90,8 @@ for (const mode of ["fixed", "resizable"] as const) {
       filesystem.mkdir("/bin", 0o755);
       filesystem.writeFile("/bin/persistence-overwrite", readFileSync(persistenceOverwriteProgramPath), 0o755);
       filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
-      const image = await filesystem.saveImage();
+      // The older format: only its computers keep a journal.
+      const image = await filesystem.exportContainer();
       const kernelUrl = new URL("/activation-kernel.wasm", baseURL).href;
       const imageUrl = new URL("/activation-image.vfs", baseURL).href;
       await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));

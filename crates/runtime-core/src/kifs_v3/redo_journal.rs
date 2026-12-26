@@ -11,7 +11,7 @@ use wasm_posix_shared::Errno;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
 
 mod live;
-pub(crate) use live::{open_frozen_checkpoint, rebind_frozen_checkpoint};
+pub(crate) use live::open_frozen_checkpoint;
 
 // Revision 1 (`KIFSWAL\x01`) belonged to the retired SHA-256 volumes, which
 // are refused before their journal is opened.
@@ -229,11 +229,6 @@ impl<S: PositionedStorage> RedoJournal<S> {
         // 2026-11-30: Signal the owner before the 4 MiB log fills, so it
         // can rotate during maintenance while a small write can still fit.
         self.committed.end + self.pending.len() as u64 >= BATCH_LIMIT as u64
-    }
-
-    /// The generation owner has moved the same log to its active handle.
-    pub(crate) fn replace_storage(&mut self, active: S) {
-        self.storage = active;
     }
 
     /// EAGAIN asks the owner to commit a full batch or checkpoint a full log.
