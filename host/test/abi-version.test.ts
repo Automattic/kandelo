@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,

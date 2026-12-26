@@ -10,7 +10,7 @@ import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import { NodePlatformIO } from '../../src/platform/node';
+import { NodePlatformIO } from '../../src/vfs/host-fs';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';

@@ -1,10 +1,9 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { OPEN_FLAGS } from "../src/generated/abi";
-import { NodePlatformIO } from "../src/platform/node";
+import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostFileSystem } from "../src/vfs/host-fs";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { ST_NOSUID } from "../src/vfs/types";
 import { VirtualPlatformIO } from "../src/vfs/vfs";

@@ -36,7 +36,7 @@ import { join, dirname } from "node:path";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { DEFAULT_MOUNT_SPEC, type MountSpec } from "../src/vfs/default-mounts";

@@ -12,7 +12,7 @@ import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
 import { prepareChannel } from "../src/process-memory-views";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { prepareThreadSlot } from "../src/thread-slots";
 import type { ProcessLayout } from "../src/process-layout";

@@ -1,9 +1,8 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/platform/node";
+import { HostFileSystem, NodePlatformIO } from "../../src/vfs/host-fs";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
-import { HostFileSystem } from "../../src/vfs/host-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 const { imagePath, binding, kernelWasm, directory, count, budget, phase } = workerData;
