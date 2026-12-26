@@ -180,6 +180,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_handle_channel",
   "kernel_handle_channel_record",
   "kernel_handle_channel_record_complete",
+  "kernel_input_report",
   "kernel_rootfs_stat_lease",
   "kernel_handle_guest_io",
   "kernel_host_program_layout",
@@ -375,6 +376,7 @@ export function kernelScratchRequiredPointerArguments(
     // pointer.
     case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":
+    case "kernel_input_report":
     case "kernel_handle_channel":
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
@@ -618,6 +620,7 @@ function isKernelScratchExportName(
     case "kernel_syscall_history":
     case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":
+    case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_transfer_channel_execute":

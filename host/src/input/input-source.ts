@@ -1,9 +1,6 @@
 /**
- * `InputSource` — host-side abstraction over an evdev-shaped event
- * producer. `BrowserInputSource` captures
- * DOM events (keyboard + pointer + wheel) and translates them to Linux
- * evdev codes. Node has none. The host wires `dispatch` to `kernel.exports.kernel_input_event`
- * at boot, after `kernel.exports.kernel_set_input_canvas_dims`.
+ * `InputSource` — where a machine's input comes from. `BrowserInputSource`
+ * listens to a page. Node has none.
  */
 
 /** Records a single evdev-shaped event ready for kernel dispatch.
@@ -28,11 +25,12 @@ export interface MouseInputPacket {
 }
 
 export interface InputSource {
-  /** Begin capturing input. `dispatch` is called once per evdev record.
+  /** Begin capturing input. `report` takes keyboard events as they happened
+   * (`host-input.ts`), and `dispatch` one evdev record of the pointer.
    * Convention: the source emits the type-specific record (EV_KEY,
    * EV_REL, EV_ABS, …) and then an `EV_SYN(SYN_REPORT, 0)` to close
    * the logical frame — same shape Linux evdev produces. */
-  start(dispatch: (ev: InputEvent) => void): void;
+  start(dispatch: (ev: InputEvent) => void, report: (record: Uint8Array) => void): void;
 
   /** Stop capturing; remove DOM listeners or clear timers. */
   stop(): void;

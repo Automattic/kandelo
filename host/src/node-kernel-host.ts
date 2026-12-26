@@ -1055,6 +1055,11 @@ export class NodeKernelHost {
     this.sendToWorker({ type: "input_event_batch_inject", records });
   }
 
+  /** Pass events at the host's keyboard to the kernel (`input/host-input.ts`). */
+  reportInput(records: Uint8Array): void {
+    this.sendToWorker({ type: "input_report", records });
+  }
+
   /**
    * Set the absolute input producer's coordinate extent so EVIOCGABS
    * on `/dev/input/event1` reports the right `ABS_X.maximum` /
@@ -1089,6 +1094,7 @@ export class NodeKernelHost {
     this.setInputCanvasDims(dims.width, dims.height);
     source.start(
       batchBySynReport((records) => this.injectInputEventBatch(records)),
+      (records) => this.reportInput(records),
     );
   }
 

@@ -1,10 +1,8 @@
 // Touch control overlay for keyboard-driven framebuffer demos: arrow cluster
-// bottom-left, fire (LeftCtrl) bottom-right, Esc top-left. Each button sends
-// Linux MEDIUMRAW press/release bytes through the same sink as the physical
-// keyboard path in Framebuffer.tsx.
+// bottom-left, fire (LeftCtrl) bottom-right, Esc top-left. Each button is a key
+// of the machine's keyboard, named by its position (`KeyboardEvent.code`).
 
 import * as React from "react";
-import { encodeLinuxMediumRawKeyCode } from "../../../../../host/src/framebuffer/browser-controls";
 import { countUsageOnce } from "../app/usage-events";
 
 // Hold a press at least ~2 fbDOOM tics before its release; clients that latch
@@ -14,73 +12,59 @@ const KEY_HOLD_MS = 50;
 
 export const TOUCH_TAP_SLOP_PX = 10;
 
-const KEY_ESCAPE = 1;
-export const KEY_ENTER = 28;
-const KEY_LEFTCTRL = 29;
-export const KEY_SPACE = 57;
-const KEY_UP = 103;
-const KEY_LEFT = 105;
-const KEY_RIGHT = 106;
-const KEY_DOWN = 108;
-
 export interface TouchKeySink {
-  sendInput(bytes: Uint8Array): void;
+  sendKey(code: string, down: boolean): void;
 }
 
 export interface TouchKeySender {
-  press(keyCode: number): void;
-  release(keyCode: number): void;
-  tap(keyCode: number): void;
+  press(code: string): void;
+  release(code: string): void;
+  tap(code: string): void;
   releaseAll(): void;
 }
 
 export function createTouchKeySender(sink: TouchKeySink): TouchKeySender {
-  const pressedAt = new Map<number, number>();
-  const releaseTimers = new Map<number, ReturnType<typeof globalThis.setTimeout>>();
+  const pressedAt = new Map<string, number>();
+  const releaseTimers = new Map<string, ReturnType<typeof globalThis.setTimeout>>();
 
-  const emit = (keyCode: number, pressed: boolean) => {
-    const bytes = encodeLinuxMediumRawKeyCode(keyCode, pressed);
-    if (bytes) sink.sendInput(bytes);
-  };
-
-  const press = (keyCode: number) => {
-    const timer = releaseTimers.get(keyCode);
+  const press = (code: string) => {
+    const timer = releaseTimers.get(code);
     if (timer !== undefined) {
       globalThis.clearTimeout(timer);
-      releaseTimers.delete(keyCode);
-      emit(keyCode, false);
+      releaseTimers.delete(code);
+      sink.sendKey(code, false);
     }
-    if (pressedAt.has(keyCode)) return;
-    pressedAt.set(keyCode, performance.now());
-    emit(keyCode, true);
+    if (pressedAt.has(code)) return;
+    pressedAt.set(code, performance.now());
+    sink.sendKey(code, true);
   };
 
-  const release = (keyCode: number) => {
-    const at = pressedAt.get(keyCode);
+  const release = (code: string) => {
+    const at = pressedAt.get(code);
     if (at === undefined) return;
-    pressedAt.delete(keyCode);
+    pressedAt.delete(code);
     const heldMs = performance.now() - at;
     if (heldMs >= KEY_HOLD_MS) {
-      emit(keyCode, false);
+      sink.sendKey(code, false);
       return;
     }
     const timer = globalThis.setTimeout(() => {
-      releaseTimers.delete(keyCode);
-      emit(keyCode, false);
+      releaseTimers.delete(code);
+      sink.sendKey(code, false);
     }, KEY_HOLD_MS - heldMs);
-    releaseTimers.set(keyCode, timer);
+    releaseTimers.set(code, timer);
   };
 
-  const tap = (keyCode: number) => {
-    press(keyCode);
-    release(keyCode);
+  const tap = (code: string) => {
+    press(code);
+    release(code);
   };
 
   const releaseAll = () => {
     for (const timer of releaseTimers.values()) globalThis.clearTimeout(timer);
-    for (const keyCode of releaseTimers.keys()) emit(keyCode, false);
+    for (const code of releaseTimers.keys()) sink.sendKey(code, false);
     releaseTimers.clear();
-    for (const keyCode of pressedAt.keys()) emit(keyCode, false);
+    for (const code of pressedAt.keys()) sink.sendKey(code, false);
     pressedAt.clear();
   };
 
@@ -107,17 +91,17 @@ export interface TouchControlsProps {
 export const TouchControls: React.FC<TouchControlsProps> = ({ sender }) => {
   React.useEffect(() => () => sender.releaseAll(), [sender]);
 
-  const button = (keyCode: number, label: string, className: string) => (
+  const button = (code: string, label: string, className: string) => (
     <div
       className={`ktouch-btn ${className}`}
       onPointerDown={(e) => {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         countUsageOnce("touch_controls.used", "touch_controls.used");
-        sender.press(keyCode);
+        sender.press(code);
       }}
-      onPointerUp={() => sender.release(keyCode)}
-      onPointerCancel={() => sender.release(keyCode)}
+      onPointerUp={() => sender.release(code)}
+      onPointerCancel={() => sender.release(code)}
       onContextMenu={(e) => e.preventDefault()}
     >
       {label}
@@ -126,14 +110,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ sender }) => {
 
   return (
     <div className="ktouch-controls">
-      {button(KEY_ESCAPE, "MENU", "ktouch-menu")}
+      {button("Escape", "MENU", "ktouch-menu")}
       <div className="ktouch-dpad">
-        {button(KEY_UP, "▲", "ktouch-up")}
-        {button(KEY_LEFT, "◀", "ktouch-left")}
-        {button(KEY_DOWN, "▼", "ktouch-down")}
-        {button(KEY_RIGHT, "▶", "ktouch-right")}
+        {button("ArrowUp", "▲", "ktouch-up")}
+        {button("ArrowLeft", "◀", "ktouch-left")}
+        {button("ArrowDown", "▼", "ktouch-down")}
+        {button("ArrowRight", "▶", "ktouch-right")}
       </div>
-      {button(KEY_LEFTCTRL, "FIRE", "ktouch-fire")}
+      {button("ControlLeft", "FIRE", "ktouch-fire")}
     </div>
   );
 };

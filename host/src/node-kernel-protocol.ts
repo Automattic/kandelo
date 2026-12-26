@@ -348,6 +348,12 @@ export interface InputEventBatchInjectMessage {
   records: InputEvent[];
 }
 
+/** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+export interface InputReportMessage {
+  type: "input_report";
+  records: Uint8Array;
+}
+
 /**
  * Main-thread → kernel-worker canvas-dims update. Mirrors the
  * Browser-side `SetInputCanvasDimsMessage`. Sets `ABS_X.maximum` /
@@ -445,6 +451,7 @@ export type MainToKernelMessage =
   | KmsSetDisplaySizeMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage
+  | InputReportMessage
   | SetInputCanvasDimsMessage;
 
 // ── Kernel Worker → Main Thread ──

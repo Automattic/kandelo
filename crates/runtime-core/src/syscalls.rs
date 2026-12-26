@@ -19409,49 +19409,6 @@ pub(crate) fn sys_ioctl_local(
         }
     }
 
-    // --- Linux VT keyboard ioctls (KDGKBTYPE / KDGKBMODE / KDSKBMODE) ---
-    //
-    // fbDOOM (and other Linux-VT-targeted software) calls these on a
-    // tty fd to detect the keyboard and switch into raw-scancode mode.
-    // We don't have a real VT — input arrives as a stream of bytes
-    // through stdin from whatever the host is feeding (canvas
-    // keyboard, in the browser demo). The ioctls succeed with sensible
-    // defaults so software detecting "is this a Linux VT" sees yes.
-    // Mode is otherwise a no-op — we don't actually translate stdin
-    // based on the requested mode.
-    match request {
-        // KDGKBTYPE — return KB_101 (0x02) as a single byte.
-        0x4B33 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            if buf.is_empty() {
-                return Err(Errno::EINVAL);
-            }
-            buf[0] = 0x02;
-            return Ok(());
-        }
-        // KDGKBMODE — return K_XLATE (1) as i32.
-        0x4B44 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            if buf.len() < 4 {
-                return Err(Errno::EINVAL);
-            }
-            buf[..4].copy_from_slice(&1i32.to_le_bytes());
-            return Ok(());
-        }
-        // KDSKBMODE — accept any mode, no-op success.
-        0x4B45 => {
-            if !is_terminal {
-                return Err(Errno::ENOTTY);
-            }
-            return Ok(());
-        }
-        _ => {}
-    }
-
     // --- Terminal ioctls (work on host terminals and PTYs) ---
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
     let file_type = ofd.file_type;
@@ -19466,8 +19423,42 @@ pub(crate) fn sys_ioctl_local(
     // We handle this by dispatching per-request below.
 
     use crate::terminal::*;
+    use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDGKBTYPE, KDSKBMODE};
 
     match request {
+        // The keyboard of a virtual terminal, an interface that came from
+        // Linux. Which terminal it types on: `crate::input::console`.
+        KDGKBTYPE => {
+            const KB_101: u8 = 0x02;
+            *buf.first_mut().ok_or(Errno::EINVAL)? = KB_101;
+            Ok(())
+        }
+        KDGKBMODE | KDSKBMODE => {
+            let buf: &mut [u8; 4] = buf.first_chunk_mut().ok_or(Errno::EINVAL)?;
+            let mut pty = match file_type {
+                FileType::PtyMaster | FileType::PtySlave => {
+                    Some(crate::pty::get_pty(host_handle as usize).ok_or(Errno::EIO)?)
+                }
+                _ => None,
+            };
+            let terminal = match &mut pty {
+                Some(pty) => &mut pty.terminal,
+                None => &mut proc.terminal,
+            };
+            if request == KDGKBMODE {
+                *buf = (terminal.keyboard_mode as i32).to_le_bytes();
+                return Ok(());
+            }
+            terminal.keyboard_mode =
+                crate::input::console::KeyboardMode::from_ioctl(i32::from_le_bytes(*buf))?;
+            // Input typed in one mode means nothing in another, so Linux drops
+            // it. A key code cannot reach the shell after a game ends.
+            match pty {
+                Some(pty) => pty.flush_input(),
+                None => proc.terminal.flush_input(),
+            }
+            Ok(())
+        }
         TCGETS => {
             if buf.len() < TERMIOS_SIZE {
                 return Err(Errno::EINVAL);
@@ -36844,6 +36835,16 @@ pub(crate) mod tests {
                 Ok(()),
             );
             assert_eq!(keyboard_type, [0x02]);
+            let mut mode = |request, value: i32| {
+                let mut buf = value.to_le_bytes();
+                sys_ioctl(proc, host, fd, request, &mut buf).map(|()| i32::from_le_bytes(buf))
+            };
+            use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDSKBMODE};
+            assert_eq!(mode(KDSKBMODE, 2), Ok(2));
+            assert_eq!(mode(KDGKBMODE, 0), Ok(2));
+            assert_eq!(mode(KDSKBMODE, 5), Err(Errno::EINVAL));
+            assert_eq!(mode(KDSKBMODE, 3), Ok(3));
+            assert_eq!(mode(KDGKBMODE, 0), Ok(3));
         }
 
         let mut terminal = terminal_process(1);
@@ -36855,6 +36856,31 @@ pub(crate) mod tests {
         let mut fixture = PtyFixture::new();
         for fd in [fixture.master_fd, fixture.slave_fd] {
             assert_terminal_surface(&mut fixture.proc, &mut fixture.host, fd);
+        }
+    }
+
+    #[test]
+    fn a_new_keyboard_mode_discards_input_typed_in_the_old_one() {
+        use wasm_posix_shared::ioctl_contract::KDSKBMODE;
+        let mut fixture = PtyFixture::new();
+        let raw = {
+            let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
+            sys_tcgetattr(&mut fixture.proc, fixture.slave_fd, &mut attrs).unwrap();
+            attrs[12..16].fill(0);
+            attrs
+        };
+        sys_tcsetattr(&mut fixture.proc, fixture.slave_fd, crate::terminal::TCSANOW, &raw).unwrap();
+        for value in [2, 9, 1] {
+            sys_write(&mut fixture.proc, &mut fixture.host, fixture.master_fd, b"q").unwrap();
+            let changed = sys_ioctl(
+                &mut fixture.proc, &mut fixture.host, fixture.slave_fd, KDSKBMODE,
+                &mut i32::to_le_bytes(value),
+            );
+            let mut unread = [0; 4];
+            sys_ioctl(&mut fixture.proc, &mut fixture.host, fixture.slave_fd, 0x541B, &mut unread).unwrap();
+            // FIONREAD. A mode that does not exist changes nothing.
+            let expected = if value == 9 { (Err(Errno::EINVAL), 1) } else { (Ok(()), 0) };
+            assert_eq!((changed, i32::from_le_bytes(unread)), expected);
         }
     }
 

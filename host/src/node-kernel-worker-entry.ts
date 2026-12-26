@@ -1596,6 +1596,9 @@ port.on("message", (msg: MainToKernelMessage) => {
     case "input_event_inject":
       kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);
       break;
+    case "input_report":
+      kernelWorker.reportInput(msg.records);
+      break;
     case "input_event_batch_inject":
       kernelWorker.injectInputEventBatch(msg.records);
       break;

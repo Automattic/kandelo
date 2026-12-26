@@ -6314,11 +6314,34 @@ The kernel buffers raw 3-byte packets — there is no userspace queue until the 
 
 Single-open semantics match real Linux mousedev exclusive-grab. The host inverts browser `deltaY` (browser positive-down → PS/2 positive-up) before injecting, so the kernel queue holds canonical PS/2 sign convention. ABI version bumped 6 → 7 to register the new `kernel_inject_mouse_event(i32, i32, u32) -> ()` export.
 
-Browser input ownership ends on window blur or source shutdown. The evdev
-source tracks delivered presses independently of keys queued behind clipboard
-negotiation, releases actual held keys before their modifiers, and discards
-undelivered queued keys when ownership ends. A keyup for a guest-owned key is
-forwarded using its original keycode even outside the capture gate, without
+### Keyboard
+
+A host reports key events and Rust gives them their meaning, so there is one
+key table for every host:
+
+```text
+ DOM keydown / keyup, or any window system's key event
+        │  position, value, modifier flags (`shared::host_input_wire`)
+        ▼
+ kernel_input_report        runtime_core::input::keyboard
+        │                    key table, held keys, remapped modifiers,
+        │                    keys held back behind a paste
+        ├──────────────────► /dev/input/event0  (input::dispatch)
+        └──────────────────► the terminal in front  (input::console)
+                             in its KDSKBMODE mode, through its line discipline
+```
+
+The page keeps what a browser wants answered inside the event: whether the
+machine's screen owns it, and whether it may be the browser's own paste or copy
+chord. The terminal in front is that of the program that owns `/dev/fb0`; the
+kernel finds it by that program's session. With no such program no terminal is
+in front, because the page's terminal emulator sends each terminal its own
+characters. `KDSKBMODE` discards input typed in the old mode.
+
+Browser input ownership ends on window blur or source shutdown. The kernel then
+releases the keys the guest has seen pressed, ordinary keys before their
+modifiers, and discards keys held back behind a paste. The release of a held key
+is delivered with its original key code even outside the capture gate, without
 preventing browser behavior. Pointer-down modifier flags are reconciled in the
 capture phase before the Modeset pane injects its absolute pointer/button frame.
 The pane owns its own button state and releases both its legacy PS/2 and evdev
@@ -6379,7 +6402,7 @@ device and agent (below).
 
 ```text
  browser `paste` event          BrowserInputSource (clipboard feature)
-        │  text                   holds the chord + later keys
+        │  text                   the kernel holds the chord + later keys
         ▼
  offerClipboardText(text)      BrowserKernel / NodeKernelHost (same API)
         │                       CRLF → LF, ≤ 1 MiB, never truncated
