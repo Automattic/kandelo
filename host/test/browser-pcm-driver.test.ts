@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BrowserPcmDriver } from "../src/audio/browser-pcm-driver";
 import {
   PCM_CONTROL,
-  PcmSampleFormat,
+  PCM_DEVICE_FORMAT,
   PcmStreamState,
   PcmTransportFlag,
   hasPcmFatalError,
@@ -677,11 +677,7 @@ describe("BrowserPcmDriver", () => {
     );
     expect(mocks.nodeOptions?.processorOptions).toMatchObject({
       layout: PCM_CONTROL,
-      formats: {
-        u8: PcmSampleFormat.U8,
-        s16le: PcmSampleFormat.S16Le,
-        s16be: PcmSampleFormat.S16Be,
-      },
+      format: PCM_DEVICE_FORMAT,
       states: {
         running: PcmStreamState.Running,
         draining: PcmStreamState.Draining,

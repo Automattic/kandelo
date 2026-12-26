@@ -1,13 +1,12 @@
 /**
  * OSS virtual channels on the Node host: several guest processes open
  * /dev/dsp at once, each gets its own stream, and the kernel mixes them into
- * the one device stream the paced Node sink consumes.
+ * the one device stream the kernel plays in real time.
  *
  * The tone writers use constant sample levels whose sums decompose uniquely,
- * so every consumed device frame says exactly which streams it contains.
+ * so every device frame says exactly which streams it contains.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { NodePcmDriver } from "../src/audio/node-pcm-driver";
 import {
   pcmControlWords,
   readConsumerPosition,
@@ -19,6 +18,7 @@ import { resolveBinary } from "../src/binary-resolver";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { deviceSamples } from "./pcm-device-oracle";
+import { recordDevicePcm } from "./pcm-test-helpers";
 import { ensureSdlDspFixtures } from "./sdl-dsp-fixtures";
 
 interface ToneResult {
@@ -47,9 +47,8 @@ interface MixRun {
 }
 
 async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
-  const chunks: Uint8Array[] = [];
   let kernel: CentralizedKernelWorker | null = null;
-  let driver: NodePcmDriver | null = null;
+  let recording: ReturnType<typeof recordDevicePcm> | null = null;
   let transport: PcmTransportDescriptor | null = null;
   let startedAt: number | undefined;
   try {
@@ -60,27 +59,17 @@ async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
       timeout: timeoutMs,
       io: new NodePlatformIO(),
       onStarted: () => { startedAt = performance.now(); },
-      onKernelReady: async (ready) => {
+      onKernelReady: (ready) => {
         kernel = ready;
         transport = ready.claimPcmTransport(false);
-        driver = new NodePcmDriver({
-          clockUpdate: (frames) => ready.pcmClockUpdate(frames),
-          onConsume: ({ bytes }) => chunks.push(bytes.slice()),
-        });
-        await driver.prepare(transport);
+        recording = recordDevicePcm(transport);
       },
     });
     const elapsedMs = performance.now() - (startedAt ?? performance.now());
     const words = pcmControlWords(transport!);
     const drained = await (kernel as CentralizedKernelWorker | null)!.waitForPcmDrain(1000);
     expect(readConsumerPosition(words)).toBe(readProducerPosition(words));
-    const total = chunks.reduce((n, c) => n + c.byteLength, 0);
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
+    const bytes = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
     const tones = result.stdout
       .split("\n")
       .filter((line) => line.startsWith("DSP_MIX_RESULT "))
@@ -95,7 +84,6 @@ async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
       drained,
     };
   } finally {
-    await (driver as NodePcmDriver | null)?.close().catch(() => {});
     (kernel as CentralizedKernelWorker | null)?.shutdownPcmTransport();
   }
 }

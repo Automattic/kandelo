@@ -51,10 +51,43 @@ static int input_guest(const char *device)
     }
 }
 
+/* Plays 200 ms of sound and checks that it took that long. */
+static int sound_guest(void)
+{
+    const struct timespec delay = { .tv_nsec = 1000000 };
+    static const char sound[48000 / 5 * 4];
+    struct timespec start, end;
+    size_t written = 0;
+    int fd = open("/dev/dsp", O_WRONLY | O_NONBLOCK);
+    if (fd < 0 || clock_gettime(CLOCK_MONOTONIC, &start) != 0)
+        return 1;
+    while (written < sizeof sound) {
+        ssize_t length = write(fd, sound + written, sizeof sound - written);
+        if (length < 0 && (errno != EAGAIN || nanosleep(&delay, 0) != 0))
+            return 2;
+        if (length > 0)
+            written += length;
+    }
+    /* A close waits for the sound to end. This host leaves the waiting to us. */
+    while (close(fd) != 0)
+        if (errno != EAGAIN || nanosleep(&delay, 0) != 0)
+            return 3;
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0)
+        return 4;
+    long elapsed = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+    if (elapsed < 195 || elapsed > 2000) {
+        dprintf(STDERR_FILENO, "200 ms of sound took %ld ms\n", elapsed);
+        return 5;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[0], "input-guest"))
         return input_guest(argv[1]);
+    if (argc == 1 && !strcmp(argv[0], "sound-guest"))
+        return sound_guest();
     if (argc == 1 && !strcmp(argv[0], "clipboard-guest"))
         return clipboard_guest();
     if (argc == 1 && !strcmp(argv[0], "terminate-guest")) {

@@ -98,16 +98,16 @@ impl User {
     /// Hear what became of what the user did.
     pub fn take_notices(&mut self, kernel: Kernel) -> Result<()> {
         let Kernel { store, instance, memory, scratch } = kernel;
-        let Some(offer) = self.offer else {
-            return Ok(());
-        };
         let room = (scratch, device_notice_wire::RECORD_BYTES as u32);
         while check("take device notices", call(store, instance, "kernel_take_device_notices", room)?)? > 0 {
             let notice = read(memory, scratch.into(), device_notice_wire::RECORD_BYTES)?;
             let field = |offset| u32_at(&notice, offset);
+            if field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_AUDIO_STATE {
+                continue;
+            }
             ensure!(
                 field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_CLIPBOARD_OFFER
-                    && field(device_notice_wire::ID_OFFSET) == offer as u32,
+                    && self.offer == Some(field(device_notice_wire::ID_OFFSET) as i32),
                 "a notice nobody asked for"
             );
             check("paste", field(device_notice_wire::STATUS_OFFSET) as i32)?;

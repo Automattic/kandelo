@@ -665,11 +665,10 @@ output silence; queue overflow never discards older audio.
 Underruns are counted once per continuous starvation episode, and a short,
 successfully draining tail is not classified as an underrun.
 
-The one physical/default device is exclusively owned by its OFD. `dup()` and
-fork inheritance share it; a separate `open()` returns `EBUSY`, including one
-from the same PID. Explicit final `close()` drains before releasing ownership.
-Exit, `CLOEXEC`, or forced teardown leaves a queued tail draining and keeps the
-device busy until the audio clock reaches the producer. A non-`CLOEXEC`
+Each `open()` gets its own stream, and the kernel mixes up to 16 of them; the
+next `open()` returns `EBUSY`. `dup()` and fork inheritance share one stream.
+Explicit final `close()` drains that stream. Exit, `CLOEXEC`, or forced teardown
+leaves a queued tail playing without keeping the device busy. A non-`CLOEXEC`
 descriptor and its queued state survive `exec`. Caught signals interrupt a
 blocked write, `SYNC`, or final close with `EINTR`; `SA_RESTART` applies to
 write and `SYNC`, while an interrupted close keeps the descriptor open for a
@@ -677,18 +676,15 @@ caller-directed retry.
 
 A permanent host sink failure is latched and wakes every affected waiter.
 Further writes and drains fail with `EIO`, `poll()` exposes `POLLERR`, and final
-close discards the now-unplayable tail, releases the fd/OFD and exclusive
-ownership, and returns `EIO`. If the failure arrives during an orphan drain
-after exit or `CLOEXEC`, reconciliation discards the unplayable orphan tail and
-releases exclusive ownership; there is no fd left to report `EIO` through.
+close discards the now-unplayable tail, releases the fd/OFD, and returns `EIO`. If the failure arrives during an orphan drain
+after exit or `CLOEXEC`, reconciliation discards the unplayable orphan tail; there is no fd left to report `EIO` through.
 Browser user-activation suspension is recoverable backpressure and does not set
 this fatal state.
 
 Capture opens (`O_RDONLY` and `O_RDWR`) fail with `ENOTSUP`; they do not expose
 a device that returns EOF. Unsupported and unknown ioctls fail with `ENOTTY`,
 `mmap()` fails with `ENODEV`, and seek-style operations fail with `ESPIPE`. `/dev/mixer`,
-recording, duplex, trigger control, direct mapped playback, and kernel mixing
-remain explicit gaps.
+recording, duplex, trigger control, and direct mapped playback remain explicit gaps.
 
 ## Environment
 

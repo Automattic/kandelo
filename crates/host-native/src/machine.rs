@@ -18,7 +18,7 @@ use wasm_posix_shared::abi::{
 };
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, process_layout_contract, process_memory,
+    ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
 };
 use wasmtime::{
@@ -125,6 +125,11 @@ impl Machine {
         let submit: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_ptr", ())?;
         let length: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_len", ())?;
         let submit_module = Module::new(&engine, read(&memory, submit.into(), length as usize)?)?;
+        // This host has no speaker, so the kernel plays the sound to nowhere.
+        check(
+            "claim sound",
+            call(&mut store, &kernel, "kernel_pcm_claim_transport", pcm::PCM_TRANSPORT_SILENT)?,
+        )?;
         let control =
             Programs::new(&mut store, &kernel, memory.clone(), scratch, memory_pages)?;
         Ok(Self {

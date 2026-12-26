@@ -4,7 +4,6 @@ import {
   readDiscardPosition, readPcmConfig, writeConsumerPosition, writeSeqlockedU64,
   signalPcmConsumerProgress, validatePcmTransport, type PcmTransportDescriptor,
 } from "./pcm-transport";
-import { PcmDeviceStateWatch } from "./pcm-device-state-watch";
 
 /**
  * A bounded window for the persistent AudioWorklet realm. A subarray of kernel
@@ -13,7 +12,8 @@ import { PcmDeviceStateWatch } from "./pcm-device-state-watch";
  * This relay copies bytes and cursor publications, never advances the clock or
  * adds queue capacity. Its timer runs in the kernel Worker, not browser main,
  * and only while the device is running or draining: in every other state both
- * cursors are still, and the kernel reports the next change.
+ * cursors are still, and the kernel reports the next change, on which the
+ * owner calls `relay`.
  */
 export class BrowserPcmMirror {
   readonly transport: PcmTransportDescriptor;
@@ -25,7 +25,6 @@ export class BrowserPcmMirror {
   private copiedProducer = 0n;
   private copiedDiscard = 0n;
   private consumerWake = 0;
-  private readonly stateWatch: PcmDeviceStateWatch;
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(original: PcmTransportDescriptor) {
@@ -40,12 +39,10 @@ export class BrowserPcmMirror {
     this.target = pcmControlWords(this.transport);
     this.targetRing = pcmDataBytes(this.transport);
     writeConsumerPosition(this.target, readConsumerPosition(this.source));
-    this.stateWatch = new PcmDeviceStateWatch(pcmControlWords(original), () => this.relay());
     this.relay();
   }
 
   close(): void {
-    this.stateWatch.stop();
     this.stopTimer();
   }
 
@@ -54,7 +51,7 @@ export class BrowserPcmMirror {
     this.timer = null;
   }
 
-  private relay(): void {
+  relay(): void {
     const state = this.sync();
     if (state !== PcmStreamState.Running && state !== PcmStreamState.Draining) {
       this.stopTimer();

@@ -100,3 +100,5 @@ if [ "$(cat "$work/stdout")" != '1:30:1 1:30:0 3:0:65535 1:272:1 1:272:0 ' ]; th
     exit 1
 fi
 echo "Wasmtime guest read a key press and a click from the input devices"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- sound-guest
+echo "Wasmtime guest played sound in real time"

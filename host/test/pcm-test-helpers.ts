@@ -4,10 +4,11 @@ import {
   PCM_CONTROL_MAGIC,
   PCM_CONTROL_VERSION,
   PCM_PHYSICAL_CAPACITY_BYTES,
-  PcmSampleFormat,
+  PCM_DEVICE_FORMAT,
   PcmStreamState,
   pcmControlWords,
   pcmDataBytes,
+  readProducerPosition,
   storeU32,
   writeConsumerPosition,
   writeSeqlockedU64,
@@ -23,7 +24,7 @@ import { createKernelScratchTestInstance } from "./support/kernel-scratch-instan
 
 export interface PcmTransportTestOptions {
   activeCapacityBytes?: number;
-  format?: PcmSampleFormat;
+  format?: number;
   sampleRate?: number;
   channels?: number;
   frameBytes?: number;
@@ -61,7 +62,7 @@ export function createPcmTransport(
     PCM_CONTROL.activeCapacityBytes,
     options.activeCapacityBytes ?? 4096,
   );
-  storeU32(words, PCM_CONTROL.format, options.format ?? PcmSampleFormat.S16Le);
+  storeU32(words, PCM_CONTROL.format, options.format ?? PCM_DEVICE_FORMAT);
   storeU32(words, PCM_CONTROL.sampleRate, options.sampleRate ?? 48_000);
   storeU32(words, PCM_CONTROL.channels, options.channels ?? 2);
   storeU32(words, PCM_CONTROL.frameBytes, options.frameBytes ?? 4);
@@ -71,26 +72,6 @@ export function createPcmTransport(
   storeU32(words, PCM_CONTROL.generation, options.generation ?? 1);
   storeU32(words, PCM_CONTROL.flags, options.flags ?? 0);
   return descriptor;
-}
-
-/** Change the device state as the kernel does: store it, then notify. */
-export function publishDeviceState(
-  descriptor: PcmTransportDescriptor,
-  state: PcmStreamState,
-): void {
-  const words = pcmControlWords(descriptor);
-  storeU32(words, PCM_CONTROL.state, state);
-  Atomics.notify(words, PCM_CONTROL.state);
-}
-
-const settleTimeout = globalThis.setTimeout;
-
-/**
- * Let notified `Atomics.waitAsync` results reach their waiters. It keeps the
- * real timer, so it also works while a test has faked them.
- */
-export function deliverWakes(): Promise<void> {
-  return new Promise((resolve) => settleTimeout(resolve, 5));
 }
 
 const PCM_TEST_CONTROL_OFFSET = 4096;
@@ -114,10 +95,6 @@ export function createPcmKernelWorker(options: {
     descriptor: PcmTransportDescriptor,
   ) => number;
   reconcile?: (descriptor: PcmTransportDescriptor) => number;
-  clockUpdate?: (
-    requestedFrames: number,
-    descriptor: PcmTransportDescriptor,
-  ) => number;
 } = {}): {
   readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
   readonly descriptor: PcmTransportDescriptor;
@@ -150,8 +127,6 @@ export function createPcmKernelWorker(options: {
     kernel_pcm_claim_transport: (mode: number) =>
       options.claimTransport?.(mode, transport) ?? 0,
     kernel_pcm_reconcile: () => options.reconcile?.(transport) ?? 0,
-    kernel_pcm_clock_update: (requestedFrames: number) =>
-      options.clockUpdate?.(requestedFrames >>> 0, transport) ?? 0,
   };
   const gate = new KernelEntryGate();
   const rawInstance = createKernelScratchTestInstance(
@@ -163,7 +138,6 @@ export function createPcmKernelWorker(options: {
     [
       "kernel_drain_wakeup_events",
       "kernel_pcm_claim_transport",
-      "kernel_pcm_clock_update",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
@@ -238,4 +212,38 @@ export function writeRing(
     ring[at] = byte;
     at = (at + 1) % activeCapacityBytes;
   }
+}
+
+/**
+ * Record what the sound device plays. It copies the ring behind the kernel's
+ * producer cursor, and fails if it ever comes too late to see a byte.
+ */
+export function recordDevicePcm(
+  descriptor: PcmTransportDescriptor,
+): { finish(): Uint8Array } {
+  const words = pcmControlWords(descriptor);
+  const ring = pcmDataBytes(descriptor);
+  const chunks: Uint8Array[] = [];
+  let copied = readProducerPosition(words);
+  let missed = 0n;
+  const copy = () => {
+    const end = readProducerPosition(words);
+    const capacity = Atomics.load(words, PCM_CONTROL.activeCapacityBytes);
+    if (end - copied > BigInt(capacity)) missed += end - copied;
+    const chunk = new Uint8Array(Number(end - copied));
+    for (let i = 0; i < chunk.byteLength; i++) {
+      chunk[i] = ring[Number((copied + BigInt(i)) % BigInt(capacity))]!;
+    }
+    chunks.push(chunk);
+    copied = end;
+  };
+  const timer = setInterval(copy, 5);
+  return {
+    finish: () => {
+      clearInterval(timer);
+      copy();
+      if (missed > 0n) throw new Error(`the recording missed ${missed} bytes`);
+      return new Uint8Array(Buffer.concat(chunks));
+    },
+  };
 }

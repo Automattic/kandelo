@@ -5,7 +5,6 @@ import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
-import { AudioActivityLatch } from "./audio/audio-activity-latch";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
@@ -134,7 +133,6 @@ const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
 });
 
 let pcmMirror: BrowserPcmMirror | null = null;
-let pcmAudioActivity: AudioActivityLatch | null = null;
 let pcmConnection: MessagePort | null = null;
 
 function basename(path: string): string {
@@ -779,10 +777,15 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   const pcmTransport = kernelWorker.claimPcmTransport(true);
   pcmMirror = new BrowserPcmMirror(pcmTransport);
-  pcmAudioActivity = new AudioActivityLatch(pcmControlWords(pcmTransport), () => {
-    post({ type: "audio_activity" });
+  // The page is told once that this machine makes sound. A program that speaks
+  // one sentence into a sink the user never enabled keeps the hint up after it
+  // exits, which is when losing it would cost the user most.
+  let heard = false;
+  kernelWorker.onAudioState(() => {
+    if (!heard) post({ type: "audio_activity" });
+    heard = true;
+    pcmMirror?.relay();
   });
-  pcmAudioActivity.start();
   const connection = new MessageChannel();
   pcmConnection = connection.port1;
   pcmConnection.onmessage = event => {
@@ -1287,7 +1290,6 @@ async function performDestroy() {
       () => framebufferMirrors.clear(),
       () => { connectedNamesFile?.close(); connectedNamesFile = undefined; remoteSegmentRuntime.close(); },
       () => { pcmMirror?.close(); pcmMirror = null; },
-      () => { pcmAudioActivity?.stop(); pcmAudioActivity = null; },
       () => { pcmConnection?.close(); pcmConnection = null; },
       () => kernelWorker?.disposeRootfsDeferredTransport(),
       () => { overlayGenerationMetadata?.dispose(); overlayGenerationMetadata = null; },
@@ -1372,32 +1374,6 @@ function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" 
   const ptyIdx = ptyByPid.get(msg.pid);
   if (ptyIdx === undefined) return;
   kernelWorker.ptySetWinsize(ptyIdx, msg.rows, msg.cols);
-}
-
-/**
- * Drain up to `maxBytes` from the kernel's `/dev/dsp` ring and post the
- * bytes back to the main thread. The main thread's AudioContext
- * scheduler decodes them into an `AudioBuffer` using
- * (sampleRate, channels) reported by the same call so a runtime config
- * change (`SNDCTL_DSP_SPEED`) is picked up on the next drain.
- */
-function handleAudioDrain(msg: Extract<MainToKernelMessage, { type: "audio_drain" }>) {
-  const cap = Math.min(msg.maxBytes, 65536);
-  const buf = new Uint8Array(cap);
-  const n = kernelWorker.drainAudio(buf);
-  const sampleRate = kernelWorker.audioSampleRate();
-  const channels = kernelWorker.audioChannels();
-  // Slice to the actual drained length and transfer the underlying
-  // ArrayBuffer so we don't pay a copy fee for the worker → main hop.
-  const out = n > 0 ? buf.slice(0, n) : new Uint8Array(0);
-  post(
-    {
-      type: "response",
-      requestId: msg.requestId,
-      result: { bytes: out, sampleRate, channels },
-    },
-    [out.buffer],
-  );
 }
 
 // ── HTTP request bridge (runs inside kernel worker) ──
@@ -1661,7 +1637,6 @@ sw.onmessage = (e: MessageEvent) => {
     case "pcm_output_failed":
       markPcmFatalError(pcmControlWords(kernelWorker.claimPcmTransport(true)));
       break;
-    case "audio_drain": handleAudioDrain(msg); break;
     case "enum_procs": {
       // Snapshot the kernel's process table for the Inspector → Procs tab.
       // Mirrors the Node-side handler in node-kernel-worker-entry.ts —

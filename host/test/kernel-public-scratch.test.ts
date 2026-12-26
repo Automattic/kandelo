@@ -623,48 +623,6 @@ describe("WasmPosixKernel public API scratch ownership", () => {
     );
   });
 
-  it("does not drain audio through an allocator range it does not own", () => {
-    const drain = vi.fn(() => 1);
-    const { kernel } = kernelHarness({
-      kernel_alloc_scratch: () => 131_056,
-      kernel_drain_audio: drain,
-    });
-
-    expect(kernel.drainAudio(new Uint8Array(32))).toBe(0);
-    expect(drain).not.toHaveBeenCalled();
-  });
-
-  it("bounds exact and capacity-plus-one audio drains to the audio region", () => {
-    const scratchPointer = 4096;
-    let memory!: WebAssembly.Memory;
-    const drain = vi.fn((pointer: number, length: number) => {
-      expect(pointer).toBe(scratchPointer);
-      expect(length).toBe(65_536);
-      new Uint8Array(memory.buffer, pointer, length).fill(0x6d);
-      return length;
-    });
-    const harness = kernelHarness({
-      kernel_alloc_scratch: () => scratchPointer,
-      kernel_drain_audio: drain,
-    });
-    memory = harness.memory;
-    const kernelBytes = new Uint8Array(memory.buffer);
-    kernelBytes.fill(0xa5, scratchPointer + 65_536, scratchPointer + 65_552);
-
-    const exact = new Uint8Array(65_536);
-    expect(harness.kernel.drainAudio(exact)).toBe(65_536);
-    expect(exact.every((byte) => byte === 0x6d)).toBe(true);
-
-    const plusOne = new Uint8Array(65_537).fill(0xa5);
-    expect(harness.kernel.drainAudio(plusOne)).toBe(65_536);
-    expect(plusOne.subarray(0, 65_536).every((byte) => byte === 0x6d))
-      .toBe(true);
-    expect(plusOne[65_536]).toBe(0xa5);
-    expect(drain).toHaveBeenCalledTimes(2);
-    expect(kernelBytes.subarray(scratchPointer + 65_536, scratchPointer + 65_552))
-      .toEqual(new Uint8Array(16).fill(0xa5));
-  });
-
   it("stages truncate paths through allocator-owned scratch", () => {
     const scratchPointer = 4096;
     const allocate = vi.fn(() => scratchPointer);
