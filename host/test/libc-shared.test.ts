@@ -41,7 +41,9 @@ describe("a library that needs libc functions the program lacks", () => {
       "/usr/bin/host-threads": build("host-threads", "host.c", "-DTHREADS"),
       "/usr/bin/host-pthread": build("host-pthread", "host.c", "-pthread"),
       "/usr/bin/host-ldl": build("host-ldl", "host.c", "-ldl"),
+      "/usr/bin/host-forks": build("host-forks", "host.c", "-DFORKS"),
       "/usr/lib/library.so": build("library.so", "library.c", "-shared", "-fPIC"),
+      "/usr/lib/library-forks.so": build("library-forks.so", "library.c", "-DFORKS", "-shared", "-fPIC"),
       "/usr/lib/library-threads.so": build("library-threads.so", "library.c", "-DTHREADS", "-shared", "-fPIC"),
     };
   }, 120_000);
@@ -68,6 +70,17 @@ describe("a library that needs libc functions the program lacks", () => {
       });
     expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-threads.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: expect.stringContaining("pthread_create"),
+    });
+  });
+
+  it("can fork in every way in a program that forks or is linked with -ldl", { timeout: 30_000 }, async () => {
+    machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    for (const program of ["host-forks", "host-ldl"])
+      expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-forks.so"]), program).toEqual({
+        exitCode: 0, stdout: output("forked\n"), stderr: "symbol not found: no_such_function\n",
+      });
+    expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-forks.so"])).toMatchObject({
+      exitCode: 1, stdout: "", stderr: expect.stringContaining("unresolved side module binding"),
     });
   });
 
