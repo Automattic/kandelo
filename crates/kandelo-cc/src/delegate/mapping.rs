@@ -392,6 +392,9 @@ const VALUE_OPTIONS: &[(&str, Value)] = &[
     ("-target", Value::Text),
     ("--target", Value::Text),
     ("-arch", Value::Text),
+    // A framework is looked up by name, like `-l`. No Kandelo program has
+    // one, but gettext's configure checks ask every project's compiler.
+    ("-framework", Value::Text),
     ("--kandelo-thread-slots", Value::Text),
     ("--wasm-posix-thread-slots", Value::Text),
     ("--kandelo-fiction", Value::Text),
@@ -424,6 +427,7 @@ const LINKER_PATH_OPTIONS: &[(&str, Value)] = &[
     ("--entry", Value::Text),
     ("-u", Value::Text),
     ("--undefined", Value::Text),
+    ("-framework", Value::Text),
     ("-l", Value::Text),
 ];
 
@@ -1025,6 +1029,12 @@ mod tests {
         assert_eq!(p.args[1], "-Wl,-rpath,/usr/lib,--gc-sections");
         assert_eq!(p.args[3], format!("-L{}", host(&f, "deps/include")));
         assert_eq!(p.args[4], format!("-L{}", host(&f, "deps/include")));
+        // gettext's configure checks for macOS frameworks on every system.
+        for framework in [vec!["-Wl,-framework", "-Wl,CoreFoundation"], vec!["-framework", "CoreFoundation"]] {
+            let args = [vec!["-o", "a.wasm", "src/a.c"], framework.clone()].concat();
+            let p = plan(Tool::Cc, &strings(&args), "/build", &f.map).unwrap();
+            assert_eq!(p.args[p.args.len() - 2..], strings(&framework));
+        }
     }
 
     #[test]
