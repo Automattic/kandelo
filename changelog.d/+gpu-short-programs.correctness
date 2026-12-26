@@ -1,0 +1,1 @@
+**Starting several very short GPU programs in a row no longer turns the GPU off.** When a program ended before its GPU worker had started, Kandelo could count that as a GPU crash. After four in a minute, the next program could not use OpenGL ES until the GPU was restarted.
