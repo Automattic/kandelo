@@ -634,10 +634,9 @@ bump under the rules below.
 ### Kernel message ring and the `kandelo.klog.v1` extension
 
 The kernel message ring is 128 KiB of kernel memory, which raises the
-kernel Wasm's `env.memory` minimum from 19 pages to 21. A raised minimum
-is a stronger demand on the host, so the classifier reports a changed
-`kernel_imports` entry. Every host that pairs with this kernel already
-supplies 24 pages (`host/src/kernel.ts`).
+kernel Wasm's `env.memory` minimum from 19 pages to 21. Hosts read that
+minimum from the kernel module, so they need no change (see [Imports
+classify in reverse](#imports-classify-in-reverse)).
 
 `klogctl` is served as the `kandelo.klog.v1` [program
 extension](program-extensions.md), not as base syscall 304. The process
@@ -3664,7 +3663,7 @@ captures:
   an ABI-flag constant moves the snapshot directly.
 - `kernel_imports` — every entry of the built kernel's import section:
   each `env.host_*` function with its rendered signature, and the shared
-  `env.memory` with its page limits. This is the contract every host
+  `env.memory` with its type and maximum size. This is the contract every host
   (Node.js, browser, the native test host) must satisfy before the
   kernel can be instantiated. It is read from the artifact, not from the
   `extern` block in `crates/kernel/src/wasm_api.rs`: an import nothing
@@ -3852,7 +3851,15 @@ deleted one breaks whoever used it. An import is a requirement the kernel
 implementation for a newly added one, so instantiation fails outright,
 while a host still offering an import the kernel no longer asks for is
 unaffected, because WebAssembly resolves imports by name. Changing an
-import's signature, or the imported memory's shape, is breaking.
+import's signature is breaking, and so is changing whether the imported
+memory is shared, its address width or its maximum size.
+
+The memory's starting size is not recorded. It follows the size of the
+kernel's static data, so a new compiler or a new kernel table moves it,
+and each host reads it from the kernel module when it creates the memory.
+A host whose own ceiling is below that size refuses to start the kernel.
+Snapshots recorded it until host adapter 113, which is why some earlier
+versions exist only because it moved.
 
 So **adding an `env.host_*` import fails the ABI check** unless the
 kernel-host version (`HOST_ADAPTER_VERSION`) is bumped in the same change;

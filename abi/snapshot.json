@@ -6696,7 +6696,6 @@
       "kind": "memory",
       "maximum_pages": 16384,
       "memory64": false,
-      "minimum_pages": 36,
       "module": "env",
       "name": "memory",
       "shared": true
