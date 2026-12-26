@@ -121,6 +121,44 @@ interface TableCatalogActivation {
   readonly instance: WebAssembly.Instance;
 }
 
+interface CatalogedTable {
+  readonly ownerId: number;
+  readonly table: WebAssembly.Table;
+}
+
+const tableCatalogs = new WeakMap<WebAssembly.Instance, readonly CatalogedTable[]>();
+
+/**
+ * The tables an activation exports for its journal, by owner.
+ *
+ * WHY cached: every library a program loads joins the journals of all the
+ * activations before it. Listing the exports each time made a desktop with
+ * about 20 libraries a process produce 350 MB of garbage while it booted.
+ * An instance's exports never change.
+ */
+function tableCatalog(instance: WebAssembly.Instance, label: string): readonly CatalogedTable[] {
+  const known = tableCatalogs.get(instance);
+  if (known) return known;
+  const catalog: CatalogedTable[] = [];
+  for (const name of Object.keys(instance.exports)) {
+    if (!name.startsWith(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)) continue;
+    const ownerText = name.slice(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX.length);
+    if (!/^[1-9][0-9]*$/.test(ownerText)) {
+      throw new Error(`${label}: malformed private table catalog export ${name}`);
+    }
+    const table = instance.exports[name];
+    if (!(table instanceof WebAssembly.Table)) {
+      throw new Error(`${label}: private table catalog ${name} is not a Table`);
+    }
+    catalog.push({
+      ownerId: assertU32(Number(ownerText), "fork table catalog owner", false),
+      table,
+    });
+  }
+  tableCatalogs.set(instance, catalog);
+  return catalog;
+}
+
 function aliasTableDirtyTrackers(
   activations: readonly TableCatalogActivation[],
   trackers: ReadonlyMap<number, ForkTableDirtyTracker>,
@@ -137,23 +175,10 @@ function aliasTableDirtyTrackers(
         `${label}: activation ${activation.activationId} has no table dirty tracker`,
       );
     }
-    for (const [name, value] of Object.entries(activation.instance.exports)) {
-      if (!name.startsWith(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)) continue;
-      const ownerText = name.slice(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX.length);
-      if (!/^[1-9][0-9]*$/.test(ownerText)) {
-        throw new Error(`${label}: malformed private table catalog export ${name}`);
-      }
-      if (!(value instanceof WebAssembly.Table)) {
-        throw new Error(`${label}: private table catalog ${name} is not a Table`);
-      }
-      const ownerId = assertU32(
-        Number(ownerText),
-        "fork table catalog owner",
-        false,
-      );
-      const coordinates = identities.get(value) ?? [];
+    for (const { ownerId, table } of tableCatalog(activation.instance, label)) {
+      const coordinates = identities.get(table) ?? [];
       coordinates.push({ activationId: activation.activationId, ownerId });
-      identities.set(value, coordinates);
+      identities.set(table, coordinates);
     }
   }
   for (const coordinates of identities.values()) {
@@ -587,24 +612,14 @@ export class ForkImportedGlobalCapture {
       const importedOwners = new Set(
         activation.tableDescriptors.map(({ ownerId }) => ownerId),
       );
-      for (const [name, value] of Object.entries(activation.instance!.exports)) {
-        if (!name.startsWith(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)) continue;
-        const ownerText = name.slice(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX.length);
-        if (!/^[1-9][0-9]*$/.test(ownerText)) {
-          throw new Error(`${this.label}: malformed private table catalog export ${name}`);
-        }
-        const ownerId = Number(ownerText);
-        assertU32(ownerId, "fork table catalog owner", false);
-        if (!(value instanceof WebAssembly.Table)) {
-          throw new Error(`${this.label}: private table catalog ${name} is not a Table`);
-        }
-        const entries = coordinates.get(value) ?? [];
+      for (const { ownerId, table } of tableCatalog(activation.instance!, this.label)) {
+        const entries = coordinates.get(table) ?? [];
         entries.push({
           activationId: activation.activationId,
           ownerId,
           imported: importedOwners.has(ownerId),
         });
-        coordinates.set(value, entries);
+        coordinates.set(table, entries);
       }
     }
     return coordinates;
