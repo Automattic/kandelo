@@ -519,6 +519,9 @@ export class KgpuHost {
       channel.port2.close();
       this.#fail(session, `GPU worker initialization failed: ${String(error)}`);
     }
+    // The kernel kicks only when its outbox turns non-empty. Records queued
+    // while no worker ran had their one kick then, so look for them now.
+    this.#schedulePump();
     return session;
   }
 

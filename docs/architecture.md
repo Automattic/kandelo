@@ -7851,6 +7851,15 @@ the bytes through a 64 KiB shared byte ring
 through a second ring to `kernel_kgpu_complete`. Payload-free
 `MessagePort` messages are the doorbells in both directions.
 
+A side rings only when the other must act: a record waits for a consumer
+that has gone idle, or room was freed for a producer that found the ring
+full. So with nothing to draw, both workers sleep. Each wake-up therefore
+has one owner, and nothing may count on a later doorbell to deliver it.
+In particular, the kernel kicks also for the state it queues when a
+replacement executor is ready, and `KgpuHost` looks for queued records
+whenever it starts a worker, because a kick that comes while no worker runs
+is not repeated.
+
 Neither worker blocks on the other, and the GPU worker never calls
 `Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit
 that finds the outbox full commits nothing and answers `EAGAIN` to the
@@ -7910,9 +7919,10 @@ large enough that Chromium 153 lost its WebGL context.
 - **Polling.** `ge_poll` answers one `Retired` per context per signaled
   batch, with the batch's highest seqno for that context, oldest batch
   first. WebGL updates a sync's status only between tasks (WebGL 2.0
-  §5.15), so the worker polls after each pump and then on a
-  `setTimeout(…, 1)` chain while `ge_pending` is nonzero. Every poll runs
-  inside the same guard as a pump, so a renderer loss raised inside a fence
+  §5.15), so the worker polls after each pump and then about every
+  millisecond while `ge_pending` is nonzero. Each 1 ms timer posts a message
+  that polls, because browsers stretch a timer set from a chain of timers to
+  4 ms. Every poll runs inside the same guard as a pump, so a renderer loss raised inside a fence
   query is reported only once the executor has returned.
 - **Readbacks retire at once.** A batch whose last command was a
   synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no

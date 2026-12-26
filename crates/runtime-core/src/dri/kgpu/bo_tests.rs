@@ -378,7 +378,9 @@ fn restart_recreates_live_bos() {
     // The replacement executor first gets every live BO, zeroed, in id
     // order, then the display state (Task 8a: here a dark CRTC, no LUT,
     // no cursor); the in-flight hold on `a` died with the dead executor.
-    f.table.kgpu_set_renderer(true);
+    crate::exec_control::tests::take_kgpu_kicks();
+    f.table.kgpu_set_renderer(&f.host, true);
+    assert_eq!(crate::exec_control::tests::take_kgpu_kicks(), 1, "the host is told of the replay");
     let replay = decoded(&f.drain());
     assert_eq!(replay[..2], [
         (SubmissionKind::BoCreate, create_payload(a, DRM_FORMAT_ARGB8888), vec![]),
@@ -426,7 +428,7 @@ fn gpu_hang_resets_after_the_timeout() {
     assert_eq!(f.fence_of(fence).status().get_status(), -(Errno::EIO as i32));
     assert_eq!(f.pinned(), 0);
     // The restarted device is watched afresh.
-    f.table.kgpu_set_renderer(true);
+    f.table.kgpu_set_renderer(&f.host, true);
     let again = f.create();
     let (_, _) = f.submit(again, 0);
     f.drain_at(2 * T);

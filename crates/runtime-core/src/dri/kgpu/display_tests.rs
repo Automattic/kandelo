@@ -454,7 +454,7 @@ fn restart_replays_display_state() {
     crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
-    d.f.table.kgpu_set_renderer(true);
+    d.f.table.kgpu_set_renderer(&d.f.host, true);
     let ring = d.ring();
     let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
     assert_eq!(kinds, vec![SubmissionKind::BoCreate, SubmissionKind::Display, SubmissionKind::Display, SubmissionKind::Display,
@@ -557,7 +557,7 @@ fn restart_replays_a_kgpu_cursor() {
     let (_, cursor_bo) = d.gpu_cursor();
     d.ring();
     assert!(d.f.table.kgpu_reset(1) >= 0);
-    d.f.table.kgpu_set_renderer(true);
+    d.f.table.kgpu_set_renderer(&d.f.host, true);
     let ring = d.ring();
     let cursor = ring.iter().find(|r| matches!(r.2, Some(DisplayOp::Cursor { .. }))).expect("a replayed cursor");
     assert!(matches!(cursor.2, Some(DisplayOp::Cursor { buffer: 0, .. })), "{cursor:?}");

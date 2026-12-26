@@ -14,8 +14,9 @@
  * in its event loop and is woken by a payload-free MessagePort message (a
  * doorbell). The two flag words make the doorbell edge exact: the consumer
  * marks itself idle only after it re-checks that the ring is empty, and the
- * producer rings only when it takes that mark after a push, so a record can
- * never land unseen between the consumer's last pop and its going idle. The
+ * producer rings only when it takes that mark with a record in the ring. So a
+ * record can never land unseen between the consumer's last pop and its going
+ * idle, and a side with nothing to send never wakes the other. The
  * same handshake runs in reverse for a producer waiting for room.
  *
  * Layout: four Int32 words -- head, tail (free-running byte counters, mod
@@ -128,9 +129,15 @@ export class ByteRing {
     return false;
   }
 
-  /** Producer, after pushing: whether the consumer was idle, so this side
-   * must ring its doorbell. Takes the mark, so one doorbell answers it. */
+  /** Producer: whether a record waits for an idle consumer, so this side
+   * must ring its doorbell. Takes the mark, so one doorbell answers it.
+   *
+   * An empty ring needs no doorbell and leaves the mark for the next push,
+   * so a caller may ask after every pass, pushed or not. Two workers joined
+   * by a pair of rings do that; if an empty ring answered true, each
+   * doorbell would cause the next and an idle pair would never sleep. */
   wakeConsumer(): boolean {
+    if (this.isEmpty()) return false;
     return Atomics.exchange(this.#words, CONSUMER_IDLE, 0) === 1;
   }
 
