@@ -151,6 +151,7 @@ pub fn drain(out: &mut [u8]) -> Result<usize, Errno> {
 }
 
 /// Readiness only: leave every queued record for the normal bounded drain.
+#[inline]
 pub fn has_pending() -> bool {
     ENABLED.load(Ordering::Relaxed) && STATE.lock().has_pending()
 }
