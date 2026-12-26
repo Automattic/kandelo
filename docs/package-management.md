@@ -148,8 +148,8 @@ later checkout change: after switching branches or pulling, the published
 projection still reflects the tree it was built from, so run `./run.sh
 local-build` (or `./run.sh local-build --plan` to see what is stale) again.
 
-A supported-tree build also checks the binaries its consumers name
-(`scripts/check-browser-binary-supply.ts`). Right after planning, before any
+A supported-tree build also checks the binaries its consumers name, which
+`scripts/check-browser-binary-supply.ts` finds. Right after planning, before any
 node builds, every binary the browser app imports must be an output of a
 package the supported set builds; what images need is their products'
 dependency closure, which the planner already enforces. After publication,

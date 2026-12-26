@@ -1,18 +1,16 @@
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { normalizeImageOwnedLazyReference } from "../../host/src/vfs/vfs-asset-group-reference";
-import { packageOutputOwners } from "../../scripts/browser-binary-package-roots.mjs";
+import { prepareXtask } from "../../host/src/binary-resolver";
 import {
   browserImportDemands,
-  classifyUnsupplied,
-  demandedPackages,
   mergeDemands,
   hostProgramDemands,
   nodeRunnerDemands,
   nodeRunnerDemandsFromSource,
-  supportedPackageNames,
   unpublishedBinaryDemands,
-  unsuppliedBinaryDemands,
   virtualModuleDemands,
 } from "../../scripts/check-browser-binary-supply";
 import { readLocalSupportedSet } from "../../scripts/local-supported-set.mjs";
@@ -30,11 +28,21 @@ const repoRoot = resolve(import.meta.dirname, "../..");
  */
 describe("browser binary supply", () => {
   it("every browser import is produced by a supported package", () => {
-    expect(unsuppliedBinaryDemands(repoRoot)).toEqual([]);
-  });
+    // The plan refuses an import that no supported package produces.
+    const plan = JSON.parse(execFileSync(prepareXtask(repoRoot), [
+      "local-build", "plan", "--set", join(repoRoot, "packages/sets/local-supported.toml"),
+      "--status", "--json", "--product", "demanded",
+    ], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+    expect(plan.nodes.map(({ node }: { node: string }) => node)).toContain("bash/wasm32");
+  }, 180_000);
 
   it("resolves the shell's package-backed lazy executables to their published paths", () => {
-    const owners = packageOutputOwners(repoRoot);
+    const { packages } = JSON.parse(
+      readFileSync(join(repoRoot, "packages/registry/program-packages.json"), "utf8"),
+    ) as { packages: Record<string, { arches: string[]; members: { mirrorPath: string }[] }> };
+    const publishes = (name: string, path: string) =>
+      packages[name]?.arches.some((arch) =>
+        packages[name]!.members.some((member) => path === `programs/${arch}/${member.mirrorPath}`));
     const problems: string[] = [];
     for (const entry of readShellContents()) {
       if (entry.kind !== "node" || !entry.package ||
@@ -42,7 +50,7 @@ describe("browser binary supply", () => {
         continue;
       }
       const path = normalizeImageOwnedLazyReference(entry.lazyUrl).slice("assets/".length);
-      if (owners.get(path)?.packageName !== entry.package) {
+      if (!publishes(entry.package, path)) {
         problems.push(`${entry.path} expects ${entry.package} to publish ${path}`);
       }
     }
@@ -69,7 +77,6 @@ describe("browser binary supply", () => {
     expect(hostProgramDemands(repoRoot).map((demand) => demand.binary)).toEqual(
       expect.arrayContaining(binaries),
     );
-    expect(unsuppliedBinaryDemands(repoRoot)).toEqual([]);
   });
 
   it("discovers new declarations without executing the Node CLI", () => {
@@ -85,59 +92,16 @@ describe("browser binary supply", () => {
     expect(() => nodeRunnerDemandsFromSource("const x = optionalBinary(path);")).toThrow("literal");
   });
 
-  it("names each import's owning package for a default build's selection", () => {
-    const demands = [
-      { binary: "programs/wasm32/dash.wasm", consumers: ["browser @binaries import"] },
-      { binary: "programs/wasm32/git/git.wasm", consumers: ["browser @binaries import"] },
-      { binary: "programs/wasm32/git/git-remote-http.wasm", consumers: ["browser @binaries import"] },
-      { binary: "programs/wasm64/x.wasm", consumers: ["browser @binaries import"] },
-      { binary: "programs/wasm32/unowned.wasm", consumers: ["browser @binaries import"] },
-    ];
-    const owners = new Map([
-      ["programs/wasm32/dash.wasm", { packageName: "dash", arch: "wasm32" }],
-      ["programs/wasm32/git/git.wasm", { packageName: "git", arch: "wasm32" }],
-      ["programs/wasm32/git/git-remote-http.wasm", { packageName: "git", arch: "wasm32" }],
-      ["programs/wasm64/x.wasm", { packageName: "x", arch: "wasm64" }],
-    ]);
-    expect(demandedPackages(demands, owners)).toEqual([
-      "dash/wasm32",
-      "git/wasm32",
-      "x/wasm64",
-    ]);
-  });
-
-  it("reads the supported set's packages less its exclusions", () => {
-    const supported = supportedPackageNames(repoRoot);
-    expect(supported.has("termchat")).toBe(true);
-    expect(supported.has("tmux")).toBe(true);
-    // A dependency-only source package is still built.
-    expect(supported.has("stb-source")).toBe(true);
-    // Declared under [[exclusions]], so setup does not build it.
-    expect(supported.has("texlive")).toBe(false);
-    // Products are not packages.
-    expect(supported.has("browser-main-shell")).toBe(false);
-  });
-
-  it("counts every package the set builds, however it is declared", () => {
-    const set = readLocalSupportedSet(`schema = 1
+  it("reads the products of a supported set", () => {
+    const { activeProducts } = readLocalSupportedSet(`schema = 1
 dependency_only = [
   "src-a", # a comment
   "src-b",
 ]
 
-[[packages]]
-name = "app"
-class = "user-software"
-
-[[packages]]
-name = "gone"
-class = "user-software"
-
 [[products]]
 id = "browser-app"
 package = "app-vfs"
-package_dependencies = ["init"]
-root_mirror_packages = ["kernel"]
 
 [[exclusions]]
 name = "gone"
@@ -145,15 +109,7 @@ reason = "deferred, see #1234" # a comment
 optional = true
 note = 'literal #string'
 `);
-    expect([...set.builtPackages].sort()).toEqual([
-      "app",
-      "app-vfs",
-      "init",
-      "kernel",
-      "src-a",
-      "src-b",
-    ]);
-    expect([...set.activeProducts]).toEqual(["browser-app"]);
+    expect([...activeProducts]).toEqual(["browser-app"]);
   });
 
   it("reports a body every image references once, with all its consumers", () => {
@@ -181,24 +137,5 @@ note = 'literal #string'
         { binary: "kernel.wasm", consumers: ["browser @kernel-wasm module"] },
       ]),
     ).toEqual(["kernel.wasm: not published (needed by browser @kernel-wasm module)"]);
-  });
-
-  it("reports a binary whose producer the supported set does not build", () => {
-    const demands = [
-      { binary: "programs/wasm32/termchat/termchat.wasm", consumers: ["SHELL_LAZY_BINARY_SPECS termchat"] },
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["browser @binaries import"] },
-      { binary: "programs/wasm32/ghost.wasm", consumers: ["browser @binaries import"] },
-    ];
-    const owners = new Map([
-      ["programs/wasm32/termchat/termchat.wasm", { packageName: "termchat" }],
-      ["programs/wasm32/tmux.wasm", { packageName: "tmux" }],
-    ]);
-    expect(classifyUnsupplied(demands, owners, new Set(["tmux"]))).toEqual([
-      "programs/wasm32/termchat/termchat.wasm: produced by termchat, which " +
-        "packages/sets/local-supported.toml does not build " +
-        "(needed by SHELL_LAZY_BINARY_SPECS termchat)",
-      "programs/wasm32/ghost.wasm: no registry package declares this output " +
-        "(needed by browser @binaries import)",
-    ]);
   });
 });
