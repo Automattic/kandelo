@@ -3453,7 +3453,9 @@ pub mod abi {
     /// 112: the kernel no longer reads images and disks from before KIFS v3
     ///     (`DONE_OLDER_FORMAT`).
     /// 113: a host cannot mount a bare volume file any more.
-    pub const HOST_ADAPTER_VERSION: u32 = 113;
+    /// 114: `host_net_close` says whether to reset the connection, and
+    ///     `kernel_tcp_connection_owner_reset` says it of an accepted one.
+    pub const HOST_ADAPTER_VERSION: u32 = 114;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3746,6 +3748,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_take_device_notices"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
+        HostAdapterKernelExport::required("kernel_tcp_connection_owner_reset"),
         HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_has_deliverable"),

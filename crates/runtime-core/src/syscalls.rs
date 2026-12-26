@@ -4171,8 +4171,8 @@ pub fn drain_deferred_scm_rights_releases(
         if let Some(handle) = released.secondary_host_close {
             let _ = host.host_close(handle);
         }
-        if let Some(handle) = released.network_close {
-            let _ = host.host_net_close(handle);
+        if let Some(close) = released.network_close {
+            let _ = host.host_net_close(close.handle, close.reset);
         }
         apply_dri_release_effects(0, released.dri_effects, host);
     }
@@ -4742,8 +4742,8 @@ fn release_ofd_reference_with_preclosed(
                         }
                     }
                 }
-                if let Some(handle) = proc.sockets.retire(sock_idx) {
-                    let _ = host.host_net_close(handle);
+                if let Some(close) = proc.sockets.retire(sock_idx) {
+                    let _ = host.host_net_close(close.handle, close.reset);
                 }
             }
             FileType::EventFd => {
@@ -15863,10 +15863,11 @@ pub fn sys_setsockopt_linger(
         if l_linger < 0 {
             return Err(Errno::EINVAL);
         }
-        // A local write is already in the peer's receive queue. The host
-        // transports need a close operation that can abort or drain their
-        // own queued bytes before enabled linger can be applied to them.
-        if sock.is_tcp()
+        // A local write is already in the peer's receive queue, so closing
+        // never waits for it. A connection carried by the host can be reset
+        // when it closes, but a close can't wait for the host's queue yet.
+        if l_linger != 0
+            && sock.is_tcp()
             && (sock.has_host_tcp_endpoint()
                 || sock.shared_backlog_idx.is_some_and(|idx| unsafe {
                     crate::socket::shared_listener_backlog_table().has_host_connections(idx)
@@ -17038,7 +17039,7 @@ fn sys_connect_impl(
                 // while it is pending rather than leaking HostIO's internal
                 // EAGAIN retry sentinel. AF_UNIX and local/virtual routes do not
                 // enter this branch.
-                if sock.linger_onoff != 0 {
+                if sock.linger_onoff != 0 && sock.linger_seconds != 0 {
                     return Err(Errno::EOPNOTSUPP);
                 }
                 let net_handle = if let Some(handle) = sock.host_net_handle { handle } else { crate::socket::allocate_host_net_handle()? };
@@ -25788,6 +25789,7 @@ pub(crate) mod tests {
         net_connect_result: Result<(), Errno>,
         net_connect_status_result: Result<(), Errno>,
         net_shutdown_calls: Vec<(i32,u32)>,
+        net_close_calls: Vec<(i32, bool)>,
         net_shutdown_result: Result<(),Errno>,
         net_send_result: Result<usize, Errno>,
         net_receive_byte: Option<u8>,
@@ -25923,6 +25925,7 @@ pub(crate) mod tests {
                 net_connect_result: Err(Errno::ECONNREFUSED),
                 net_connect_status_result: Err(Errno::ECONNREFUSED),
                 net_shutdown_calls: Vec::new(),
+                net_close_calls: Vec::new(),
                 net_shutdown_result: Ok(()),
                 net_send_result: Err(Errno::ENOTCONN),
                 net_receive_byte: None,
@@ -26681,7 +26684,8 @@ pub(crate) mod tests {
             self.net_shutdown_calls.push((handle, how));
             self.net_shutdown_result
         }
-        fn host_net_close(&mut self, _handle: i32) -> Result<(), Errno> {
+        fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno> {
+            self.net_close_calls.push((handle, reset));
             Ok(())
         }
         fn host_net_listen(&mut self, fd: i32, port: u16, addr: &[u8; 4]) -> Result<(), Errno> {
@@ -38757,6 +38761,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tcp_linger_of_no_time_resets_a_host_connection() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.net_connect_result = Ok(());
+        host.net_connect_status_result = Ok(());
+        // 192.0.2.1:80, which only the host can reach.
+        let addr = [2, 0, 0, 80, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (before, after, reset) in [
+            (None, None, false),
+            (Some((1, 0)), None, true),
+            (None, Some((1, 0)), true),
+            (Some((1, 0)), Some((0, 0)), false),
+        ] {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+            if let Some((on, seconds)) = before {
+                sys_setsockopt_linger(&mut proc, fd, on, seconds).unwrap();
+            }
+            sys_connect(&mut proc, &mut host, fd, &addr).unwrap();
+            if let Some((on, seconds)) = after {
+                sys_setsockopt_linger(&mut proc, fd, on, seconds).unwrap();
+            }
+            // Only the last descriptor ends the connection.
+            let alias = sys_dup(&mut proc, fd).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert!(host.net_close_calls.is_empty());
+            sys_close(&mut proc, &mut host, alias).unwrap();
+            let handle = host.net_connect_calls.last().unwrap().0;
+            assert_eq!(core::mem::take(&mut host.net_close_calls), [(handle, reset)]);
+        }
+
+        // The host can't yet make a close wait for queued bytes.
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_setsockopt_linger(&mut proc, fd, 1, 5).unwrap();
+        assert_eq!(sys_connect(&mut proc, &mut host, fd, &addr), Err(Errno::EOPNOTSUPP));
+        sys_setsockopt_linger(&mut proc, fd, 0, 0).unwrap();
+        sys_connect(&mut proc, &mut host, fd, &addr).unwrap();
+        assert_eq!(sys_setsockopt_linger(&mut proc, fd, 1, 5), Err(Errno::EOPNOTSUPP));
+        assert_eq!(sys_getsockopt_linger(&proc, fd), Ok((0, 5)));
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn tcp_linger_of_no_time_resets_an_accepted_host_connection() {
+        use crate::socket::{PendingConnection, shared_listener_backlog_table};
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let addr = [2, 0, 0x46, 0xa9, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+        let ofd = proc.ofd_table.get(proc.fd_table.get(listener).unwrap().ofd_ref.0).unwrap();
+        let backlog = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap()
+            .shared_backlog_idx.unwrap();
+
+        // Once both ends have sent a FIN, there is nothing left to reset.
+        for (linger, finished, reset) in [(false, false, false), (true, false, true), (true, true, false)] {
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            let (recv, send) = pipes.alloc_tcp_pair(32).unwrap();
+            let token = pipes.get(recv).unwrap().tcp_connection_id();
+            let backlogs = unsafe { shared_listener_backlog_table() };
+            backlogs.prepare_push(backlog).unwrap();
+            assert!(backlogs.publish_prepared(backlog, PendingConnection {
+                local_addr: [127, 0, 0, 1], peer_addr: [192, 0, 2, 1], peer_addr6: [0; 16],
+                peer_is_ipv6: false, peer_port: 25002, peer_cred: None,
+                recv_pipe_idx: recv, send_pipe_idx: send, host_connection_id: token,
+            }));
+            let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
+            assert_eq!(sys_setsockopt_linger(&mut proc, accepted, 1, 5), Err(Errno::EOPNOTSUPP));
+            if linger { sys_setsockopt_linger(&mut proc, accepted, 1, 0).unwrap(); }
+            assert_eq!(sys_send(&mut proc, &mut host, accepted, b"queued", 0), Ok(6));
+            if finished {
+                sys_shutdown(&mut proc, &mut host, accepted, SHUT_WR).unwrap();
+                unsafe { crate::pipe::global_pipe_table() }.get_mut(recv).unwrap().close_write_end();
+            }
+            sys_close(&mut proc, &mut host, accepted).unwrap();
+
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            let outgoing = pipes.get_mut(send).unwrap();
+            assert_eq!(outgoing.was_reset_by_owner(), reset);
+            assert_eq!(outgoing.available(), if reset { 0 } else { 6 });
+            outgoing.close_read_end();
+            pipes.free_if_closed(send);
+            if !finished { pipes.get_mut(recv).unwrap().close_write_end(); }
+            pipes.free_if_closed(recv);
+        }
+        sys_close(&mut proc, &mut host, listener).unwrap();
+    }
+
+    #[test]
     fn tcp_linger_accept_inherits_and_drains_delivered_data() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -45748,7 +45843,7 @@ impl HostIO for TrackingHostIO {
         ) -> Result<usize, Errno> {
             Err(Errno::ENOTCONN)
         }
-        fn host_net_close(&mut self, _handle: i32) -> Result<(), Errno> {
+        fn host_net_close(&mut self, _handle: i32, _reset: bool) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_listen(&mut self, _fd: i32, _port: u16, _addr: &[u8; 4]) -> Result<(), Errno> {
@@ -46875,7 +46970,7 @@ impl HostIO for NetMock {
             ) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_net_close(&mut self, _h: i32) -> Result<(), Errno> {
+            fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
@@ -53145,7 +53240,7 @@ impl HostIO for SymlinkMock {
             ) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_net_close(&mut self, _h: i32) -> Result<(), Errno> {
+            fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
@@ -53341,7 +53436,7 @@ impl HostIO for LoopMock {
             ) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_net_close(&mut self, _h: i32) -> Result<(), Errno> {
+            fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
@@ -53534,7 +53629,7 @@ impl HostIO for RelSymlinkMock {
             ) -> Result<usize, Errno> {
                 Ok(0)
             }
-            fn host_net_close(&mut self, _h: i32) -> Result<(), Errno> {
+            fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {

@@ -341,7 +341,7 @@ pub struct ReleasedInFlightFd {
     pub final_ofd_reference: bool,
     pub host_close: Option<i64>,
     pub secondary_host_close: Option<i64>,
-    pub network_close: Option<i32>,
+    pub network_close: Option<crate::socket::HostNetClose>,
     /// Ordered graphics retirement effects, including discarded PRIME holds.
     pub dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
 }
@@ -644,6 +644,9 @@ pub struct PipeBuffer {
     /// On a receive pipe, the peer had already ended its sending when the
     /// connection was reset.
     reset_after_fin: bool,
+    /// The machine's end of this outgoing half of a host connection closed
+    /// it with a reset.
+    owner_reset: bool,
     /// A TCP endpoint shut its receive half with `shutdown(SHUT_RD)`. Its
     /// reads are end-of-file and the peer's later bytes are dropped, but the
     /// peer's writes still succeed: a read shutdown sends nothing to the
@@ -835,6 +838,10 @@ impl PipeBuffer {
     pub fn tcp_connection_id(&self) -> u32 {
         self.tcp_connection_id
     }
+    /// Whether the machine's end closed this host connection with a reset.
+    pub fn was_reset_by_owner(&self) -> bool {
+        self.owner_reset
+    }
     pub(crate) fn stream_was_reset(&self) -> bool {
         self.stream_reset
     }
@@ -917,6 +924,7 @@ impl PipeBuffer {
             tcp_connection_id: 0,
             stream_reset: false,
             reset_after_fin: false,
+            owner_reset: false,
             tcp_read_discard: false,
             pipe_idx: 0,
             is_fifo: false,
@@ -1995,6 +2003,22 @@ impl PipeTable {
             .expect("the resetting end still has its incoming pipe")
             .reset_tcp(false, None, true);
         true
+    }
+
+    /// Reset a connection the host accepted for this machine: drop the bytes
+    /// the host hasn't taken from `outgoing`, and have it reset the outside
+    /// peer. Changes nothing for a wholly kernel-backed connection, or once
+    /// both ends have sent a FIN.
+    pub(crate) fn reset_host_tcp(&mut self, outgoing: usize, incoming: usize) {
+        let receiving = self.get(incoming).is_some_and(PipeBuffer::is_write_end_open);
+        if let Some(pipe) = self.get_mut(outgoing) {
+            if pipe.tcp_connection_id != 0 && (receiving || pipe.is_write_end_open()) {
+                pipe.owner_reset = true;
+                pipe.head = 0;
+                pipe.tail = 0;
+                pipe.len = 0;
+            }
+        }
     }
 
     /// Bytes are about to be sent on `send` by the socket receiving on

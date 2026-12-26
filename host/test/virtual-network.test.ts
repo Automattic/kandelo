@@ -216,6 +216,34 @@ describe("LocalVirtualNetwork", () => {
     expect(accepted!.recv(32, 0)).toHaveLength(0);
   });
 
+  it.each([
+    ["resets the peer", false],
+    ["tells the peer nothing once both ends have sent a FIN", true],
+  ])("closing with reset %s", (_name, finished) => {
+    const net = new LocalVirtualNetwork({ network: [10, 88, 0, 0], prefixLength: 24 });
+    const server = net.attachMachine({ id: "server", address: [10, 88, 0, 2] });
+    const client = net.attachMachine({ id: "client", address: [10, 88, 0, 3] });
+    let accepted: TcpConnectionPeer | null = null;
+    expect(server.listenTcp!("srv:1", new Uint8Array([10, 88, 0, 2]), 8080, {
+      accept(peer) {
+        accepted = peer;
+        return 0;
+      },
+    })).toBe(0);
+    client.connect(7, new Uint8Array([10, 88, 0, 2]), 8080);
+    if (finished) {
+      client.shutdown(7, 1);
+      accepted!.shutdown(1);
+    }
+    client.close(7, true);
+    if (finished) {
+      expect(accepted!.recv(16, 0)).toHaveLength(0);
+    } else {
+      expect(() => accepted!.recv(16, 0))
+        .toThrowError(expect.objectContaining({ errno: VIRTUAL_NETWORK_ERRNO.ECONNRESET }));
+    }
+  });
+
   it("keeps the receive direction usable after SHUT_WR", () => {
     const net = new LocalVirtualNetwork({ network: [10, 88, 0, 0], prefixLength: 24 });
     const server = net.attachMachine({ id: "server", address: [10, 88, 0, 2] });

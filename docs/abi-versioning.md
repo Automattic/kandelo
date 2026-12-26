@@ -4932,3 +4932,12 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 host loads an image or opens a saved computer.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 114
+
+`host_net_close(handle, reset)` gained `reset`: when it is not 0, the host drops
+the connection's queued bytes and resets it. For a connection the host accepted,
+the new export `kernel_tcp_connection_owner_reset(send, token)` answers 1 when
+the machine's end closed it with a reset, and the host resets the outside peer.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

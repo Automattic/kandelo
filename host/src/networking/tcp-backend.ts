@@ -265,15 +265,16 @@ export class TcpNetworkBackend implements NetworkIO {
     if ((how === 1 || how === 2) && !conn.socket.writableEnded) conn.socket.end();
   }
 
-  close(handle: number): void {
+  close(handle: number, reset = false): void {
     const conn = this.connections.get(handle);
     if (conn) {
-      // destroySoon() ends the writable half, flushes queued bytes, and only
+      // Resetting drops queued bytes. destroySoon() ends the writable half, flushes queued bytes, and only
       // then releases the Node handle. The operating system retains whatever
       // TCP close state is needed; no timer or fabricated post-FIN write count
       // is imposed here.
       if (!conn.socket.destroyed) {
-        conn.socket.destroySoon();
+        if (reset) conn.socket.resetAndDestroy();
+        else conn.socket.destroySoon();
       }
       this.connections.delete(handle);
     }

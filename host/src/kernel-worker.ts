@@ -29188,6 +29188,12 @@ export class CentralizedKernelWorker {
     return connectionId;
   }
 
+  /** Whether the guest's end closed this accepted connection with a reset. */
+  #tcpOwnerResetWithinKernelEntry(sendPipeIdx: number, connectionId: number, entry: KernelWorkerEntryContext): boolean {
+    const query = this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_owner_reset as (send: number, token: number) => number;
+    return query(sendPipeIdx, connectionId) === 1;
+  }
+
   #reportTcpPeerResetWithinKernelEntry(
     recvPipeIdx: number,
     connectionId: number,
@@ -29219,6 +29225,7 @@ export class CentralizedKernelWorker {
     let abortRequested = false;
     let peerReset = false;
     let resetReported = false;
+    let ownerReset = false;
     let cleaned = false;
     let scheduled: ReturnType<typeof setImmediate> | null = null;
 
@@ -29243,7 +29250,10 @@ export class CentralizedKernelWorker {
         if (index >= 0) arr.splice(index, 1);
         if (arr.length === 0) this.tcpConnections.delete(pid);
       }
-      if (!clientSocket.destroyed) clientSocket.destroySoon();
+      if (!clientSocket.destroyed) {
+        if (ownerReset) clientSocket.resetAndDestroy();
+        else clientSocket.destroySoon();
+      }
     };
 
     const pump = (): void => {
@@ -29304,6 +29314,8 @@ export class CentralizedKernelWorker {
           const hasReaders =
             !recvPipeWriteClosed
             && this.#tcpPipeHasReadersWithinKernelEntry(recvPipeIdx, entry);
+          ownerReset ||= !peerReset && !sendPipeReadClosed
+            && this.#tcpOwnerResetWithinKernelEntry(sendPipeIdx, connectionId, entry);
           const resetDrained = peerReset && inboundQueue.length === 0;
           const shouldReportReset = peerReset && (!resetReported || resetDrained);
           if (shouldReportReset) {
@@ -29312,11 +29324,13 @@ export class CentralizedKernelWorker {
           }
           const shouldEndGuestWrite =
             !peerReset
+            && !ownerReset
             && !writeOpen
             && outbound.length === 0
             && !guestWriteEnded;
           const shouldCleanup = peerReset ? resetDrained : (
             abortRequested
+            || ownerReset
             || (!writeOpen && !hasReaders)
             || (guestWriteEnded && clientEnded && inboundQueue.length === 0)
             || (clientClosed && inboundQueue.length === 0)
@@ -29623,6 +29637,7 @@ export class CentralizedKernelWorker {
           let shutdownPeerRead = false;
           let shutdownPeerWrite = false;
           let closePeer = false;
+          let ownerReset = false;
 
           if (peerSendClosed && sendPipeReadOpen) {
             this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
@@ -29713,8 +29728,12 @@ export class CentralizedKernelWorker {
               madeProgress = true;
               shutdownPeerWrite = true;
             }
+            ownerReset = !peerReset && sendPipeReadOpen
+              && this.#tcpOwnerResetWithinKernelEntry(sendPipeIdx, connectionId, entry);
+            if (ownerReset) pendingOutbound = null;
             closePeer = !peerReset && (
-              (!writeOpen && !hasReaders && pendingOutbound === null)
+              ownerReset
+              || (!writeOpen && !hasReaders && pendingOutbound === null)
               || (guestWriteShutdown && !recvPipeWriteOpen && pendingOutbound === null)
             );
           }
@@ -29767,7 +29786,7 @@ export class CentralizedKernelWorker {
               if (abortRequested) {
                 peer.abort();
               } else if (cleaned) {
-                peer.close();
+                peer.close(ownerReset);
               } else if (!peerReset) {
                 if (shutdownPeerRead) peer.shutdown(0);
                 if (shutdownPeerWrite) peer.shutdown(1);

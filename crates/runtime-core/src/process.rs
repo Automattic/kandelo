@@ -406,7 +406,10 @@ pub trait HostIO {
         let _ = (handle, how);
         Err(Errno::EOPNOTSUPP)
     }
-    fn host_net_close(&mut self, handle: i32) -> Result<(), Errno>;
+    /// Release a delegated connection. With `reset`, end it with a reset and
+    /// drop bytes the host still queues, unless both directions have already
+    /// ended; otherwise deliver them, then end it in order.
+    fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno>;
     /// Notify the host that an AF_INET socket is now listening, so the host
     /// can open a real TCP server on the given port.
     fn host_net_listen(&mut self, fd: i32, port: u16, addr: &[u8; 4]) -> Result<(), Errno>;
@@ -3233,7 +3236,7 @@ pub mod test_host {
         ) -> Result<usize, Errno> {
             Ok(0)
         }
-        fn host_net_close(&mut self, _h: i32) -> Result<(), Errno> {
+        fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
@@ -3446,8 +3449,8 @@ pub mod test_host {
         fn host_net_recv(&mut self, h: i32, l: u32, f: u32, b: &mut [u8]) -> Result<usize, Errno> {
             NoopHost.host_net_recv(h, l, f, b)
         }
-        fn host_net_close(&mut self, h: i32) -> Result<(), Errno> {
-            NoopHost.host_net_close(h)
+        fn host_net_close(&mut self, h: i32, r: bool) -> Result<(), Errno> {
+            NoopHost.host_net_close(h, r)
         }
         fn host_net_listen(&mut self, f: i32, p: u16, a: &[u8; 4]) -> Result<(), Errno> {
             NoopHost.host_net_listen(f, p, a)
@@ -4644,7 +4647,10 @@ mod tests {
 
         assert!(table.remove_process(parent_pid).unwrap().host_net_closes.is_empty());
         assert!(table.remove_process(fork_pid).unwrap().host_net_closes.is_empty());
-        assert_eq!(table.remove_process(spawn_pid).unwrap().host_net_closes, [handle]);
+        assert_eq!(
+            table.remove_process(spawn_pid).unwrap().host_net_closes,
+            [crate::socket::HostNetClose { handle, reset: false }],
+        );
     }
 
     #[test]
@@ -4727,6 +4733,8 @@ mod tests {
         let parent_pid = table.create_process().unwrap();
         let mut sock = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
         sock.host_net_handle = Some(HANDLE);
+        // Exiting ends the connection as closing would.
+        sock.linger_onoff = 1;
         let _sock_idx =
             install_socket_with_fd(table.processes.get_mut(&parent_pid).unwrap(), sock);
 
@@ -4754,7 +4762,7 @@ mod tests {
         let r2 = table.remove_process(parent_pid).expect("remove parent");
         assert_eq!(
             r2.host_net_closes,
-            alloc::vec![HANDLE],
+            alloc::vec![crate::socket::HostNetClose { handle: HANDLE, reset: true }],
             "parent exit must emit host_net_close for the last-ref handle"
         );
     }

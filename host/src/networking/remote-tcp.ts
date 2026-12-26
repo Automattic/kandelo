@@ -62,7 +62,7 @@ export class RemoteTcpEngine<OpenContext = undefined> {
   }
   connection(handle: number): RemoteTcpPeer<OpenContext> { return this.handles.get(handle) ?? fail(107); }
   has(handle: number): boolean { return this.handles.has(handle); }
-  close(handle: number): void { const peer = this.handles.get(handle); this.handles.delete(handle); peer?.close(); }
+  close(handle: number, reset = false): void { const peer = this.handles.get(handle); this.handles.delete(handle); peer?.close(reset); }
   retire(peer: RemoteTcpPeer<OpenContext>): void { this.streams.delete(key(peer.origin, peer.serial)); }
   send(frame: RemoteTcpFrame): boolean { return this.router.send(frame); }
   maxData(remote: Uint8Array): number { return Math.max(0, Math.min(REMOTE_TCP_DATA_BYTES, this.router.maxData(remote))); }
@@ -269,9 +269,10 @@ class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
     if ((how === 1 || how === 2) && !this.writeClosed) { this.writeClosed = true; this.control(TCP_FRAME.fin); }
     notifyReadiness(this);
   }
-  close(): void {
+  close(reset = false): void {
     if (this.error || this.orphaned) return;
-    if (!this.connected) {this.abort(); return;}
+    // Once both ends have sent a FIN, a reset tells the peer nothing.
+    if (!this.connected || (reset && !(this.writeClosed && this.remoteFin))) {this.abort(); return;}
     const discarded = this.receiveBytes; this.clearReceive();
     if (discarded && !this.readClosed) this.control(TCP_FRAME.credit, discarded);
     // Queue FIN and orderly-close together: retirement must not run between

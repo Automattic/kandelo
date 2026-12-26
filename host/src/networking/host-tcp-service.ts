@@ -152,7 +152,7 @@ export class HostTcpServiceLink {
   connection(handle: number): TcpConnectionPeer & { status: number; local: NetworkAddress } {
     return this.engine.connection(handle);
   }
-  close(handle: number): void { this.engine.close(handle); }
+  close(handle: number, reset = false): void { this.engine.close(handle, reset); }
   /** Close the service from the kernel's side (the machine is going away). */
   dispose(): void { this.bridge.close("the machine closed the host TCP service"); }
 }

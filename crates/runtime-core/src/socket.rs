@@ -101,6 +101,25 @@ impl PreparedNetHandleRefs {
     }
 }
 
+/// A delegated connection whose last reference has gone, and how to end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostNetClose {
+    pub handle: i32,
+    /// `SO_LINGER` was enabled with no time to linger.
+    pub reset: bool,
+}
+
+impl HostNetClose {
+    /// Pack this into one non-negative word: the handle, then the reset bit.
+    pub(crate) fn to_word(self) -> i64 {
+        i64::from(self.reset) << 32 | i64::from(self.handle as u32)
+    }
+
+    pub(crate) fn from_word(word: i64) -> Self {
+        Self { handle: word as i32, reset: word >> 32 != 0 }
+    }
+}
+
 /// Decrement the cross-process refcount for a host net handle. Returns
 /// `true` if `host_net_close` should now run (the count reached 0, or the
 /// handle was never shared in the first place).
@@ -1297,7 +1316,7 @@ impl SocketEndpoint {
 
     /// Retire resources only when the consumed reference owned the last live
     /// view of the socket. Host I/O runs after the kernel tables are released.
-    pub(crate) fn retire(self) -> Option<i32> {
+    pub(crate) fn retire(self) -> Option<HostNetClose> {
         let Ok(state) = self.0.try_unwrap() else {
             if has_queued_socket_rights() {
                 SOCKET_RIGHTS_NEED_COLLECTION.store(true, Relaxed);
@@ -1307,6 +1326,7 @@ impl SocketEndpoint {
         let SocketEndpointState { info, unix_registration, .. } = state;
         drop(unix_registration);
         let socket = info.into_inner();
+        let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
         if let Some(index) = socket.shared_backlog_idx {
             unsafe { shared_listener_backlog_table() }.dec_ref(index);
         }
@@ -1319,12 +1339,14 @@ impl SocketEndpoint {
             let abortive = tcp
                 && match (socket.send_buf_idx, socket.recv_buf_idx) {
                     (Some(send), Some(recv)) => {
-                        let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
                         let unread = pipes.get(recv).is_some_and(|pipe| !pipe.is_empty());
                         (no_linger || unread) && pipes.reset_local_tcp(send, recv)
                     }
                     _ => false,
                 };
+            if let (true, Some(send), Some(recv)) = (tcp && no_linger, socket.send_buf_idx, socket.recv_buf_idx) {
+                pipes.reset_host_tcp(send, recv);
+            }
             if let Some(index) = socket.send_buf_idx {
                 if let Some(pipe) = pipes.get_mut(index) {
                     pipe.close_write_end();
@@ -1344,7 +1366,9 @@ impl SocketEndpoint {
                 pipes.free_if_closed(index);
             }
         }
-        let host_close = socket.host_net_handle.filter(|&handle| host_net_handle_close_ref(handle));
+        let host_close = socket.host_net_handle
+            .filter(|&handle| host_net_handle_close_ref(handle))
+            .map(|handle| HostNetClose { handle, reset: no_linger });
         let unix_datagram = (socket.domain == SocketDomain::Unix && socket.sock_type == SocketType::Dgram)
             .then_some(socket.endpoint_id);
         // Datagram rights must reach the deferred release queue before the
@@ -1568,7 +1592,7 @@ impl SocketTable {
     }
 
     /// Remove one owning slot and return a host handle that needs closing.
-    pub(crate) fn retire(&mut self, idx: usize) -> Option<i32> {
+    pub(crate) fn retire(&mut self, idx: usize) -> Option<HostNetClose> {
         self.entries.get_mut(idx)?.take()?.retire()
     }
 
