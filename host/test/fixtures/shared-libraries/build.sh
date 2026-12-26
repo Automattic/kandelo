@@ -54,6 +54,27 @@ done
 program "$OUT/program-local" $STATIC_CC -O2 "$SRC/program-local.c" -L"$OUT/link" -llocal-user -llocal
 program "$OUT/static/program-local" $STATIC_CC -O2 -DSTATIC_LIBRARIES "$SRC/program-local.c" "$SRC/local.c" \
     "$SRC/local-user.c"
+# A program names only the first of two libraries, and only the second needs
+# fork() and threads. The link finds the second beside the first, in the
+# first's run path (also at another place on this machine), or with -L.
+mkdir -p "$OUT/indirect/deep" "$OUT/indirect/beside"
+$STATIC_CC -O2 -fPIC -shared "$SRC/deep.c" -Wl,-soname,libdeep.so.1 -o "$OUT/indirect/deep/libdeep.so.1"
+ln -s libdeep.so.1 "$OUT/indirect/deep/libdeep.so"
+instrument --entry env.fork "$OUT/indirect/deep/libdeep.so.1" -o "$OUT/libdeep.so.1"
+cp "$OUT/indirect/deep/libdeep.so.1" "$OUT/indirect/beside"
+indirect() { # name, run path of libmiddle, extra arguments of the program...
+    local name=$1 run_path=$2 out=$OUT/indirect/$1; shift 2
+    mkdir -p "$out"
+    $STATIC_CC -O2 -fPIC -shared "$SRC/middle.c" -L"$OUT/indirect/deep" -ldeep -Wl,-soname,libmiddle.so.1 \
+        -Wl,-rpath,"$run_path" -o "$out/libmiddle.so"
+    program "$OUT/indirect-$name" $STATIC_CC -O2 "$SRC/program-indirect.c" -L"$out" -lmiddle "$@"
+}
+indirect beside /none
+instrument --entry env.fork "$OUT/indirect/beside/libmiddle.so" -o "$OUT/libmiddle.so.1"
+indirect run-path "$OUT/indirect/deep"
+indirect origin '/none:$ORIGIN/../deep'
+indirect mapped /guest/lib/deep -Wl,--kandelo-path-map=/guest/lib="$OUT/indirect"
+indirect searched /none -L"$OUT/indirect/deep"
 # What a library's link options ask for. The version script comes in an
 # argument of its own, as krb5 names it.
 value=0
