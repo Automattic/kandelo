@@ -39,7 +39,9 @@ Wait for the operation's completion event or promise rather than a fixed
 number of event-loop turns. For example, compiling a child Wasm module can
 finish later under full-suite load; a spawn assertion should observe the
 channel completion before checking its result. Keep a timeout so a missing
-completion remains a visible failure.
+completion remains a visible failure. If there is nothing to wait for, the
+system may lack an event it should have; see
+[Wait for a fact, not for a time](debugging-and-posix.md#wait-for-a-fact-not-for-a-time).
 
 The browser suites load Kandelo from Vite's development server, which serves
 each module unbundled. They cannot show what a production bundle changes,

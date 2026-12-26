@@ -248,6 +248,12 @@ that came from one system, that system's. Keep process state, descriptors,
 OFDs, locks, sockets, PTYs, memory, signals and zombie/reaping state
 coherent.
 
+Avoid fixed waits (sleeps, "settle" delays, bounded polling) wherever
+possible, in code and in tests. They usually mean the system is
+under-modeled or under-specified: find the fact being waited for and have
+its owner report it. See
+[wait for a fact, not for a time](docs/agent-guidance/debugging-and-posix.md#wait-for-a-fact-not-for-a-time).
+
 A workaround for an outside runtime or toolchain defect needs an entry in
 `tests/runtime-workarounds/` and a `[RUNTIME-WORKAROUND: <ID>]` tag at every
 code site. Without a standalone, self-judging reproduction containing no
