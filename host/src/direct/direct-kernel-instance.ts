@@ -17,6 +17,7 @@
 
 import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
+import { realtimeClockReader } from "../vfs/time";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
 import { isJavaScriptCoreRuntime, isJavaScriptCoreUserAgent } from "../user-agent";
@@ -375,7 +376,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   const { kernelId, module, memory, imports, growGate } = source;
   const slotsExports = new WebAssembly.Instance(procSlots()).exports as Record<string, WebAssembly.ExportValue>;
   let unsupportedImports = new Map<string, number>();
-  let realMinusMono = 0n;
+  let realtimeNs: (() => bigint) | null = null; // set when the kernel binds
   let timeOrigin = 0;
   const unsupported = (name: string): void => {
     const count = (unsupportedImports.get(name) ?? 0) + 1;
@@ -408,7 +409,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       }
       let ns: bigint;
       if (clockId === 1 || clockId === 7) ns = monotonicNs();
-      else if (clockId === 0) ns = monotonicNs() + realMinusMono;
+      else if (clockId === 0 && realtimeNs !== null) ns = realtimeNs();
       else return -ENOSYS; // CPU clocks are host-accounted; eligibility refuses them
       // Prove both destinations before writing either, as the kernel Worker
       // does: a bad pointer is EFAULT, never a throw with the lock held.
@@ -475,7 +476,10 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     slots: slotsExports.table as WebAssembly.Table,
     bind(map, clock) {
       unsupportedImports = map;
-      realMinusMono = BigInt(clock.realtimeMinusMonotonicNs);
+      const { realtimeMinusMonotonicNs } = clock;
+      realtimeNs = clock.realtime
+        ? realtimeClockReader(clock.realtime)
+        : () => monotonicNs() + realtimeMinusMonotonicNs;
       timeOrigin = clock.timeOrigin;
     },
   };

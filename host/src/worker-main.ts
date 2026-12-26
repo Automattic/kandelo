@@ -211,7 +211,7 @@ import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from ".
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
-import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
+import { realtimeClockReader, type RealtimeClockBinding } from "./vfs/time";
 import {
   CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
@@ -1652,16 +1652,17 @@ export function makeWorkerRealtimeClockImport(
 ): (output: WasmGuestPointer, clockId: number, flags: number) => number {
   const bytes = new Uint8Array(CLOCK_TIMESPEC_BYTES);
   const view = new DataView(bytes.buffer);
+  const realtimeNs = binding && realtimeClockReader(binding);
   return (output, clockId, flags) => {
     if (flags !== 0) return CLOCK_INVALID_ARGUMENT;
     // The Linux CLOCK_REALTIME ID is zero. Other clocks use the kernel.
-    if (!binding || clockId !== 0) return CLOCK_UNAVAILABLE;
+    if (!realtimeNs || clockId !== 0) return CLOCK_UNAVAILABLE;
     if (output === 0 || output === 0n) return CLOCK_INVALID_ADDRESS;
     try {
       const { offset } = checkedWasmMemoryRange(memory, output, CLOCK_TIMESPEC_BYTES, ptrWidth, CLOCK_IMPORT);
-      const { sec, nsec } = readRealtimeClock(binding);
-      view.setBigInt64(0, BigInt(sec), true);
-      view.setBigInt64(8, BigInt(nsec), true);
+      const ns = realtimeNs();
+      view.setBigInt64(0, ns / 1_000_000_000n, true);
+      view.setBigInt64(8, ns % 1_000_000_000n, true);
       writeProcessBytes(memory, offset, bytes);
       return 0;
     } catch {
