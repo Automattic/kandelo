@@ -132,6 +132,12 @@
 #   index. The layout constants are loader_v2's INDEX_* in
 #   crates/program-abi/src/program_extensions.rs; libc/glue/dynsym.c reads
 #   it.
+# - LTO.cpp, Options.td, Config.h, Driver.cpp: add
+#   --kandelo-lto-facts=<plugin>, which has the SDK's compiler plugin
+#   describe the code that link-time optimization generates, for
+#   wasm-fork-instrument. A wasm-ld built for Kandelo has the plugin compiled
+#   in (KANDELO_CALLTYPES_STATIC, packages/registry/clang/build-clang.sh) and
+#   needs no option.
 #
 # Reason: Kandelo's dlopen runs in libc against a process-owned symbol
 # index (docs/architecture.md, dynamic loading). Upstream wasm-ld has no
@@ -142,14 +148,22 @@
 # for every Wasm export of every instance, and every guest thread
 # instantiates its program, so exports the loader does not use cost memory
 # and, in V8, process-wide dispatch-table entries.
+# With -flto the linker generates the code, after it has inlined calls across
+# files and renamed functions. Facts written at the compile described calls
+# that no longer existed, and ThinLTO copied each file's facts into every
+# module that imported from it: 24 small files had 4.5 MB, not 0.3 MB.
+# Upstream LTO has a pre-code-generation callback for plugins but never
+# calls it.
 #
 # Justification: these are linker outputs Kandelo's loader ABI consumes;
 # no build flag of upstream wasm-ld produces them. The loader tests in
 # host/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
 # them.
+# host/test/sdk-lto.test.ts covers --kandelo-lto-facts.
 #
 # Exit: none while Kandelo's loader reads this index; revisit if upstream
 # wasm-ld gains a dynamic symbol table for executables.
+# --kandelo-lto-facts can go when wasm-ld runs a plugin's PreCodeGenCallback.
 --- a/lld/wasm/Config.h
 +++ b/lld/wasm/Config.h
 @@ -9,7 +9,11 @@
@@ -202,7 +216,16 @@
    bool thinLTOEmitImportsFiles;
    bool thinLTOEmitIndexFiles;
    bool thinLTOIndexOnly;
-@@ -131,6 +148,8 @@ struct Config {
+@@ -106,6 +123,8 @@ struct Config {
+   uint64_t pageSize;
+   unsigned ltoPartitions;
+   unsigned ltoo;
++  // Kandelo: the compiler plugin that describes link-time generated code.
++  llvm::StringRef kandeloLtoFacts;
+   llvm::CodeGenOptLevel ltoCgo;
+   unsigned optimize;
+   bool ltoDebugPassManager;
+@@ -131,6 +150,8 @@ struct Config {
    std::vector<llvm::StringRef> requiredExports;
    llvm::SmallVector<llvm::StringRef, 0> searchPaths;
    llvm::SmallVector<llvm::StringRef, 0> rpath;
@@ -211,7 +234,7 @@
    llvm::CachePruningPolicy thinLTOCachePolicy;
    std::optional<std::vector<std::string>> features;
    std::optional<std::vector<std::string>> extraFeatures;
-@@ -139,6 +158,17 @@ struct Config {
+@@ -139,6 +160,17 @@ struct Config {
    bool isMultithreaded() const { return sharedMemory || cooperativeThreading; }
  };
  
@@ -229,7 +252,7 @@
  // The Ctx object hold all other (non-configuration) global state.
  struct Ctx {
    Config arg;
-@@ -279,6 +309,43 @@ struct Ctx {
+@@ -279,6 +311,43 @@ struct Ctx {
    // this is not necessary.
    bool emitBssSegments = false;
  
@@ -273,7 +296,7 @@
    // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
    llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                      0>
-@@ -290,6 +357,13 @@ struct Ctx {
+@@ -290,6 +359,13 @@ struct Ctx {
  
  extern Ctx ctx;
  
@@ -507,7 +530,15 @@
    ctx.arg.growableTable = args.hasArg(OPT_growable_table);
    ctx.arg.noinhibitExec = args.hasArg(OPT_noinhibit_exec);
  
-@@ -579,6 +731,13 @@ static void readConfigs(opt::InputArgList &args) {
+@@ -562,6 +714,7 @@ static void readConfigs(opt::InputArgList &args) {
+   ctx.arg.importTable = args.hasArg(OPT_import_table);
+   ctx.arg.importUndefined = args.hasArg(OPT_import_undefined);
+   ctx.arg.cooperativeThreading = args.hasArg(OPT_cooperative_threading);
++  ctx.arg.kandeloLtoFacts = args.getLastArgValue(OPT_kandelo_lto_facts);
+   ctx.arg.ltoo = args::getInteger(args, OPT_lto_O, 2);
+   if (ctx.arg.ltoo > 3)
+     error("invalid optimization level for LTO: " + Twine(ctx.arg.ltoo));
+@@ -579,6 +732,13 @@ static void readConfigs(opt::InputArgList &args) {
    ctx.arg.outputFile = args.getLastArgValue(OPT_o);
    ctx.arg.relocatable = args.hasArg(OPT_relocatable);
    ctx.arg.rpath = args::getStrings(args, OPT_rpath);
@@ -521,7 +552,7 @@
    ctx.arg.gcSections =
        args.hasFlag(OPT_gc_sections, OPT_no_gc_sections, !ctx.arg.relocatable);
    for (auto *arg : args.filtered(OPT_keep_section))
-@@ -592,6 +751,10 @@ static void readConfigs(opt::InputArgList &args) {
+@@ -592,6 +752,10 @@ static void readConfigs(opt::InputArgList &args) {
    ctx.arg.saveTemps = args.hasArg(OPT_save_temps);
    ctx.arg.searchPaths = args::getStrings(args, OPT_library_path);
    ctx.arg.shared = args.hasArg(OPT_shared);
@@ -532,7 +563,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1008,509 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1009,509 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -1042,7 +1073,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1949,8 @@ static void splitSections() {
+@@ -1283,7 +1950,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -1052,7 +1083,7 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +2062,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +2063,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
@@ -1072,7 +1103,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2183,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2184,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -1081,7 +1112,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2201,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2202,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  
@@ -1460,6 +1491,73 @@
  
    static bool classof(const InputFile *f) { return f->kind() == SharedKind; }
  };
+--- a/lld/wasm/LTO.cpp
++++ b/lld/wasm/LTO.cpp
+@@ -19,10 +19,12 @@
+ #include "llvm/ADT/Twine.h"
+ #include "llvm/Bitcode/BitcodeWriter.h"
+ #include "llvm/IR/DiagnosticPrinter.h"
++#include "llvm/IR/LegacyPassManager.h"
+ #include "llvm/LTO/Config.h"
+ #include "llvm/LTO/LTO.h"
+ #include "llvm/Support/Caching.h"
+ #include "llvm/Support/CodeGen.h"
++#include "llvm/Support/DynamicLibrary.h"
+ #include "llvm/Support/MemoryBuffer.h"
+ #include "llvm/Support/Path.h"
+ #include "llvm/Support/raw_ostream.h"
+@@ -35,6 +37,42 @@ using namespace llvm;
+ using namespace lld::wasm;
+ using namespace lld;
+ 
++// Kandelo: adds the pass that writes compiler facts for wasm-fork-instrument
++// (sdk/src/plugin/KandeloCallTypes.cpp). A wasm-ld built for Kandelo cannot
++// load a library, so it has the plugin compiled in.
++using AddFactsPass = void (*)(legacy::PassManager &);
++#ifdef KANDELO_CALLTYPES_STATIC
++extern "C" void kandeloAddLinkFactsPass(legacy::PassManager &);
++#endif
++
++static void addKandeloFacts(lto::Config &c) {
++#ifdef KANDELO_CALLTYPES_STATIC
++  AddFactsPass add = kandeloAddLinkFactsPass;
++#else
++  if (ctx.arg.kandeloLtoFacts.empty())
++    return;
++  std::string path = ctx.arg.kandeloLtoFacts.str();
++  std::string err;
++  auto lib = sys::DynamicLibrary::getPermanentLibrary(path.c_str(), &err);
++  if (!lib.isValid()) {
++    error("--kandelo-lto-facts: " + err);
++    return;
++  }
++  auto add = reinterpret_cast<AddFactsPass>(
++      lib.getAddressOfSymbol("kandeloAddLinkFactsPass"));
++  if (!add) {
++    error("--kandelo-lto-facts: " + path + " is not the Kandelo plugin");
++    return;
++  }
++  // Only the ThinLTO cache reads these: an object generated with another
++  // plugin has other facts.
++  c.MllvmArgs.push_back("kandelo-lto-facts=" + path);
++#endif
++  // This runs last, right before code generation, for full and thin LTO at
++  // every optimization level.
++  c.PreCodeGenPassesHook = [add](legacy::PassManager &pm) { add(pm); };
++}
++
+ static std::string getThinLTOOutputFile(StringRef modulePath) {
+   return lto::getThinLTOOutputFile(modulePath, ctx.arg.thinLTOPrefixReplaceOld,
+                                    ctx.arg.thinLTOPrefixReplaceNew);
+@@ -85,6 +123,8 @@ static lto::Config createConfig() {
+   else
+     c.RelocModel = Reloc::Static;
+ 
++  addKandeloFacts(c);
++
+   if (ctx.arg.saveTemps)
+     checkError(c.addSaveTemps(ctx.arg.outputFile.str() + ".",
+                               /*UseInputModulePath*/ true));
 --- a/lld/wasm/MarkLive.cpp
 +++ b/lld/wasm/MarkLive.cpp
 @@ -24,6 +24,7 @@
@@ -1638,6 +1736,16 @@
  defm rsp_quoting: Eq<"rsp-quoting", "Quoting style for response files">,
    MetaVarName<"[posix,windows]">;
  
+@@ -300,6 +339,9 @@ def: JoinedOrSeparate<["-"], "u">, Alias<undefined>;
+ def: Flag<["-"], "V">, Alias<v>, HelpText<"Alias for -v">;
+ 
+ // LTO-related options.
++def kandelo_lto_facts: J<"kandelo-lto-facts=">,
++  HelpText<"Compiler plugin that writes Kandelo's compiler facts for code generated at the link">,
++  MetaVarName<"<plugin>">;
+ def lto_O: JJ<"lto-O">, MetaVarName<"<opt-level>">,
+   HelpText<"Optimization level for LTO">;
+ def lto_CGO: JJ<"lto-CGO">, MetaVarName<"<cgopt-level>">,
 --- a/lld/wasm/Relocations.cpp
 +++ b/lld/wasm/Relocations.cpp
 @@ -18,6 +18,17 @@ using namespace llvm::wasm;
