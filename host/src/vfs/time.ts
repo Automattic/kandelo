@@ -1,72 +1,106 @@
 import type { TimeProvider } from "./types";
 
-/** Enough information to read the same realtime clock in a process worker. */
-export type RealtimeClockBinding =
-  | { readonly kind: "node"; readonly epochOffsetNs: bigint }
-  | { readonly kind: "browser" };
+/**
+ * Enough information to read this machine's realtime clock in any Worker.
+ *
+ * `offset` holds one signed 64-bit count of nanoseconds, shared by every
+ * Worker: what to add to the high-resolution timer to get the time of day.
+ * Readers keep it right as the system clock is corrected, so all of them
+ * agree on the time.
+ */
+export interface RealtimeClockBinding {
+  readonly kind: "node" | "browser";
+  readonly offset: ArrayBufferLike;
+}
+
+const NS_PER_MS = 1_000_000n;
 
 function splitNanoseconds(ns: bigint): { sec: number; nsec: number } {
   return { sec: Number(ns / 1_000_000_000n), nsec: Number(ns % 1_000_000_000n) };
 }
 
-function browserRealtime(elapsedMs: number): { sec: number; nsec: number } {
-  const wallMs = performance.timeOrigin + elapsedMs;
-  const sec = Math.floor(wallMs / 1000);
-  return { sec, nsec: Math.min(999_999_999, Math.floor((wallMs - sec * 1000) * 1_000_000)) };
+/** The host's high-resolution timer, on a base every Worker shares. */
+function timerNs(kind: RealtimeClockBinding["kind"]): bigint {
+  if (kind === "node") return process.hrtime.bigint();
+  // Convert the two parts separately: their sum in nanoseconds needs more
+  // bits than a double has.
+  return BigInt(Math.round(performance.timeOrigin * 1000)) * 1000n
+    + BigInt(Math.floor(performance.now() * 1_000_000));
 }
 
-export function readRealtimeClock(binding: RealtimeClockBinding): { sec: number; nsec: number } {
-  if (binding.kind === "node") {
-    return splitNanoseconds(binding.epochOffsetNs + process.hrtime.bigint());
-  }
-  return browserRealtime(performance.now());
+function createRealtimeClock(kind: RealtimeClockBinding["kind"]): RealtimeClockBinding {
+  const offset = typeof SharedArrayBuffer === "undefined" ? new ArrayBuffer(8) : new SharedArrayBuffer(8);
+  new BigInt64Array(offset)[0] = BigInt(Date.now()) * NS_PER_MS - timerNs(kind);
+  return { kind, offset };
+}
+
+/**
+ * Make a function that reads the realtime clock, in nanoseconds since 1970.
+ *
+ * The system clock, `Date.now()`, counts whole milliseconds, so two readings
+ * a few microseconds apart would be equal. The high-resolution timer has the
+ * resolution but never sees the system clock being corrected, by time
+ * synchronization, by hand or after sleep. So each reading is the timer plus
+ * the shared offset, and the offset moves only when that reading is outside
+ * the millisecond the system clock says it is. Readings therefore go
+ * backwards only when the system clock does.
+ */
+export function realtimeClockReader(binding: RealtimeClockBinding): () => bigint {
+  const { kind } = binding;
+  const cell = new BigInt64Array(binding.offset);
+  return () => {
+    const timer = timerNs(kind);
+    const msStart = BigInt(Date.now()) * NS_PER_MS;
+    const offset = Atomics.load(cell, 0);
+    const now = timer + offset;
+    // The timer was read first, so a reading past this millisecond is ahead
+    // of the system clock.
+    if (now >= msStart + NS_PER_MS) {
+      const corrected = msStart + NS_PER_MS - 1n;
+      Atomics.compareExchange(cell, 0, offset, corrected - timer);
+      return corrected;
+    }
+    if (now >= msStart) return now;
+    // The reading is behind the system clock, or this thread was paused
+    // between the two reads. A timer read taken after the system clock's
+    // tells which.
+    const later = timerNs(kind);
+    if (later + offset >= msStart) return later + offset;
+    Atomics.compareExchange(cell, 0, offset, msStart - later);
+    return msStart;
+  };
 }
 
 export class NodeTimeProvider implements TimeProvider {
-  // Offset from hrtime (monotonic) to epoch, computed once at startup.
-  readonly workerRealtimeClock: Extract<RealtimeClockBinding, { kind: "node" }>;
+  readonly workerRealtimeClock: RealtimeClockBinding = createRealtimeClock("node");
+  private readonly _realtimeNs = realtimeClockReader(this.workerRealtimeClock);
   // hrtime at provider creation, used as process start for CPUTIME clocks.
-  private readonly _startNs: bigint;
-
-  constructor() {
-    // hrtime.bigint() is monotonic from process start.
-    // Compute the offset to convert it to wall-clock (epoch) time.
-    const hrt = process.hrtime.bigint();
-    const wallNs = BigInt(Date.now()) * 1_000_000n;
-    this.workerRealtimeClock = { kind: "node", epochOffsetNs: wallNs - hrt };
-    this._startNs = hrt;
-  }
+  private readonly _startNs = process.hrtime.bigint();
 
   clockGettime(clockId: number): { sec: number; nsec: number } {
-    const ns = process.hrtime.bigint();
     if (clockId === 2 || clockId === 3) {
       // CLOCK_PROCESS_CPUTIME_ID / CLOCK_THREAD_CPUTIME_ID
       // Return time since process start (in Wasm, CPU ≈ elapsed)
-      const elapsed = ns - this._startNs;
-      return { sec: Number(elapsed / 1000000000n), nsec: Number(elapsed % 1000000000n) };
+      return splitNanoseconds(process.hrtime.bigint() - this._startNs);
     }
     if (clockId === 1 || clockId === 7) {
       // CLOCK_MONOTONIC / CLOCK_BOOTTIME
-      return { sec: Number(ns / 1000000000n), nsec: Number(ns % 1000000000n) };
+      return splitNanoseconds(process.hrtime.bigint());
     }
-    // CLOCK_REALTIME — use hrtime + epoch offset for nanosecond resolution
-    return splitNanoseconds(ns + this.workerRealtimeClock.epochOffsetNs);
+    return splitNanoseconds(this._realtimeNs());
   }
 }
 
 export class BrowserTimeProvider implements TimeProvider {
-  readonly workerRealtimeClock = { kind: "browser" } as const;
+  readonly workerRealtimeClock: RealtimeClockBinding = createRealtimeClock("browser");
+  private readonly _realtimeNs = realtimeClockReader(this.workerRealtimeClock);
 
   clockGettime(clockId: number): { sec: number; nsec: number } {
-    const ms = performance.now();
     if (clockId === 1 || clockId === 2 || clockId === 3 || clockId === 7) {
       // CLOCK_MONOTONIC / CPU-time clocks / CLOCK_BOOTTIME
+      const ms = performance.now();
       return { sec: Math.floor(ms / 1000), nsec: Math.floor((ms % 1000) * 1_000_000) };
     }
-    // CLOCK_REALTIME: the same high-resolution timer plus the wall-clock
-    // time it started at, as NodeTimeProvider does with hrtime. Date.now()
-    // counts whole milliseconds, so two readings a few microseconds apart
-    // were equal while CLOCK_MONOTONIC had already moved.
-    return browserRealtime(ms);
+    return splitNanoseconds(this._realtimeNs());
   }
 }
