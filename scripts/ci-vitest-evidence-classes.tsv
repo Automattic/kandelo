@@ -156,7 +156,6 @@ host/test/fork-dlopen-replay-e2e.test.ts	prepared-product
 host/test/fork-dlsym-facts-e2e.test.ts	prepared-product
 host/test/fork-early-reference-provider.test.ts	source-only
 host/test/fork-exception-provider.test.ts	source-only
-host/test/fork-externref-host-parity.test.ts	source-only
 host/test/fork-externref-import-mailbox.test.ts	source-only
 host/test/fork-externref-process-owner.test.ts	source-only
 host/test/fork-from-dlopen-side-module-e2e.test.ts	prepared-product
@@ -180,7 +179,6 @@ host/test/fork-reference-segments.test.ts	source-only
 host/test/fork-reference-transaction.test.ts	source-only
 host/test/fork-replay-events.test.ts	source-only
 host/test/fork-replay-gate.test.ts	source-only
-host/test/fork-replay-host-parity.test.ts	source-only
 host/test/fork-resume-catalog.test.ts	source-only
 host/test/fork-resume-code.test.ts	source-only
 host/test/fork-resume-extension.test.ts	source-only
@@ -502,6 +500,7 @@ host/test/procfs-fd-stat.test.ts	prepared-product
 host/test/program-bytes.test.ts	source-only
 host/test/program-driver.test.ts	prepared-product
 host/test/program-fixture-freshness.test.ts	source-only
+host/test/program-launcher.test.ts	prepared-product
 host/test/program-policy-worker.test.ts	prepared-product
 host/test/psync-semantics.test.ts	prepared-product
 host/test/pthread-channel-reuse.test.ts	prepared-product

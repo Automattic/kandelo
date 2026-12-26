@@ -83,17 +83,9 @@ describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
     expect(source).toMatch(/onStderr:[\s\S]{0,160}type:\s*"stderr"/);
   });
 
-  it("routes lifecycle, protocol, exec, main Worker and thread failures as host diagnostics", () => {
-    for (const diagnosticSource of [
-      "worker protocol",
-      "exec post-commit transition",
-    ]) {
-      expect(source).toContain(`source: "${diagnosticSource}"`);
-    }
-    expect(source).toContain("reportHostDiagnostic({");
-    // The Workers' failures come from the shared listeners.
-    expect(source).toMatch(/programWorkerEvents<ProcessInfo>\(\{[\s\S]*?reportDiagnostic: reportHostDiagnostic,/);
-    expect(source).toMatch(/new ThreadWorkers<ProcessInfo>\(\{[\s\S]*?reportDiagnostic: reportHostDiagnostic,/);
+  it("routes protocol failures as host diagnostics", () => {
+    // Those of programs come from the shared program runtime.
+    expect(source).toMatch(/reportHostDiagnostic\(\{\s*pid: 0,\s*source: "worker protocol",/);
   });
 
   it("does not classify an ordinary nonzero process exit as a host failure", () => {

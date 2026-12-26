@@ -583,10 +583,11 @@ describe("kernel task-ID authority", () => {
       /export interface SpawnMessage \{[\s\S]*?\n\}/,
     )?.[0];
 
-    expect(nodeEntry).toContain("kernelWorker.createProcess(");
-    expect(browserEntry).toContain("kernelWorker.createProcess(");
+    const launcher = readFileSync(join(repoRoot, "host", "src", "program-launcher.ts"), "utf8");
+    expect(launcher).toContain("kernel.createProcess(");
     expect(nodeEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(browserEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
+    expect(launcher).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(spawnMessage).toBeDefined();
     expect(spawnMessage).not.toMatch(/\bpid\??:/);
   });
