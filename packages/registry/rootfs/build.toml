@@ -2,10 +2,7 @@ script_path = "packages/registry/rootfs/build-rootfs-package.sh"
 inputs = [
   "packages/registry/rootfs/build-rootfs-package.sh",
   "scripts/build-rootfs.sh",
-  "scripts/resolve-rootfs-package-sources.mjs",
-  "host/src/binary-resolver.ts",
-  "package.json",
-  "package-lock.json",
+  "scripts/prepare-xtask.sh",
   "rootfs.kandelo-manifest",
   "images/rootfs",
   "cargo:xtask",

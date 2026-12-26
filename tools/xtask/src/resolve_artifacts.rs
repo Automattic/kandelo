@@ -6,12 +6,9 @@
 //!
 //! - `{"resolve": "programs/bash/bash.wasm"}`
 //! - `{"lazyUrl": "binaries/programs/git/git.wasm"}`, an address in an image
-//! - `{"original": {"path", "package", "executable"}}`, the program a resolved
-//!   one was instrumented from
 //!
 //! and an answer is `{"path"}` (with `sha256` and `size` under the source-only
-//! policy), `{"original"}` (null when the package keeps none), `{"missing"}`
-//! when nothing carries the artifact, or `{"error"}`.
+//! policy), `{"missing"}` when nothing carries the artifact, or `{"error"}`.
 //!
 //! One run is one batch and one view of the trees, and nothing outlives it.
 //! That is a choice, not a limit of the design. Starting this program takes
@@ -25,7 +22,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use artifact_resolver::{Artifact, Environment, OriginalProgram, ResolveError, Resolver};
+use artifact_resolver::{Artifact, Environment, ResolveError, Resolver};
 use serde::{Deserialize, Serialize};
 
 use crate::build_deps::{self, Registry};
@@ -47,7 +44,6 @@ struct Batch {
 enum Request {
     Resolve(String),
     LazyUrl(String),
-    Original { path: String, package: String, executable: PathBuf },
 }
 
 #[derive(Serialize)]
@@ -59,7 +55,6 @@ struct Answers {
 #[serde(untagged)]
 enum Answer {
     Artifact(Artifact),
-    Original { original: Option<OriginalProgram> },
     Missing { missing: String },
     Error { error: String },
 }
@@ -111,6 +106,15 @@ fn take_source_root(
 
 /// A resolver for the trees and policy the environment selects.
 pub(crate) fn resolver() -> Result<Resolver<'static>, String> {
+    resolver_with(source_only_root()?)
+}
+
+/// A resolver that serves only what the receipt in `tree` lists.
+pub(crate) fn resolver_for_tree(tree: PathBuf) -> Result<Resolver<'static>, String> {
+    resolver_with(Some(tree))
+}
+
+fn resolver_with(source_only_root: Option<PathBuf>) -> Result<Resolver<'static>, String> {
     let start = std::env::var_os("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT")
         .map_or_else(crate::repo_root, PathBuf::from);
     let repo_root = checkout_above(&start)?;
@@ -118,7 +122,7 @@ pub(crate) fn resolver() -> Result<Resolver<'static>, String> {
     let environment = Environment {
         repo_root,
         cache_root: build_deps::default_cache_root(),
-        source_only_root: source_only_root()?,
+        source_only_root,
         standalone_modules: crate::local_build::standalone_modules(),
     };
     Ok(Resolver::new(environment, move || {
@@ -182,12 +186,6 @@ fn answer(resolver: &Resolver, request: &Request) -> Answer {
     let artifact = match request {
         Request::Resolve(path) => resolver.resolve(path),
         Request::LazyUrl(url) => resolver.resolve_lazy(url),
-        Request::Original { path, package, executable } => {
-            return match resolver.original(path, package, executable) {
-                Ok(original) => Answer::Original { original },
-                Err(error) => Answer::Error { error },
-            };
-        }
     };
     artifact.map_or_else(Answer::from, Answer::Artifact)
 }

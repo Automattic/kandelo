@@ -243,7 +243,7 @@ missing, extra, wrong-generation, unsafe-mode and caller-invented role records
 are refused. Originals retain stable-file and SHA-256 verification but are not
 subjected to executable ABI/fork admission or accepted as executable outputs.
 A snapshot session counts explicitly captured bytes toward its byte limit. The
-`resolveProgramOriginalWasmArtifact()` lookup returns the original of the
+resolver's `original` lookup returns the original of the
 program's own selected build, not one from an ambient original-store search,
 and grants no permission to execute.
 

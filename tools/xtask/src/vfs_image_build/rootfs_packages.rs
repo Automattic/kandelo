@@ -1,16 +1,20 @@
 //! Write the rootfs package fragment: the manifest lines that install each
 //! package output the rootfs package list declares.
 //!
-//! The output bytes come from one of two places. A package build stages each
-//! output from its private dependency directory (`--stage`). Every other
-//! build reads the files the repository's binary resolver chose
-//! (`--sources`, written by `scripts/resolve-rootfs-package-sources.mjs`).
-//! Either way this module records each output's size and digest, and checks
-//! every retained original against the program that references it.
+//! A package build stages each output from its private dependency directory
+//! (`--stage`). A build may also name one artifact tree (`--binaries-dir`).
+//! Without either, `crates/artifact-resolver` chooses each file. The image
+//! records a digest for each lazy output and the host later asks the same
+//! resolver for the bytes, so any other lookup here could vouch for bytes
+//! nobody serves. Every retained original is checked against the program that
+//! references it.
 
 use super::artifact::{checked_absolute, dependency_root, portable, text_path};
 use super::{Content, Entry, digest, read_manifest};
 use crate::local_build::read_stable_file;
+use crate::resolve_artifacts;
+use artifact_resolver::OriginalProgram;
+use artifact_resolver::receipt::RECEIPT_PATH;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,17 +23,19 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use wasm_artifact::original_program::original_reference;
+use wasm_artifact::original_program::{ORIGINAL_REFERENCE_SECTION, original_reference};
 
 pub(super) const MAX_ARTIFACT: usize = 512 * 1024 * 1024;
 const MAX_HANDOFF: usize = 4 * 1024 * 1024;
 const USAGE: &str = "usage: xtask vfs-image prepare-rootfs <packages> <output-fragment> \
-(--stage <new-dir> | --sources <json>) [--default-install <lazy|eager>] [--original-inputs <json>]\n\
+[--stage <new-dir> | --binaries-dir <tree>] [--default-install <lazy|eager>] [--original-inputs <json>]\n\
        xtask vfs-image prepare-rootfs <packages> --print-packages\n\
 --stage copies each output from its WASM_POSIX_DEP_<PACKAGE>_DIR into a new directory.\n\
---sources reads each output from the path a kandelo-rootfs-package-sources file names.\n\
+--binaries-dir reads each output from that artifact tree. Without either option the\n\
+binary resolver chooses each file.\n\
 --original-inputs names a kandelo-dependency-original-inputs file; without it,\n\
-ROOTFS_ORIGINAL_INPUTS or WASM_POSIX_DEP_ORIGINAL_INPUTS is used when set.";
+ROOTFS_ORIGINAL_INPUTS or WASM_POSIX_DEP_ORIGINAL_INPUTS is used when set, and the\n\
+resolver finds the originals otherwise.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,51 +86,57 @@ impl Handoff {
 
         let mut seen = BTreeSet::new();
         for input in &handoff.inputs {
-            let original = &input.original;
-            let package = &input.package_name;
-            if package.is_empty()
-                || !package.as_bytes()[0].is_ascii_alphanumeric()
-                || !package
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-            {
-                return Err(format!("invalid original input package {package:?}"));
-            }
-            portable(Path::new(&input.resolver_path))?;
-            portable(Path::new(&original.rel_path))?;
-            portable(Path::new(&original.source_artifact))?;
-            checked_absolute(&input.executable_path)?;
-            checked_absolute(&original.path)?;
-            digest(&input.executable_sha256)?;
-            digest(&original.cache_key)?;
-            digest(&original.sha256)?;
-            let arch = match input
-                .resolver_path
-                .split('/')
-                .take(2)
-                .collect::<Vec<_>>()
-                .as_slice()
-            {
-                ["programs", arch @ ("wasm32" | "wasm64")] => *arch,
-                _ => return Err("invalid resolver path for original-bearing output".into()),
-            };
-            if original.package_name != *package
-                || original.mode & !0o444 != 0
-                || original.size > MAX_ARTIFACT as u64
-                || input.executable_size > MAX_ARTIFACT as u64
-                || original.rel_path.len() > 4096
-                || original.rel_path.contains(['%', '?', '#'])
-                || original.rel_path
-                    != format!(
-                        "programs/{arch}/.originals/{package}/{}/{}",
-                        original.cache_key, original.source_artifact
-                    )
-                || !seen.insert((package, &input.resolver_path))
-            {
+            input.check()?;
+            if !seen.insert((&input.package_name, &input.resolver_path)) {
                 return Err("dependency original input ownership or identity differs".into());
             }
         }
         Ok(handoff)
+    }
+}
+
+impl OriginalInput {
+    fn check(&self) -> Result<(), String> {
+        let original = &self.original;
+        let package = &self.package_name;
+        if package.is_empty()
+            || !package.as_bytes()[0].is_ascii_alphanumeric()
+            || !package
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+        {
+            return Err(format!("invalid original input package {package:?}"));
+        }
+        portable(Path::new(&self.resolver_path))?;
+        portable(Path::new(&original.rel_path))?;
+        portable(Path::new(&original.source_artifact))?;
+        checked_absolute(&self.executable_path)?;
+        checked_absolute(&original.path)?;
+        digest(&self.executable_sha256)?;
+        digest(&original.cache_key)?;
+        digest(&original.sha256)?;
+        let resolver_path = artifact_resolver::with_default_arch(&self.resolver_path)?;
+        let arch = match resolver_path.split('/').take(2).collect::<Vec<_>>().as_slice() {
+            ["programs", arch @ ("wasm32" | "wasm64")] => *arch,
+            _ => return Err("invalid resolver path for original-bearing output".into()),
+        };
+        if original.package_name != *package
+            || original.mode & !0o444 != 0
+            || original.size > MAX_ARTIFACT as u64
+            || self.executable_size > MAX_ARTIFACT as u64
+            || original.rel_path.len() > 4096
+            || original.rel_path.contains(['%', '?', '#'])
+            || original.rel_path
+                != artifact_resolver::original_companion(
+                    package,
+                    arch,
+                    &original.cache_key,
+                    &original.source_artifact,
+                )
+        {
+            return Err("dependency original input ownership or identity differs".into());
+        }
+        Ok(())
     }
 }
 
@@ -260,50 +272,115 @@ enum Sources<'a> {
     /// Copy each output from its package's dependency output directory into
     /// this new directory, and install the copy.
     Staged(&'a Path),
-    /// Install the file the resolver chose, by resolver path.
-    Resolved(BTreeMap<String, PathBuf>),
+    /// Install these files, by resolver path.
+    Chosen(BTreeMap<String, PathBuf>),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceList {
-    schema: u32,
-    kind: String,
-    sources: Vec<ResolvedSource>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ResolvedSource {
-    resolver_path: String,
-    path: PathBuf,
-}
-
-fn read_sources(path: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
-    let bytes = read_stable_file(path, 1, MAX_HANDOFF, "rootfs package sources")?;
-    let list: SourceList = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid rootfs package sources: {error}"))?;
-    if list.schema != 1 || list.kind != "kandelo-rootfs-package-sources" {
-        return Err("unsupported rootfs package sources".into());
+/// The resolver path of each package output. It is also a URL path below
+/// `binaries/`, so it must have one spelling: printable ASCII leaves no
+/// question of Unicode form or escaping.
+fn resolver_paths(entries: &[Entry]) -> Result<BTreeMap<String, &str>, String> {
+    let mut paths = BTreeMap::new();
+    for entry in entries {
+        let (Content::Artifact { path, .. }, Some(package)) = (&entry.content, &entry.package) else {
+            continue;
+        };
+        let text = portable(path)?;
+        if !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(format!("{}: artifact path {text:?} must be printable ASCII", entry.location));
+        }
+        paths.insert(text.to_owned(), package.as_str());
     }
-    let mut sources = BTreeMap::new();
-    for source in list.sources {
-        portable(Path::new(&source.resolver_path))?;
-        // The resolver may answer with a link into a package generation; the
-        // writer of this file resolves it, so the bytes read here are the
-        // bytes a stable no-follow read sees.
-        checked_absolute(&source.path)?;
-        if sources
-            .insert(source.resolver_path.clone(), source.path)
-            .is_some()
-        {
-            return Err(format!(
-                "duplicate rootfs package source {}",
-                source.resolver_path
-            ));
+    Ok(paths)
+}
+
+/// The files of one artifact tree, with no fallback to another.
+fn files_of_tree(outputs: &BTreeMap<String, &str>, tree: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    outputs
+        .keys()
+        .map(|resolver| {
+            let path = tree.join(resolver);
+            if fs::symlink_metadata(&path).is_err() {
+                return Err(format!(
+                    "binary not found for rootfs package output: {resolver}\n  checked selected \
+                     artifact tree: {}\n  Resolve the package into it before building the rootfs.",
+                    path.display()
+                ));
+            }
+            match fs::canonicalize(&path) {
+                Ok(file) if file.is_file() => Ok((resolver.clone(), file)),
+                _ => Err(format!("{} is not a regular file", path.display())),
+            }
+        })
+        .collect()
+}
+
+fn files_from_resolver(outputs: &BTreeMap<String, &str>) -> Result<BTreeMap<String, PathBuf>, String> {
+    let resolver = resolve_artifacts::resolver()?;
+    let mut files = BTreeMap::new();
+    let mut unresolved = String::new();
+    for output in outputs.keys() {
+        match resolver.resolve(output) {
+            Ok(artifact) => {
+                let file = fs::canonicalize(&artifact.path)
+                    .map_err(|error| format!("{}: {error}", artifact.path.display()))?;
+                files.insert(output.clone(), file);
+            }
+            Err(error) => unresolved += &format!("\n{error}"),
         }
     }
-    Ok(sources)
+    if unresolved.is_empty() {
+        return Ok(files);
+    }
+    Err(format!(
+        "the binary resolver could not resolve every rootfs package output:{unresolved}\n  Build \
+         the packages locally (./run.sh setup) before building the rootfs."
+    ))
+}
+
+/// The retained originals of the chosen files. A tree with a receipt answers
+/// for itself, even for a program that lost its reference.
+fn find_originals(
+    outputs: &BTreeMap<String, &str>,
+    files: &BTreeMap<String, PathBuf>,
+    tree: Option<&Path>,
+) -> Result<Vec<OriginalInput>, String> {
+    let receipt_tree = tree.filter(|tree| tree.join(RECEIPT_PATH).exists());
+    let resolver = match receipt_tree {
+        Some(tree) => resolve_artifacts::resolver_for_tree(fs::canonicalize(tree).map_err(|e| e.to_string())?),
+        None => resolve_artifacts::resolver(),
+    }?;
+    let mut inputs = Vec::new();
+    for (resolver_path, file) in files {
+        let bytes = read_stable_file(file, 0, MAX_ARTIFACT, "rootfs package output")?;
+        // Finding out through the resolver costs an index check.
+        let may_have_one = tree.is_none()
+            || receipt_tree.is_some()
+            || bytes.windows(ORIGINAL_REFERENCE_SECTION.len()).any(|at| at == ORIGINAL_REFERENCE_SECTION.as_bytes());
+        if !may_have_one {
+            continue;
+        }
+        let package = outputs[resolver_path];
+        let Some(original) = resolver.original(resolver_path, package, file)? else { continue };
+        let input = OriginalInput {
+            package_name: package.to_owned(),
+            resolver_path: resolver_path.clone(),
+            executable_path: file.clone(),
+            executable_size: bytes.len() as u64,
+            executable_sha256: format!("{:x}", Sha256::digest(&bytes)),
+            original: original.into(),
+        };
+        input.check()?;
+        inputs.push(input);
+    }
+    Ok(inputs)
+}
+
+impl From<OriginalProgram> for OriginalArtifact {
+    fn from(original: OriginalProgram) -> Self {
+        let OriginalProgram { path, package_name, rel_path, source_artifact, cache_key, mode, size, sha256 } = original;
+        Self { package_name, path, rel_path, source_artifact, cache_key, mode, size, sha256 }
+    }
 }
 
 fn generate(
@@ -319,13 +396,12 @@ fn generate(
 
     let mut lines = "# Generated by xtask vfs-image prepare-rootfs; do not edit.\n\n".to_owned();
     let mut staged = BTreeSet::new();
-    let mut used = BTreeSet::new();
     let mut originals = BTreeMap::<&str, &OriginalArtifact>::new();
     for package in package_order {
         writeln!(lines, "# {package}").unwrap();
         let root = match sources {
             Sources::Staged(_) => Some(dependency_root(package, env)?),
-            Sources::Resolved(_) => None,
+            Sources::Chosen(_) => None,
         };
         for output in &groups[package] {
             let Content::Artifact {
@@ -351,17 +427,8 @@ fn generate(
                     checked_absolute(&source)?;
                     (source, Some(stage.join(path)))
                 }
-                (Sources::Resolved(resolved), _) => {
-                    // An output may be installed at several paths.
-                    let source = resolved.get(resolver).cloned().ok_or_else(|| {
-                        format!(
-                            "{}: the resolver chose no file for {resolver}",
-                            output.location
-                        )
-                    })?;
-                    used.insert(resolver);
-                    (source, None)
-                }
+                // An output may be installed at several paths.
+                (Sources::Chosen(files), _) => (files[resolver].clone(), None),
                 _ => unreachable!("a staged build has a dependency root"),
             };
             let bytes = read_stable_file(&source, 0, MAX_ARTIFACT, "rootfs package output")?;
@@ -421,13 +488,6 @@ fn generate(
             }
         }
         lines.push('\n');
-    }
-    if let Sources::Resolved(resolved) = &sources
-        && let Some(path) = resolved.keys().find(|path| !used.contains(path.as_str()))
-    {
-        return Err(format!(
-            "rootfs package sources name an undeclared output: {path}"
-        ));
     }
     if !originals.is_empty() {
         lines.push_str("# Retained original programs\n");
@@ -526,7 +586,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     let mut stage = None;
-    let mut sources = None;
+    let mut tree = None;
     let mut eager = None;
     let mut originals = None;
     let mut options = options.iter().map(String::as_str);
@@ -538,7 +598,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         };
         match option {
             "--stage" if stage.is_none() => stage = Some(value()?),
-            "--sources" if sources.is_none() => sources = Some(value()?),
+            "--binaries-dir" if tree.is_none() => tree = Some(Path::new(value()?)),
             "--original-inputs" if originals.is_none() => originals = Some(value()?),
             "--default-install" if eager.is_none() => {
                 eager = Some(match value()? {
@@ -558,40 +618,35 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let entries = read_manifest(&[manifest])?;
     let handoff = original_inputs(originals)?;
-    let inputs = handoff.as_ref().map_or(&[][..], |h| h.inputs.as_slice());
-    let fragment = match (stage, sources) {
+    let sources = match (stage.map(Path::new), tree) {
+        (Some(_), Some(_)) => return Err(format!("pass at most one of --stage and --binaries-dir\n{USAGE}")),
         (Some(stage), None) => {
-            let stage = Path::new(stage);
             if !stage.is_absolute() {
                 return Err("rootfs staging directory must be absolute".into());
             }
             fs::create_dir(stage).map_err(|error| {
-                format!(
-                    "create fresh staging directory {}: {error}",
-                    stage.display()
-                )
+                format!("create fresh staging directory {}: {error}", stage.display())
             })?;
-            generate(
-                &entries,
-                Sources::Staged(stage),
-                inputs,
-                eager.unwrap_or(false),
-                &|key| std::env::var_os(key),
-            )?
+            Sources::Staged(stage)
         }
-        (None, Some(sources)) => generate(
-            &entries,
-            Sources::Resolved(read_sources(Path::new(sources))?),
-            inputs,
-            eager.unwrap_or(false),
-            &|key| std::env::var_os(key),
-        )?,
-        _ => {
-            return Err(format!(
-                "pass exactly one of --stage and --sources\n{USAGE}"
-            ));
+        (None, tree) => {
+            let outputs = resolver_paths(&entries)?;
+            Sources::Chosen(match tree {
+                Some(tree) => files_of_tree(&outputs, tree)?,
+                None => files_from_resolver(&outputs)?,
+            })
         }
     };
+    let inputs = match (handoff, &sources) {
+        (Some(handoff), _) => handoff.inputs,
+        // A package build is handed its originals; it never looks for them.
+        (None, Sources::Chosen(files)) if std::env::var_os("WASM_POSIX_DEP_OUT_DIR").is_none() => {
+            find_originals(&resolver_paths(&entries)?, files, tree)?
+        }
+        (None, _) => Vec::new(),
+    };
+    let fragment =
+        generate(&entries, sources, &inputs, eager.unwrap_or(false), &|key| std::env::var_os(key))?;
     fs::write(output, fragment).map_err(|error| format!("{output}: {error}"))
 }
 
@@ -599,7 +654,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-    use wasm_artifact::original_program::{ORIGINAL_REFERENCE_SECTION, OriginalProgramReference};
+    use wasm_artifact::original_program::OriginalProgramReference;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -751,87 +806,38 @@ mod tests {
     }
 
     #[test]
-    fn reads_resolved_sources_and_requires_every_one_declared() {
+    fn a_selected_tree_supplies_every_output_or_nothing() {
         let fixture = Fixture::new();
-        let wasm = fixture.write("resolved/fixture.wasm", b"wasm-bytes");
-        let data = fixture.write("resolved/runtime.dat", b"runtime-bytes");
+        let data = "tree/programs/wasm32/fixture-package/renamed.dat";
+        fixture.write("tree/programs/wasm32/fixture-package/fixture.wasm", b"wasm-bytes");
+        let target = fixture.write("elsewhere.dat", b"runtime-bytes");
+        fs::create_dir_all(fixture.root().join(data).parent().unwrap()).unwrap();
         let entries = fixture.entries(PACKAGES);
-        let sources = |extra: Option<(&str, PathBuf)>| {
-            let mut map = BTreeMap::from([
-                (
-                    "programs/wasm32/fixture-package/fixture.wasm".to_owned(),
-                    wasm.clone(),
-                ),
-                (
-                    "programs/wasm32/fixture-package/renamed.dat".to_owned(),
-                    data.clone(),
-                ),
-            ]);
-            map.extend(extra.map(|(key, path)| (key.to_owned(), path)));
-            Sources::Resolved(map)
-        };
-        let text = generate(&entries, sources(None), &[], false, &|_| None).unwrap();
+        let outputs = resolver_paths(&entries).unwrap();
+        let files = || files_of_tree(&outputs, &fixture.root().join("tree"));
+
+        let error = files().unwrap_err();
+        assert!(error.contains("checked selected artifact tree"), "{error}");
+        symlink(fixture.root().join("nothing"), fixture.root().join(data)).unwrap();
+        let error = files().unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        fs::remove_file(fixture.root().join(data)).unwrap();
+        symlink(&target, fixture.root().join(data)).unwrap();
+
+        let sources = Sources::Chosen(files().unwrap());
+        let text = generate(&entries, sources, &[], false, &|_| None).unwrap();
         assert!(text.contains("lazy_size=10"), "{text}");
-        assert!(
-            text.contains(&format!("src={}\n", data.display())),
-            "{text}"
-        );
-
-        let error = generate(
-            &entries,
-            sources(Some(("programs/wasm32/other.wasm", wasm.clone()))),
-            &[],
-            false,
-            &|_| None,
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("undeclared output: programs/wasm32/other.wasm"),
-            "{error}"
-        );
-
-        let Sources::Resolved(mut partial) = sources(None) else {
-            unreachable!()
-        };
-        partial.remove("programs/wasm32/fixture-package/renamed.dat");
-        let error =
-            generate(&entries, Sources::Resolved(partial), &[], false, &|_| None).unwrap_err();
-        assert!(error.contains("the resolver chose no file"), "{error}");
+        assert!(text.contains(&format!("src={}\n", target.display())), "{text}");
     }
 
     #[test]
-    fn source_lists_name_canonical_files_once() {
+    fn a_resolver_path_has_one_spelling() {
         let fixture = Fixture::new();
-        let file = fixture.write("a.wasm", b"x");
-        let list = |sources: serde_json::Value| {
-            let path = fixture.root().join("sources.json");
-            fs::write(
-                &path,
-                serde_json::to_vec(&serde_json::json!({
-                    "schema": 1, "kind": "kandelo-rootfs-package-sources", "sources": sources,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            read_sources(&path)
-        };
-        let entry =
-            |path: &Path| serde_json::json!({ "resolverPath": "programs/a.wasm", "path": path });
-        assert_eq!(list(serde_json::json!([entry(&file)])).unwrap().len(), 1);
-        let error = list(serde_json::json!([entry(&file), entry(&file)])).unwrap_err();
-        assert!(error.contains("duplicate rootfs package source"), "{error}");
-        symlink(&file, fixture.root().join("link.wasm")).unwrap();
-        let error = list(serde_json::json!([entry(
-            &fixture.root().join("link.wasm")
-        )]))
-        .unwrap_err();
-        assert!(error.contains("not an exact canonical path"), "{error}");
-        let error =
-            list(serde_json::json!([{ "resolverPath": "../a.wasm", "path": file }])).unwrap_err();
-        assert!(
-            error.contains("canonical relative artifact path"),
-            "{error}"
-        );
+        for path in ["programs/cafe\u{301}.wasm", "programs/caf\u{e9}.wasm"] {
+            let entries = fixture.entries(&format!("/bin/x f 0755 artifact={path} package=p\n"));
+            let error = resolver_paths(&entries).unwrap_err();
+            assert!(error.contains("printable ASCII"), "{error}");
+        }
     }
 
     const ORIGINAL_RESOLVER: &str = "programs/wasm32/fixture-package/fixture.wasm";

@@ -33,7 +33,6 @@ EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
         ROOTFS_BINARIES_DIR="$WORK_DIR/rootfs-binaries" \
         ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
         ROOTFS_STAGE_RESOLVER_BINARIES=1 \
-        ROOTFS_SEALED_BUILD=1 \
         bash "$REPO_ROOT/scripts/build-rootfs.sh" --default-install eager
 )
 [ -f "$EAGER_ROOTFS" ] || { echo "ERROR: eager rootfs not produced" >&2; exit 1; }

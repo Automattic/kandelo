@@ -36,17 +36,9 @@ set -euo pipefail
 export PATH="$(cd "$(dirname "$0")/.." && pwd)/test-bin:$PATH"
 exec "$@"
 EOF
-cat > "$SOURCE/test-bin/npm" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$#" -ge 1 ] && [ "$1" = ci ] || exit 2
-mkdir -p node_modules/tsx/dist node_modules/fflate node_modules/fzstd
-: > node_modules/tsx/dist/cli.mjs
-EOF
 cat > "$SOURCE/scripts/build-rootfs.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "${ROOTFS_SEALED_BUILD:-}" = 1 ]
 [ "${ROOTFS_SKIP_PACKAGE_RESOLVE:-}" = 1 ]
 [ "$#" -eq 2 ] && [ "$1" = --default-install ] && [ "$2" = eager ]
 [ -f "$ROOTFS_PACKAGES_CONFIG" ] && [ ! -s "$ROOTFS_PACKAGES_CONFIG" ]
@@ -54,8 +46,7 @@ set -euo pipefail
 mkdir -p "$(dirname "$ROOTFS_OUT")"
 printf 'protected-package-free-rootfs\n' > "$ROOTFS_OUT"
 EOF
-chmod +x "$SOURCE/scripts/dev-shell.sh" "$SOURCE/test-bin/npm" \
-    "$SOURCE/scripts/build-rootfs.sh"
+chmod +x "$SOURCE/scripts/dev-shell.sh" "$SOURCE/scripts/build-rootfs.sh"
 git -C "$SOURCE" add .gitignore README.md scripts test-bin
 git -C "$SOURCE" commit -q -m fixture
 
