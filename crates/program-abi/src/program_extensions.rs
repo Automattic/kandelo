@@ -291,7 +291,10 @@ pub mod loader_v1 {
     /// thread-local symbol adds the symbol's offset to it. Additive
     /// within ABI 56.
     pub const TLS_BASE: u32 = 6;
-    pub const MAX_IMPORTS: u32 = 8192;
+    /// The most import rows, or needed libraries, one library may have: the
+    /// WebAssembly JavaScript API's limit on a module's imports. An older
+    /// libc refuses more than 8192.
+    pub const MAX_IMPORTS: u32 = 1_000_000;
     pub const BIND_DIRECT: u32 = 1;
     pub const BIND_FUNCTION_POINTER: u32 = 2;
     pub const BIND_DATA: u32 = 3;

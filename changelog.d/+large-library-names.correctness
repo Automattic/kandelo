@@ -1,0 +1,1 @@
+**A program can load a shared library that imports or exports many thousands of symbols.** Such libraries, mostly large C++ ones such as Binaryen's, used to fail with "side module inspection failed".

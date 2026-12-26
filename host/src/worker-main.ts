@@ -2745,7 +2745,8 @@ export function buildDlopenImports(
         const imports = readWasmImportDescriptors(bytes.buffer);
         const encoded = encodeModuleMetadata(metadata, imports, new Uint8Array(symtab));
         if (!encoded) return -22;
-        if (encoded.size > output.length) return -105;
+        // Too little room: answer how much libc must offer.
+        if (encoded.size > output.length) return encoded.size;
         const dest = new Uint8Array(encoded.size);
         encoded.write(dest);
         writeProcessBytes(memory, output.offset, dest);

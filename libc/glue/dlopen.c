@@ -658,7 +658,7 @@ static int inspect_library(struct library_file *file)
     int size = inspect_held(file);
     if (size) return size;
 
-    const uint32_t metadata_limit = 1024 * 1024;
+    uint32_t metadata_limit = 1024 * 1024;
     file->bytes = malloc(file->size);
     file->metadata = malloc(metadata_limit);
     if (!file->bytes || !file->metadata) {
@@ -671,6 +671,20 @@ static int inspect_library(struct library_file *file)
     }
     uintptr_t packet[] = {(uintptr_t)file->bytes, file->size, (uintptr_t)file->metadata, metadata_limit};
     size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
+    if (size > 0 && (uint32_t)size > metadata_limit) {
+        /* The metadata names every symbol the library imports and exports,
+         * which takes megabytes for a large C++ library. */
+        metadata_limit = size;
+        free(file->metadata);
+        file->metadata = malloc(metadata_limit);
+        if (!file->metadata) {
+            __kandelo_loader_set_error("cannot allocate side module metadata: ", path);
+            return -1;
+        }
+        packet[2] = (uintptr_t)file->metadata;
+        packet[3] = metadata_limit;
+        size = __kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_INSPECT);
+    }
     if (size == -ENOEXEC) {
         __kandelo_loader_set_error(sizeof(uintptr_t) == 8
             ? "rebuild as a wasm64 Kandelo side module: "
