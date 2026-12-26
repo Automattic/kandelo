@@ -85,15 +85,20 @@ function log(line: string): void {
 
 async function main(): Promise<void> {
   // WHY: every guest process and thread runs in its own Worker, a fresh V8
-  // isolate, and V8 compiles a function only when it is first called. A
-  // fork child or exec replacement then compiled the host code it needed
-  // after it was given its process, about half of each Worker's startup;
-  // a configure script or `make install` starts thousands. Compiling
-  // eagerly moves that work into Workers kept spare before they are
-  // needed. V8 flags are per process, so this is the daemon's choice, not
-  // the host library's, and it must come before the host creates a Worker.
-  // The shebang that starts the daemon can pass only one argument to node.
-  setFlagsFromString("--no-lazy");
+  // heap that is thrown away when the program ends, and a configure script
+  // starts thousands. V8's defaults suit a heap that lives long: a small new
+  // space fills while the Worker loads the host's code, and V8 then marks
+  // the whole heap on its background threads, for garbage that goes with the
+  // Worker anyway. That was a third of the processor time of a fork. With
+  // room to start in and no early marking, most Workers end before they
+  // collect.
+  // The kernel Worker lives as long as the daemon: it still collects, in one
+  // step instead of several.
+  // V8 flags are per process, so this is the daemon's choice, not the host
+  // library's, and it must come before the host creates a Worker. The
+  // shebang that starts the daemon can pass only one argument to node.
+  setFlagsFromString("--min-semi-space-size=16"); // MiB
+  setFlagsFromString("--no-incremental-marking");
   const seedOnly = process.argv.includes("--seed");
   const configPath = process.env.KANDELO_GUEST_CONFIG || "/etc/opt/kandelo/guest-daemon.json";
   const socketPath = process.env.KANDELO_GUEST_SOCKET || "/run/kandelo/guest.sock";
