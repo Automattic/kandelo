@@ -363,8 +363,9 @@ fn sonames_and_run_paths_count_where_they_mean_something() {
     let with = |first: &[&str]| filtered(&[first, &names].concat());
     assert_eq!(with(&["-shared"]), ["-shared", "-Wl,-soname,liba.so.1", "-Wl,-rpath,/opt/lib", "a.c"]);
     // zlib's own spelling: one argument, and libc named for the library.
+    // The script says which of its functions are the library's own business.
     let zlib = ["-shared", "-Wl,-soname,libz.so.1,--version-script,zlib.map,--gc-sections", "a.o", "-lc"];
-    assert_eq!(filtered(&zlib), ["-shared", "-Wl,-soname,libz.so.1,--gc-sections", "a.o"]);
+    assert_eq!(filtered(&zlib), ["-shared", "-Wl,-soname,libz.so.1,--version-script,zlib.map,--gc-sections", "a.o"]);
 }
 
 #[test]
@@ -851,4 +852,32 @@ fn compiles_cxx_follows_clang_input_languages() {
     // Inputs hidden in a response file belong to the driver that runs them.
     assert!(cxx(Language::Cxx, &["@args.rsp"]));
     assert!(!cxx(Language::C, &["@args.rsp"]));
+}
+
+#[test]
+fn a_linker_option_takes_its_value_from_the_next_linker_word() {
+    // krb5's link of a shared library.
+    assert_eq!(
+        filtered(&[
+            "-shared", "-Wl,-z,nodelete", "-Wl,-h,libk5crypto.so.3", "-Wl,--no-undefined",
+            "-Wl,--enable-new-dtags", "-Wl,-rpath", "-Wl,/usr/local/lib",
+            "-Wl,--version-script", "binutils.versions", "a.so.o",
+        ]),
+        strings(&[
+            "-shared", "-Wl,-z,nodelete", "-Wl,-soname,libk5crypto.so.3",
+            "-Wl,-rpath,/usr/local/lib", "-Wl,--version-script,binutils.versions", "a.so.o",
+        ])
+    );
+    // What CMake writes for LINKER:, whose words may have commas.
+    assert_eq!(
+        filtered(&["-shared", "-Xlinker", "--version-script", "-Xlinker", "a,b.map", "-Xlinker", "-znow"]),
+        strings(&["-shared", "-Xlinker", "--version-script", "-Xlinker", "a,b.map"])
+    );
+    // A compiler option is not a linker word.
+    assert_eq!(
+        filtered(&["-Wl,-z", "-iquote", "include", "-Wl,stack-size=65536"]),
+        strings(&["-Wl,-z", "-iquote", "include", "-Wl,stack-size=65536"])
+    );
+    // OpenSSL's spelling of -z.
+    assert_eq!(filtered(&["-shared", "-Wl,-znodelete"]), strings(&["-shared", "-Wl,-z,nodelete"]));
 }
