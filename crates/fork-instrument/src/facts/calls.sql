@@ -53,7 +53,8 @@ CREATE VIEW IF NOT EXISTS call_target AS
     ON t.sig=g.sig AND t.known=0;
 CREATE TABLE IF NOT EXISTS cleanup_caller (caller INTEGER PRIMARY KEY,name INTEGER) WITHOUT ROWID;
 -- chunk: the translation unit that registered the handler. A static handler
--- name is only meaningful there; see PolicyPlan::cleanup.
+-- name is only meaningful there; see PolicyPlan::cleanup. handler: its name in
+-- the linked module (binding_name).
 CREATE TABLE IF NOT EXISTS cleanup_handler (caller INTEGER,handler INTEGER,chunk INTEGER,PRIMARY KEY(caller,handler,chunk)) WITHOUT ROWID;
 
 DELETE FROM wasm_function; DELETE FROM wasm_direct; DELETE FROM wasm_indirect;

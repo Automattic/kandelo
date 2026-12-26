@@ -407,11 +407,11 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
           SELECT caller FROM cleanup_caller;
           INSERT OR IGNORE INTO sink_cleanup_target
           SELECT c.caller,t.id FROM cleanup_caller c
-            JOIN cleanup_handler h ON h.caller=c.caller JOIN wasm_function t ON t.name=h.handler
+            JOIN cleanup_handler h ON h.caller=c.caller JOIN wasm_function t ON t.binding_name=h.handler
             WHERE EXISTS(SELECT 1 FROM bound_definition b JOIN definition d ON d.id=b.definition
                 WHERE b.caller=t.id AND d.chunk=h.chunk)
               OR NOT EXISTS(SELECT 1 FROM wasm_function u JOIN bound_definition b ON b.caller=u.id
-                JOIN definition d ON d.id=b.definition WHERE u.name=h.handler AND d.chunk=h.chunk);",
+                JOIN definition d ON d.id=b.definition WHERE u.binding_name=h.handler AND d.chunk=h.chunk);",
         )?;
         Ok(())
     }

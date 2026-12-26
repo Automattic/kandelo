@@ -825,7 +825,7 @@ fn build_clang_args_internal(
         args.push("-o".into());
         args.push(output.to_string());
     }
-    let defer_executable_inputs = linking && !classify_link && !parsed.shared;
+    let defer_executable_inputs = linking && !classify_link && !parsed.shared && !parsed.relocatable;
     // Static link semantics depend on the caller's exact ordering of objects,
     // archives, -l flags, and linker group controls. Parsed classifications
     // are for SDK decisions only; forwarding must never rebuild the command in
@@ -869,7 +869,13 @@ fn build_clang_args_internal(
         if classify_link {
             return Ok(args);
         }
-        if parsed.shared {
+        args.extend(crate::flags::lto_link_flags(&parsed, toolchain.calltypes_plugin.as_ref()));
+        if parsed.relocatable {
+            // The output goes into a later link, which adds the CRT, libc and
+            // glue. Clang leaves them out for -r on other systems; for wasm32
+            // it does so only with -nostdlib.
+            args.push("-nostdlib".into());
+        } else if parsed.shared {
             // Shared library build: no CRT, no libc, no syscall glue.
             // A library may explicitly export only its C ABI. Do not turn
             // the caller's --no-export-dynamic back into an export of every
@@ -1318,7 +1324,7 @@ pub fn prepare_executable_linker(
     compiler: &str,
 ) -> Result<Option<LinkerPreparation>> {
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
-    if !needs_linking(&parsed) || parsed.shared {
+    if !needs_linking(&parsed) || parsed.shared || parsed.relocatable {
         return Ok(None);
     }
 
@@ -1678,6 +1684,11 @@ fn run_compiler_link(
     // No readable output (e.g. -o /dev/null on some hosts): nothing to inspect.
     let module = std::fs::read(&output).ok();
     if let Some(module) = module.as_deref().filter(|m| is_wasm_module(m)) {
+        // An object from `-r` goes into a later link, which needs its facts
+        // and its relocations. wasm-opt would leave stale relocations.
+        if is_relocatable(module)? {
+            return Ok(0);
+        }
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
         if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {
             return Err("link inputs request the old ABI-56 loader; rebuild them with the current Kandelo SDK".into());

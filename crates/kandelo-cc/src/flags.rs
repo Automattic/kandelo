@@ -37,6 +37,47 @@ pub fn compile_flags(arch: WasmArch) -> Vec<String> {
     flags
 }
 
+/// The linker options for link-time optimization (`-flto`, `-flto=thin`).
+///
+/// Such a compile writes LLVM bitcode, and wasm-ld generates the code. It does
+/// so for bitcode in any link, with or without `-flto` there, so every link
+/// gets these; one of ordinary objects generates no code and is unchanged.
+///
+/// Bitcode doesn't record the code generator options of `compile_flags` and
+/// `cxx_compile_flags`, and clang does not pass them to wasm-ld. Without them
+/// `setjmp` was an undefined symbol and a C++ throw ended the program.
+/// `-wasm-enable-eh` is what clang's `-fwasm-exceptions` gives a C++ compile;
+/// C has no handlers for it to keep.
+///
+/// Clang passes the link's `-O` level and `-flto-jobs=` to the linkers of
+/// other systems, but not to wasm-ld.
+pub fn lto_link_flags(parsed: &ParsedArgs, plugin: Option<&CallTypesPlugin>) -> Vec<String> {
+    let mut flags: Vec<String> = ["-wasm-enable-sjlj", "-wasm-enable-eh", "-wasm-use-legacy-eh=false"]
+        .into_iter()
+        .map(|option| format!("-Wl,-mllvm,{option}"))
+        .collect();
+    // Kandelo's own wasm-ld has the plugin compiled in.
+    if let Some(CallTypesPlugin::Library(path)) = plugin {
+        flags.extend(["-Xlinker".into(), format!("--kandelo-lto-facts={path}")]);
+    }
+    let level = parsed.other_args.iter().rev().find_map(|arg| arg.strip_prefix("-O"));
+    let caller_chose = parsed.other_args.iter().any(|arg| arg.contains("--lto-O"));
+    if let (Some(level), false) = (level, caller_chose) {
+        // As clang's addLTOOptions (Driver/ToolChains/CommonArgs.cpp).
+        let level = match level {
+            "0" => "0",
+            "" | "1" | "g" => "1",
+            "2" | "s" | "z" => "2",
+            _ => "3",
+        };
+        flags.push(format!("-Wl,--lto-O{level}"));
+    }
+    if let Some(jobs) = &parsed.lto_jobs {
+        flags.push(format!("-Wl,--thinlto-jobs={jobs}"));
+    }
+    flags
+}
+
 /// The flags a compile of C++ adds to `compile_flags`.
 ///
 /// C++ exceptions are on by default, as with every Unix C++ compiler, and
@@ -894,6 +935,17 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             i += 1;
             continue;
         }
+        // A fat object also holds ordinary code, for a linker that can't read
+        // bitcode. Clang writes them for ELF only, and rejects the flag for
+        // other formats. Wasm-ld always reads bitcode.
+        if arg == "-ffat-lto-objects" {
+            warnings.push(format!(
+                "{prefix}-cc: warning: {arg} is ignored: WebAssembly objects compiled with -flto hold only LLVM \
+                 bitcode, which every link accepts"
+            ));
+            i += 1;
+            continue;
+        }
         if WARN_FLAGS.contains(&arg.as_str()) {
             warnings.push(format!(
                 "{prefix}-cc: warning: {arg} is not supported for Wasm targets (ignored)"
@@ -914,6 +966,8 @@ pub struct ParsedArgs {
     pub preprocess_only: bool,
     pub assembly_only: bool,
     pub shared: bool,
+    /// `-r`: the link writes an object for a later link, not a program.
+    pub relocatable: bool,
     pub pic: bool,
     /// [`SHARED_LIBRARIES_FLAG`]. It implies `pic`.
     pub shared_libraries: bool,
@@ -922,6 +976,8 @@ pub struct ParsedArgs {
     /// [`LINK_PREFIX`]'s choices, in order.
     pub link_choices: Vec<String>,
     pub link_dl: bool,
+    /// `-flto-jobs=`: how many ThinLTO jobs a link runs at once.
+    pub lto_jobs: Option<String>,
     pub thread_slots: Option<i64>,
     /// `--kandelo-fiction` selections, unvalidated (`crate::fictions`).
     pub fictions: Vec<String>,
@@ -982,6 +1038,9 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.compile_only = true;
         } else if arg == "-shared" {
             result.shared = true;
+        } else if arg == "-r" {
+            result.relocatable = true;
+            result.forwarded_args.push(arg.to_string());
         } else if arg == "-fPIC" {
             result.pic = true;
         } else if arg == SHARED_LIBRARIES_FLAG {
@@ -1009,6 +1068,8 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.forwarded_args.push(arg.to_string());
         } else if arg == "-ldl" {
             result.link_dl = true;
+        } else if let Some(jobs) = arg.strip_prefix("-flto-jobs=") {
+            result.lto_jobs = Some(jobs.to_string());
         } else if arg == "--kandelo-thread-slots" || arg == "--wasm-posix-thread-slots" {
             i += 1;
             result.thread_slots = Some(parse_thread_slot_declaration(

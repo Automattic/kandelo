@@ -46,6 +46,11 @@
 //! as `__main_argc_argv` (and `int main(void)` as `__main_void`) while the
 //! linked module's name section keeps `main`.
 //!
+//! Link-time optimization renames some file-local functions
+//! (`f.llvm.<hash>`, `f.<n>`). The plugin writes their facts at the link and
+//! records the linked name, which is the one matched here. Every other fact
+//! uses the source name.
+//!
 //! A function without a binding has no facts and is analysed conservatively.
 use std::collections::HashMap;
 

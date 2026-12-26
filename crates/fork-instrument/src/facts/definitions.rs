@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 /// The only definition fields needed by the existing linker-order binder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Definition {
+    /// The name in the linked module, which link-time optimization can change.
     pub name: String,
     pub nparams: usize,
 }
@@ -30,7 +31,7 @@ impl DefinitionIndex {
         limits: super::stream::ReadLimits,
     ) -> Result<Self> {
         let mut out = Self::default();
-        let mut current: Option<Definition> = None;
+        let mut current: Option<(String, Definition)> = None;
         let report = super::stream::visit_lines(sections, limits, |event| {
             use super::stream::Event;
             match event {
@@ -49,13 +50,14 @@ impl DefinitionIndex {
                                 .context("definition missing parameter count")?
                                 .parse()
                                 .context("invalid definition parameter count")?;
-                            current = Some(Definition { name, nparams });
+                            let linked = fields.nth(3).map_or_else(|| name.clone(), str::to_owned);
+                            current = Some((name, Definition { name: linked, nparams }));
                         }
                         Some("D") => {
                             let name = fields.next().context("definition end missing name")?;
-                            let definition =
+                            let (source, definition) =
                                 current.take().context("definition end outside function")?;
-                            ensure!(definition.name == name, "definition end name mismatch");
+                            ensure!(source == name, "definition end name mismatch");
                             fields
                                 .next()
                                 .context("definition end missing indirect count")?;

@@ -10,7 +10,7 @@ use kandelo_cc::driver::{
     working_directory_from_clang_trace,
 };
 use kandelo_cc::flags::{
-    MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
+    CallTypesPlugin, filter_args, MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
 };
 use kandelo_cc::toolchain::{LocalDirs, Toolchain};
 
@@ -120,6 +120,80 @@ fn compile_and_link_adds_compile_and_link_flags_plus_glue() {
     assert!(joined_contains(&args, "crt1.o"));
     assert!(joined_contains(&args, "libc.a"));
     assert!(has(&args, "-Wl,-z,stack-size=8388608"));
+}
+
+#[test]
+fn links_can_generate_code_as_the_compiles_do() {
+    let options = ["-Wl,-mllvm,-wasm-enable-sjlj", "-Wl,-mllvm,-wasm-enable-eh", "-Wl,-mllvm,-wasm-use-legacy-eh=false"];
+    // Bitcode can be in a link that doesn't say -flto.
+    for args in [
+        build(&["-flto=thin", "foo.o", "-o", "foo.wasm"]),
+        build(&["-flto", "-shared", "foo.o", "-o", "foo.so"]),
+        build(&["foo.o", "-o", "foo.wasm"]),
+    ] {
+        for option in options {
+            assert!(has(&args, option), "{option} missing from {args:?}");
+        }
+        assert!(!joined_contains(&args, "--lto-O"), "{args:?}");
+    }
+    let compile = build(&["-flto=thin", "-flto-jobs=4", "-O3", "-c", "foo.c", "-o", "foo.o"]);
+    assert!(has(&compile, "-flto=thin"));
+    assert!(!joined_contains(&compile, "-Wl,") && !has(&compile, "-flto-jobs=4"), "{compile:?}");
+}
+
+#[test]
+fn links_take_their_optimization_level_and_jobs_from_the_command_line() {
+    for (given, expected) in [
+        ("-O0", "-Wl,--lto-O0"),
+        ("-O", "-Wl,--lto-O1"),
+        ("-Og", "-Wl,--lto-O1"),
+        ("-Os", "-Wl,--lto-O2"),
+        ("-O3", "-Wl,--lto-O3"),
+        ("-Ofast", "-Wl,--lto-O3"),
+    ] {
+        assert!(has(&build(&["-O1", given, "-flto", "foo.o", "-o", "foo.wasm"]), expected), "{given}");
+    }
+    let own = build(&["-O3", "-Wl,--lto-O1", "foo.o", "-o", "foo.wasm"]);
+    assert!(!has(&own, "-Wl,--lto-O3") && has(&own, "-Wl,--lto-O1"));
+    let jobs = build(&["-flto=thin", "-flto-jobs=4", "foo.o", "-o", "foo.wasm"]);
+    assert!(has(&jobs, "-Wl,--thinlto-jobs=4") && !has(&jobs, "-flto-jobs=4"));
+}
+
+#[test]
+fn links_give_wasm_ld_the_facts_plugin_unless_it_is_built_in() {
+    let link = |plugin| {
+        let toolchain = Toolchain { calltypes_plugin: Some(plugin), ..toolchain() };
+        try_build_with(&["foo.o", "-o", "foo.wasm"], &toolchain, 8 * MIB).unwrap()
+    };
+    let library = link(CallTypesPlugin::Library("/tmp/a,b/plugin.so".into()));
+    let at = index_of(&library, "--kandelo-lto-facts=/tmp/a,b/plugin.so").unwrap();
+    assert_eq!(library[at - 1], "-Xlinker");
+    assert!(!joined_contains(&link(CallTypesPlugin::BuiltIn), "--kandelo-lto-facts"));
+}
+
+#[test]
+fn fat_lto_objects_are_ignored_with_a_warning() {
+    let result = filter_args(&strings(&["-flto", "-ffat-lto-objects", "-c", "a.c"]), WasmArch::Wasm32);
+    assert_eq!(result.filtered, strings(&["-flto", "-c", "a.c"]));
+    assert!(result.warnings.len() == 1 && result.warnings[0].contains("-ffat-lto-objects"));
+}
+
+#[test]
+fn a_relocatable_link_adds_no_program_parts() {
+    // Without an executable preparation, as the driver itself makes none.
+    let args = build_clang_args(
+        &strings(&["-r", "a.o", "b.o", "-o", "part.o"]),
+        &toolchain(),
+        WasmArch::Wasm32,
+        Language::C,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(has(&args, "-r") && has(&args, "-nostdlib"));
+    for absent in ["crt1.o", "libc.a", "--export", "--import-memory", "stack-size", "channel_syscall"] {
+        assert!(!joined_contains(&args, absent), "{absent} in {args:?}");
+    }
 }
 
 #[test]

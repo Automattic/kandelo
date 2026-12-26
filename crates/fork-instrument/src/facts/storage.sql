@@ -6,9 +6,13 @@ CREATE TABLE atom (
   target INTEGER, origin INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE unit (chunk INTEGER PRIMARY KEY, all_relaxed INTEGER NOT NULL DEFAULT 0);
+-- name: what every other fact calls the function. binding_name: its name in the
+-- linked module, which differs for main and for a function that link-time
+-- optimization renamed (renamed=1).
 CREATE TABLE definition (
   id INTEGER PRIMARY KEY, chunk INTEGER NOT NULL, ordinal INTEGER NOT NULL,
   name INTEGER NOT NULL, binding_name INTEGER NOT NULL, module INTEGER NOT NULL, nparams INTEGER NOT NULL,
+  renamed INTEGER NOT NULL DEFAULT 0,
   site_count INTEGER NOT NULL DEFAULT 0, UNIQUE(chunk,ordinal)
 );
 CREATE INDEX definition_name ON definition(name);
@@ -31,6 +35,7 @@ CREATE TABLE vslot (name INTEGER, ty INTEGER, offset INTEGER,
 CREATE TABLE registered (registry INTEGER, name INTEGER, PRIMARY KEY(registry,name)) WITHOUT ROWID;
 -- definition: the registering function's own definition, so a registration
 -- belongs to that translation unit, not to every function sharing its name.
+-- name: the registered function's name in the linked module (binding_name).
 CREATE TABLE registered_by (registry INTEGER, caller INTEGER, name INTEGER, definition INTEGER,
   PRIMARY KEY(registry,caller,name,definition)) WITHOUT ROWID;
 CREATE TABLE unknown_registry (registry INTEGER PRIMARY KEY) WITHOUT ROWID;

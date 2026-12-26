@@ -101,6 +101,19 @@ target_compile_definitions(clang PRIVATE KANDELO_CALLTYPES_STATIC)
 target_link_libraries(clang PRIVATE LLVMPasses LLVMDemangle clangAST)
 PLUGIN_EOF
 
+# With -flto, wasm-ld generates the code and has the plugin's LLVM half
+# describe it (sdk/lld's patch to lld/wasm/LTO.cpp). The build machine's
+# wasm-ld loads the shared library for that; this one has it compiled in.
+cat >> "$LLVM_SRC_DIR/lld/wasm/CMakeLists.txt" <<'PLUGIN_EOF'
+
+# Kandelo: the KandeloCallTypes plugin's LLVM half, for link-time optimization
+# (packages/registry/clang/build-clang.sh).
+target_sources(lldWasm PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../clang/tools/driver/kandelo-calltypes/KandeloCallTypes.cpp)
+target_compile_definitions(lldWasm PRIVATE KANDELO_CALLTYPES_STATIC)
+target_link_libraries(lldWasm PRIVATE LLVMAnalysis LLVMTransformUtils)
+PLUGIN_EOF
+
 # --- Host tablegen: prefer dev-shell LLVM, else build from source ---
 find_host_tool() {
   local name="$1" c
