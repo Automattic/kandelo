@@ -75,6 +75,18 @@ int main(void) {
     source: '#include <stdio.h>\nextern int compiler_answer(void);\nint main(void) { int answer = compiler_answer(); if (answer != 42) return 9; printf("guest static library OK:%d\\n", answer); return 0; }\n',
   },
   {
+    // The linker itself runs in WebAssembly here, where a division by zero
+    // that an arm64 machine lets pass stops the program.
+    name: "shared-library",
+    compiler: "cc",
+    extension: "c",
+    args: "",
+    exitCode: 0,
+    output: "guest shared library OK:42",
+    sharedLibrarySource: 'int compiler_shared_answer(void) { return 42; }\n',
+    source: '#include <stdio.h>\nextern int compiler_shared_answer(void);\nint main(void) { int answer = compiler_shared_answer(); if (answer != 42) return 9; printf("guest shared library OK:%d\\n", answer); return 0; }\n',
+  },
+  {
     name: "cpp-main",
     compiler: "c++",
     alias: "clang++",
@@ -130,9 +142,15 @@ export function guestCompileCommand(
       "wasm32posix-ranlib /tmp/libcompiler-answer.a\n" +
       "symbols=$(wasm32posix-nm --defined-only /tmp/libcompiler-answer.a)\n" +
       'case "$symbols" in *" T compiler_answer"*) ;; *) exit 9 ;; esac\n'
-    : "";
+    : 'sharedLibrarySource' in sample
+      // A soname that is a path, so the program finds the library there.
+      ? "cat > /tmp/compiler-shared.c <<'KANDELO_LIBRARY'\n" + sample.sharedLibrarySource +
+        "KANDELO_LIBRARY\n" +
+        "cc -shared -fPIC -Wl,-soname,/tmp/libcompiler-shared.so /tmp/compiler-shared.c -o /tmp/libcompiler-shared.so\n"
+      : "";
   return library + `cat > /tmp/${sample.name}.${sample.extension} <<'KANDELO_SOURCE'\n` +
     sample.source + "KANDELO_SOURCE\n" +
     `${compiler} /tmp/${sample.name}.${sample.extension} -o /tmp/${output}` +
-    ('librarySource' in sample ? " /tmp/libcompiler-answer.a" : "");
+    ('librarySource' in sample ? " /tmp/libcompiler-answer.a" : "") +
+    ('sharedLibrarySource' in sample ? " /tmp/libcompiler-shared.so" : "");
 }

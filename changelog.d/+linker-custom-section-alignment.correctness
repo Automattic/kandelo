@@ -1,0 +1,1 @@
+**Clang inside Kandelo links shared libraries again.** The linker stopped with a divide-by-zero whenever it wrote a library, or a program that uses one, so building an extension module or a `.so` inside Kandelo failed. [Compiler tests](https://github.com/Automattic/kandelo/blob/main/host/test/clang-in-guest.test.ts)
