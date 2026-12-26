@@ -667,7 +667,7 @@
 +        error("input defines the reserved kandelo.dynsym.v1 section");
 +        continue;
 +      }
-@@ -573,0 +621,35 @@
+@@ -573,0 +621,38 @@
 +  if (ctx.arg.kandeloSideDynsym && kandeloDynsymInput)
 +    addSection(make<CustomSection>("kandelo.dynsym.v1",
 +                                   ArrayRef<InputChunk *>{kandeloDynsymInput}));
@@ -675,6 +675,7 @@
 +    // The name section also has it, but stripping removes that.
 +    ArrayRef<uint8_t> name = arrayRefFromStringRef(ctx.arg.soName);
 +    kandeloSonameSegment.Data.Name = "kandelo.soname";
++    kandeloSonameSegment.Data.Alignment = 1;
 +    kandeloSonameSegment.Data.Content = name;
 +    InputChunk *chunk = make<InputSegment>(kandeloSonameSegment, nullptr);
 +    chunk->live = true;
@@ -682,6 +683,7 @@
 +  }
 +  if (ctx.arg.shared && !ctx.arg.kandeloLinkDefault.empty()) {
 +    kandeloLinkDefaultSegment.Data.Name = "kandelo.link-default";
++    kandeloLinkDefaultSegment.Data.Alignment = 1;
 +    kandeloLinkDefaultSegment.Data.Content =
 +        arrayRefFromStringRef(ctx.arg.kandeloLinkDefault);
 +    InputChunk *chunk = make<InputSegment>(kandeloLinkDefaultSegment, nullptr);
@@ -698,18 +700,19 @@
 +    }
 +    kandeloLibraries.assign(names.begin(), names.end());
 +    kandeloLibrariesSegment.Data.Name = "kandelo.dynlink";
++    kandeloLibrariesSegment.Data.Alignment = 1;
 +    kandeloLibrariesSegment.Data.Content = kandeloLibraries;
 +    InputChunk *chunk = make<InputSegment>(kandeloLibrariesSegment, nullptr);
 +    chunk->live = true;
 +    addSection(make<CustomSection>("kandelo.dynlink", ArrayRef<InputChunk *>{chunk}));
 +  }
-@@ -769 +851 @@
+@@ -769 +854 @@
 -    return true;
 +    return !ctx.kandeloDynamicExecutable;
-@@ -830,0 +913,2 @@
+@@ -830,0 +916,2 @@
 +      continue;
 +    if (kandeloIndexOnly.contains(sym))
-@@ -1073,0 +1158,285 @@
+@@ -1073,0 +1161,285 @@
 +// The lookup object refers to the section start symbol. If GC removed that
 +// reference, leave an ordinary link untouched.
 +void Writer::reserveKandeloDynsym() {
@@ -995,14 +998,14 @@
 +  createFunction(kandeloSetGot, body);
 +}
 +
-@@ -1094,0 +1464,4 @@
+@@ -1094,0 +1467,4 @@
 +  if (!ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
 +  reserveKandeloDynlink();
 +
-@@ -1553,0 +1927 @@
+@@ -1553,0 +1930 @@
 +  static WasmSignature nullSignature = {{}, {}};
-@@ -1558,2 +1932,23 @@
+@@ -1558,2 +1935,23 @@
 -    for (const OutputSegment *seg : segments)
 -      if (!ctx.arg.isMultithreaded() || !seg->isTLS())
 +    // Kandelo: a library with many initialized pointers would get one function
@@ -1028,22 +1031,22 @@
 +    for (const OutputSegment *seg : segments)
 +      if (!ctx.arg.isMultithreaded() || !seg->isTLS() ||
 +          ctx.kandeloDynamicExecutable)
-@@ -1561 +1956 @@
+@@ -1561 +1959 @@
 -          generated |= inSeg->generateRelocationCode(os);
 +          generated |= inSeg->generateRelocationCode(os, closePart);
-@@ -1563 +1958,2 @@
+@@ -1563 +1961,2 @@
 -    if (!generated) {
 +    // libc's start-up loader calls it in every Kandelo dynamic executable.
 +    if (!generated && !ctx.kandeloDynamicExecutable) {
-@@ -1572 +1967,0 @@
+@@ -1572 +1970,0 @@
 -  static WasmSignature nullSignature = {{}, {}};
-@@ -1577,0 +1973,5 @@
+@@ -1577,0 +1976,5 @@
 +  applyDataRelocs = def;
 +  dataRelocTail = bodyContent;
 +  if (dataRelocParts.empty())
 +    createFunction(def, bodyContent);
 +}
-@@ -1579 +1979,15 @@
+@@ -1579 +1982,15 @@
 -  createFunction(def, bodyContent);
 +// Prepend the calls to the parts, whose indexes are now known.
 +void Writer::finishApplyDataRelocationsFunction() {
@@ -1060,10 +1063,10 @@
 +    os << StringRef(dataRelocTail).drop_front(); // its local count
 +  }
 +  createFunction(applyDataRelocs, body);
-@@ -1591 +2005 @@
+@@ -1591 +2008 @@
 -          inSeg->generateRelocationCode(os);
 +          inSeg->generateRelocationCode(os, [] {}, /*inThreadBlock=*/true);
-@@ -1644,0 +2059,15 @@
+@@ -1644,0 +2062,15 @@
 +    // Kandelo: load the libraries that the program is linked against before
 +    // any constructor that may use them. Priorities up to 100 are the
 +    // implementation's; the C++ library's streams start at 100.
@@ -1079,25 +1082,25 @@
 +      startLibraries = nullptr;
 +    };
 +
-@@ -1646,0 +2076,2 @@
+@@ -1646,0 +2079,2 @@
 +      if (f.priority > 100)
 +        loadLibraries();
-@@ -1652,0 +2084 @@
+@@ -1652,0 +2087 @@
 +    loadLibraries();
-@@ -1813,0 +2246,4 @@
+@@ -1813,0 +2249,4 @@
 +  for (size_t i = 0; i < kandeloImports.size(); ++i)
 +    ctx.kandeloSlots[kandeloImports[i]] =
 +        kandeloDynlinkInput->getVA(kandeloDynlinkRows + 16 * i + 8);
 +
-@@ -1859,0 +2296,6 @@
+@@ -1859,0 +2299,6 @@
 +  // Relocation scanning exports definitions that back GOT imports. The
 +  // side-module index must include them so the loader can use them as
 +  // providers after searching the executable and global scope.
 +  if (ctx.arg.kandeloSideDynsym)
 +    reserveKandeloDynsym();
 +  writeKandeloDynsym();
-@@ -1861,0 +2304 @@
+@@ -1861,0 +2307 @@
 +  declareKandeloDynlinkFunctions();
-@@ -1868,0 +2312,2 @@
+@@ -1868,0 +2315,2 @@
 +  writeKandeloDynlink();
 +  finishApplyDataRelocationsFunction();
