@@ -176,8 +176,7 @@ fn run_compiler(layout: &Layout, compiler: &Path, args: &[String]) -> Result<i32
     let status = if reports_artifacts {
         use std::io::{BufRead, Write};
         use std::process::Stdio;
-        let mut child = Command::new(compiler)
-            .args(&compiler_args)
+        let mut child = preparing_compiler(compiler, &compiler_args)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("starting {}: {error}", compiler.display()))?;
@@ -201,8 +200,7 @@ fn run_compiler(layout: &Layout, compiler: &Path, args: &[String]) -> Result<i32
         }
         child.wait().map_err(|error| error.to_string())?
     } else {
-        Command::new(compiler)
-            .args(&compiler_args)
+        preparing_compiler(compiler, &compiler_args)
             .status()
             .map_err(|error| format!("starting {}: {error}", compiler.display()))?
     };
@@ -251,6 +249,16 @@ fn run_compiler(layout: &Layout, compiler: &Path, args: &[String]) -> Result<i32
         prepare(layout, &output)?;
     }
     Ok(0)
+}
+
+/// The compiler, for a link whose output `prepare` finishes. Inside Kandelo
+/// the C driver rustc links through fork-instruments programs itself. It must
+/// leave these alone: `prepare` also keeps names and source lines, and the
+/// instrumenter refuses a program that is already instrumented.
+fn preparing_compiler(compiler: &Path, args: &[String]) -> Command {
+    let mut command = Command::new(compiler);
+    command.args(args).env("KANDELO_CC_DEFER_FORK_INSTRUMENTATION", "1");
+    command
 }
 
 /// Whether a linked output is a WebAssembly module. Build scripts and
@@ -336,6 +344,14 @@ mod tests {
     use super::*;
     fn installed() -> Layout {
         Layout::installed()
+    }
+
+    #[test]
+    fn links_this_program_prepares_are_left_uninstrumented_by_the_c_driver() {
+        let command = preparing_compiler(Path::new("rustc"), &["main.rs".into()]);
+        assert!(command.get_envs().any(|(name, value)| {
+            name == "KANDELO_CC_DEFER_FORK_INSTRUMENTATION" && value == Some("1".as_ref())
+        }));
     }
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
