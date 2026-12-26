@@ -36,79 +36,60 @@
 # Exit: drop the hunk when upstream std treats target_os = "kandelo" as a
 # posix_spawn target that searches the child's PATH.
 #
---- a/std/src/os/fd/owned.rs
-+++ b/std/src/os/fd/owned.rs
-@@ -12,7 +12,7 @@
- use crate::marker::PhantomData;
- use crate::mem::ManuallyDrop;
- #[cfg(not(any(
--    target_arch = "wasm32",
-+    all(target_arch = "wasm32", not(target_os = "kandelo")),
-     target_env = "sgx",
-     target_os = "hermit",
-     target_os = "trusty",
-@@ -104,7 +104,7 @@
-     /// Creates a new `OwnedFd` instance that shares the same underlying file
-     /// description as the existing `BorrowedFd` instance.
-     #[cfg(not(any(
--        target_arch = "wasm32",
-+        all(target_arch = "wasm32", not(target_os = "kandelo")),
-         target_os = "hermit",
-         target_os = "trusty",
-         target_os = "motor"
-@@ -132,5 +132,5 @@
-     /// Creates a new `OwnedFd` instance that shares the same underlying file
-     /// description as the existing `BorrowedFd` instance.
--    #[cfg(any(target_arch = "wasm32", target_os = "hermit", target_os = "trusty"))]
-+    #[cfg(any(all(target_arch = "wasm32", not(target_os = "kandelo")), target_os = "hermit", target_os = "trusty"))]
-     #[stable(feature = "io_safety", since = "1.63.0")]
-     pub fn try_clone_to_owned(&self) -> io::Result<OwnedFd> {
---- a/test/src/lib.rs
-+++ b/test/src/lib.rs
-@@ -643,6 +643,6 @@
-     let ignore_because_no_process_support = desc.should_panic != ShouldPanic::No
-         && (cfg!(target_family = "wasm") || cfg!(target_os = "zkvm"))
--        && !cfg!(target_os = "emscripten");
-+        && !cfg!(any(target_os = "emscripten", target_os = "kandelo"));
- 
-     if force_ignore || desc.ignore || ignore_because_no_process_support {
-         let message = CompletedTest::new(id, desc, TrIgnored, None, Vec::new());
---- a/std/src/sys/thread/unix.rs
-+++ b/std/src/sys/thread/unix.rs
-@@ -147,6 +147,7 @@
- pub fn available_parallelism() -> io::Result<NonZero<usize>> {
-     cfg_select! {
-         any(
-+            target_os = "kandelo",
-             target_os = "android",
-             target_os = "emscripten",
-             target_os = "fuchsia",
 --- a/backtrace/src/print.rs
 +++ b/backtrace/src/print.rs
-@@ -230,3 +230,5 @@
+@@ -228,7 +228,9 @@
+         // No need to print "null" frames, it basically just means that the
+         // system backtrace was a bit eager to trace back super far.
          if let PrintFmt::Short = self.fmt.format {
 -            if frame_ip.is_null() {
 +            // Kandelo can own a named frame without an instruction offset.
 +            // Keep its symbols without inventing a code address.
 +            if frame_ip.is_null() && !cfg!(target_os = "kandelo") {
                  return Ok(());
+             }
+         }
 --- a/std/src/backtrace.rs
 +++ b/std/src/backtrace.rs
-@@ -189,3 +189,4 @@
+@@ -211,7 +211,8 @@
+         let mut dbg = fmt.debug_list();
+ 
          for frame in frames {
 -            if frame.frame.ip().is_null() {
 +            // A Kandelo frame can own symbols even when its PC is unavailable.
 +            if frame.frame.ip().is_null() && !cfg!(target_os = "kandelo") {
                  continue;
+             }
+ 
+--- a/std/src/os/fd/owned.rs
++++ b/std/src/os/fd/owned.rs
+@@ -14,7 +14,7 @@
+ use crate::marker::PhantomData;
+ use crate::mem::ManuallyDrop;
+ #[cfg(not(any(
+-    all(target_family = "wasm", not(target_os = "emscripten")),
++    all(target_family = "wasm", not(any(target_os = "emscripten", target_os = "kandelo"))),
+     target_env = "sgx",
+     target_os = "hermit",
+     target_os = "trusty",
+@@ -130,7 +130,7 @@
+     pub fn try_clone_to_owned(&self) -> io::Result<OwnedFd> {
+         cfg_select! {
+             any(
+-                all(target_family = "wasm", not(target_os = "emscripten")),
++                all(target_family = "wasm", not(any(target_os = "emscripten", target_os = "kandelo"))),
+                 target_os = "hermit",
+                 target_os = "trusty"
+             ) => Err(io::Error::UNSUPPORTED_PLATFORM),
 --- a/std/src/sys/personality/mod.rs
 +++ b/std/src/sys/personality/mod.rs
-@@ -24,6 +24,7 @@
+@@ -21,6 +21,7 @@
          // personality function that is always used.  Hence this is just an
          // aborting stub.
          #[lang = "eh_personality"]
 +        #[cfg_attr(target_os = "kandelo", linkage = "weak")]
          fn rust_eh_personality() {
-             core::intrinsics::abort()
+             core::intrinsics::abort_immediate()
          }
 --- a/std/src/sys/process/unix/unix.rs
 +++ b/std/src/sys/process/unix/unix.rs
@@ -163,12 +144,10 @@
  ////////////////////////////////////////////////////////////////////////////////
  // Command
  ////////////////////////////////////////////////////////////////////////////////
-@@ -179,11 +223,27 @@
-     #[cfg(any(target_os = "tvos", target_os = "watchos"))]
-     unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
+@@ -181,13 +225,25 @@
          return Err(Self::ERR_APPLE_TV_WATCH_NO_FORK_EXEC);
-+    }
-+
+     }
+ 
 +    // Kandelo: a program built with `--cfg kandelo_spawn_only` keeps no fork
 +    // call. Kandelo's fork instrumentation would otherwise keep every caller
 +    // of `Command::spawn` resumable. Its commands must fit posix_spawn.
@@ -178,37 +157,37 @@
 +            ErrorKind::Unsupported,
 +            "this program is built without fork, and the command needs `fork`+`exec`",
 +        ))
-     }
- 
++    }
++
      // Attempts to fork the process. If successful, returns Ok((0, -1))
      // in the child, and Ok((child_pid, -1)) in the parent.
--    #[cfg(not(any(target_os = "watchos", target_os = "tvos", target_os = "nto")))]
-+    #[cfg(not(any(
-+        target_os = "watchos",
-+        target_os = "tvos",
-+        target_os = "nto",
+     #[cfg(not(any(
+         target_os = "watchos",
+         target_os = "tvos",
+         target_os = "nto",
+-        target_os = "qnx"
++        target_os = "qnx",
 +        all(target_os = "kandelo", kandelo_spawn_only),
-+    )))]
+     )))]
      unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
          cvt(libc::fork())
-     }
-@@ -426,6 +486,7 @@
-         target_os = "nto",
+@@ -432,6 +488,7 @@
+         target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
 +        target_os = "kandelo",
      )))]
      fn posix_spawn(
          &mut self,
-@@ -445,6 +506,7 @@
-         target_os = "nto",
+@@ -452,6 +509,7 @@
+         target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
 +        target_os = "kandelo",
      ))]
      fn posix_spawn(
          &mut self,
-@@ -459,7 +521,8 @@
+@@ -468,7 +526,8 @@
  
          if self.get_gid().is_some()
              || self.get_uid().is_some()
@@ -218,7 +197,7 @@
              || !self.get_closures().is_empty()
              || self.get_groups().is_some()
              || self.get_chroot().is_some()
-@@ -596,7 +659,11 @@
+@@ -612,7 +671,11 @@
          /// Some platforms can set a new working directory for a spawned process in the
          /// `posix_spawn` path. This function looks up the function pointer for adding
          /// such an action to a `posix_spawn_file_actions_t` struct.
@@ -231,7 +210,7 @@
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              use crate::sys::weak::weak;
  
-@@ -632,7 +699,11 @@
+@@ -648,7 +711,11 @@
          /// of the symbol at compile time or know about it upfront.
          ///
          /// Cygwin doesn't support weak symbol, so just link it.
@@ -244,18 +223,18 @@
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              // Our minimum required musl supports this function, so we can just use it.
              Some(libc::posix_spawn_file_actions_addchdir_np)
-@@ -748,7 +819,7 @@
+@@ -764,7 +831,7 @@
  
              if self.get_setsid() {
                  cfg_select! {
 -                    all(target_os = "linux", target_env = "gnu") => {
 +                    any(all(target_os = "linux", target_env = "gnu"), target_os = "kandelo") => {
-                         flags |= libc::POSIX_SPAWN_SETSID;
+                         flags |= libc::POSIX_SPAWN_SETSID as i32;
                      }
                      _ => {
-@@ -759,6 +830,11 @@
+@@ -775,6 +842,11 @@
  
-             cvt_nz(libc::posix_spawnattr_setflags(attrs.0.as_mut_ptr(), flags as _))?;
+             cvt_nz(libc::posix_spawnattr_setflags(attrs.0.get(), flags as _))?;
  
 +            #[cfg(target_os = "kandelo")]
 +            let child_path = envp.and_then(|env| {
@@ -265,7 +244,7 @@
              // Make sure we synchronize access to the global `environ` resource
              let _env_lock = sys::env::env_read_lock();
              let envp = envp.map(|c| c.as_ptr()).unwrap_or_else(|| *sys::env::environ() as *const _);
-@@ -813,6 +889,28 @@
+@@ -829,6 +901,28 @@
              // Safety: -1 indicates we don't have a pidfd.
              let mut p = Process::new(0, -1);
  
@@ -275,8 +254,8 @@
 +                    &mut p.pid,
 +                    self.get_program_cstr(),
 +                    child_path,
-+                    file_actions.0.as_ptr(),
-+                    attrs.0.as_ptr(),
++                    file_actions.0.get(),
++                    attrs.0.get(),
 +                    self.get_argv().as_ptr() as *const _,
 +                    envp as *const _,
 +                )
@@ -284,8 +263,8 @@
 +                spawn_fn(
 +                    &mut p.pid,
 +                    self.get_program_cstr().as_ptr(),
-+                    file_actions.0.as_ptr(),
-+                    attrs.0.as_ptr(),
++                    file_actions.0.get(),
++                    attrs.0.get(),
 +                    self.get_argv().as_ptr() as *const _,
 +                    envp as *const _,
 +                )
@@ -294,3 +273,24 @@
              let spawn_res = spawn_fn(
                  &mut p.pid,
                  self.get_program_cstr().as_ptr(),
+--- a/std/src/sys/thread/unix.rs
++++ b/std/src/sys/thread/unix.rs
+@@ -158,6 +158,7 @@
+ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+     cfg_select! {
+         any(
++            target_os = "kandelo",
+             target_os = "android",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+--- a/test/src/lib.rs
++++ b/test/src/lib.rs
+@@ -620,7 +620,7 @@
+     // targets to see if they can catch panics.
+     let ignore_because_no_process_support = desc.should_panic != ShouldPanic::No
+         && (cfg!(target_family = "wasm") || cfg!(target_os = "zkvm"))
+-        && !(cfg!(target_os = "emscripten") || cfg!(panic = "unwind"));
++        && !(cfg!(any(target_os = "emscripten", target_os = "kandelo")) || cfg!(panic = "unwind"));
+ 
+     if force_ignore || desc.ignore || ignore_because_no_process_support {
+         let message = CompletedTest::new(id, desc, TrIgnored, None, Vec::new());

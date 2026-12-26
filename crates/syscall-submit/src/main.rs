@@ -39,8 +39,8 @@
 //! like any other import call to fork instrumentation. Signal delivery,
 //! restart and cancellation stay in the program.
 //!
-//! A `no_main` binary rather than a `cdylib`: rustc exports `__heap_base` and
-//! `__data_end` from every wasm `cdylib`, and this module has neither.
+//! A `no_main` binary, like the kernel's other embedded modules
+//! (crates/kernel/build/private_module.rs).
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_main)]
 #![cfg_attr(target_arch = "wasm32", feature(stdarch_wasm_atomic_wait))]

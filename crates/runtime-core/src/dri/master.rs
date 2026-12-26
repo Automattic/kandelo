@@ -31,7 +31,7 @@ pub fn try_set_master(pid: i32, ofd_id: OfdId) -> Result<bool, Errno> {
             return if holder.ofd_id == ofd_id { Ok(false) } else { Err(Errno::EBUSY) };
         }
         if ofd_id.0 == 0 { return Err(Errno::EINVAL); }
-        let previous = LAST_MASTER_LEASE.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        let previous = LAST_MASTER_LEASE.try_update(Ordering::Relaxed, Ordering::Relaxed,
             |value| value.checked_add(1)).map_err(|_| Errno::EOVERFLOW)?;
         *master = Some(MasterHolder { pid, ofd_id, lease_id: previous + 1 });
         Ok(true)

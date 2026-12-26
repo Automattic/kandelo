@@ -4726,3 +4726,11 @@ only to choose how long to wait after they ended a Worker, and a wait proves
 nothing that the kernel could use.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 96
+
+Rust 1.102 lays out the kernel's static data in slightly less space, so the
+kernel's imported memory starts at 36 pages instead of 37. Hosts read that
+minimum from the kernel module, so none needs a code change.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

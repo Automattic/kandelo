@@ -898,7 +898,8 @@ unit compiled from its own includes: some template-related flow facts are
 missing and others are added. The LLVM-side facts match. Missing flow facts
 could make fork analysis unsound, so builds whose objects feed fork
 instrumentation should not use precompiled headers until the plugin handles
-them. The `clang` package disables LLVM's default PCH for this reason.
+them. The `clang` and `rust-llvm` packages disable LLVM's default PCH for
+this reason.
 
 **Links.** The SDK optimizes every program that cannot fork with Binaryen's
 `wasm-opt` after wasm-ld, unless the build asks for no optimization. The
@@ -1810,7 +1811,9 @@ is an error. Package builds inside Kandelo set it
 ([Building inside Kandelo](package-management.md#building-inside-kandelo)),
 because `install_local_binary` instruments their programs with the
 recipe's fork settings and needs raw programs for
-[fork optimization profiles](package-management.md#fork-optimization-profiles).
+[fork optimization profiles](package-management.md#fork-optimization-profiles). The
+SDK's rustc sets it too, because it instruments the programs it links itself,
+keeping their names and source lines.
 
 **On the build machine,** the SDK leaves a fork-capable program as wasm-ld
 wrote it: a package recipe may run passes before instrumentation (local-root

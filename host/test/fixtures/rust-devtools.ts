@@ -72,11 +72,11 @@ export async function exerciseRustDevtools(host: GuestToolHost, env: string[]) {
     if (!bytes) throw new Error(`missing developer-tool output ${path}`);
     return new TextDecoder().decode(bytes);
   }
-  require((await run("rustdoc-version", "rustdoc", ["--version"])).stdout.includes("rustdoc 1.97.0-nightly"),
+  require((await run("rustdoc-version", "rustdoc", ["--version"])).stdout.includes("rustdoc 1.102.0-nightly"),
     "rustdoc must match the compiler");
   require((await run("rustfmt-version", "cargo", ["fmt", "--version"])).stdout.includes("rustfmt"),
     "cargo fmt must find rustfmt");
-  require((await run("clippy-version", "cargo", ["clippy", "--version"])).stdout.includes("clippy 0.1.97"),
+  require((await run("clippy-version", "cargo", ["clippy", "--version"])).stdout.includes("clippy 0.1.102"),
     "cargo clippy must find the matching Clippy");
   require((await run("unformatted", "cargo", ["fmt", "--", "--check"], 1)).stdout.includes("Diff"),
     "format checking must reject the unformatted source");

@@ -25,6 +25,10 @@
   "metadata": {
     "description": "WebAssembly on the Kandelo POSIX kernel (full std)",
     "host_tools": false,
+    "standard_library_support": {
+      "default": ["core", "alloc", "std"],
+      "supported": ["core", "alloc", "std"]
+    },
     "std": true,
     "tier": 3
   },

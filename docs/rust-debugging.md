@@ -117,7 +117,7 @@ The checked-in acceptance builds an ordinary offline Cargo project and
 checks branch counts, separate parent/child profiles, 400 synchronized
 calls, both unit tests, source text and HTML. It also requires malformed
 profiles and incompatible raw-profile versions to fail. The same workflow
-passes on Node, Chromium, Firefox and WebKit using LLVM 22.1.2 reporters
+passes on Node, Chromium, Firefox and WebKit using LLVM 23.1.8 reporters
 matched to the SDK compiler.
 
 ## Clean-build acceptance

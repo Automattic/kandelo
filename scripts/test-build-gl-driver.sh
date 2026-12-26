@@ -123,8 +123,8 @@ expect_key_failure error 'kandelo-gl closure key failed with exit status 7'
 expect_key_failure killed 'kandelo-gl closure key failed with exit status 137 (killed by signal 9)'
 expect_key_failure silent 'xtask succeeded but printed no kandelo-gl closure key'
 
-# A prepared xtask computes the key without running Cargo, which replaces the
-# shared xtask binary under every other caller that is starting it.
+# A prepared xtask computes the key without running Cargo, which could rebuild
+# the shared xtask binary while another caller is starting it.
 cat > "$test_root/prepared-xtask" <<'EOF'
 #!/usr/bin/env bash
 [ -z "${RUSTFLAGS:-}" ] || { echo "prepared xtask: RUSTFLAGS leaked into the key" >&2; exit 1; }

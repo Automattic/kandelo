@@ -25,20 +25,20 @@
 # fork fallback on a target with posix_spawn.
 #
 # Upstream: rust-lang/llvm-project, commit
-# 1cb4e3833c1919c2e6fb579a23ac0e2b22587b7e (LLVM 22.1.2).
+# 92e03afdfa564c44fe05fac9cc43180df9a9859d (LLVM 23.1.8).
 --- a/llvm/lib/Support/CMakeLists.txt
 +++ b/llvm/lib/Support/CMakeLists.txt
-@@ -136,6 +136,12 @@
-
+@@ -141,6 +141,12 @@
+ endif()
+ 
  add_subdirectory(BLAKE3)
- add_subdirectory(LSP)
 +
 +# Kandelo LLVM tools launch processes through the platform's spawn API.
 +if(CMAKE_SYSTEM_NAME STREQUAL "Kandelo")
 +  set_source_files_properties(Program.cpp PROPERTIES
 +    COMPILE_DEFINITIONS KANDELO_LLVM_USE_SPAWN)
 +endif()
-
+ 
  add_llvm_component_library(LLVMSupport
    ABIBreak.cpp
 --- a/llvm/lib/Support/Unix/Program.inc

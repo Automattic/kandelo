@@ -3146,7 +3146,9 @@ pub mod abi {
     /// 95: a program that needs more memory than is free waits for the ones
     ///     that are ending; the host says when `RELEASE_MEMORY` was done
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
-    pub const HOST_ADAPTER_VERSION: u32 = 95;
+    /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
+    ///     more, not 37.
+    pub const HOST_ADAPTER_VERSION: u32 = 96;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -545,7 +545,7 @@ pub fn refresh_sources(id: OfdId, sources: &[Source]) -> Result<(), Errno> {
 impl EpollInterest {
     pub fn try_snapshot(&self) -> Result<Self, Errno> {
         #[cfg(test)]
-        if SNAPSHOT_FAILURE_AFTER.fetch_update(
+        if SNAPSHOT_FAILURE_AFTER.try_update(
             core::sync::atomic::Ordering::Relaxed,
             core::sync::atomic::Ordering::Relaxed,
             |count| (count != usize::MAX).then(|| count.wrapping_sub(1)),
@@ -682,7 +682,7 @@ impl WaitLease {
         static LAST_WAIT_TOKEN: core::sync::atomic::AtomicU64 =
             core::sync::atomic::AtomicU64::new(0);
         let token = LAST_WAIT_TOKEN
-            .fetch_update(
+            .try_update(
                 core::sync::atomic::Ordering::Relaxed,
                 core::sync::atomic::Ordering::Relaxed,
                 |last| last.checked_add(1),

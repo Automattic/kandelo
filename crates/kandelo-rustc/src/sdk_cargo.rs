@@ -16,10 +16,6 @@ use std::{
 pub(super) fn run(args: &[String]) -> crate::Result<i32> {
     let layout = Layout::for_cargo()?;
     let mut command = Command::new(&layout.cargo);
-    // The libc crate selects musl's 64-bit time ABI, Kandelo's, with this.
-    if std::env::var_os("RUST_LIBC_UNSTABLE_MUSL_V1_2_3").is_none() {
-        command.env("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1");
-    }
     // Inside Kandelo the build host is the target. Elsewhere Cargo builds for
     // Kandelo unless told otherwise, and `cargo tree` shows Kandelo's graph.
     if !layout.native && std::env::var_os("CARGO_BUILD_TARGET").is_none() {
@@ -407,7 +403,7 @@ mod tests {
 
     #[test]
     fn preserves_upstream_version_fields_and_keeps_program_arguments_out_of_query_detection() {
-        let upstream = b"rustc 1.97.0-nightly\nhost: wasm32-unknown-kandelo-std\nrelease: 1.97.0-nightly\ncommit-hash: ca9a134e0985765ded9cfdde4030a5df4db7e2bd\n";
+        let upstream = b"rustc 1.102.0-nightly\nhost: wasm32-unknown-kandelo-std\nrelease: 1.102.0-nightly\ncommit-hash: 09a4ad6b65feb4e363c5625faf96a1e53db026b5\n";
         let output = version_output(upstream.to_vec(), &"12".repeat(32));
         assert!(output.starts_with(upstream));
         assert!(output.ends_with(format!("kandelo-sdk: {}\n", "12".repeat(32)).as_bytes()));
