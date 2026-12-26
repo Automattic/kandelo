@@ -70,6 +70,10 @@ const C_TEST_FIXTURES = [
     out: join(fixturesDir, "process-memory-reclamation-churn.wasm"),
   },
   {
+    src: join(fixturesDir, "mmap-untouched-pages.c"),
+    out: join(fixturesDir, "mmap-untouched-pages.wasm"),
+  },
+  {
     // WHY: this executable validates host-runtime fork ownership only. Keep it
     // out of examples/, whose generic build loop treats every C file as a
     // developer-facing example/local program.
