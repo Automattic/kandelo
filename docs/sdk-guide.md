@@ -229,6 +229,10 @@ Bitcode is only for the LLVM version that wrote it, so don't ship archives of
 it. Use `llvm-nm` and `llvm-ar`, which the SDK's `wasm32posix-nm` and
 `wasm32posix-ar` run, on archives that hold it.
 
+CMake projects turn it on with `CMAKE_INTERPROCEDURAL_OPTIMIZATION`, which uses
+ThinLTO, and `check_ipo_supported()` says yes with the SDK's
+[toolchain file](#cmake-projects).
+
 The linker also writes the compiler facts that fork instrumentation needs, from
 the code it generated: see
 [Facts and link-time optimization](#facts-and-link-time-optimization). Two uses
