@@ -123,7 +123,17 @@ pub fn sys_getxattr(
         return Err(Errno::ENODATA);
     }
     syscalls::check_access_mode(proc, &stat, R_OK)?;
-    let value = get(&path, handle, name)?;
+    let value = match get(&path, handle, name) {
+        Err(Errno::ENODATA) if crate::exchange::outputs::takes_id(&path, &stat, name) => {
+            let id = crate::exchange::ids::format(&crate::exchange::batches::issue_id(syscalls::exchange_now_ms(host)?)?);
+            match handle {
+                Some(handle) => crate::tmpfs::xattr_set_handle(handle, name, &id)?,
+                None => crate::tmpfs::xattr_set_kernel(&path, name, &id)?,
+            }
+            id.to_vec()
+        }
+        value => value?,
+    };
     exchange_xattr::copy_value(&value, out)
 }
 

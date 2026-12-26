@@ -1,0 +1,1 @@
+**`kandelo-publish` no longer reports failure for a file the host has already taken.** It published the file and then looked it up again for its ID, which failed if the host had been quick to take it. Most visibly, a ROM dropped on the machine could start twice: once in its own terminal and once in the background. The ID is now known before the file is published.
