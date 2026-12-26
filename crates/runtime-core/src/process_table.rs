@@ -6195,7 +6195,8 @@ mod tests {
                 .unwrap();
             sock_idx
         };
-        crate::socket::udp_register(pid, sock_idx, [127, 0, 0, 1], port, false).unwrap();
+        let socket = table.processes[&pid].sockets.downgrade(sock_idx).unwrap();
+        crate::socket::udp_register(pid, sock_idx, socket, [127, 0, 0, 1], port, false).unwrap();
         sock_idx
     }
 
