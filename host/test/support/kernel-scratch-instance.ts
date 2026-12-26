@@ -97,19 +97,7 @@ function signatures(
       parameters: [i32, i32],
       result: i64,
     },
-    kernel_spawn_exec_commit: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
     kernel_initial_exec_commit: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_spawn_exec_target_prepare_handle: {
-      parameters: [i32, i32, i64, pointer, i32],
-      result: i32,
-    },
-    kernel_publish_spawn_child: {
       parameters: [i32, i32],
       result: i32,
     },
@@ -473,7 +461,7 @@ function signatures(
       result: i32,
     },
     kernel_exec_request_first: { parameters: [i32, pointer, pointer], result: i32 },
-    kernel_exec_request_of_spawn: { parameters: [i32, i32], result: i32 },
+    kernel_launch_spawn: { parameters: [i32, i32, i64, i64, i64, i64, i64], result: i64 },
     kernel_exec_request_resolve: { parameters: [i32, i32, i32], result: i32 },
     kernel_exec_request_resolve_image: { parameters: [i32, i32, pointer, pointer], result: i32 },
     kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
@@ -574,10 +562,6 @@ function signatures(
     },
     kernel_socketpair: {
       parameters: [i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_spawn_process: {
-      parameters: [i32, i32, i64, i32, i64, i32],
       result: i32,
     },
     kernel_tcgetattr: {

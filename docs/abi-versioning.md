@@ -4596,3 +4596,22 @@ The kernel finishes three more calls itself:
   memory exists and is clear. The host used to grow and clear it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 89
+
+The kernel runs `posix_spawn`. `kernel_launch_spawn(pid, caller_tid, path,
+path_len, blob, blob_len, pid_out)` reads the request and returns the wait of
+the caller, as a call that parks does, or a negated errno. The kernel then
+makes the child, finds its program, commits it, writes the pid and ends the
+wait. What only a host can do comes as effects of `kernel_program_report`
+(`AWAIT_CONTENT`, `CHILD`, `TRY_IMAGE`, `PREPARE`, `START` and `DROP`), which it
+answers with `CONTENT`, `IMAGE_TRIED`, `PREPARED` and `STARTED`. A host makes a
+report, which may be empty, after each call that can begin a launch.
+
+The exchange agent starts in the same way: `kernel_exchange_activate` returns 1
+when it began a launch, not the pid. These are gone: `kernel_spawn_process`,
+`kernel_exec_request_of_spawn`, `kernel_spawn_exec_commit`,
+`kernel_publish_spawn_child`, `kernel_exchange_agent_failed`, and
+`kernel_spawn_exec_target_prepare_handle`, which nothing used.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

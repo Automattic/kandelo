@@ -184,6 +184,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         type: "destroy_progress",
         event: { phase: forced ? "terminating" : "draining", completed, total, totalProvisional: !forced },
       }),
+      launch: (effect) => this.#launcher.launch(effect),
       observations,
       reportDiagnostic,
     });
@@ -233,6 +234,9 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       withdraw: (pid, image) => { if (images.get(pid) === image) this.#withdraw(pid, image); },
       listen: events.listen,
       failStart: (pid: number, worker: DeferredWorkerHandle, source, error) => events.failStart(pid, worker, source, error),
+      admit: (operation) => this.creators.acquire(operation).release,
+      childStarts: (parentPid, childPid) => this.#announceChild(parentPid, childPid),
+      childTakenBack: (childPid) => this.#childTakenBack(childPid),
       exited: (pid, status) => this.exited(pid, status),
       fatal: (error) => platform.fatal(error),
       wantsTestFault: (variable) => platform.wantsTestFault(variable),
@@ -407,7 +411,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    | "onFork" | "onExec" | "onGroupedExec" | "onGroupedFork" | "onGroupedClone" | "onSpawn"
+    | "onFork" | "onExec" | "onGroupedExec" | "onGroupedFork" | "onGroupedClone" | "onLaunch"
     | "onChildLaunchRolledBack" | "onClone" | "onThreadExit" | "onExit"
   > {
     const { creators } = this;
@@ -422,25 +426,22 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         return grouped().fork(request);
       }),
       onGroupedClone: (request) => creators.run("a grouped pthread Worker", () => grouped().clone(request)),
-      onSpawn: (parentPid, childPid, program, env) => {
-        this.jobs.inherit(parentPid, childPid);
-        return creators.run("a posix_spawn process Worker", () => {
-          this.#platform.post({ type: "proc_event", kind: "spawn", pid: childPid, ppid: parentPid });
-          return this.#launcher.spawn(childPid, program, env);
-        });
-      },
-      onChildLaunchRolledBack: (childPid) => {
-        this.programs.launched(childPid);
-        // Rust has removed the failed child; a retained Worker still blocks
-        // completion until its exact generation has detached.
-        if (this.images.has(childPid)) return;
-        this.jobs.exited(childPid, 127);
-        this.jobs.detached(childPid);
-      },
+      onLaunch: () => this.programs.poll(),
+      onChildLaunchRolledBack: (childPid) => this.#childTakenBack(childPid),
       onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
       onThreadExit: (pid, tid) => this.#platform.grouped()?.threadExit(pid, tid) ?? false,
       onExit: (pid, status) => this.exited(pid, status),
     };
+  }
+
+  /** The kernel has removed a child that did not start. */
+  #childTakenBack(childPid: number): void {
+    this.programs.launched(childPid);
+    // A retained Worker still blocks completion until its exact generation
+    // has detached.
+    if (this.images.has(childPid)) return;
+    this.jobs.exited(childPid, 127);
+    this.jobs.detached(childPid);
   }
 
   /** Tell the job of `parentPid` and the main thread about its child. */

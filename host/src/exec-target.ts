@@ -125,26 +125,30 @@ async function cancelPreparedTarget(
   }
 }
 
+/** Wait until bytes that the kernel said are not here may have arrived.
+ * `onTheWay` is false if nothing says that they are coming. A nonzero `errno`
+ * says that they will not. */
+export async function awaitContent(
+  kernel: Pick<PreparedExecKernel, "storageCompaction" | "deferredFetchSettled">,
+): Promise<{ onTheWay: boolean; errno: number }> {
+  const compaction = await retryKernelEntryResult(() => kernel.storageCompaction?.() ?? null);
+  if (compaction !== null) return { onTheWay: true, errno: compaction };
+  const inFlight = kernel.deferredFetchSettled?.() ?? null;
+  await (inFlight ?? waitForDeferredFetch(null, EXEC_EAGAIN_RETRY_DELAY_MS));
+  return { onTheWay: inFlight !== null, errno: 0 };
+}
+
 /** Call `attempt` until the bytes it needs have arrived. */
 async function untilArrived(kernel: PreparedExecKernel, attempt: () => number): Promise<number> {
   let idleMs = 0;
   for (;;) {
     const result = await retryKernelEntryResult(attempt);
     if (result !== -EAGAIN) return result;
-    const compactionErrno = await retryKernelEntryResult(() => kernel.storageCompaction?.() ?? null);
-    if (compactionErrno !== null) {
-      if (compactionErrno !== 0) return -compactionErrno;
-      continue;
-    }
-    const inFlight = kernel.deferredFetchSettled?.() ?? null;
-    if (inFlight !== null) {
-      await inFlight;
-      continue;
-    }
     if (idleMs >= EXEC_EAGAIN_MAX_WAIT_MS) return -ETIMEDOUT;
     const started = performance.now();
-    await waitForDeferredFetch(null, EXEC_EAGAIN_RETRY_DELAY_MS);
-    idleMs += performance.now() - started;
+    const { onTheWay, errno } = await awaitContent(kernel);
+    if (errno !== 0) return -errno;
+    if (!onTheWay) idleMs += performance.now() - started;
   }
 }
 
@@ -266,17 +270,21 @@ export interface PreparedExecBackend {
   readonly committed: () => void;
 }
 
-export interface PreparedExecLaunchRequest {
-  readonly pid: number;
-  diagnosticPath: string;
+/** A program that the kernel found, ready to run. */
+export interface PreparedProgram {
+  readonly diagnosticPath: string;
   readonly argv: ProcessMetadataEntry[];
   readonly envp: ProcessMetadataEntry[];
   /** The kernel-admitted image, shared by every Worker that runs it. */
   readonly targetBytes: SharedArrayBuffer;
   readonly targetModule: WebAssembly.Module;
-  readonly groupedExec?: GroupedExecReservation;
   /** The memory to make for an ordinary image. */
   readonly layout?: ProcessLayout;
+}
+
+export interface PreparedExecLaunchRequest extends PreparedProgram {
+  readonly pid: number;
+  readonly groupedExec?: GroupedExecReservation;
   /** The memory group the kernel decided this image runs in, or undefined
    * for an ordinary image. It selects a launch path and grants nothing: the
    * kernel admits an image only to the group it decided for it. */
@@ -337,6 +345,47 @@ export type CompileWasmModule = (
   identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
+/** Compile what `target` holds, and read what its program gets. The kernel
+ * judged these exact bytes; `bytes` are they, if the host has them. */
+export async function prepareProgram(
+  options: Pick<PreparedExecLaunchOptions, "kernel" | "pid" | "request" | "limits" | "compileModule"
+    | "prepareLibraries" | "shareProgramImage" | "sharedImageOf">,
+  target: number,
+  grouped: boolean,
+  bytes?: ProgramBytes,
+): Promise<PreparedProgram> {
+  const { kernel, pid } = options;
+  const { name, argv, envp } = await retryKernelEntryResult(() => kernel.execRequestArguments(pid, options.request));
+  let layout: ProcessLayout | undefined;
+  if (!grouped) {
+    const answer = await retryKernelEntryResult(() => kernel.execTargetLayout(pid, target, options.limits));
+    if (typeof answer === "number") {
+      throw new PreparedExecTargetError("the program does not fit in a process", errnoFromNegativeResult(answer));
+    }
+    layout = answer;
+  }
+  // The kernel can attest their verified archive extent or identify a file
+  // version it has seen before.
+  const identity = await retryKernelEntryResult(() => kernel.execTargetContentIdentity?.(pid, target));
+  if (bytes === undefined && identity !== undefined && options.sharedImageOf) {
+    const size = await retryKernelEntryResult(() => kernel.execTargetSize(pid, target));
+    bytes = options.sharedImageOf(identity, Number(size));
+  }
+  const programBytes = bytes ?? (await copyPreparedExecTarget(kernel, pid, target)).buffer;
+  let targetModule: WebAssembly.Module;
+  try {
+    targetModule = await options.compileModule(programBytes, identity);
+  } catch (cause) {
+    if (!(cause instanceof WebAssembly.CompileError)) throw cause;
+    throw new PreparedExecTargetError("prepared exec target failed WebAssembly compilation", ENOEXEC);
+  }
+  await options.prepareLibraries?.(targetModule, programBytes, grouped);
+  return {
+    diagnosticPath: name, argv, envp, targetBytes: options.shareProgramImage(programBytes), targetModule,
+    ...(layout ? { layout } : {}),
+  };
+}
+
 export async function launchPreparedExecTarget(
   options: PreparedExecLaunchOptions,
   callback: ExecLaunchCallback,
@@ -355,8 +404,7 @@ export async function launchPreparedExecTarget(
     await backend.rollback(outcome);
   };
   try {
-    const launch = await retryKernelEntryResult(() => kernel.execRequestArguments(pid, options.request));
-    let targetBytes: ProgramBytes | undefined;
+    let targetBytes: ArrayBuffer | undefined;
     if (options.prepareImage) {
       const source = (await copyPreparedExecTarget(kernel, pid, target)).buffer;
       const boundImage = await options.prepareImage(target, source);
@@ -386,46 +434,11 @@ export async function launchPreparedExecTarget(
     if (options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target));
     }
-    let layout: ProcessLayout | undefined;
-    if (!grouped) {
-      const answer = await retryKernelEntryResult(() => kernel.execTargetLayout(pid, target, options.limits));
-      if (typeof answer === "number") {
-        throw new PreparedExecTargetError("the program does not fit in a process", errnoFromNegativeResult(answer));
-      }
-      layout = answer;
-    }
-    // The kernel judged these exact bytes. It can attest their verified
-    // archive extent or identify a file version it has seen before.
-    const identity = await retryKernelEntryResult(() => kernel.execTargetContentIdentity?.(pid, target));
-    if (targetBytes === undefined && identity !== undefined && options.sharedImageOf) {
-      const size = await retryKernelEntryResult(() => kernel.execTargetSize(pid, target));
-      targetBytes = options.sharedImageOf(identity, Number(size));
-    }
-    const programBytes = targetBytes ?? (await copyPreparedExecTarget(kernel, pid, target)).buffer;
-    let targetModule: WebAssembly.Module;
-    try {
-      targetModule = await options.compileModule(programBytes, identity);
-    } catch (cause) {
-      if (cause instanceof WebAssembly.CompileError) {
-        throw new PreparedExecTargetError(
-          "prepared exec target failed WebAssembly compilation",
-          ENOEXEC,
-        );
-      }
-      throw cause;
-    }
-
-    await options.prepareLibraries?.(targetModule, programBytes, grouped);
-
+    const program = await prepareProgram(options, target, grouped, targetBytes);
     const request: PreparedExecLaunchRequest = {
+      ...program,
       pid,
-      diagnosticPath: launch.name,
-      argv: launch.argv,
-      envp: launch.envp,
-      targetBytes: options.shareProgramImage(programBytes),
-      targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
-      ...(layout ? { layout } : {}),
       ...(memoryGroup > 0 ? { memoryGroup } : {}),
     };
     const decision = await callback(request);
@@ -444,7 +457,7 @@ export async function launchPreparedExecTarget(
       try {
         commitResult = options.commitTarget(
           target,
-          programBytes.byteLength,
+          program.targetBytes.byteLength,
           () => {
             // The production wrapper calls this immediately before the raw
             // commit/cancel export. A throw before that edge leaves the token

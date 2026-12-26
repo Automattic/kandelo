@@ -112,10 +112,8 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = readFileSync(
-  new URL("../../crates/kernel/src/wasm_api.rs", import.meta.url),
-  "utf8",
-);
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/program_launch.rs"].map((path) =>
+  readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
   "utf8",
@@ -940,9 +938,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#captureBlockingRetryDisposition::kernel-export-direct-use::isFdNonblock(channel.pid, fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#completeSuccessfulSpawnWithinKernelEntry::kernel-export-direct-use::publishSpawnChild(parentPid, childPid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#createTestAuthority::kernel-export-direct-use::forkProcess( parentPid, callerTid, PROCESS_FORK_MODE_FORK, )",
   ),
   reviewedScalarKernelExportCall(
@@ -1277,14 +1272,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // The spawn request's path and blob are caller-address-space values the
   // kernel reads from the caller's memory itself; nothing is staged.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::spawn( parentPid, callerTid, BigInt(pathPtr), Math.min(pathLen, 0xffff_ffff), BigInt(blobPtr), blobLen, )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut, )",
   ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::begin( pid, callerTid, dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#execRequestOfSpawn::kernel-export-direct-use::find(parentPid, childPid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execRequestResolve::kernel-export-direct-use::resolve(pid, request, abi)",
@@ -1340,15 +1332,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelExecCommit::kernel-export-direct-use::size(pid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::cancel(childPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::commit(parentPid, childPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.kernelSpawnExecCommit::kernel-export-direct-use::size(childPid, target)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.notifyParentOfChildStateTransition::kernel-export-direct-use::hasNoCldStop(parentPid)",
@@ -3695,10 +3678,10 @@ describe("kernel scratch static contract", () => {
       );
     }
 
-    // The kernel reads and parses the request itself, so the host keeps only
-    // the whole-request bound and must not re-derive the parser's limits.
-    expect(hostKernelWorkerSource).toMatch(/\bSPAWN_WIRE_MAX_BYTES\b/);
+    // The kernel reads and parses the request itself, so the host must not
+    // derive any of its limits again.
     for (const name of [
+      "SPAWN_WIRE_MAX_BYTES",
       "SPAWN_MAX_ARGV_COUNT",
       "SPAWN_MAX_ENVP_COUNT",
       "SPAWN_MAX_ACTION_COUNT",

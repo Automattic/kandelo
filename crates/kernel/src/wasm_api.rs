@@ -4191,114 +4191,6 @@ pub extern "C" fn kernel_fork_launch_errno(resource_busy: u32, worker_startup_fa
     runtime_core::fork::launch_errno(resource_busy != 0, worker_startup_failed != 0) as i32
 }
 
-/// Handle SYS_SPAWN for `caller_tid` in `parent_pid`: read the target path
-/// and request blob from the caller's memory, refuse a target a launch could
-/// not run before anything changes (`exec_target::probe_spawn_target`), then
-/// build the child, applying its attributes and file actions exactly once.
-///
-/// Returns the child pid, or a negated errno. `EAGAIN` means a lazily fetched
-/// target is still arriving; nothing has changed, so the host retries.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_spawn_process(
-    parent_pid: u32,
-    caller_tid: u32,
-    path_addr: u64,
-    path_len: u32,
-    blob_addr: u64,
-    blob_len: u32,
-) -> i32 {
-    // The program image is read from the file as mappings last published it;
-    // see `fence_channel_storage`.
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    let parsed = {
-        let Some((proc, locks)) = table.process_and_advisory_locks(parent_pid) else {
-            return -(Errno::ESRCH as i32);
-        };
-        if !proc.is_live_explicit_tid(caller_tid) {
-            return -(Errno::ESRCH as i32);
-        }
-        let request = crate::spawn::read_request(
-            &mut host,
-            parent_pid,
-            proc.pointer_width,
-            path_addr,
-            path_len as usize,
-            blob_addr,
-            blob_len as usize,
-        )
-        .and_then(|(path, parsed)| {
-            crate::exec_target::probe_spawn_target(proc, locks, &mut host, &path)
-                .map(|()| (path, parsed))
-        });
-        match request {
-            Ok(request) => request,
-            Err(error) => return -(error as i32),
-        }
-    };
-    let (path, parsed) = parsed;
-    let child_pid = spawn_parsed_for_caller(parent_pid, caller_tid, parsed);
-    if child_pid <= 0 {
-        return child_pid;
-    }
-    // The child's own state decides what its path names: its file actions may
-    // have changed the working directory, and its attributes the credentials.
-    match table.request_spawn_program(parent_pid, child_pid as u32, &path) {
-        Ok(()) => child_pid,
-        Err(error) => {
-            let _ = kernel_remove_process(child_pid as u32);
-            -(error as i32)
-        }
-    }
-}
-
-/// Publish one fully launched `posix_spawn` child to its exact parent.
-///
-/// `-1` is the live-child sentinel, `0` identifies a normal zombie, a
-/// positive result is the terminating signal, and other negative values are
-/// negated errnos. Keeping publication in Rust makes wait selection/reaping
-/// atomic with the state transition instead of trusting a host shadow.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_publish_spawn_child(parent_pid: u32, child_pid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.publish_spawn_child(parent_pid, child_pid) {
-        Ok(disposition) => disposition,
-        Err(error) => -(error as i32),
-    }
-}
-
-fn spawn_parsed_for_caller(
-    parent_pid: u32,
-    caller_tid: u32,
-    parsed: crate::spawn::ParsedBlob,
-) -> i32 {
-    // Borrow argv/envp as &[&[u8]] for the spawn_child API.
-    let argv_refs: alloc::vec::Vec<&[u8]> = parsed.argv.iter().map(|v| v.as_slice()).collect();
-    let envp_refs: alloc::vec::Vec<&[u8]> = parsed.envp.iter().map(|v| v.as_slice()).collect();
-
-    // The kernel-worker dispatch path that landed us here calls into
-    // ProcessTable; reuse the global instance. spawn_child's host trait
-    // parameter dispatches file-action-time host I/O (sys_open / sys_chdir
-    // / etc) — host imports defined at the top of this module.
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    match table.spawn_child_for_caller(
-        parent_pid,
-        caller_tid,
-        &argv_refs,
-        &envp_refs,
-        &parsed.file_actions,
-        &parsed.attrs,
-        &mut host,
-    ) {
-        Ok(child_pid) => child_pid as i32,
-        Err(e) => -(e as i32),
-    }
-}
-
 /// Returns the per-process fork counter (parent side, incremented on
 /// successful fork). Used by the non-forking spawn test suite as a
 /// regression guardrail. Returns `u64::MAX` as a sentinel if the pid
@@ -5477,38 +5369,6 @@ pub extern "C" fn kernel_mark_process_failed(pid: u32, cause: u32, trap: u32) ->
     }
 }
 
-/// Take in what the host saw of its programs and answer with what it does
-/// now (`wasm_posix_shared::program_control`, `runtime_core::program_control`).
-///
-/// Both extents hold whole records. Returns the bytes written to `out_ptr`,
-/// or a negative errno, in which case nothing was learned. When the result
-/// fills the extent, an empty report (`facts_len` 0) returns the rest.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_program_report(
-    facts_ptr: *const u8,
-    facts_len: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    if facts_ptr.is_null() || out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    // The records are decoded before anything is written, but the two slices
-    // exist at once, so the extents must not overlap.
-    let (facts, out) = unsafe {
-        (
-            core::slice::from_raw_parts(facts_ptr, facts_len as usize),
-            core::slice::from_raw_parts_mut(out_ptr, out_len as usize),
-        )
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.program_control().report_wire(facts, out) {
-        Ok(written) => written as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Reap an exited direct child after wait/waitid consumes it.
 ///
 /// This keeps the parent/child/exited invariant in Rust instead of allowing
@@ -6086,20 +5946,6 @@ pub extern "C" fn kernel_exec_request_first(pid: u32, path_ptr: usize, path_len:
     }
 }
 
-/// The token of the request `kernel_spawn_process` made for its child's
-/// program, or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exec_request_of_spawn(parent_pid: u32, child_pid: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(child) = table.get(child_pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    match child.exec_requests.of_spawn(parent_pid) {
-        Ok(token) => token as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Find and read the program one request asks for
 /// (`ProcessTable::resolve_exec_request`). Returns its retained target.
 /// `-EAGAIN` means that bytes are still arriving; the host waits and calls
@@ -6250,40 +6096,6 @@ pub extern "C" fn kernel_process_attach_exe_handle(
     match crate::exec_target::attach_exe_host_handle(proc, advisory_locks, &mut host, handle, name)
     {
         Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_spawn_exec_target_prepare_handle(
-    parent_pid: u32,
-    child_pid: u32,
-    handle: i64,
-    name_ptr: usize,
-    name_len: u32,
-) -> i32 {
-    let mut host = WasmHostIO;
-    let name = match checked_exec_path(name_ptr, name_len as usize) {
-        Ok(name) => name,
-        Err(error) => {
-            if handle >= 0 { let _ = host.host_close(handle); }
-            return -(error as i32);
-        }
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let parent_exists = table.get(parent_pid).is_some();
-    let (child, locks) = match table.process_and_advisory_locks(child_pid) {
-        Some(pair) if parent_exists && pair.0.ppid == parent_pid => pair,
-        _ => {
-            if handle >= 0 { let _ = host.host_close(handle); }
-            return -(Errno::ESRCH as i32);
-        }
-    };
-    let owner = crate::exec_target::PreparedExecOwner::Spawn {
-        parent_pid, child_pid, launch: child.exec_generation,
-    };
-    match crate::exec_target::prepare_host_program(child, locks, &mut host, owner, handle, name) {
-        Ok(token) => token as i32,
         Err(error) => -(error as i32),
     }
 }
@@ -6461,28 +6273,6 @@ pub extern "C" fn kernel_initial_exec_commit(pid: u32, target: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match table.commit_initial_target(&mut WasmHostIO, pid, target) {
         Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_spawn_exec_commit(
-    parent_pid: u32,
-    child_pid: u32,
-    target: u32,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match lifecycle::run(
-        table,
-        &mut WasmHostIO,
-        LifecycleRequest::SpawnExec {
-            parent: parent_pid,
-            child: child_pid,
-            target,
-        },
-    ) {
-        Ok(LifecycleCompletion::Exec) => 0,
-        Ok(_) => unreachable!("spawn exec lifecycle completion"),
         Err(error) => -(error as i32),
     }
 }
@@ -19244,7 +19034,7 @@ fn exchange_agent_available(host: &mut WasmHostIO) -> Result<bool, Errno> {
 
 /// Create the agent's process record and ask for its program: a child of init,
 /// argv the agent path, stdin, stdout and stderr on `/dev/null`.
-fn create_exchange_agent(host: &mut WasmHostIO) -> Result<u32, Errno> {
+fn create_exchange_agent(host: &mut WasmHostIO) -> Result<(u32, u32), Errno> {
     use crate::exchange::activation;
     use wasm_posix_shared::flags::{O_RDONLY, O_WRONLY};
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
@@ -19260,11 +19050,10 @@ fn create_exchange_agent(host: &mut WasmHostIO) -> Result<u32, Errno> {
         let init = crate::process_table::SYNTHETIC_INIT_PID;
         table.request_spawn_program(init, pid, activation::AGENT_PATH)
     })();
-    if let Err(error) = opened {
+    if opened.is_err() {
         let _ = remove_process_and_cleanup(pid);
-        return Err(error);
     }
-    Ok(pid)
+    Ok((pid, opened?))
 }
 
 /// The embedder's `exchange.activation`: 0 off, 1 on demand.
@@ -19279,8 +19068,8 @@ pub extern "C" fn kernel_exchange_configure_activation(mode: i32) -> i32 {
     0
 }
 
-/// Decide about activation at `now`: returns the pid of an agent process the
-/// host must launch (a pending spawn child of init), or 0.
+/// Decide about activation at `now`. Returns 1 when the agent's launch began:
+/// the host then makes a program report for what it has to do. Otherwise 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exchange_activate(now_lo: u32, now_hi: u32) -> i32 {
     use crate::exchange::activation::{self, Decision};
@@ -19298,9 +19087,10 @@ pub extern "C" fn kernel_exchange_activate(now_lo: u32, now_hi: u32) -> i32 {
     );
     match decision {
         Decision::Launch => match create_exchange_agent(&mut host) {
-            Ok(pid) => {
+            Ok((pid, request)) => {
                 activation::launched(pid);
-                pid as i32
+                program_launch::launch_exchange_agent(pid, request);
+                1
             }
             Err(error) => {
                 activation::on_create_failed(error as u32);
@@ -19309,13 +19099,6 @@ pub extern "C" fn kernel_exchange_activate(now_lo: u32, now_hi: u32) -> i32 {
         },
         Decision::Nothing => 0,
     }
-}
-
-/// The host could not launch agent `pid` and removed its process record.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_agent_failed(pid: u32, errno: u32) -> i32 {
-    crate::exchange::activation::on_launch_failed(pid, errno);
-    0
 }
 
 /// Cancel a batch at any stage.
@@ -19706,3 +19489,4 @@ pub extern "C" fn kernel_rootfs_stat_lease(
 
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;
+mod program_launch;

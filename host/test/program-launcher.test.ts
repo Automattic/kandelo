@@ -49,21 +49,27 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     expect(h.memories.live.memories).toBe(1);
   });
 
-  it("is taken back when another image took its pid", async () => {
+  it("gives everything back when another image took its pid", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
     h.answers.start = "stale";
-    await expect(h[kind]()).rejects.toThrow("changed generation");
-    expect(h.memories.live.memories).toBe(1);
-    expect(h.exits).toEqual([]);
-    // Nothing of it is in the way of another child.
-    await expect(h[kind]()).rejects.toThrow("changed generation");
+    // Nothing of the first is in the way of another child.
+    for (const _ of [1, 2]) {
+      h.log.length = 0;
+      if (kind === "fork") await expect(h.fork()).rejects.toThrow("changed generation");
+      // The parent has the pid already, so the kernel ends the process.
+      else expect([await h.spawn(), h.log.at(-1)]).toEqual([0, `kernel ends ${CHILD}`]);
+      expect(h.memories.live.memories).toBe(1);
+      expect(h.exits).toEqual([]);
+    }
   });
 
   it("belongs to no job and is not announced once the machine shuts down", async () => {
     const h = await programRuntimeFixture();
     const inherit = vi.spyOn(h.runtime.jobs, "inherit");
     void h.runtime.creators.closeAndWait();
-    await expect(h[kind]()).rejects.toThrow("is being destroyed");
+    if (kind === "fork") await expect(h.fork()).rejects.toThrow("is being destroyed");
+    else expect(await h.spawn()).toBe(5);
     if (kind === "fork") expect(inherit).not.toHaveBeenCalled();
     expect(h.messages).toEqual([]);
     expect(h.workers).toEqual([]);
@@ -141,9 +147,9 @@ describe("a memory that cannot be made", () => {
         : new Error(cause === "the engine" ? "out of memory" : cancellation.message);
     vi.spyOn(h.memories, "fresh").mockRejectedValue(error);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(h.spawn()).rejects.toBe(error);
+    expect(await h.spawn()).toBe(5);
+    expect(h.memories.live.memories).toBe(1);
     if (cause === "a shutdown") return expect(log).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0][0]).toBe("[kernel-worker] process memory allocation failed");
     expect(JSON.parse(log.mock.calls[0][1])).toMatchObject({
       operation: "posix_spawn", pid: CHILD, programs: [{ pid: PARENT, currentPages: 4, maximumPages: 4 }],

@@ -105,19 +105,18 @@ impl ProcessTable {
         released
     }
 
-    /// Ask for the program of a new `posix_spawn` child.
+    /// Ask for the program of a new `posix_spawn` child. Returns the request.
     pub fn request_spawn_program(
         &mut self,
         parent_pid: u32,
         child_pid: u32,
         path: &[u8],
-    ) -> Result<(), Errno> {
+    ) -> Result<u32, Errno> {
         let child = self.get_mut(child_pid).ok_or(Errno::ESRCH)?;
         let launch = child.exec_generation;
         let owner = PreparedExecOwner::Spawn { parent_pid, child_pid, launch };
         let request = super::ExecRequest::first_program(child, owner, path)?;
-        child.exec_requests.insert(request);
-        Ok(())
+        Ok(child.exec_requests.insert(request))
     }
 
     fn find_exec_target(

@@ -246,7 +246,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_set_cwd",
   "kernel_setsockopt",
   "kernel_socketpair",
-  "kernel_spawn_exec_target_prepare_handle",
   "kernel_syscall_history",
   "kernel_syscall_trace_drain",
   "kernel_take_process_timer_cleanup",
@@ -459,7 +458,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_epoll_wake_indices":
     case "kernel_process_metadata_stage":
     case "kernel_exec_target_read":
-    case "kernel_spawn_exec_target_prepare_handle":
     case "kernel_setsockopt":
     case "kernel_host_program_layout":
     case "kernel_socketpair":
@@ -615,7 +613,6 @@ function isKernelScratchExportName(
     case "kernel_take_vfork_slot":
     case "kernel_thread_create":
     case "kernel_take_process_timer_cleanup":
-    case "kernel_spawn_exec_target_prepare_handle":
     case "kernel_syscall_history":
     case "kernel_syscall_trace_drain":
     case "kernel_tcgetattr":

@@ -11,9 +11,8 @@
  *
  * Loaded via execPrograms-mapped /bin/hello (the same binary
  * exec-bench targets). The harness sets execPrograms[/bin/hello] to
- * the hello.wasm path; in the spawn child posix_spawn resolves
- * /bin/hello via the host's onSpawn callback and runs it directly —
- * no fork+exec replay.
+ * the hello.wasm path; the kernel finds /bin/hello there and launches it
+ * directly — no fork+exec replay.
  */
 #include <spawn.h>
 #include <stdio.h>
