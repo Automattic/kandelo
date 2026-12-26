@@ -263,7 +263,7 @@ test("Ruby execs through vfork and root retains ordinary fork", async ({
   expect(rootResult.forkCounts.at(-1)).toBe("2");
 
   const expectedCapacityErrors = runtimeErrors.filter((message) =>
-    /fork worker launch failed:.*(?:admission budget|exhausted)/i.test(message)
+    /fork worker launch failed: ProcessMemoryRefusedError/.test(message)
   );
   expect(expectedCapacityErrors).toHaveLength(2);
   expect(runtimeErrors).toEqual(expectedCapacityErrors);
