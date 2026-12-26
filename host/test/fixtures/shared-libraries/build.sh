@@ -6,10 +6,10 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SRC/../../../.." && pwd)"
 OUT="$1"
-mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible"
+mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible" "$OUT/run-path"
 STATIC_CC=${KANDELO_FIXTURE_ARCH:-wasm32}posix-cc
 # Not named CC: the dev shell exports that, and cargo below would use it.
-LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -fkandelo-link-default=shared -O2"
+LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -O2"
 # The programs read library variables, whose addresses are known at start.
 PROGRAM_CC="$STATIC_CC -O2 -fPIC"
 instrument() { "$REPO/scripts/run-wasm-fork-instrument.sh" "$@"; }
@@ -28,12 +28,35 @@ program() { # output, compiler arguments...
 # A later libbase that dropped a function its users still need.
 library base "$OUT/incompatible" -Dbase_sum=base_sum_v2
 library base "$OUT"
+# A libtop with a run path of its own, in two options as build tools give it.
+library top "$OUT/run-path" -L"$OUT/link" -lbase -Wl,-rpath,/none -Wl,-rpath,'/none:$ORIGIN/../lib'
 library top "$OUT" -L"$OUT/link" -lbase
 program "$OUT/program-a" $PROGRAM_CC "$SRC/program-a.c" -L"$OUT/link" -ltop -lbase
 program "$OUT/program-b" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase
 program "$OUT/program-b-runpath" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase -Wl,-rpath,/opt/fixture/lib
 program "$OUT/program-b-origin" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase \
     -Wl,-rpath,'/none:$ORIGIN/../lib:${ORIGIN}/none'
+# Libraries and a program built as on other systems, with no option of
+# Kandelo's. The program uses library variables and functions' addresses.
+for name in plain plain-user; do
+    $STATIC_CC -O2 -fPIC -shared "$SRC/$name.c" -L"$OUT/link" $([ $name = plain ] || echo -lplain) \
+        -Wl,-soname,"lib$name.so.1" -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
+done
+program "$OUT/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" -L"$OUT/link" -lplain-user -lplain
+program "$OUT/static/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" "$SRC/plain.c" "$SRC/plain-user.c"
+# What a library's link options ask for. The version script comes in an
+# argument of its own, as krb5 names it.
+value=0
+for name in one two three; do
+    value=$((value + 1))
+    $STATIC_CC -O2 -fPIC -shared "$SRC/option.c" -DLIBRARY=$name -DVALUE=$value -Wl,-soname,"lib$name.so.1" \
+        $([ $name = two ] && echo -Wl,-z,nodelete) -Wl,--no-undefined \
+        -Wl,--version-script "$SRC/option.map" -lkandelo-mprotect -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
+done
+program "$OUT/program-options" $STATIC_CC -O2 "$SRC/probe.c" "$SRC/program-options.c" -L"$OUT/link" \
+    -Wl,--push-state,--as-needed -ltwo -Wl,--pop-state -lone -ldl
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)

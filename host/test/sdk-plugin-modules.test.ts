@@ -166,6 +166,19 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
     expect(result.exitCode).toBe(0);
   });
 
+  // On macOS, Linux and the BSDs libc is a shared library, so a plugin can
+  // call it whatever the program exports.
+  it("a program linked without -rdynamic still offers a plugin the libc it links", { timeout: 60_000 }, async () => {
+    const plain = link("host-plain", hostSource, []);
+    const symbols = [...programProvidedSymbols(readFileSync(plain))];
+    expect(symbols).toContain("printf");
+    expect(symbols).not.toContain("host_callback");
+    const loaded = await run(plain, buildPlugin("plugin-malloc.c"));
+    expect(loaded.stderr).toBe("");
+    expect(loaded.stdout).toBe("plugin: malloc 7\nplugin_run(7) = 14\n");
+    expect(loaded.exitCode).toBe(0);
+  });
+
   // A plugin takes libc from the program, so a libc function the program
   // never links is not there to export.
   it("a plugin calling libc the program does not link loads once the program exports it", { timeout: 60_000 }, async () => {

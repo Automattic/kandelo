@@ -20,7 +20,7 @@ use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
     CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
-    is_wasm_module, with_abi_contract_section, with_code_hash_section,
+    is_wasm_module, library_cxx_use, with_abi_contract_section, with_code_hash_section,
     with_memory_init_export, without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
@@ -635,13 +635,83 @@ fn links_cxx_stdlib(language: Language, filtered: &[String]) -> bool {
             .any(|arg| matches!(arg.as_str(), "-nostdlib" | "-nodefaultlibs" | "-nostdlib++"))
 }
 
+/// Does this executable link of a C program use a C++ shared library?
+///
+/// On macOS, Linux and the BSDs such a library names the C++ runtime it
+/// needs, itself a shared library, so a C program links with the library
+/// alone. Kandelo's C++ runtime is static and part of the program, so the
+/// SDK adds it to the program's link when a library needs it. A library or
+/// directory that can't be read is left for wasm-ld to report.
+fn links_cxx_library(toolchain: &Toolchain, filtered: &[String]) -> bool {
+    let opted_out = filtered
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-nostdlib" | "-nodefaultlibs" | "-nostdlib++"));
+    if opted_out {
+        return false;
+    }
+    let mut directories: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut args = filtered.iter();
+    while let Some(arg) = args.next() {
+        if arg == "-L" {
+            directories.extend(args.next().cloned());
+        } else if arg == "-l" {
+            names.extend(args.next().map(String::as_str));
+        } else if let Some(directory) = arg.strip_prefix("-L") {
+            directories.push(directory.into());
+        } else if let Some(name) = arg.strip_prefix("-l") {
+            names.push(name);
+        } else if !arg.starts_with('-')
+            && (arg.ends_with(".so") || basename(arg).contains(".so."))
+        {
+            pending.push(arg.clone());
+        }
+    }
+    directories.extend(toolchain.local_dirs.lib.clone());
+    directories.push(join(&toolchain.sysroot, "lib"));
+    let find = |file: &str| {
+        directories
+            .iter()
+            .map(|directory| join(directory, file))
+            .find(|path| std::path::Path::new(path).is_file())
+    };
+    pending.extend(names.iter().filter_map(|name| find(&format!("lib{name}.so"))));
+    let mut seen = std::collections::HashSet::new();
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some((uses, needed)) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| library_cxx_use(&bytes).ok())
+        else {
+            continue;
+        };
+        if uses {
+            return true;
+        }
+        let beside = std::path::Path::new(&path).parent();
+        pending.extend(needed.iter().filter_map(|name| {
+            beside
+                .map(|directory| directory.join(name))
+                .filter(|path| path.is_file())
+                .map(|path| path.to_string_lossy().into_owned())
+                .or_else(|| find(name))
+        }));
+    }
+    false
+}
+
 /// Does this executable link include the C++ runtime (libc++abi)?
 ///
-/// Either the SDK adds it (`links_cxx_stdlib`) or the caller names it, as a
-/// C program that links a C++ library does with `-lc++ -lc++abi`. Such a
-/// link gets the C++ runtime entry glue (`cxxrt_entry.cpp`).
-fn links_cxx_runtime(language: Language, filtered: &[String]) -> bool {
+/// Either the SDK adds it (`links_cxx_stdlib`, `links_cxx_library`) or the
+/// caller names it, as a C program that links a static C++ library does with
+/// `-lc++ -lc++abi`. Such a link gets the C++ runtime entry glue
+/// (`cxxrt_entry.cpp`).
+fn links_cxx_runtime(toolchain: &Toolchain, language: Language, filtered: &[String]) -> bool {
     links_cxx_stdlib(language, filtered)
+        || links_cxx_library(toolchain, filtered)
         || filtered.iter().enumerate().any(|(i, arg)| {
             arg == "-lc++abi"
                 || (arg == "-l" && filtered.get(i + 1).is_some_and(|next| next == "c++abi"))
@@ -956,7 +1026,7 @@ fn build_clang_args_internal(
             }
             let glue = match glue_objects {
                 Some(objects) => objects.clone(),
-                None => glue_sources(toolchain, links_cxx_runtime(language, &filtered)),
+                None => glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered)),
             };
             args.extend(glue.leading);
             if parsed.link_dl {
@@ -996,7 +1066,7 @@ fn build_clang_args_internal(
             // Where clang puts the C++ library: after the caller's inputs,
             // before libc. Side modules (above) take it from the program
             // that loads them.
-            if links_cxx_stdlib(language, &filtered) {
+            if links_cxx_stdlib(language, &filtered) || links_cxx_library(toolchain, &filtered) {
                 args.extend(["-lc++", "-lc++abi"].map(String::from));
             }
             args.extend(glue.fiction_libraries);
@@ -1201,7 +1271,7 @@ pub fn compile_executable_glue(
         .into_iter()
         .collect();
     let dir = TempDir::new("kandelo-glue-")?;
-    let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
+    let sources = glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources
         .leading
         .iter()
@@ -1717,6 +1787,20 @@ fn run_compiler_link(
         if !failures.is_empty() {
             return Err(failures.join("; "));
         }
+        // An executable is finished like any other once its roots are
+        // spilled; a shared module's are spilled in `prepare_dynamic_link`.
+        let spilled = if spill_roots && !facts.is_relocatable {
+            let spilled = spill_executable_roots(module, &facts)
+                .and_then(|spilled| write_output(&output, &spilled).map(|()| spilled))
+                .map_err(|error| {
+                    let _ = std::fs::remove_file(&output);
+                    error
+                })?;
+            Some(spilled)
+        } else {
+            None
+        };
+        let module = spilled.as_deref().unwrap_or(module);
         if let Some(prepared) =
             prepare_dynamic_link(module, &facts, spill_roots, target).map_err(|error| {
                 let _ = std::fs::remove_file(&output);
@@ -1781,6 +1865,26 @@ fn run_compiler_link(
     Ok(0)
 }
 
+/// The executable with its `i32` locals and operands mirrored on the stack
+/// around calls, where a conservative GC finds them. The compiler's fork
+/// facts describe the code before that, so they are dropped: the instrumenter
+/// analyzes the code itself.
+fn spill_executable_roots(
+    module: &[u8],
+    facts: &wasm_artifact::ArtifactFacts,
+) -> Result<Vec<u8>> {
+    if facts.is_relocatable_object {
+        return Err(
+            "-fkandelo-conservative-roots applies to a linked program or shared library, \
+             not to a relocatable object (-r)"
+                .into(),
+        );
+    }
+    let spilled = wasm_local_root_spill::spill(module, &Default::default())
+        .map_err(|error| format!("cannot spill the program's GC roots: {error:#}"))?;
+    Ok(without_custom_section(&spilled, CALLTYPES_SECTION)?.unwrap_or(spilled))
+}
+
 /// Prepare plugins and their hosts at link time when linking for a Kandelo
 /// guest (`LinkTarget::Guest`). The cross SDK leaves fork preparation to the
 /// package installer as usual.
@@ -1790,10 +1894,7 @@ fn prepare_dynamic_link(
     spill_roots: bool,
     target: LinkTarget,
 ) -> Result<Option<Vec<u8>>> {
-    if spill_roots && !facts.is_relocatable {
-        return Err("-fkandelo-conservative-roots requires a shared module link".into());
-    }
-    let spilled = spill_roots
+    let spilled = (spill_roots && facts.is_relocatable)
         .then(|| wasm_local_root_spill::spill(module, &Default::default()))
         .transpose()
         .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
@@ -1920,6 +2021,64 @@ readable and writable (for example to commit a PROT_NONE reservation), link \
 -lkandelo-mprotect: its mprotect() accepts PROT_READ|PROT_WRITE (with or without \
 PROT_EXEC) and fails with ENOTSUP for a request that would remove read or write \
 access. See \"Opt-in libraries for unsupported APIs\" in docs/sdk-guide.md.";
+
+#[cfg(test)]
+mod executable_root_tests {
+    use super::*;
+
+    const PROGRAM: &str = r#"(module
+      (import "env" "alloc" (func $alloc (result i32)))
+      (memory 1)
+      (global $__stack_pointer (mut i32) (i32.const 65536))
+      (func (export "_start") (local $value i32)
+        (local.set $value (call $alloc))
+        (drop (call $alloc))
+        (drop (local.get $value)))
+      (@custom "kandelo.calltypes" "facts"))"#;
+
+    fn spill(module: &[u8]) -> Result<Vec<u8>> {
+        let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
+        spill_executable_roots(module, &facts)
+    }
+
+    fn describe(module: &[u8]) -> (bool, usize) {
+        let (mut facts, mut stores) = (false, 0);
+        for payload in wasmparser::Parser::new(0).parse_all(module) {
+            match payload.unwrap() {
+                wasmparser::Payload::CustomSection(section) => {
+                    facts |= section.name() == CALLTYPES_SECTION;
+                }
+                wasmparser::Payload::CodeSectionEntry(body) => {
+                    stores += body
+                        .get_operators_reader()
+                        .unwrap()
+                        .into_iter()
+                        .filter(|op| matches!(op, Ok(wasmparser::Operator::I32Store { .. })))
+                        .count();
+                }
+                _ => {}
+            }
+        }
+        (facts, stores)
+    }
+
+    #[test]
+    fn a_program_keeps_its_live_values_on_the_stack_and_loses_stale_fork_facts() {
+        let module = wat::parse_str(PROGRAM).unwrap();
+        assert_eq!(describe(&module), (true, 0));
+        let (facts, stores) = describe(&spill(&module).unwrap());
+        assert!(!facts, "the compiler's facts describe the code before the spill");
+        assert!(stores > 0, "the value is in memory across the second call");
+    }
+
+    /// An `-r` output is an input of a later link, which spills it if asked.
+    #[test]
+    fn a_relocatable_object_is_refused() {
+        let object = wat::parse_str(r#"(module (@custom "linking" "\02"))"#).unwrap();
+        let error = spill(&object).unwrap_err();
+        assert!(error.contains("relocatable object"), "{error}");
+    }
+}
 
 #[cfg(test)]
 mod link_hint_tests {

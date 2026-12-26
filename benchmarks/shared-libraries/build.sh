@@ -9,7 +9,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 OUT="$1"; shift
 mkdir "$OUT"
 OUT="$(cd "$OUT" && pwd)"
-SHARED="wasm32posix-cc -O2 -fkandelo-shared-libraries -fkandelo-link-default=shared"
+SHARED="wasm32posix-cc -O2 -fkandelo-shared-libraries"
 STATIC="wasm32posix-cc -O2"
 mkdir -p "$OUT/pic" "$OUT/static" "$OUT/link"
 rustc -O -o "$OUT/generate" "$HERE/generate.rs"

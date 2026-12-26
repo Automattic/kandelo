@@ -888,10 +888,11 @@ little-endian `u32` unless noted; offsets count from the segment's start.
 
 | Part | Content |
 | --- | --- |
-| Header | Magic `KDL1`, segment size, library count, symbol count, run path offset or 0, zero |
+| Header | Magic `KDL1`, segment size, library count, symbol count, run path offset or 0, copy table offset or 0 |
 | Library names | One name offset for each library, in link order |
 | Symbols, 8-byte aligned | Name offset, kind (1 function, 2 data), `u64` address |
 | Text | NUL-terminated names, then the run path's directories joined with `:` |
+| Copy table, 8-byte aligned | Count, zero, then rows: name offset, size, `u64` address |
 
 libc stores each symbol's address in its row: a function's table slot or a
 variable's address. The program calls a library function through a stub that
@@ -900,13 +901,23 @@ which the exported `__kandelo_set_got` loads from the rows in every instance,
 so each thread calls it once. `__wasm_apply_data_relocs` stores the addresses
 in the program's initialized data, once per process.
 
+Code compiled without `-fPIC` has fixed addresses in it, so the program itself
+defines each library variable or function whose address such code uses. The
+libraries use the program's definition, because the loader searches the program
+first. A function is a stub that calls the library's. A variable is a copy:
+libc fills each copy table row's address with the library's initial value,
+after that library's relocations and before any constructor. ELF systems do the
+same with canonical PLT entries and copy relocations.
+
 The custom section `kandelo.dynlink` repeats the library names, each
 NUL-terminated, for hosts and tools. The kernel worker uses it to compile the
 libraries before the program starts. In a library, the custom section
 `kandelo.soname` holds the name that programs record for it, and
 `kandelo.link-default` holds `shared` or `static`: how wasm-ld links programs
 against it unless they choose. A program cannot be linked against a shared
-object without that section.
+object without that section. `kandelo.dynsym-sizes` holds one `u32` for each row
+of the library's symbol index: the size of a variable that a program may copy,
+else 0.
 
 ## Stat cache version 1
 

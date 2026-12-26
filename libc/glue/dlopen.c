@@ -63,6 +63,10 @@ struct guest_module {
     void (*constructors)(void);
     /* Set once they and those of the libraries it needs started to run. */
     int constructed;
+    /* Never unloaded: RTLD_NODELETE, or linked with -Wl,-z,nodelete. */
+    int keep;
+    /* Loaded for a name without a slash. The name finds it again. */
+    int named;
     struct guest_module *next;
 };
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
@@ -168,7 +172,7 @@ static int collect_modules(void)
         for (struct guest_module *module = modules; module; module = module->next)
             module->reachable = 0;
         for (struct guest_module *module = modules; module; module = module->next)
-            if (module->references || module->state != ACTIVE)
+            if (module->references || module->keep || module->state != ACTIVE)
                 retain_module(module);
         struct guest_module *dead = 0;
         for (struct guest_module *module = modules; module; module = module->next)
@@ -274,17 +278,24 @@ static char *join_path(const char *prefix, size_t prefix_length, const char *nam
     return path;
 }
 
-static struct guest_module *load_side(const char *path);
+/* A library being loaded, and the one that needs it, up to the one the program
+ * asked for: musl's needed_by. */
+struct needer {
+    const char *path;
+    const struct needer *by;
+};
 
-static struct guest_module *load_searched(const char *name);
+static struct guest_module *load_side(const char *path, const struct needer *by);
+
+static struct guest_module *load_searched(const char *name, const struct needer *by);
 
 /* A library's own dependency: first the directory the library lies in, then
- * the search dlopen makes for a name. */
-static struct guest_module *load_needed(const char *parent, const char *name)
+ * the search dlopen makes for a name, with the library's run path. */
+static struct guest_module *load_needed(const struct needer *parent, const char *name)
 {
-    if (name[0] == '/') return load_side(name);
-    const char *slash = strrchr(parent, '/');
-    char *path = join_path(parent, slash ? (size_t)(slash - parent) + 1 : 0, name);
+    if (name[0] == '/') return load_side(name, parent);
+    const char *slash = strrchr(parent->path, '/');
+    char *path = join_path(parent->path, slash ? (size_t)(slash - parent->path) + 1 : 0, name);
     if (!path) {
         __kandelo_loader_set_error("cannot allocate dependency path: ", name);
         return 0;
@@ -292,7 +303,8 @@ static struct guest_module *load_needed(const char *parent, const char *name)
     /* A present but invalid candidate reports its actual error instead of
      * falling through to another file. */
     int beside = access(path, F_OK) == 0;
-    struct guest_module *loaded = beside ? load_side(path) : load_searched(name);
+    struct guest_module *loaded = beside ? load_side(path, parent) : load_searched(name, parent);
+    if (loaded) loaded->named = 1;
     free(path);
     return loaded;
 }
@@ -551,7 +563,7 @@ static int inspect_library(struct library_file *file)
     return size;
 }
 
-static struct guest_module *load_side(const char *path)
+static struct guest_module *load_side(const char *path, const struct needer *by)
 {
     if (path[0] == '/') {
         for (struct guest_module *module = modules; module; module = module->next)
@@ -611,7 +623,7 @@ static struct guest_module *load_side(const char *path)
     for (uint32_t i = 0; i < module->dependency_count; ++i) {
         const char *name = read_name(metadata, end, &offset);
         if (!name) goto invalid;
-        module->dependencies[i] = load_needed(path, name);
+        module->dependencies[i] = load_needed(&(struct needer){path, by}, name);
         if (!module->dependencies[i]) goto fail;
     }
     module->index = metadata + end;
@@ -667,6 +679,8 @@ static struct guest_module *load_side(const char *path)
     /* Start-up libraries run theirs after all of them are bound. */
     if (!starting) construct(module);
     module->state = ACTIVE;
+    module->keep = __kandelo_loader_index_provides(module->index, module->index_size,
+                                                   "kandelo.nodelete") == 1;
     /* All start-up libraries share one scope. In it already, this library's
      * definition also serves a later library that has its own copy of the
      * same C++ type information or inline variable. */
@@ -705,7 +719,7 @@ extern __attribute__((weak)) void __kandelo_set_got(void);
 extern __attribute__((weak)) void __wasm_apply_data_relocs(void);
 
 struct dynlink_header {
-    uint32_t magic, size, library_count, symbol_count, run_path, reserved;
+    uint32_t magic, size, library_count, symbol_count, run_path, copies;
     uint32_t libraries[];
 };
 
@@ -713,6 +727,17 @@ struct dynlink_header {
 struct dynlink_symbol {
     uint32_t name, kind;
     uint64_t address;
+};
+
+/* A library variable whose address the program's code fixes, so the program
+ * holds it: `size` bytes at `address`. Every library uses that one, because
+ * the program is searched first. */
+struct dynlink_copies {
+    uint32_t count, reserved;
+    struct {
+        uint32_t name, size;
+        uint64_t address;
+    } rows[];
 };
 
 static const char *dynlink_text(uint32_t offset)
@@ -727,29 +752,93 @@ static const char *program_run_path(void)
     return offset ? dynlink_text(offset) : 0;
 }
 
+static int read_leb(const unsigned char **at, const unsigned char *end, uint32_t *value)
+{
+    *value = 0;
+    for (unsigned shift = 0; *at < end && shift < 35; shift += 7) {
+        unsigned char byte = *(*at)++;
+        *value |= (uint32_t)(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) return 1;
+    }
+    return 0;
+}
+
+/* The strings of a dylink.0 run path, each followed by a colon. */
+static char *join_run_path(const unsigned char *at, const unsigned char *end)
+{
+    uint32_t count, length;
+    char *list = malloc(end - at + 1), *out = list;
+    if (!list || !read_leb(&at, end, &count)) count = 0;
+    while (count-- && read_leb(&at, end, &length) && length <= (size_t)(end - at)) {
+        memcpy(out, at, length);
+        out += length;
+        *out++ = ':';
+        at += length;
+    }
+    if (list) *out = 0;
+    return list;
+}
+
+/*
+ * The run path in a library's file (-Wl,-rpath), or null. wasm-ld writes it
+ * where the WebAssembly dynamic linking convention puts it: subsection 5 of
+ * dylink.0, the file's first section. The caller frees it.
+ */
+static char *library_run_path(const char *path)
+{
+    unsigned char head[16];
+    const unsigned char *at = head + 9;
+    unsigned char *section = 0;
+    char *list = 0;
+    uint32_t size;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (pread(fd, head, sizeof(head), 0) == sizeof(head) && !head[8] &&
+        read_leb(&at, head + sizeof(head), &size) && size <= 64 * 1024 * 1024 &&
+        (section = malloc(size)) && pread(fd, section, size, at - head) == (ssize_t)size) {
+        const unsigned char *end = section + size;
+        at = section;
+        if (size > 9 && !memcmp(at, "\x08" "dylink.0", 9)) at += 9;
+        else at = end;
+        while (at < end && !list) {
+            unsigned char kind = *at++;
+            if (!read_leb(&at, end, &size) || size > (size_t)(end - at)) break;
+            if (kind == 5) list = join_run_path(at, at + size);
+            at += size;
+        }
+    }
+    free(section);
+    close(fd);
+    return list;
+}
+
+/* The program's file, as the holder of a run path. */
+static const char program_file[] = "/proc/self/exe";
+
 /*
  * The run path directory of `length` bytes at `directory`, with $ORIGIN and
- * ${ORIGIN} replaced by the directory of the program's file, as in musl
- * (fixup_rpath). Build tools use it for programs that find their libraries
- * beside them. Null when that directory is not known, or for a set-ID
- * program, whose file another user may have linked elsewhere. The caller
- * frees it.
+ * ${ORIGIN} replaced by the directory of `holder`, the file with that run
+ * path, as in musl (fixup_rpath). Build tools use it for programs that find
+ * their libraries beside them. Null when that directory is not known, or for a
+ * set-ID program, whose file another user may have linked elsewhere. The
+ * caller frees it.
  */
-static char *run_path_directory(const char *directory, size_t length)
+static char *run_path_directory(const char *directory, size_t length, const char *holder)
 {
     char *path = strndup(directory, length);
     char *found = path;
     while (path && (found = strchr(found, '$'))) {
         size_t token = !strncmp(found, "$ORIGIN", 7) ? 7 : !strncmp(found, "${ORIGIN}", 9) ? 9 : 0;
         char program[PATH_MAX];
-        ssize_t size = token && !issetugid()
-            ? readlink("/proc/self/exe", program, sizeof program) : -1;
-        char *slash = size > 0 ? memrchr(program, '/', size) : 0;
-        char *expanded = slash ? malloc(slash - program + strlen(path) + 1) : 0;
+        const char *file = holder == program_file ? program : holder;
+        ssize_t size = !token || issetugid() ? -1
+            : file == holder ? (ssize_t)strlen(holder) : readlink(holder, program, sizeof program);
+        const char *slash = size > 0 ? memrchr(file, '/', size) : 0;
+        char *expanded = slash ? malloc(slash - file + strlen(path) + 1) : 0;
         if (expanded) {
-            size_t before = found - path, origin = slash - program;
+            size_t before = found - path, origin = slash - file;
             memcpy(expanded, path, before);
-            memcpy(expanded + before, program, origin);
+            memcpy(expanded + before, file, origin);
             strcpy(expanded + before + origin, found + token);
             found = expanded + before + origin;
         }
@@ -759,80 +848,124 @@ static char *run_path_directory(const char *directory, size_t length)
     return path;
 }
 
-/*
- * Load the library a dlopen name without a slash names. POSIX leaves the
- * search to the implementation; this is musl's (ldso/dynlink.c,
- * load_library and path_open): LD_LIBRARY_PATH unless the process is
- * set-user-ID or set-group-ID, then the program's run path
- * (-Wl,-rpath), then /lib:/usr/local/lib:/usr/lib. A
- * directory where the file is missing, not a directory, not searchable
- * or whose name is too long is skipped; any other open failure ends the
- * search, as in musl. Not read:
- * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
- * it does not know where the system put it: SDL opens libudev.so.1 this
- * way. A library's own dependencies are first looked for beside it
- * (load_needed).
- */
-static struct guest_module *load_searched(const char *name)
+/* Look for `name`, which `by` needs, in the colon-separated directories of
+ * `list`: the run path of the file `holder`, or a plain list if that is null.
+ * Returns whether the search ends here, with the library in `*loaded`, or null
+ * there and an error set. */
+static int search_directories(const char *list, const char *holder, const char *name,
+                              const struct needer *by, struct guest_module **loaded)
 {
     size_t name_length = strlen(name);
-    if (name_length <= NAME_MAX) {
-        const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
-        const char *run_path = program_run_path();
-        const char *paths[] = { env_path, run_path, KANDELO_LOADER_LIBRARY_PATH };
-        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
-            const char *s = paths[i];
-            if (!s) continue;
-            for (;;) {
-                s += strspn(s, ":\n");
-                size_t l = strcspn(s, ":\n");
-                if (!l) break;
-                const char *dir = s;
-                s += l;
-                char *expanded = 0;
-                if (paths[i] == run_path && memchr(dir, '$', l)) {
-                    dir = expanded = run_path_directory(dir, l);
-                    if (!expanded) continue;
-                    l = strlen(expanded);
-                }
-                char *path = l + 1 + name_length < PATH_MAX ? malloc(l + 1 + name_length + 1) : 0;
-                if (path) {
-                    memcpy(path, dir, l);
-                    path[l] = '/';
-                    memcpy(path + l + 1, name, name_length + 1);
-                }
-                free(expanded);
-                if (l + 1 + name_length >= PATH_MAX) continue;
-                if (!path) {
-                    __kandelo_loader_set_error("cannot allocate library path: ", name);
-                    return 0;
-                }
-                int fd = open(path, O_RDONLY | O_CLOEXEC);
-                if (fd >= 0) {
-                    close(fd);
-                    struct guest_module *loaded = load_side(path);
-                    free(path);
-                    return loaded;
-                }
-                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES &&
-                    errno != ENAMETOOLONG) {
-                    __kandelo_loader_set_error("cannot open side module: ", path);
-                    free(path);
-                    return 0;
-                }
-                free(path);
-            }
+    *loaded = 0;
+    for (;;) {
+        list += strspn(list, ":\n");
+        size_t length = strcspn(list, ":\n");
+        if (!length) return 0;
+        const char *directory = list;
+        list += length;
+        char *expanded = 0;
+        if (holder && memchr(directory, '$', length)) {
+            directory = expanded = run_path_directory(directory, length, holder);
+            if (!expanded) continue;
+            length = strlen(expanded);
         }
+        int fits = length + 1 + name_length < PATH_MAX;
+        char *path = fits ? malloc(length + 1 + name_length + 1) : 0;
+        if (path) {
+            memcpy(path, directory, length);
+            path[length] = '/';
+            memcpy(path + length + 1, name, name_length + 1);
+        }
+        free(expanded);
+        if (!fits) continue;
+        if (!path) {
+            __kandelo_loader_set_error("cannot allocate library path: ", name);
+            return 1;
+        }
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        int missing = fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES ||
+                                 errno == ENAMETOOLONG);
+        if (fd >= 0) {
+            close(fd);
+            *loaded = load_side(path, by);
+        } else if (!missing) {
+            __kandelo_loader_set_error("cannot open side module: ", path);
+        }
+        free(path);
+        if (!missing) return 1;
+    }
+}
+
+/* A loaded library that was looked for by this name. */
+static struct guest_module *find_named(const char *name)
+{
+    for (struct guest_module *module = modules; module; module = module->next) {
+        const char *slash = strrchr(module->path, '/');
+        if (module->named && !strcmp(slash ? slash + 1 : module->path, name)) return module;
+    }
+    return 0;
+}
+
+/*
+ * Load the library a name without a slash names. POSIX leaves the search to
+ * the implementation; this is musl's (ldso/dynlink.c, load_library and
+ * path_open): a library already loaded for the same name, so that a process
+ * has one of it wherever each user would search, then LD_LIBRARY_PATH unless the process is set-user-ID or
+ * set-group-ID, then the run path (-Wl,-rpath) of the library that needs it,
+ * of the library that needs that one and so on, then the program's, then
+ * /lib:/usr/local/lib:/usr/lib. A directory where the file is missing, not a
+ * directory, not searchable or whose name is too long is skipped; any other
+ * open failure ends the search, as in musl. Not read: musl's
+ * /etc/ld-musl-<arch>.path. A program opens a library by name when it does not
+ * know where the system put it: SDL opens libudev.so.1 this way. A library's
+ * own dependencies are first looked for beside it (load_needed).
+ */
+static struct guest_module *load_searched(const char *name, const struct needer *by)
+{
+    struct guest_module *loaded = find_named(name);
+    if (loaded) return existing_module(loaded, name);
+    if (strlen(name) <= NAME_MAX) {
+        const char *list = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
+        if (list && search_directories(list, 0, name, by, &loaded)) return loaded;
+        for (const struct needer *library = by; library; library = library->by) {
+            char *run_path = library_run_path(library->path);
+            int found = run_path && search_directories(run_path, library->path, name, by, &loaded);
+            free(run_path);
+            if (found) return loaded;
+        }
+        list = program_run_path();
+        if (list && search_directories(list, program_file, name, by, &loaded)) return loaded;
+        if (search_directories(KANDELO_LOADER_LIBRARY_PATH, 0, name, by, &loaded))
+            return loaded;
     }
     __kandelo_loader_set_error("library not found in the library search path: ", name);
+    return 0;
+}
+
+/* RTLD_NOLOAD: the library when it is loaded already, and never an error to
+ * the program beyond the null handle. */
+static struct guest_module *find_loaded(const char *path)
+{
+    struct stat status;
+    struct guest_module *found = 0;
+    if (!strchr(path, '/')) {
+        found = find_named(path);
+    } else if (!stat(path, &status)) {
+        for (struct guest_module *module = modules; module && !found; module = module->next)
+            if (module->device == status.st_dev && module->inode == status.st_ino) found = module;
+    }
+    if (found && found->state == ACTIVE) return found;
+    __kandelo_loader_set_error("library not already loaded: ", path);
     return 0;
 }
 
 static void *open_side(const char *path, int flags)
 {
     if (!lock_modules()) return 0;
-    struct guest_module *module = strchr(path, '/') ?
-        load_side(path) : load_searched(path);
+    int named = !strchr(path, '/');
+    struct guest_module *module = flags & RTLD_NOLOAD ? find_loaded(path) :
+        named ? load_searched(path, 0) : load_side(path, 0);
+    if (module && named) module->named = 1;
     void *handle = 0;
     if (module) {
         if (module->references == UINT32_MAX) {
@@ -846,6 +979,7 @@ static void *open_side(const char *path, int flags)
                 module->handle = (void *)next_handle++;
             }
             if (flags & RTLD_GLOBAL) promote_global(module);
+            if (flags & RTLD_NODELETE) module->keep = 1;
             ++module->references;
             handle = module->handle;
         }
@@ -931,8 +1065,9 @@ static int close_side(void *handle)
 
 LOADER_PUBLIC void *dlopen(const char *path, int flags)
 {
-    if (flags != RTLD_NOW && flags != RTLD_LAZY &&
-        flags != (RTLD_NOW | RTLD_GLOBAL) && flags != (RTLD_LAZY | RTLD_GLOBAL)) {
+    /* As in glibc: one of the two binding modes, and only known options. */
+    int mode = flags & ~(RTLD_GLOBAL | RTLD_NOLOAD | RTLD_NODELETE);
+    if (mode != RTLD_NOW && mode != RTLD_LAZY) {
         __kandelo_loader_set_error("invalid dlopen flags", 0);
         return 0;
     }
@@ -976,10 +1111,11 @@ LOADER_INTERNAL void __kandelo_start_libraries(void)
     starting = 1;
     for (uint32_t i = 0; i < header->library_count; ++i) {
         const char *name = dynlink_text(header->libraries[i]);
-        roots[i] = strchr(name, '/') ? load_side(name) : load_searched(name);
+        roots[i] = strchr(name, '/') ? load_side(name, 0) : load_searched(name, 0);
         if (!roots[i]) start_failure();
         /* A reference no dlclose can drop. */
         if (!roots[i]->references++) roots[i]->handle = (void *)next_handle++;
+        roots[i]->named = 1;
         promote_global(roots[i]);
     }
     starting = 0;
@@ -1000,6 +1136,23 @@ LOADER_INTERNAL void __kandelo_start_libraries(void)
             start_failure();
         }
         symbols[i].address = address;
+    }
+    const struct dynlink_copies *copies =
+        header->copies ? (void *)(__start_kandelo_dynlink + header->copies) : 0;
+    for (uint32_t i = 0; copies && i < copies->count; ++i) {
+        const char *name = dynlink_text(copies->rows[i].name);
+        uintptr_t address;
+        uint32_t kind;
+        struct guest_module *provider;
+        int found = find_in_scope(roots, header->library_count, 0, name, &address, &kind, 0, &provider);
+        if (found != 1 || kind != 2) {
+            __kandelo_loader_set_error("variable not found: ", name);
+            start_failure();
+        }
+        /* The library's initial value. Its relocations are already applied and
+         * no constructor has run. */
+        memcpy((void *)(uintptr_t)copies->rows[i].address, (void *)address,
+               copies->rows[i].size);
     }
     __kandelo_set_got();
     /* Not guarded by its address: wasm-ld defines it only after resolving

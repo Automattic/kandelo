@@ -1,0 +1,8 @@
+# A version script as projects write them.
+FIXTURE_1.0 {
+global:
+    *_value; *_value_plus; /* the interface */
+    extern "C++" { "not_here()"; };
+local: *;
+};
+FIXTURE_1.1 { global: added_later; } FIXTURE_1.0;

@@ -235,9 +235,10 @@ until the packaged upstream release includes the fix.
 
 ## Static or shared by default
 
-A library port can offer a shared library and set how programs link it by
-default ([programs that share libraries](../sdk-guide.md#programs-that-share-libraries)).
-Packages that use it follow that default and can override it, so setting it
+A library port can offer a shared library. Programs link against it when they
+find it, unless the port makes static its default
+([programs that share libraries](../sdk-guide.md#programs-that-share-libraries)).
+Packages that use it follow that default and can override it, so choosing it
 well once helps everyone. Consider it for a new library port, and for an
 existing one when you work on it.
 
@@ -254,7 +255,7 @@ is a clue for you, not something the library should know.
   very many tiny calls into it. Each fork loads the libraries again, and a call
   into a library costs one to two nanoseconds more.
 - **When it is close,** measure both with `benchmarks/shared-libraries` or a real
-  program, or leave it static.
+  program, or offer only the static library.
 
 Ship the static library too, and write a short reason next to the setting.
 

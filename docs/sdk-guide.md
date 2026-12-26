@@ -355,7 +355,8 @@ ordinary processes can load it.
 A program can be linked against `.so` files, as on macOS, Linux and the BSDs.
 All programs that use such a library share one copy of its file and of its
 compiled code. Each process still has its own copy of the library's writable
-data. A library is linked statically unless its package or the program says
+data. As with other systems' linkers, `-lgreet` takes `libgreet.so` over
+`libgreet.a` when a directory has both, unless the library or the program says
 otherwise.
 
 **Build the library** as on other systems: compile its objects with `-fPIC`
@@ -366,7 +367,7 @@ symbol its code does not mark hidden, and `-shared` records the library's
 the `.a` as well, so programs keep the choice.
 
 ```bash
-CC="wasm32posix-cc -fkandelo-link-default=shared"
+CC=wasm32posix-cc
 $CC -fPIC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
 ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
 ```
@@ -379,13 +380,15 @@ library that links its own copy of the C++ runtime: the program could not catch
 the library's exceptions. Programs that import loader version 1 or 2 cannot
 load a library built this way.
 
-**Set the library's default** with `-fkandelo-link-default=shared` or `static`
-(the default) on that `-shared` link. The `.so` file records it. Programs that
-use the library then follow it without changes:
+Programs then link against it without other options:
 
 ```bash
 wasm32posix-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
 ```
+
+**Make static the library's default** with `-fkandelo-link-default=static` on
+that `-shared` link, for a library that ships a `.so` only for `dlopen`. The
+`.so` file records it, and programs follow it without changes.
 
 **Override it in a program** for one library or for all of them:
 
@@ -401,12 +404,12 @@ libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`.
 
-A program file that reads a library's *variables*, or takes the address of one
-of its functions, needs `-fPIC`; calling functions does not. The linker names
-the symbol when it is missing. A library
-whose variables are part of its interface can add `-fPIC` to `Cflags` in its
-pkg-config file, so that programs get it without changes. Such a program also
-takes its run path from `-Wl,-rpath`.
+A program or library takes its run path from `-Wl,-rpath`. A program needs no
+`-fPIC` to use a library's variables and the addresses of its functions, except
+the variables of a library built with `-fkandelo-shared-libraries`; the linker
+then names the symbol. As on ELF systems, a program without `-fPIC` holds its own copy of a
+library variable it uses, which the library uses too. If a later version of the
+library makes the variable larger, link the program again.
 
 Both programs and libraries need the fork instrumenter, like every program
 that loads modules. Package builds use `scripts/run-wasm-fork-instrument.sh`,
@@ -420,10 +423,12 @@ has hints.
 libraries' constructors with dependencies first, and the program's after
 them. The C++ runtime is ready before any of them. libc looks for a library in
 `LD_LIBRARY_PATH` (not for set-ID programs), the program's run path, `/lib`,
-`/usr/local/lib` and `/usr/lib`. In a run path, `$ORIGIN` means the directory
-that holds the program, as on Linux and the BSDs (not for set-ID programs). It
-first looks for a library's own dependencies beside that library. If a library
-or symbol is missing, the program prints the reason and exits with status 127:
+`/usr/local/lib` and `/usr/lib`. It first looks for a library's own
+dependencies beside that library, and searches that library's run path, then
+the run path of the one that needed it and so on, before the program's. In a
+run path, `$ORIGIN` means the directory that holds the program or library, as
+on Linux and the BSDs (not for set-ID programs). If a library or symbol is
+missing, the program prints the reason and exits with status 127:
 
 ```
 main: error while loading shared libraries: symbol not found: greet
@@ -448,12 +453,20 @@ main: error while loading shared libraries: symbol not found: greet
 - A program cannot name a library's thread-local variable. The library must
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.
-- `-Wl,--version-script` hides no symbols.
+- `-Wl,--version-script` hides the symbols the script lists as `local`, but
+  Wasm has no symbol versions, so the version names mean nothing.
+- A call that declares a library's function with another type links with a
+  warning, as for a function in a static library, and stops the program if it
+  is made. The checks of Autoconf and CMake declare functions that way.
+- `-Wl,--no-undefined` and `-Wl,-z,defs` check nothing: a symbol that no
+  library has is reported when the program is linked or started.
 
 **C++ libraries** take the C++ runtime from the program, so exceptions,
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline
 variable that several modules define is one object. Link C++ programs with
-`wasm32posix-c++` as usual. A C program that uses a C++ library adds
+`wasm32posix-c++` as usual. A C program that links with a C++ library gets
+the runtime too, as it does on macOS, Linux and the BSDs, where the library
+names it. A C program that opens one only with `dlopen` must add
 `-lc++ -lc++abi`. One limit remains: a C++ library that is opened with `dlopen`
 and shares template types with its own dependency has its own copy of them.
 
@@ -556,7 +569,10 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   It binds `RTLD_LAZY` eagerly, as POSIX permits. `dlopen(NULL, ...)` opens
   the executable scope and `RTLD_DEFAULT` searches it without an explicit
   handle. `RTLD_DEFAULT` and `RTLD_NEXT` are extensions. `RTLD_NEXT`
-  reports an unsupported operation.
+  reports an unsupported operation. So are `RTLD_NOLOAD`, which opens only a
+  library that is loaded already, and `RTLD_NODELETE`, which keeps the library
+  loaded after `dlclose`, as linking it with `-Wl,-z,nodelete` does. macOS,
+  Linux and the BSDs have all four.
 - **The adapter maps the selected module.** Libc passes the module bytes
   and its selected providers in batches. The adapter instantiates the
   module, installs its table entries and records the engine mappings to
@@ -600,9 +616,12 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   then be fork-instrumented. In a program, the symbols it selects are
   index rows like `-rdynamic`'s, not Wasm exports.
 
-What `-rdynamic` selects is what the program links. A plugin that calls a
-libc function the program never uses fails to load, because a static
-program contains only the libc members it references; link and export it
+A program that can load modules offers them the libc functions and variables
+it contains, also without `-rdynamic`: on macOS, Linux and the BSDs libc is a
+shared library, which a plugin can use whatever the program exports. It
+contains only what it uses, though. A plugin that calls a libc function the
+program never uses fails to load, because Kandelo's libc is static; link and
+export it
 with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
 likewise needs a program that links `fork` and is fork-instrumented. For
 executables that open named modules, pass `-ldl` to retain that support
@@ -1042,6 +1061,10 @@ Configure, Meson and CMake probe by linking, so they find `mprotect` absent
 unless the library is added to their link; `config.site` leaves the check to
 them.
 
+A shared library that calls `mprotect()` can link `-lkandelo-mprotect` itself,
+and then the programs that use it need nothing. Hide the library's `mprotect`
+from them with a version script, so that they still have to ask for their own.
+
 A static library that calls `mprotect()` fails the link of every program that
 pulls in the calling archive member, including programs that never reach the
 call. Prefer a build option that compiles the protection-dependent feature out
@@ -1213,8 +1236,9 @@ When linking an executable (not compile-only), the SDK adds:
   the libatomic calls for atomic objects wider than 8 bytes or not naturally
   aligned, which use address-hashed locks shared by a process's threads
 - `libc/glue/cxxrt_entry.cpp` — the C++ runtime's entries (see "C++
-  exceptions"), when the link includes libc++abi: the C++ driver adds it, or
-  the caller names `-lc++abi` or `libc++abi.a`
+  exceptions"), when the link includes libc++abi: the C++ driver adds it, a
+  C++ shared library needs it, or the caller names `-lc++abi` or
+  `libc++abi.a`
 - `sysroot/lib/crt1.o` — C runtime startup
 - `libc/glue/dlopen.c` — the dynamic loader, a lazy member a program gets
   when it calls `dlopen`, `dlsym`, `dlclose` or `dlerror`
@@ -1420,7 +1444,12 @@ These flags are common in build systems but irrelevant for Wasm (the
 - `-lrt`, `-lresolv`, `-lm`, `-lcrypt`, `-lutil` (all in musl libc.a)
 - `-Wl,-Bsymbolic`, `-Wl,-z,noexecstack`, `-Wl,-z,text`, `-Wl,-z,relro`,
   `-Wl,-z,now`, `-Wl,-z,nocopyreloc`
-- `-Wl,-rpath,*`, `-Wl,-rpath-link,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
+- `-Wl,-rpath-link,*`, and `-Wl,-soname,*` for a program
+- `-Wl,--no-undefined`, `-Wl,-z,defs`, `-Wl,-z,lazy`,
+  `-Wl,--allow-shlib-undefined`, `-Wl,--no-allow-shlib-undefined`
+- `-Wl,--enable-new-dtags`, `-Wl,--disable-new-dtags`, `-Wl,--eh-frame-hdr`,
+  `-Wl,--sort-common`, `-Wl,--copy-dt-needed-entries`,
+  `-Wl,--no-copy-dt-needed-entries`
 - `-Wl,--start-group`, `-Wl,--end-group` (wasm-ld rejects them; like ELF lld it
   resolves archive members regardless of command-line order)
 - `-lgcc_s` (no shared libgcc; intrinsics come from the compiler runtime)
@@ -2033,11 +2062,12 @@ it does not replace entropy with fixed seeds or patch out mmap writeback.
 In Kandelo, `cc -shared` applies fork instrumentation so the module can
 load in fork-capable programs. The driver also prepares executables that
 use the process loader. Rebuild older, uninstrumented plugin hosts to load
-newly prepared plugins. When an extension must keep references visible to a
-conservative GC, add `-fkandelo-conservative-roots` to its wasm32 shared link.
-This spills live 32-bit locals and operand-stack values before fork
-instrumentation. Use the same option for C++ links where the runtime needs
-these roots.
+newly prepared plugins. A conservative GC finds references by scanning the
+stack, and WebAssembly keeps most of them in locals it cannot scan. Add
+`-fkandelo-conservative-roots` to the link of each program or shared library
+that holds such references: the runtime itself and its extensions, in C or
+C++. The link then keeps live 32-bit locals and operand-stack values on the
+stack around calls, before fork instrumentation.
 
 The base C/C++ SDK archive does not include the standalone fork instrumenter.
 An executable that calls `fork` and does not map plugins still needs explicit
@@ -2240,9 +2270,9 @@ package is in `/usr/lib/meson`, outside Python's own tree, and
 the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
 applies only to system names starting with `wasm`. `library()` builds a shared
-library, which programs of the project are linked against, and `meson install` gives them the `install_rpath` the project asks
-for (a package patch teaches Meson the Wasm format). `shared_module()` builds a
-side module that `dlopen()` loads, and an executable's
+library, which programs of the project are linked against, and `meson install`
+gives both the `install_rpath` the project asks for (a package patch teaches
+Meson the Wasm format). `shared_module()` builds a side module that `dlopen()` loads, and an executable's
 `export_dynamic: true` exports its symbols to it. Kandelo reports one
 online processor, so Ninja runs two jobs and `meson test` one test at a
 time unless told otherwise. `packages/registry/meson/README.md` and
