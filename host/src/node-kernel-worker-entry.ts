@@ -46,8 +46,7 @@ import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
-import { nodeDiskDirectory, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import { nodeDiskDirectory } from "./vfs/node-overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError } from "./vfs/saved-computer";
 import {
   NodeTimeProvider,
@@ -100,7 +99,6 @@ const port = parentPort;
 
 let kernelWorker: CentralizedKernelWorker;
 let groupedSession: GroupedSessionRuntime | undefined;
-let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
 let processMemories: ProcessMemories;
@@ -294,7 +292,6 @@ function cleanupSessionDir(): Promise<void> {
     () => kernelWorker?.disposeRootfsDeferredTransport(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
-    () => { persistentOverlay?.close(); persistentOverlay = null; },
     () => { nodeImageReader?.close(); nodeImageReader = null; },
     async () => { await storageCloseLedger.beginRetirement(); storageCloseLedger.closeAll(); },
   ]).then(() => {
@@ -362,15 +359,7 @@ async function handleInit(msg: InitMessage) {
   if (msg.observeProcessGenerations === true) runtime.observe();
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
-  const v3Identity = msg.experimentalKifsV3Identity;
-  if (v3Identity !== undefined) {
-    if (msg.rootfsImageFile === undefined || msg.rootfsImage !== undefined
-      || msg.rootfsImageIntegrity !== undefined || msg.experimentalResizablePersistencePath !== undefined
-      || msg.requireExistingRootfsPersistence || (msg.extraMounts?.length ?? 0) !== 0
-      || msg.rootfsNosuid !== undefined || (msg.sessionSeedTrees?.length ?? 0) !== 0) {
-      throw new Error("KIFS v3 requires a standalone disposable rootfs file with default mounts");
-    }
-  } else if (msg.rootfsImageFile !== undefined) {
+  if (msg.rootfsImageFile !== undefined) {
     if (msg.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
     }
@@ -378,7 +367,7 @@ async function handleInit(msg: InitMessage) {
   } else if (msg.rootfsImageIntegrity !== undefined) {
     throw new Error("rootfs image file integrity requires a file source");
   }
-  const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null || v3Identity !== undefined;
+  const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null;
   // Process and pthread Workers belong to the Worker supervisor, the
   // kernel Worker's sibling (host/src/worker-supervisor.ts).
   const supervisorPort = msg.supervisorPort;
@@ -477,30 +466,21 @@ async function handleInit(msg: InitMessage) {
 
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them.
-  if (v3Identity !== undefined) {
-    const path = msg.rootfsImageFile!;
-    persistentOverlayLock = await acquireRootfsStorageLock(path);
-    const storage = openNodeOverlayStorage(dirname(path), basename(path), false, storageCloseLedger);
-    persistentOverlay = storage;
-    kernelWorker.configureKifsV3Root(storage, v3Identity, false);
-  }
   if (hasRootfsImage) {
     const reader = nodeImageReader;
     const rootfsContainer = msg.rootfsImage === undefined
       ? null
       : new Uint8Array(msg.rootfsImage);
-    if (v3Identity !== undefined || msg.experimentalResizablePersistencePath !== undefined) {
+    if (msg.experimentalResizablePersistencePath !== undefined) {
       if (sessionDir === null) throw new Error("Persistent rootfs byte storage requires a session directory");
       resolvedStore = openNodeDeferredByteStorage(sessionDir!);
     }
     configureRootfsOverlayFromImage(kernelWorker, {
-      ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
-        imageRead: reader === null
-          ? imageReadFromContainer(rootfsContainer!)
-          : (at, destination) => reader.readAt(at, destination),
-        imageLength: reader?.length ?? rootfsContainer!.byteLength,
-        integrity: msg.rootfsImageIntegrity,
-      }),
+      imageRead: reader === null
+        ? imageReadFromContainer(rootfsContainer!)
+        : (at, destination) => reader.readAt(at, destination),
+      imageLength: reader?.length ?? rootfsContainer!.byteLength,
+      integrity: msg.rootfsImageIntegrity,
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
       nosuid: msg.rootfsNosuid === true,
       lazyFetcher: rootfsLazyFetcher,
@@ -559,7 +539,7 @@ async function handleInit(msg: InitMessage) {
     names?.dispose();
   };
   if (msg.experimentalResizablePersistencePath === undefined) {
-    findRepositoryFiles(v3Identity !== undefined);
+    findRepositoryFiles(false);
   }
 
   kernelWorker.claimPcmTransport(false);
@@ -637,7 +617,7 @@ async function performDestroy() {
   kernelWorker.shutdownPcmTransport();
   await kernelWorker.shutdownKgpu();
   let persistenceSyncFailure: string | undefined;
-  if (persistentOverlay !== null || kernelWorker.hasSavedDisk) {
+  if (kernelWorker.hasSavedDisk) {
     try {
       kernelWorker.syncRootfsPersistence();
     } catch (error) {

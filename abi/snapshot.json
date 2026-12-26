@@ -2628,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 112,
+      "required_host_adapter_version": 113,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2726,7 +2726,6 @@
       "kernel_owned_mapping_finish",
       "kernel_rootfs_format_version",
       "kernel_rootfs_inspect_file_version",
-      "kernel_rootfs_mount_kifs_v3",
       "kernel_rootfs_rename_file",
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
@@ -2988,7 +2987,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 112,
+    "version": 113,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5615,11 +5614,6 @@
       "kind": "func",
       "name": "kernel_rootfs_metadata_used_bytes",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_mount_kifs_v3",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

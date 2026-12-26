@@ -12,30 +12,26 @@ import { opfsTest as test } from "./support/opfs-page";
 
 // The browser half of host/test/direct-file-reads.test.ts: reads of root
 // filesystem files run in the process Worker once the kernel has cached the
-// pages, from an image in memory, an image file, a KIFS volume and a journaled
-// KIFS computer in OPFS, and return exactly the bytes the files hold.
+// pages, from an image in memory, an image file and a journaled KIFS computer
+// in OPFS, and return exactly the bytes the files hold.
 
 let directory: string;
 let probe: ReturnType<typeof compileSdkFixture>;
-let storage: Awaited<ReturnType<typeof buildDirectFileReadsStorage>>;
 test.beforeAll(async () => {
   test.setTimeout(600_000);
   directory = mkdtempSync(join(tmpdir(), "kandelo-direct-reads-"));
   probe = compileSdkFixture(DIRECT_FILE_READS_SOURCE, ["-pthread"], { forkInstrument: true });
-  storage = await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
+  await buildDirectFileReadsStorage(directory, readFileSync(probe.programPath));
 });
 test.afterAll(() => {
   probe?.cleanup();
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-type Root = "image" | "image file" | "KIFS volume" | "journaled KIFS computer";
-const files: Record<Root, "image" | "volume"> = {
-  image: "image", "image file": "image", "KIFS volume": "volume", "journaled KIFS computer": "image",
-};
+const roots = ["image", "image file", "journaled KIFS computer"] as const;
 const modes = process.env.KANDELO_DIRECT_READS_BENCH === "1" ? ["bench"] : ["check", "warm", "churn"];
 
-for (const root of Object.keys(files) as Root[])
+for (const root of roots)
 for (const mode of modes)
 for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [true, false]) {
   // Only a disk has anything to compact.
@@ -44,13 +40,13 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     test.setTimeout(180_000);
     await page.route("**/__reads_kernel", route => route.fulfill({
       body: readFileSync(process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm")) }));
-    await page.route("**/__reads_image", route => route.fulfill({ body: readFileSync(join(directory, files[root])) }));
+    await page.route("**/__reads_image", route => route.fulfill({ body: readFileSync(join(directory, "image")) }));
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
-    const result = await page.evaluate(async ({ url, root, mode, directSyscalls, volumeIdentity }) => {
+    const result = await page.evaluate(async ({ url, root, mode, directSyscalls }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernelWasm = await (await fetch("/__reads_kernel")).arrayBuffer();
@@ -71,7 +67,6 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
           await writer.write(image);
           await writer.close();
           await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile,
-            ...(root === "KIFS volume" ? { experimentalKifsV3Identity: volumeIdentity } : {}),
             ...(root === "journaled KIFS computer" ? {
               experimentalResizablePersistenceName: name, persistentComputerName: name,
             } : {}) });
@@ -88,8 +83,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
         for await (const file of (overlay as any).keys()) if (file.startsWith(name)) await overlay.removeEntry(file);
         if (root !== "image") await opfs.removeEntry(name);
       }
-    }, { url: new URL(`/@fs${module}`, baseURL).href, root, mode, directSyscalls,
-      volumeIdentity: storage.volumeIdentity });
+    }, { url: new URL(`/@fs${module}`, baseURL).href, root, mode, directSyscalls });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stderr: "", diagnostics: [], shutdown: null });
     expect(errors).toEqual([]);
     if (mode === "bench") {

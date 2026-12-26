@@ -1325,11 +1325,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
   ),
-  // KIFS v3 accepts eight scalar identity words and obtains volume bytes
-  // through the worker's positioned storage provider.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(handle, ...volume.identity)",
-  ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(

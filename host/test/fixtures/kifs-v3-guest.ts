@@ -20,10 +20,9 @@ const fixtureName = "guest.kifs";
 /** The identity of a volume that is an image and not somebody's saved disk. */
 export const imageIdentity = new Uint8Array(32);
 
-export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Array = Buffer.alloc(32, 0x63)) {
+export function buildKifsGuestFixture(directory: string, identity: Uint8Array = imageIdentity) {
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const filesystem = KandeloImageFs.createPositioned(moduleBytes);
-  const identity = Buffer.from(identityBytes);
   const target = OverlayStorageFile.open(nodeStorage(directory), `${fixtureName}`);
   const body = new TextEncoder().encode("deferred KIFS guest file\n");
   const archive = zipSync({ "member": body }, { mtime: new Date(2025, 0, 1) });
@@ -55,5 +54,5 @@ export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Arr
   if (image.subarray(0, 4).toString() !== "KIFS" || ![3, 4].includes(image.readUInt32LE(4))) {
     throw new Error("The guest fixture builder did not produce KIFS v3");
   }
-  return { path, image, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };
+  return { path, image, assets, sha256: createHash("sha256").update(image).digest("hex") };
 }

@@ -8,14 +8,15 @@ import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram
 
 import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell } from "./fixtures/kifs-v3-shell";
 
-it("boots a Kandelo disk exported from a positioned KIFS v3 volume", async () => {
+it("boots a Kandelo disk exported from a saved computer", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-portable-"));
   const fixture = buildKifsGuestFixture(directory);
   const { kernel } = readSavedShellPrograms(capacityProgram);
   const kernelBytes = Uint8Array.from(kernel).buffer;
   const path = join(directory, "snapshot.kandelo-disk");
   const source = new NodeKernelHost({
-    rootfsImageFile: fixture.path, experimentalKifsV3Identity: fixture.identity, rootfsLazyAssets: fixture.assets,
+    rootfsImageFile: fixture.path, experimentalResizablePersistencePath: join(directory, "computer"),
+    rootfsLazyAssets: fixture.assets,
   });
   const restored = new NodeKernelHost({ rootfsImageFile: path, rootfsLazyAssets: fixture.assets });
   try {
@@ -35,7 +36,7 @@ it("boots a Kandelo disk exported from a positioned KIFS v3 volume", async () =>
   }
 });
 
-it("preserves guest file and directory identities across namespace changes and restart on a KIFS v3 Node volume", async () => {
+it("preserves guest file and directory identities across namespace changes and restart on a saved Node computer", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-guest-"));
   try {
     const fixture = buildKifsGuestFixture(directory);
@@ -50,9 +51,7 @@ it("preserves guest file and directory identities across namespace changes and r
       const host = new NodeKernelHost({
         rootfsImageFile: path,
         rootfsLazyAssets: fixture.assets,
-        ...(path === snapshot
-          ? { experimentalResizablePersistencePath: join(directory, "copy") }
-          : { experimentalKifsV3Identity: fixture.identity }),
+        experimentalResizablePersistencePath: join(directory, path === snapshot ? "copy" : "computer"),
         exchange: { activation: "off" },
         onStdout: (_pid, bytes) => output.push(decoder.decode(bytes)),
         onStderr: (_pid, bytes) => output.push(decoder.decode(bytes)),
@@ -62,12 +61,7 @@ it("preserves guest file and directory identities across namespace changes and r
         if (args[0] === "snapshot") {
           const exported = await host.exportRootfsImageToFile(snapshot);
           expect(exported.length).toBe(statSync(snapshot).size);
-          expect(exported.length).toBeLessThan(statSync(path).size);
           expect(Buffer.from(await host.exportRootfsImage())).toEqual(readFileSync(snapshot));
-        } else if (args[0] === "fill") {
-          const code = await host.spawn(Uint8Array.from(inputs.guest).buffer,
-            ["kifs-capacity", "fill", "/opt"], { uid: 0, gid: 0 });
-          expect(code, output.join("")).toBe(0);
         } else {
           const { exit } = await host.spawnFromVfs(kifsGuestPath, [kifsGuestPath, ...args], { uid: 0, gid: 0 });
           const status = await exit;
@@ -79,7 +73,6 @@ it("preserves guest file and directory identities across namespace changes and r
       expect(host.getPersistenceShutdownFailure()).toBeNull();
       return output.join("").trim();
     };
-    expect(await boot(fixture.path, "fill")).toContain("capacity exhaustion passed");
     const created = await boot(fixture.path, "create");
     expect(created).toContain(kifsGuestSuccess);
     expect(created).toContain("KIFS v3 guest directory descriptors passed");
@@ -154,7 +147,7 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
       let output = "";
       const write = (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); };
       const host = new NodeKernelHost({ rootfsImageFile: path,
-        experimentalKifsV3Identity: round === "snapshot" ? undefined : fixture.identity,
+        experimentalResizablePersistencePath: join(directory, round === "snapshot" ? "copy" : "computer"),
         exchange: { activation: "off" }, onStdout: write, onStderr: write });
       try {
         const start = performance.now();
@@ -175,9 +168,9 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
             'test -s "$1" && test -s /home/capacity-test/entry-00000000 && echo restart-passed', "bash", last])).exit;
         expect(status, output).toBe(0);
         expect(output).toContain(initial ? `capacity entries=${count} ` : "restart-passed");
-        console.info("KIFS shell capacity", { round, source: fixture.identity, initialBytes, output: output.trim(),
+        console.info("KIFS shell capacity", { round, source: fixture.source, initialBytes, output: output.trim(),
           bootMs, bootPages, workloadMs: performance.now() - running, finalPages: await host.getKernelMemoryPages(),
-          transportMemory: await host.getStorageMetadataMemoryUsage(), fileBytes: statSync(path).size });
+          transportMemory: await host.getStorageMetadataMemoryUsage() });
       } finally {
         await host.destroy();
       }

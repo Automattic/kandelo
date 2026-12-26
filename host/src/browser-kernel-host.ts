@@ -351,8 +351,6 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   "vfsImage"
 > {
   vfsImageFile: FileSystemFileHandle;
-  /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
-  experimentalKifsV3Identity?: string;
   integrity?: ImageIntegrity;
   lazyUrlMap?: Readonly<Record<string, string>>;
 }
@@ -777,7 +775,6 @@ export class BrowserKernel {
       kernelWasmBytes: wasmBytes,
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
-      experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyUrlMap: options.lazyUrlMap,
@@ -852,7 +849,6 @@ export class BrowserKernel {
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
-    experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: ImageIntegrity;
     savedDisk?: SavedDiskSource;
     lazyUrlBase?: string;
@@ -1043,7 +1039,6 @@ export class BrowserKernel {
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,
-          experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           savedDisk: opts.savedDisk,
           lazyUrlBase: opts.lazyUrlBase,

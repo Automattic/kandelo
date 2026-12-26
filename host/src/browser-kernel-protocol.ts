@@ -194,7 +194,6 @@ export interface InitMessage {
   opfsImageIntegrity?: ImageIntegrity;
   /** A saved computer that needs no image: its own disk has everything. */
   savedDisk?: import("./vfs/saved-computer").SavedDiskSource;
-  experimentalKifsV3Identity?: string;
   experimentalResizablePersistenceName?: string;
   requireExistingRootfsPersistence?: boolean;
   /** Ignore set-user-ID and set-group-ID mode bits on `/`. */

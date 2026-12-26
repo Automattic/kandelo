@@ -45,7 +45,6 @@ import type { ResolvedStore } from "./vfs/resolved-store";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
 import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
@@ -80,7 +79,6 @@ const PAGE_SIZE = 65536;
 // State
 let kernelWorker: CentralizedKernelWorker;
 let groupedSession: GroupedSessionRuntime | undefined;
-let persistentOverlay: PersistentOverlayStorage | null = null;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
@@ -334,14 +332,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.observeProcessGenerations === true) runtime.observe();
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
-  const v3Identity = msg.experimentalKifsV3Identity;
-  if (v3Identity !== undefined) {
-    if (msg.opfsImage === undefined || msg.vfsImage.byteLength !== 0
-      || msg.opfsImageIntegrity !== undefined || msg.experimentalResizablePersistenceName !== undefined
-      || msg.requireExistingRootfsPersistence || msg.rootfsNosuid !== undefined) {
-      throw new Error("KIFS v3 requires a standalone disposable OPFS file with default mounts");
-    }
-  } else if (msg.opfsImage !== undefined) {
+  if (msg.opfsImage !== undefined) {
     if (msg.vfsImage.byteLength !== 0) {
       throw new Error("rootfs image cannot have both OPFS and in-memory sources");
     }
@@ -488,17 +479,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       msg.experimentalResizablePersistenceName!, "g0.volume", false, storageCloseLedger);
     if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
   }
-  if (v3Identity !== undefined) {
-    const file = await openOpfsFileReference(msg.opfsImage!);
-    const storage = await OpfsOverlayStorageFile.openHandle(file, storageCloseLedger);
-    persistentOverlay = storage;
-    kernelWorker.configureKifsV3Root(storage, v3Identity, false);
-  }
-  if (v3Identity !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
+  if (msg.experimentalResizablePersistenceName !== undefined) {
     resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName);
   }
   configureRootfsOverlayFromImage(kernelWorker, {
-    ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
+    ...(msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
       imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
         ? imageReadFromContainer(msg.vfsImage)
         : (at, destination) => opfsImageReader!.readAt(at, destination),
@@ -566,7 +551,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // session is terminated by the MITM, so a guest that does not trust the CA
   // would otherwise fail later with a confusing certificate error.
   const installBrowserCa = () => {
-    if (!kernelWorker?.servesRoot || v3Identity !== undefined) return;
+    if (!kernelWorker?.servesRoot) return;
     try {
       if (msg.experimentalResizablePersistenceName !== undefined) {
         kernelWorker.rootfsUnlinkFile(BROWSER_MITM_CA_BUNDLE_PATH);
@@ -1188,7 +1173,7 @@ async function performDestroy() {
     });
   }
   let persistenceSyncFailure: string | undefined;
-  if (persistentOverlay !== null || kernelWorker?.hasSavedDisk) {
+  if (kernelWorker?.hasSavedDisk) {
     try {
       kernelWorker.syncRootfsPersistence();
     } catch (error) {
@@ -1210,7 +1195,6 @@ async function performDestroy() {
       () => { pcmConnection?.close(); pcmConnection = null; },
       () => kernelWorker?.disposeRootfsDeferredTransport(),
       () => kernelWorker?.shutdownPcmTransport(),
-      () => { persistentOverlay?.close(); persistentOverlay = null; },
       () => { opfsImageReader?.close(); opfsImageReader = null; },
       () => storageCloseLedger.closeAll(),
     ]);

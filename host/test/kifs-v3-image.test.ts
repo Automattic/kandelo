@@ -17,7 +17,7 @@ describe("KIFS v3 images", () => {
   let kernel: ArrayBuffer;
   beforeAll(() => {
     directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-image-"));
-    fixture = buildKifsGuestFixture(directory, imageIdentity);
+    fixture = buildKifsGuestFixture(directory);
     kernel = Uint8Array.from(readSavedShellPrograms(capacityProgram).kernel).buffer;
   });
   afterAll(() => rmSync(directory, { recursive: true, force: true }));
@@ -163,7 +163,7 @@ describe("KIFS v3 images", () => {
 
   it("refuses a volume that belongs to a saved computer", async () => {
     const saved = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-saved-"));
-    const host = new NodeKernelHost({ rootfsImage: Uint8Array.from(buildKifsGuestFixture(saved).image) });
+    const host = new NodeKernelHost({ rootfsImage: Uint8Array.from(buildKifsGuestFixture(saved, Buffer.alloc(32, 0x63)).image) });
     try {
       await expect(host.init(kernel)).rejects.toThrow("errno 5");
     } finally {

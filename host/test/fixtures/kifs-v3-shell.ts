@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { findRepoRoot, resolveBinary } from "../../src/binary-resolver";
-import { nodeStorage } from "../../src/vfs/node-overlay-storage";
-import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
-import { imageReadFromContainer } from "../../src/vfs/deferred-fetch";
 import { maybeDecompressImage } from "../../src/vfs/vfs-image-transport";
 
 export function readSavedShellPrograms(defaultGuest: string) {
@@ -34,22 +30,12 @@ function readPartialShell() {
   return { raw, digest };
 }
 
-/** Stage the exact local package artifact into an empty disposable volume. */
+/** The exact local package artifact, decoded, as an image file. */
 export function stagePartialShell(directory: string) {
   const { raw, digest } = readPartialShell();
-  const moduleBytes = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
-  const image = KandeloImageFs.createFromPositionedImage(
-    Uint8Array.from(moduleBytes), raw.length, imageReadFromContainer(raw),
-  );
   const path = join(directory, "shell.kifs");
-  const target = OverlayStorageFile.open(nodeStorage(directory), "shell.kifs");
-  try {
-    image.stageKifsV3To(target, 1024 ** 3 / 4096, digest);
-  } finally {
-    target.close();
-    image.reset();
-  }
-  return { path, identity: digest.toString("hex"), source: digest.toString("hex") };
+  writeFileSync(path, raw);
+  return { path, source: digest.toString("hex") };
 }
 
 export function shellWorkloadCount(): number | undefined {

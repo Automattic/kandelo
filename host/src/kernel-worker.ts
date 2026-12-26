@@ -158,7 +158,6 @@ import {
   type RootfsResolution,
 } from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
   decodeNotifications,
   encodeEntryRecord,
@@ -3069,10 +3068,6 @@ export class CentralizedKernelWorker {
     // else has counted them as activity.
     onQuiet: () => { workerEventLoopTurns().noteActivity(); },
   });
-  #positionedRootfs: {
-    storage: PersistentOverlayStorage;
-    identity: readonly number[];
-  } | null = null;
   /**
    * A positioned reader over the `/` image, in container coordinates. The
    * worker entry backs it with memory or a positioned storage handle.
@@ -5378,18 +5373,9 @@ export class CentralizedKernelWorker {
     if (failure !== undefined) throw failure;
   }
 
-  configureKifsV3Root(
-    storage: PersistentOverlayStorage,
-    identity: string,
-    nosuid: boolean,
-  ): void {
-    this.#positionedRootfs = { storage, identity: sha256Words(identity) };
-    this.#rootfsNosuid = nosuid;
-  }
-
   /** `/` is a KIFS volume that the kernel writes changes to. */
   get #volumeMounted(): boolean {
-    return this.#positionedRootfs !== null || this.#savedDisk !== null;
+    return this.#savedDisk !== null;
   }
 
   hasRootfs(): boolean {
@@ -5494,9 +5480,8 @@ export class CentralizedKernelWorker {
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     const resolution = this.#rootfsResolution;
-    const volume = this.#positionedRootfs;
-    if (volume === null && (imageLength === 0 || resolution === null)) return;
-    if (volume === null && imageRead === null) throw new Error("rootfs image has no byte reader");
+    if (imageLength === 0 || resolution === null) return;
+    if (imageRead === null) throw new Error("rootfs image has no byte reader");
     const memory = this.#kernelMemory;
     if (memory === null) return;
 
@@ -5514,42 +5499,27 @@ export class CentralizedKernelWorker {
 
     // The image byte window is installed FIRST, because
     // `kernel_rootfs_load_image` calls straight back out through it.
-    if (imageRead !== null) {
-      this.#kernel.setRootfsImageProvider((offset, dest) => {
-        const start = Number(offset);
-        if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
-        if (start >= imageLength) return 0; // end of image
-        return imageRead(start, dest);
-      });
-    }
+    this.#kernel.setRootfsImageProvider((offset, dest) => {
+      const start = Number(offset);
+      if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
+      if (start >= imageLength) return 0; // end of image
+      return imageRead(start, dest);
+    });
     const imageLenLo = imageLength >>> 0;
     const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
-    let loaded: number;
-    if (volume !== null) {
-      const handle = this.#kernel.openFiles.add(volume.storage);
-      const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
+    const integrity = this.#rootfsImageIntegrity;
+    if (integrity !== null) {
+      const checkImage = instance.exports.kernel_rootfs_check_image as
         ((...args: number[]) => number) | undefined;
-      if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
-      loaded = mountVolume(handle, ...volume.identity);
-      if (loaded < 0) {
-        this.#kernel.openFiles.release(handle);
-        return refusedVolume(-loaded);
-      }
-    } else {
-      const integrity = this.#rootfsImageIntegrity;
-      if (integrity !== null) {
-        const checkImage = instance.exports.kernel_rootfs_check_image as
-          ((...args: number[]) => number) | undefined;
-        if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
-        const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
-          sha256Words(integrity.imageSha256);
-        const intact = integrity.length !== imageLength ? 0
-          : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
-        if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
-        if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
-      }
-      loaded = loadImage(imageLenLo, imageLenHi);
+      if (typeof checkImage !== "function") return new Error("kernel lacks image integrity checks");
+      const [digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7] =
+        sha256Words(integrity.imageSha256);
+      const intact = integrity.length !== imageLength ? 0
+        : checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7);
+      if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
+      if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
+    const loaded = loadImage(imageLenLo, imageLenHi);
     if (loaded < 0) {
       // An image that must be built again gets a hint: a bare errno is none.
       const hint = loaded === -ERRNO.ENOMEM

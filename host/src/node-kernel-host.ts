@@ -292,8 +292,6 @@ export interface NodeKernelHostOptions {
   sdkToolDelegation?: SdkToolDelegationOptions;
   /** Absolute path to a decoded, quiescent image read in bounded pages. */
   rootfsImageFile?: string;
-  /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
-  experimentalKifsV3Identity?: string;
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: ImageIntegrity;
   /** Ignore set-user-ID and set-group-ID mode bits on `/`. Requires an image. */
@@ -696,7 +694,6 @@ export class NodeKernelHost {
           },
           rootfsImage: rootfsImage ?? undefined,
           rootfsImageFile: this.options.rootfsImageFile,
-          experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsNosuid: this.options.rootfsNosuid,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
