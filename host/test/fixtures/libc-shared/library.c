@@ -1,5 +1,6 @@
 /* Uses parts of libc that host.c does not contain. */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
@@ -25,6 +26,11 @@ static void at_exit(void) { puts("atexit"); }
 
 int run(void)
 {
+    /* The loader is the program's, which itself never calls dlclose(). */
+    void *program = dlopen(0, RTLD_NOW);
+    if (!program || !dlsym(program, "getenv") || dlclose(program)) return 5;
+    if (dlopen("/nonexistent.so", RTLD_NOW) || !dlerror()) return 6;
+
     int numbers[] = {3, 1, 2};
     qsort(numbers, 3, sizeof *numbers, compare);
     char *text;

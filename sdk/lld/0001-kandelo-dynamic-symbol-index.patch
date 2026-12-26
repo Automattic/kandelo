@@ -34,6 +34,7 @@
 #   libc.so only: in the kind word of a row, 0x100 marks a symbol of libc.a
 #   and 0x200 one that is private to libc. The allocator is listed even when
 #   the program replaces it, because modules must use the replacement.
+#   The loader's own functions, which are not in libc.a, are listed too.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add --kandelo-libc, which
 #   links libc.so. A function in a file that has variables is reached through
 #   an import, so that the loader can bind it to the program's.
@@ -1676,7 +1677,7 @@
  
      StringRef name = sym->getName();
      LLVM_DEBUG(dbgs() << "Export: " << name << "\n");
-@@ -1071,6 +1192,338 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+@@ -1071,6 +1192,346 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
    return s;
  }
  
@@ -1687,6 +1688,13 @@
 +  return StringSwitch<bool>(name)
 +      .Cases({"malloc", "free", "calloc", "realloc", "aligned_alloc",
 +              "memalign", "posix_memalign", "malloc_usable_size"}, true)
++      .Default(false);
++}
++
++// The loader comes with the SDK, not from libc.a, but elsewhere libc has it.
++static bool isLoader(StringRef name) {
++  return StringSwitch<bool>(name)
++      .Cases({"dlopen", "dlsym", "dlclose", "dlerror"}, true)
 +      .Default(false);
 +}
 +
@@ -1728,7 +1736,8 @@
 +    if (fromLibc && sym->isHidden())
 +      flags |= KandeloRowPrivate;
 +    if (!sym->isExported() && !fromLibc &&
-+        !(offers && !sym->isHidden() && isAllocator(sym->getName())))
++        !(offers && !sym->isHidden() &&
++          (isAllocator(sym->getName()) || isLoader(sym->getName()))))
 +      continue;
 +    auto *function = dyn_cast<DefinedFunction>(sym);
 +    if (!function && !isa<DefinedData>(sym))
@@ -2015,7 +2024,7 @@
  void Writer::createOutputSegments() {
    for (ObjFile *file : ctx.objectFiles) {
      for (InputChunk *segment : file->segments) {
-@@ -1092,6 +1545,16 @@ void Writer::createOutputSegments() {
+@@ -1092,6 +1553,16 @@ void Writer::createOutputSegments() {
      }
    }
  
@@ -2032,7 +2041,7 @@
    // Sort segments by type, placing .bss last. Note that one requirement of
    // this sort is that all eventually-active segments must come first in
    // case `combineActiveOutputSegments` is used. When combined the relative
-@@ -1551,16 +2014,39 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1551,16 +2022,39 @@ void Writer::createApplyDataRelocationsFunction() {
    LLVM_DEBUG(dbgs() << "createApplyDataRelocationsFunction\n");
    // First write the body's contents to a string.
    std::string bodyContent;
@@ -2075,7 +2084,7 @@
        LLVM_DEBUG(dbgs() << "skipping empty __wasm_apply_data_relocs\n");
        return;
      }
-@@ -1569,14 +2055,32 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1569,14 +2063,32 @@ void Writer::createApplyDataRelocationsFunction() {
  
    // __wasm_apply_data_relocs
    // Function that applies relocations to data segment post-instantiation.
@@ -2110,7 +2119,7 @@
  }
  
  void Writer::createApplyTLSRelocationsFunction() {
-@@ -1588,7 +2092,7 @@ void Writer::createApplyTLSRelocationsFunction() {
+@@ -1588,7 +2100,7 @@ void Writer::createApplyTLSRelocationsFunction() {
      for (const OutputSegment *seg : segments)
        if (seg->isTLS())
          for (const InputChunk *inSeg : seg->inputSegments)
@@ -2119,7 +2128,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1642,14 +2146,32 @@ void Writer::createCallCtorsFunction() {
+@@ -1642,14 +2154,32 @@ void Writer::createCallCtorsFunction() {
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
  
@@ -2152,7 +2161,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1811,6 +2333,14 @@ void Writer::run() {
+@@ -1811,6 +2341,14 @@ void Writer::run() {
    log("-- layoutMemory");
    layoutMemory();
  
@@ -2167,7 +2176,7 @@
    if (!ctx.arg.relocatable) {
      // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
      // This has to be done after memory layout is performed.
-@@ -1857,8 +2387,15 @@ void Writer::run() {
+@@ -1857,8 +2395,15 @@ void Writer::run() {
    calculateImports();
    log("-- scanRelocations");
    scanRelocations();
@@ -2183,7 +2192,7 @@
    log("-- createSyntheticInitFunctions");
    createSyntheticInitFunctions();
    log("-- assignIndexes");
-@@ -1866,6 +2403,8 @@ void Writer::run() {
+@@ -1866,6 +2411,8 @@ void Writer::run() {
    log("-- calculateInitFunctions");
    calculateInitFunctions();
  

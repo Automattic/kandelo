@@ -417,13 +417,15 @@ static const struct { const char *name; void (*function)(void); } private_functi
  * in a program that uses stdin. In a program that can load modules, a module
  * may bring the part in later. References to a symbol that only the real part
  * defines link the parts that a module can bring in. Threads are not among
- * them: a program is built for threads or without them when it is linked. */
+ * them: a program is built for threads or without them when it is linked. The
+ * loader itself is here too, because libc.so does not have it. */
 void __stack_chk_fail(void);
 void __stdio_exit_needed(void);
 void __vm_lock(void);
 struct __locale_map;
 const struct __locale_map *__get_locale(int, const char *);
 __attribute__((used)) static void *const linked_parts[] = {
+    dlopen, dlsym, dlclose, dlerror,
     at_quick_exit, ftrylockfile, pthread_key_create, setenv, sigaction,
     __stack_chk_fail, __stdio_exit_needed, __get_locale, __vm_lock,
     (void *)&stdin, (void *)&stdout, (void *)&stderr,

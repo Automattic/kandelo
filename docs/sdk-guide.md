@@ -609,18 +609,18 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   (the syscall channel, the `fork` entry, compiler builtins) is compiled
   hidden, so `--export-dynamic` neither selects it nor keeps `fork`, and
   with it the kernel's fork import, in a program that never calls `fork`.
-  The loader's four public functions are default, so a plugin can call
-  `dlopen` too. `-Wl,--export-all` is different: it keeps every symbol of
-  every linked object, the glue's `fork` included, so the program must
-  then be fork-instrumented. In a program, the symbols it selects are
-  index rows like `-rdynamic`'s, not Wasm exports.
+  `-Wl,--export-all` is different: it keeps every symbol of every linked
+  object, the glue's `fork` included, so the program must then be
+  fork-instrumented. In a program, the symbols it selects are index rows
+  like `-rdynamic`'s, not Wasm exports.
 
 A program that can load modules offers them the libc functions and variables
 it contains, also without `-rdynamic`: on macOS, Linux and the BSDs libc is a
-shared library, which a plugin can use whatever the program exports. A libc
-function that the program does not contain comes from [libc.so](#libcso).
-Calling `fork` from a plugin needs a program that links `fork` and is
-fork-instrumented. For executables that open named modules, pass `-ldl` to
+shared library, which a plugin can use whatever the program exports. They
+include `dlopen`, `dlsym`, `dlclose` and `dlerror`, so a plugin can load
+modules of its own. A libc function that the program does not contain comes
+from [libc.so](#libcso). Calling `fork` from a plugin needs a program that
+links `fork` and is fork-instrumented. For executables that open named modules, pass `-ldl` to
 retain that support explicitly. A lookup-only executable can still use `-ldl`
 without retaining it.
 
