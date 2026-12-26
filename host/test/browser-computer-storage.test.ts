@@ -4,7 +4,6 @@ import {
   browserComputerIdForStorageName,
   browserComputerStorageName,
   browserComputersDirectory,
-  browserJournalBelongsToComputer,
   browserPersistenceDirectory,
   browserStorageStepFailure,
 } from "../src/browser-computer-storage";
@@ -35,18 +34,12 @@ it("names the interrupted storage step only for browser storage exceptions", () 
   expect(browserStorageStepFailure("Reading binding", own)).toBe(own);
 });
 
-it("uses computer-prefixed names and binds replacement journals to exactly one computer", () => {
+it("uses computer-prefixed names that belong to exactly one computer", () => {
   const name = browserComputerStorageName(id);
   expect(name).toBe(`computer-${id}`);
   expect(browserComputerIdForStorageName(name)).toBe(id);
-  const replacement = `${name}_j-${crypto.randomUUID()}`;
-  expect(replacement).toMatch(new RegExp(`^computer-${id}_j-[0-9a-f-]{36}$`));
-  expect(browserComputerIdForStorageName(replacement)).toBe(id);
-  expect(browserJournalBelongsToComputer(name, replacement)).toBe(true);
-  expect(browserJournalBelongsToComputer(browserComputerStorageName(other), replacement)).toBe(false);
-  expect(browserJournalBelongsToComputer(name, `machine-${id}`)).toBe(false);
   expect(browserComputerIdForStorageName(`machine-${id}`)).toBeNull();
-  expect(browserComputerIdForStorageName(`${name}_j-invalid`)).toBeNull();
+  expect(browserComputerIdForStorageName(`${name}_j-${other}`)).toBeNull();
   expect(() => assertBrowserComputerId("../outside")).toThrow("Invalid computer ID");
 });
 

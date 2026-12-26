@@ -129,7 +129,7 @@ test("bare entry defaults to temporary, reload preserves its disk, and keeping i
 test("the computer storage prefix cannot be opened through the experimental-name interface", async ({ page }) => {
   const dialogs: string[] = [];
   page.on("dialog", async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
-  await page.goto(`/?experimentalPersistence=computer-${crypto.randomUUID()}&experimentalPersistenceMode=resizable`);
+  await page.goto(`/?experimentalPersistence=computer-${crypto.randomUUID()}`);
   await expect(page.getByRole("alert")).toContainText("The computer- namespace is reserved for Library computers");
   expect(dialogs).toEqual([]);
 });

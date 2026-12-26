@@ -2969,11 +2969,9 @@ mod tests {
     }
 
     #[test]
-    fn fifo_waiters_use_ordinary_io_not_journal_or_writeback_credit() {
+    fn fifo_waiters_use_ordinary_io_not_writeback_credit() {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let writeback = crate::io_buffer::WRITEBACK_MEMORY.usage();
-        let journal = crate::prepared_map::JOURNAL_STATE_MEMORY.usage();
-        let reserve = crate::prepared_map::JOURNAL_WRITEBACK_MEMORY.reserve(1).unwrap();
         let mut pipe = PipeBuffer::new_fifo(DEFAULT_PIPE_CAPACITY, fifo_metadata());
         pipe.reserve_fifo_open(1, FifoOpenSide::Reader, b"/tmp/fifo", 0, 0, 3).unwrap();
         assert!(crate::io_buffer::IO_MEMORY.usage().0 > baseline);
@@ -2982,9 +2980,7 @@ mod tests {
             assert_eq!(pipe.reserve_fifo_open(2, FifoOpenSide::Reader, b"/tmp/fifo", 0, 0, 4), Err(Errno::ENOMEM));
         }
         assert_eq!(crate::io_buffer::WRITEBACK_MEMORY.usage(), writeback);
-        assert_eq!(crate::prepared_map::JOURNAL_STATE_MEMORY.usage(), journal);
         drop(pipe);
-        drop(reserve);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
     }
 

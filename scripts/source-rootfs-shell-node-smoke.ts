@@ -69,9 +69,8 @@ if (metadata?.kernelAbi !== ABI_VERSION) {
 // READ through the module that writes these images. `loadImage` restores the
 // declared capacity and authenticates the deferred-tree seals the assertions
 // below trust, as part of the load rather than as a separate step a caller
-// could drop. It is also the reader that sees the image's in-body `SDEF`
-// section, so this smoke test and the image's producer agree on what the
-// artifact says.
+// could drop. It is also the module that wrote the image, so this smoke test
+// and the image's producer agree on what the artifact says.
 const fs = KandeloImageFs.create();
 fs.loadImage(imageBytes);
 assertKandeloFilesystemLayout(fs, "general-purpose");

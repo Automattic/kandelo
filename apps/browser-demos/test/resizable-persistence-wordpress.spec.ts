@@ -5,7 +5,6 @@ import { expect, test } from "../playwright-test";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { loginToWordPress } from "./support/wordpress-login";
 import { expectWordPressEditor, publishWordPressPost } from "./support/wordpress-editor";
-import { observeImageWorkerMemory, imageWorkerMemory } from "./support/image-worker-memory";
 import {
   gotoInPreview,
   machineAppPrefix,
@@ -42,18 +41,15 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
     let observationPage = context.pages()[0] ?? await context.newPage();
     try {
       await context.addInitScript(() => { window.confirm = () => true; });
-      await observeImageWorkerMemory(context);
       const page = observationPage;
       const resolvedTarget = await machineUrl(page, profile, {
         search: {
           experimentalPersistence: `wordpress-${crypto.randomUUID()}`,
-          experimentalPersistenceMode: "resizable",
         },
       });
       const targetUrl = new URL(resolvedTarget, projectUse.baseURL);
       if (storageMode === "library") {
         targetUrl.searchParams.delete("experimentalPersistence");
-        targetUrl.searchParams.delete("experimentalPersistenceMode");
       }
       const originalImage = targetUrl.searchParams.get("vfs");
       if (originalImage === null) throw new Error("WordPress machine URL has no image");
@@ -141,7 +137,6 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
 
       expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
       imageSource.disableImage();
-      const installationMemory = await imageWorkerMemory(page, true);
       const recoveryStarted = performance.now();
       const reopenUrl = page.url();
       let recoveryPage = page;
@@ -157,7 +152,6 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
           ...(projectUse.launchOptions ?? {}),
         });
         await recoveryContext.addInitScript(() => { window.confirm = () => true; });
-        await observeImageWorkerMemory(recoveryContext);
         recoveryPage = recoveryContext.pages()[0] ?? await recoveryContext.newPage();
         observationPage = recoveryPage;
         await recoveryPage.goto(reopenUrl, { waitUntil: "domcontentloaded" });
@@ -192,10 +186,6 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       await testInfo.attach("persistence-application-timings", { contentType: "application/json", body: JSON.stringify({
         profile, browserName, timings, sourceRequestsDuringRecovery, imageCheckpoints: 0,
         interpretation: "Single-run wall-clock observations, not a matched performance comparison. Installation includes download and persistent-format creation; recovery includes the named page/browser lifecycle.",
-      }) });
-      await testInfo.attach("persistence-image-worker-memory", { contentType: "application/json", body: JSON.stringify({
-        installation: installationMemory, recovery: await imageWorkerMemory(recoveryPage, false),
-        interpretation: "Native Wasm pages, bounded transfer windows and modeled manifest credits. Worker retirement request is not a process-RSS measurement.",
       }) });
     } catch (error) {
       if (!observationPage.isClosed()) {

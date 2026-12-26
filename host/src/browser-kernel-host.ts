@@ -91,8 +91,8 @@ import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLe
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import { isImageIntegrity, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError, UnfinishedDiskError } from "./vfs/saved-computer";
+import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
+import { NoValidOverlayGenerationError, OlderComputerError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
   encodeClipboardText,
@@ -276,14 +276,10 @@ export interface BrowserKernelOptions {
 
 /** Options for {@link BrowserKernel.boot}. */
 export interface BrowserKernelBootOptions {
-  /** Opt-in fixed-size image-file overwrites in a named OPFS journal. */
-  experimentalFixedPersistenceName?: string;
-  /** Opt-in resizable image-file persistence in a named OPFS journal. */
+  /** Keep `/` on a disk of its own, with this name in the browser's storage. */
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
@@ -334,13 +330,9 @@ export type BrowserKernelOwnedImageBootOptions = Omit<
 };
 
 export interface BrowserKernelOwnedImageInitOptions {
-  /** Opt-in fixed-size image-file overwrites in a named OPFS journal. */
-  experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -363,7 +355,6 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
   experimentalKifsV3Identity?: string;
   integrity?: ImageIntegrity;
-  persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
 }
 
@@ -705,12 +696,9 @@ export class BrowserKernel {
    * in one step.
    */
   async initFromImage(options: {
-    experimentalFixedPersistenceName?: string;
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -739,12 +727,9 @@ export class BrowserKernel {
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
       rootfsNosuid: options.rootfsNosuid,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -777,23 +762,15 @@ export class BrowserKernel {
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
       rootfsNosuid: options.rootfsNosuid,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
   }
 
   async initFromOpfsImage(options: BrowserKernelOpfsImageInitOptions): Promise<void> {
-    const persistentImageBinding = options.persistentImageBinding === undefined
-      ? undefined : snapshotPersistentImageReadBinding(options.persistentImageBinding);
-    if (persistentImageBinding !== undefined && options.integrity !== undefined) {
-      throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
-    }
     const wasmBytes = options.kernelWasm
       ? options.kernelWasm
       : await fetchDefaultBrowserKernelArtifact("kernelWasm");
@@ -803,18 +780,14 @@ export class BrowserKernel {
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
       experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
-      rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyUrlMap: options.lazyUrlMap,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
       rootfsNosuid: options.rootfsNosuid,
-      experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
-      kifsUpgradeProfile: options.kifsUpgradeProfile,
-      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -873,12 +846,9 @@ export class BrowserKernel {
    * message (with the demo's `vfsImage`), and await ready.
    */
   private async bootWorker(opts: {
-    experimentalFixedPersistenceName?: string;
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
@@ -886,7 +856,6 @@ export class BrowserKernel {
     experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: ImageIntegrity;
     savedDisk?: SavedDiskSource;
-    rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
     lazyUrlMap?: Readonly<Record<string, string>>;
     lazyAssetDirectory?: string;
@@ -924,11 +893,7 @@ export class BrowserKernel {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    if (opts.experimentalFixedPersistenceName !== undefined &&
-      opts.experimentalResizablePersistenceName !== undefined) {
-      throw new Error("browser rootfs persistence modes are mutually exclusive");
-    }
-    const journalName = opts.experimentalFixedPersistenceName ?? opts.experimentalResizablePersistenceName;
+    const journalName = opts.experimentalResizablePersistenceName;
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
     this.workerStarting = true;
@@ -1054,6 +1019,7 @@ export class BrowserKernel {
             settleReject(e.data.recovery === "no-valid-overlay-generation"
               ? new NoValidOverlayGenerationError()
               : e.data.recovery === "unfinished-disk" ? new UnfinishedDiskError()
+              : e.data.recovery === "older-computer" ? new OlderComputerError()
               : new Error(`Kernel worker init failed: ${e.data.error}`));
           } else if (e.data?.type === "kernel_fatal") {
             settleReject(new Error(`Kernel worker failed: ${e.data.error}`));
@@ -1081,7 +1047,6 @@ export class BrowserKernel {
           experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           savedDisk: opts.savedDisk,
-          rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
           lazyUrlMap: opts.lazyUrlMap === undefined
             ? undefined
@@ -1089,10 +1054,7 @@ export class BrowserKernel {
           lazyAssetDirectory: opts.lazyAssetDirectory,
           closedLazyAssets,
           rootfsNosuid: opts.rootfsNosuid,
-          experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
-          kifsUpgradeProfile: opts.kifsUpgradeProfile,
-          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           supervisorPort: this.supervisorPort!,
           config: {

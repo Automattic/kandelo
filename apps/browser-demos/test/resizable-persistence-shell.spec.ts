@@ -110,7 +110,6 @@ test("Kandelo shell-created files survive repeated OPFS reloads", async ({ playw
       const targetUrl = new URL(await machineUrl(page, "shell", {
         search: {
           experimentalPersistence: `shell-${crypto.randomUUID()}`,
-          experimentalPersistenceMode: "resizable",
         },
       }), projectUse.baseURL);
       const originalImage = targetUrl.searchParams.get("vfs");
@@ -198,7 +197,6 @@ test("Kandelo shell reopens synced files after a browser-process crash", async (
       const target = await machineUrl(page, "shell", {
         search: {
           experimentalPersistence: `shell-crash-${crypto.randomUUID()}`,
-          experimentalPersistenceMode: "resizable",
         },
       });
       await page.goto(target, { waitUntil: "domcontentloaded" });

@@ -207,7 +207,7 @@ async function init() {
       if (options.fileBacked) {
         stagedImage = await stageRawVfsSourceImage(new Response(vfsImage.slice()), () => {});
         // The official runner owns an isolated browser context for this boot.
-        // Temporary test I/O uses the file-backed volume without a redo journal.
+        // Its disk is the kind that a saved computer has.
         const name = `sqlite-tests-${crypto.randomUUID()}`;
         await kernel.initFromOpfsImage({
           kernelWasm: kernelBytes!,
@@ -215,11 +215,9 @@ async function init() {
           integrity: stagedImage.integrity,
           persistentComputerName: name,
           experimentalResizablePersistenceName: name,
-          kifsUpgradeProfile: "development",
-          journalEnabled: false,
         });
-        if (kernel.getRootfsFormatVersion() !== 3 || kernel.getRootfsJournalEnabled()) {
-          throw new Error("SQLite requires a file-backed KIFS v3 test volume without a redo journal");
+        if (kernel.getRootfsFormatVersion() !== 3) {
+          throw new Error("SQLite requires a file-backed KIFS v3 test volume");
         }
         console.info("[sqlite-storage] KIFS v3 on OPFS");
       } else {

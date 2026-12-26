@@ -39,10 +39,8 @@ export async function runMariadbStock(
       integrity: staged.integrity,
       persistentComputerName: name,
       experimentalResizablePersistenceName: name,
-      kifsUpgradeProfile: "development",
-      journalEnabled: false,
     });
-    if (kernel.getRootfsFormatVersion() !== 3 || kernel.getRootfsJournalEnabled()) {
+    if (kernel.getRootfsFormatVersion() !== 3) {
       throw new Error("The stock MariaDB suite requires a file-backed KIFS v3 test volume");
     }
 

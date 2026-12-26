@@ -1036,9 +1036,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setJournalBudget(journalBudgetBytes)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
@@ -1046,12 +1043,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::rootfsFormatVersion()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsJournalStateMemory::kernel-export-direct-use::used()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsJournalStateMemory::kernel-export-direct-use::pressure()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::used()",
@@ -1456,9 +1447,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::loadPersistentImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7, dataCachePages, indexCachePages)",
   ),
   // KIFS v3 accepts eight scalar identity words and obtains volume bytes
   // through the worker's positioned storage provider.
@@ -2515,18 +2503,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     authorityOwner: "kernel",
     why: "This exact dedicated test-worker site is injected through the module-secret kernel harness and retains the raw instance only long enough to verify returning kernel exports restore the Wasm shadow stack; production still publishes only the gated facade.",
-  },
-  {
-    key: "apps/browser-demos/test/fixtures/opfs-overlay-prototype-client-worker.ts::openPrototype::wasm-memory-authority::new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The isolated overlay prototype worker creates its own disposable shared memory; it does not receive the running kernel's memory.",
-  },
-  {
-    key: "apps/browser-demos/test/fixtures/opfs-overlay-prototype-client-worker.ts::openPrototype::wasm-instance-authority::WebAssembly.instantiate(module, imports)",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The isolated overlay prototype instance receives only its test-owned memory and storage imports, never a running kernel instance.",
   },
   {
     key: "benchmarks/measure-fork-memory-components.mjs::measureSharedMemoryWorker::wasm-memory-authority::new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES, shared: true, })",

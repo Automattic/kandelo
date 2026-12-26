@@ -10,10 +10,8 @@ mod tasks;
 
 use anyhow::{Context, Result, bail, ensure};
 use runtime_core::cpu_time::CpuTime;
-use runtime_core::kandelo_image_write::{
-    Content, KandeloImageConfig, KandeloImageWriter, NoContent,
-};
-use runtime_core::vfsi_container::{self, ContainerSections};
+use runtime_core::positioned_storage::PositionedStorage;
+use runtime_core::rootfs;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
@@ -26,7 +24,6 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tasks::{Event, Launch, Parked, Tasks};
-use wasm_posix_shared::disk_contract::{OPEN_CONVERT_IMAGE, OPEN_UPGRADE, OPEN_UPGRADE_DEVELOPMENT};
 use wasm_posix_shared::{
     platform_limits, process_layout_contract, process_memory, thread_slot_contract,
 };
@@ -58,49 +55,54 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--older-journal | --upgrade] [--compact]] -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] -- <argv0> [args...]";
+
+/// A volume in memory.
+#[derive(Default)]
+struct Volume(Vec<u8>);
+
+impl PositionedStorage for &mut Volume {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0.len() as u64)
+    }
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        bytes.copy_from_slice(self.0.get(offset as usize..).and_then(|rest| rest.get(..bytes.len())).ok_or(Errno::EIO)?);
+        Ok(())
+    }
+    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        let end = offset as usize + bytes.len();
+        self.0.resize(self.0.len().max(end), 0);
+        self.0[offset as usize..end].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        self.0.resize(length as usize, 0);
+        Ok(())
+    }
+}
+
+/// An image with `/probe`, and `/deferred`, whose bytes are elsewhere.
+fn smoke_image() -> Result<Vec<u8>, Errno> {
+    let mut none = |_: rootfs::ByteReq, _: &mut [u8]| Err(Errno::EIO);
+    rootfs::write_file_at(b"/probe", 0, b"kandelo\n", 0o644, true, &mut none)?;
+    let text = b"not in the image\n";
+    let digest = Sha256::digest(text);
+    rootfs::insert_lazy_file(
+        b"/deferred", 0, b"", text.len() as u64, 0o644, 0, 0, 100, b"deferred.txt", &digest, b"",
+    )?;
+    let mut image = Volume::default();
+    rootfs::export_volume(&mut image, None, none)?;
+    Ok(image.0)
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [command, path] if command == "image" => {
-            let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(2 * 1024 * 1024))
-                .map_err(|e| anyhow::anyhow!("create smoke image: {e:?}"))?;
-            writer
-                .create_file(writer.root(), b"probe", 0o644, Content::Bytes(b"kandelo\n"))
-                .map_err(|e| anyhow::anyhow!("write smoke image: {e:?}"))?;
-            let text = b"not in the image\n";
-            let digest = Sha256::digest(text);
-            writer
-                .create_deferred_file(
-                    writer.root(),
-                    b"deferred",
-                    0o644,
-                    text.len() as u64,
-                    0,
-                    b"",
-                    b"deferred.txt",
-                    &digest,
-                    b"",
-                )
-                .map_err(|e| anyhow::anyhow!("name a deferred file: {e:?}"))?;
-            writer
-                .declare_deferred_section()
-                .map_err(|e| anyhow::anyhow!("mark the deferred files of the smoke image: {e:?}"))?;
-            let body = writer
-                .finish()
-                .and_then(|image| image.to_vec(&NoContent))
-                .map_err(|e| anyhow::anyhow!("serialize smoke image: {e:?}"))?;
-            let image = vfsi_container::wrap(
-                &body,
-                &ContainerSections {
-                    lazy_json: b"",
-                    archive_json: None,
-                    metadata_json: None,
-                    kernel_lazy: None,
-                },
-            )
-            .map_err(|e| anyhow::anyhow!("wrap smoke image: {e:?}"))?;
+            let image = smoke_image().map_err(|e| anyhow::anyhow!("build the smoke image: {e:?}"))?;
             std::fs::write(path, image)?;
         }
         [command, kernel, image, guest] if command == "run" => {
@@ -151,8 +153,6 @@ struct Startup {
     deferred: deferred::Source,
     /// The directory of a saved computer, which gets the guest's changes.
     saved: Option<PathBuf>,
-    /// How it opens (`disk_contract`), when not in the usual way.
-    open: Option<u32>,
     /// Compact its disk after the guest.
     compact: bool,
 }
@@ -169,7 +169,6 @@ impl Startup {
         let mut image_sha256 = None;
         let mut deferred = deferred::Source::default();
         let mut saved = None;
-        let mut open = None;
         let mut compact = false;
         loop {
             match args.next().transpose()? {
@@ -203,8 +202,6 @@ impl Startup {
                     let directory = args.next().transpose()?;
                     saved = Some(PathBuf::from(directory.context("missing --saved-computer value")?));
                 }
-                Some("--older-journal") => open = Some(0),
-                Some("--upgrade") => open = Some(OPEN_UPGRADE | OPEN_UPGRADE_DEVELOPMENT),
                 Some("--compact") => compact = true,
                 Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
@@ -242,7 +239,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, mounts, image_sha256, deferred, saved, open, compact })
+        Ok(Self { argv, env, mounts, image_sha256, deferred, saved, compact })
     }
 }
 
@@ -704,7 +701,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let serve_tmp = kernel.get_typed_func::<i32, i32>(&mut store, "kernel_set_tmpfs_enabled")?;
     check("enable tmpfs", serve_tmp.call(&mut store, 1)?)?;
     if startup.saved.is_some() {
-        disk::open(&mut store, &kernel, scratch, startup.open.unwrap_or(OPEN_CONVERT_IMAGE))?;
+        disk::open(&mut store, &kernel, scratch)?;
     } else {
         let load =
             kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_rootfs_load_image")?;

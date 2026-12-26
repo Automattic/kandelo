@@ -117,27 +117,15 @@ for round in one two three four; do
 done
 echo "Wasmtime guest found its changes on the saved computer, also after it was compacted"
 mkdir "$work/older"
-expected='kandelo'
-for step in 'one --older-journal' 'two --older-journal --compact' 'three --upgrade' 'four'; do
-    read -r round options <<< "$step"
-    status=0
-    # shellcheck disable=SC2086 # options are words
-    "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
-        --saved-computer "$work/older" $options -- saved-guest "$round" > "$work/stdout" || status=$?
-    case "$round" in
-        one) files='journal' ;;
-        two) files='g0.journal' ;;
-        *) files='*.volume' ;;
-    esac
-    # shellcheck disable=SC2086 # files is a pattern
-    if [ "$status" -ne 0 ] || [ "$(cat "$work/stdout")" != "$expected" ] || \
-        ! (cd "$work/older" && ls $files) > /dev/null || \
-        { [ "$round" = four ] && ls "$work/older" | grep -q journal; }; then
-        echo "Wasmtime older saved computer was not right in round $round (status $status)" >&2
-        cat "$work/stdout" >&2
-        ls -l "$work/older" >&2
-        exit 1
-    fi
-    expected="$expected"$'\n'"$round"
-done
-echo "Wasmtime guest found its changes in an older journal, and on the disk made of it"
+echo "somebody's work" > "$work/older/journal"
+status=0
+"$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+    --saved-computer "$work/older" -- saved-guest one > "$work/stdout" 2> "$work/stderr" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q 'before KIFS v3' "$work/stderr" || \
+    [ "$(cat "$work/older/journal")" != "somebody's work" ]; then
+    echo "Wasmtime did not refuse a computer from before KIFS v3 (status $status)" >&2
+    cat "$work/stderr" >&2
+    ls -l "$work/older" >&2
+    exit 1
+fi
+echo "Wasmtime refused a computer from before KIFS v3 and left its files alone"

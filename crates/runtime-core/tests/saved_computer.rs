@@ -1,17 +1,15 @@
 //! Every way to interrupt installing, opening and compacting a saved
 //! computer. Each scenario runs once for every call it makes to its host:
 //! that call fails, or the power goes there.
-use runtime_core::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
 use runtime_core::positioned_storage::PositionedStorage;
-use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{BaseCheck, Options, Outcome, Refusal, SavedComputer, Upgrade};
-use runtime_core::vfsi_container::{self, ContainerSections};
+use runtime_core::rootfs;
+use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[path = "support/disk_store.rs"]
 mod disk_store;
-use disk_store::{Bytes, Fault, Kept, Store, Told, reader};
+use disk_store::{Bytes, Fault, Kept, Store, Told};
 use wasm_posix_shared::Errno;
 
 /// The rootfs is one per process.
@@ -21,7 +19,7 @@ fn alone() -> MutexGuard<'static, ()> {
     ROOTFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-const MOUNTED: Result<Outcome, Refusal> = Ok(Outcome::Mounted { journaled: true });
+const MOUNTED: Result<Mounted, Refusal> = Ok(Mounted { journaled: true });
 
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<Vec<u8>>>);
@@ -51,52 +49,33 @@ impl PositionedStorage for Memory {
     }
 }
 
-/// An image in the format before KIFS v3, with `/file`.
-fn older_image() -> Vec<u8> {
-    let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(1 << 16)).unwrap();
-    writer.create_file(writer.root(), b"file", 0o644, Content::Bytes(b"original")).unwrap();
-    writer.declare_deferred_section().unwrap();
-    let image = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-    let sections = ContainerSections { lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None };
-    vfsi_container::wrap(&image, &sections).unwrap()
-}
-
-/// The same as a KIFS v3 volume.
+/// An image with `/file`.
 fn image() -> Vec<u8> {
-    let older = older_image();
-    rootfs::load_image(older.len() as u64, reader(&older)).unwrap();
+    rootfs::reset();
+    let mut source = |_, _: &mut [u8]| Err(Errno::EIO);
+    rootfs::write_file_at(b"/file", 0, b"original", 0o644, true, &mut source).unwrap();
     let volume = Memory::default();
-    rootfs::export_volume(volume.clone(), None, reader(&older)).unwrap();
+    rootfs::export_volume(volume.clone(), None, source).unwrap();
     rootfs::reset();
     let image = volume.0.lock().unwrap().clone();
     image
 }
 
 fn contents() -> Vec<u8> {
-    contents_with(|_, _| Err(Errno::EIO))
-}
-
-/// `source` reads the image, for what no journal holds yet.
-fn contents_with(source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
     let mut bytes = vec![0; 64];
-    let count = rootfs::read_file_at(b"/file", 0, &mut bytes, source).unwrap();
+    let count = rootfs::read_file_at(b"/file", 0, &mut bytes, |_, _| Err(Errno::EIO)).unwrap();
     bytes.truncate(count);
     while bytes.last() == Some(&b'.') { bytes.pop(); }
     bytes
 }
 
-/// Write over all eight bytes, which also a journal of fixed size allows.
+/// Write over all eight bytes.
 fn save(text: &[u8]) {
-    try_save(text).unwrap();
-}
-
-fn try_save(text: &[u8]) -> Result<(), Errno> {
     let mut bytes = [b'.'; 8];
     bytes[..text.len()].copy_from_slice(text);
-    let image = older_image();
-    let mut source = reader(&image);
-    rootfs::write_file_at(b"/file", 0, &bytes, 0o644, false, &mut source)?;
-    rootfs::sync_persistence()
+    let mut source = |_, _: &mut [u8]| Err(Errno::EIO);
+    rootfs::write_file_at(b"/file", 0, &bytes, 0o644, false, &mut source).unwrap();
+    rootfs::sync_persistence().unwrap();
 }
 
 /// A computer that starts from an image it still has.
@@ -104,9 +83,6 @@ const FROM_IMAGE: Options = Options {
     install: false,
     without_image: false,
     require_existing: false,
-    convert_image: true,
-    upgrade: None,
-    fixed: false,
     base: None,
     nosuid: false,
 };
@@ -123,27 +99,24 @@ fn faults() -> impl Iterator<Item = (Fault, Kept, bool)> {
 #[test]
 fn an_interrupted_install_begins_again() {
     let _alone = alone();
-    // Converting an older image makes a thousand calls, all of them before the
-    // steps that both images share.
-    for (image, step) in [(image(), 1), (older_image(), 17)] {
-        for (fault, kept, can_flush_names) in faults() {
-            for call in (0..).step_by(step) {
-                let store = Store::new(&image, can_flush_names);
-                store.fail_at(call, fault);
-                let (computer, result) = store.open(FROM_IMAGE);
-                if !store.hit() {
-                    assert_eq!(result, MOUNTED);
-                    assert!(call > 20, "{call} calls");
-                    break;
-                }
-                drop(computer);
-                let context = format!("{fault:?} at call {call}, then {kept:?}; {result:?}");
-                let store = store.restart(kept);
-                let (_computer, result) = store.open(FROM_IMAGE);
-                assert_eq!(result, MOUNTED, "{context}");
-                assert_eq!(contents(), b"original", "{context}");
-                rootfs::reset();
+    let image = image();
+    for (fault, kept, can_flush_names) in faults() {
+        for call in 0.. {
+            let store = Store::new(&image, can_flush_names);
+            store.fail_at(call, fault);
+            let (computer, result) = store.open(FROM_IMAGE);
+            if !store.hit() {
+                assert_eq!(result, MOUNTED);
+                assert!(call > 20, "{call} calls");
+                break;
             }
+            drop(computer);
+            let context = format!("{fault:?} at call {call}, then {kept:?}; {result:?}");
+            let store = store.restart(kept);
+            let (_computer, result) = store.open(FROM_IMAGE);
+            assert_eq!(result, MOUNTED, "{context}");
+            assert_eq!(contents(), b"original", "{context}");
+            rootfs::reset();
         }
     }
 }
@@ -176,7 +149,7 @@ fn an_interrupted_install_in_place_is_a_disk_or_says_it_is_unfinished() {
             let store = store.restart(kept);
             let (_computer, result) = store.open(FROM_DISK);
             match result {
-                Ok(Outcome::Mounted { .. }) => assert_eq!(contents(), b"original", "{context}"),
+                Ok(_) => assert_eq!(contents(), b"original", "{context}"),
                 result => assert_eq!(result, Err(Refusal::Unfinished), "{context}"),
             }
             rootfs::reset();
@@ -264,32 +237,28 @@ fn an_interrupted_compaction_keeps_everything_that_was_saved() {
 fn what_programs_save_during_a_compaction_is_kept() {
     let _alone = alone();
     let disk = image();
-    for journal in [false, true] {
-        for kept in [Kept::All, Kept::Nothing] {
-            for stop in 0.. {
-                let (store, mut computer) =
-                    if journal { with_journal(true, 1, false) } else { installed(&disk, true) };
-                computer.compact().unwrap();
-                let mut round = 0;
-                loop {
-                    save(format!("round {round}").as_bytes());
-                    if round == stop || !store.answer_next(|request, told| match told {
-                        Told::Name(name) => computer.name(request, name).unwrap(),
-                        Told::Answer(answer) => computer.reply(request, answer).unwrap(),
-                    }) { break; }
-                    round += 1;
-                }
-                let ended = !store.state().done.is_empty();
-                drop(computer);
-                let options = if journal { EXISTING } else { FROM_DISK };
-                let (_computer, result) = store.restart(kept).open(options);
-                assert!(result.is_ok(), "{journal}, {kept:?}, {stop}: {result:?}");
-                assert_eq!(contents(), format!("round {round}").as_bytes(), "{journal}, {kept:?}, {stop}");
-                rootfs::reset();
-                if ended && round < stop {
-                    assert!(round > 5, "{round}");
-                    break;
-                }
+    for kept in [Kept::All, Kept::Nothing] {
+        for stop in 0.. {
+            let (store, mut computer) = installed(&disk, true);
+            computer.compact().unwrap();
+            let mut round = 0;
+            loop {
+                save(format!("round {round}").as_bytes());
+                if round == stop || !store.answer_next(|request, told| match told {
+                    Told::Name(name) => computer.name(request, name).unwrap(),
+                    Told::Answer(answer) => computer.reply(request, answer).unwrap(),
+                }) { break; }
+                round += 1;
+            }
+            let ended = !store.state().done.is_empty();
+            drop(computer);
+            let (_computer, result) = store.restart(kept).open(FROM_DISK);
+            assert!(result.is_ok(), "{kept:?}, {stop}: {result:?}");
+            assert_eq!(contents(), format!("round {round}").as_bytes(), "{kept:?}, {stop}");
+            rootfs::reset();
+            if ended && round < stop {
+                assert!(round > 5, "{round}");
+                break;
             }
         }
     }
@@ -358,210 +327,60 @@ fn a_damaged_disk_is_refused_and_not_replaced() {
     }
 }
 
-/// A computer that keeps its changes in an older journal.
-const JOURNAL: Options = Options { convert_image: false, ..FROM_IMAGE };
-const EXISTING: Options = Options { require_existing: true, ..JOURNAL };
-
-fn with_journal(can_flush_names: bool, compactions: usize, fixed: bool) -> (Store, SavedComputer<Store>) {
-    let store = Store::new(&older_image(), can_flush_names);
-    let (mut computer, result) = store.open(Options { fixed, ..JOURNAL });
-    assert_eq!(result, Ok(Outcome::Journal));
-    for round in 0..compactions {
-        save(format!("round {round}").as_bytes());
-        computer.compact().unwrap();
-        assert_eq!(store.run(&mut computer), Ok(Outcome::Journal));
+/// The record that names an image, or a generation of an older journal. An
+/// install begins with the first kind too.
+fn older_record(slot: Option<u64>) -> Vec<u8> {
+    let mut record = b"KOGA\x01\0\0\0".to_vec();
+    let generation = slot.map_or(0, |_| 1);
+    for number in [1, generation, slot.map_or(0, |slot| slot + 1)] {
+        record.extend_from_slice(&u64::to_le_bytes(number));
     }
-    save(b"saved");
-    (store, computer)
+    record.extend_from_slice(&[7; 32]);
+    record.extend_from_slice(&[if slot.is_some() { 9 } else { 0 }; 32]);
+    let digest = Sha256::digest(&record);
+    record.extend_from_slice(&digest);
+    record
 }
 
+/// A computer from before KIFS v3 holds somebody's work. Nothing may take it
+/// for an install that stopped and begin again over it.
 #[test]
-fn the_first_journal_is_there_after_somebody_saved() {
+fn a_computer_from_before_kifs_v3_is_refused_and_left_alone() {
     let _alone = alone();
-    let image = older_image();
-    for fixed in [false, true] {
-        let options = Options { fixed, ..JOURNAL };
-        for (fault, kept, can_flush_names) in faults() {
-            for call in 0.. {
-                let store = Store::new(&image, can_flush_names);
-                store.fail_at(call, fault);
-                let (computer, result) = store.open(options);
-                let hit = store.hit();
-                let context = format!("{fault:?} at call {call}, then {kept:?}; {result:?}");
-                let saved = result.is_ok() && !matches!((hit, fault), (true, Fault::PowerLoss));
-                if saved { save(b"saved"); }
-                drop(computer);
-                let (_computer, result) = store.restart(kept).open(options);
-                if !saved && matches!(kept, Kept::Torn) && result == Err(Refusal::NoGeneration) {
-                    // A torn first record. Nobody can tell it from a damaged one.
-                    continue;
-                }
-                assert_eq!(result, Ok(Outcome::Journal), "{context}");
-                assert_eq!(contents_with(reader(&image)), if saved { &b"saved"[..] } else { b"original" }, "{context}");
-                rootfs::reset();
-                if !hit { break; }
-            }
-        }
-    }
-}
-
-#[test]
-fn an_interrupted_journal_keeps_everything_that_was_saved() {
-    let _alone = alone();
-    // The first journal, one made of it, and one that takes the first slot again.
-    for (compactions, fixed) in [(0, false), (1, false), (3, false), (1, true)] {
-        let existing = Options { fixed, ..EXISTING };
-        let first = with_journal(true, compactions, fixed).0;
-        for (fault, kept, can_flush_names) in faults() {
-            for call in (0..).step_by(if compactions == 1 { 1 } else { 5 }) {
-                let store = first.restart(Kept::All);
-                store.state().can_flush_names = can_flush_names;
-                let (mut computer, result) = store.open(existing);
-                assert_eq!(result, Ok(Outcome::Journal));
-                save(b"later");
-                store.fail_at(call, fault);
-                computer.compact().unwrap();
-                let result = store.run(&mut computer);
-                let hit = store.hit();
-                let context = format!("{compactions}, {fault:?} at call {call}, then {kept:?}; {result:?}");
-                if !hit {
-                    assert_eq!(result, Ok(Outcome::Journal));
-                    assert!(call > 30, "{call} calls");
-                }
-                if matches!(result, Err(Refusal::Unconfirmed(_))) {
-                    assert!(try_save(b"lost").is_err(), "{context}");
-                }
-                let mut expected = &b"later"[..];
-                if matches!(fault, Fault::Fail(_)) && !matches!(result, Err(Refusal::Unconfirmed(_))) {
-                    save(b"again");
-                    expected = b"again";
-                    computer.compact().unwrap();
-                    assert_eq!(store.run(&mut computer), Ok(Outcome::Journal), "{context}");
-                }
-                drop(computer);
-                let (_computer, result) = store.restart(kept).open(existing);
-                assert_eq!(result, Ok(Outcome::Journal), "{context}");
-                assert_eq!(contents(), expected, "{context}");
-                rootfs::reset();
-                if !hit { break; }
-            }
-        }
-    }
-}
-
-#[test]
-fn an_interrupted_upgrade_keeps_everything_that_was_saved() {
-    let _alone = alone();
-    for (compactions, journaled) in [(0, false), (1, false), (1, true)] {
-        let first = with_journal(true, compactions, false).0;
-        let upgrade = Options {
-            upgrade: Some(Upgrade { development: true, journaled }),
-            require_existing: !journaled,
-            ..JOURNAL
-        };
-        for (fault, kept, can_flush_names) in faults() {
-            for call in (0..).step_by(3) {
-                let store = first.restart(Kept::All);
-                store.state().can_flush_names = can_flush_names;
-                store.fail_at(call, fault);
-                let (computer, result) = store.open(upgrade);
-                let hit = store.hit();
-                let context = format!("{compactions}, {fault:?} at call {call}, then {kept:?}; {result:?}");
-                if !hit {
-                    assert_eq!(result, Ok(Outcome::Mounted { journaled }), "{context}");
-                }
-                if result.is_ok() {
-                    assert_eq!(contents(), b"saved", "{context}");
-                    save(b"later");
-                }
-                let expected = if result.is_ok() { &b"later"[..] } else { b"saved" };
-                drop(computer);
-                let store = store.restart(kept);
-                let (computer, result) = store.open(EXISTING);
-                assert!(result.is_ok(), "{context}; then {result:?}");
-                assert_eq!(contents(), expected, "{context}; then {result:?}");
-                drop(computer);
-                let store = store.restart(Kept::All);
-                let (_computer, result) = store.open(upgrade);
-                assert!(matches!(result, Ok(Outcome::Mounted { .. })), "{context}; then {result:?}");
-                assert_eq!(contents(), expected, "{context}");
-                let left = store.file_names();
-                let older = |name: &String| name.ends_with(".journal") || name.ends_with(".seal") || !hit && name == "journal";
-                assert!(!left.iter().any(older), "{context}: {left:?}");
-                rootfs::reset();
-                if !hit { break; }
-            }
-        }
-    }
-}
-
-/// What the page's check says of the files in `store`.
-fn check(store: &Store, image: &[u8]) -> Result<bool, Refusal> {
-    let (mut check, mut result) = BaseCheck::start(store.clone(), Sha256::digest(image).into());
-    while store.answer_next(|request, told| match told {
-        Told::Name(name) => check.name(request, name).unwrap(),
-        Told::Answer(answer) => result = check.reply(request, answer).unwrap(),
-    }) {}
-    result.expect("a check that asks nothing has ended")
-}
-
-#[test]
-fn the_page_accepts_only_a_computer_that_started_from_its_image() {
-    let _alone = alone();
-    let volume = image();
-    let journal = older_image();
-    let compacted = |journaled: bool| {
-        if journaled { return with_journal(true, 1, false).0; }
-        let (store, mut computer) = installed(&volume, true);
-        computer.compact().unwrap();
-        assert_eq!(store.run(&mut computer), MOUNTED);
-        store
-    };
-    let computers = [
-        (installed(&volume, true).0, &volume, "g0.volume"),
-        (compacted(false), &volume, "g1.volume-redo"),
-        (with_journal(true, 0, false).0, &journal, "journal"),
-        (compacted(true), &journal, "g0.seal"),
+    let image = image();
+    let install = Options { install: true, base: Some([7; 32]), ..FROM_IMAGE };
+    let existing = Options { require_existing: true, ..FROM_IMAGE };
+    let generation = ["g0.journal", "g0.index", "g0.seal"];
+    let computers: [(Option<Vec<u8>>, &[&str]); 7] = [
+        (None, &["journal"]),
+        (Some(older_record(None)), &["journal"]),
+        (Some(older_record(Some(0))), &generation),
+        (None, &generation[..1]),
+        // Records that nobody can read.
+        (Some(Vec::new()), &["journal"]),
+        (Some(vec![9; 128]), &["journal"]),
+        // An upgrade to v3 that stopped.
+        (Some(older_record(None)), &["journal", "g0.volume", "g0.volume-redo"]),
     ];
-    for (store, image, needed) in computers {
-        let store = store.restart(Kept::All);
-        let before: Vec<_> = store.file_names().iter().map(|name| (name.clone(), store.contents(name))).collect();
-        assert_eq!(check(&store, image), Ok(true), "{before:?}", before = store.file_names());
-        // Its records are of another image, which is not the same as having none.
-        assert_eq!(check(&store, b"another image"), Err(Refusal::NoGeneration));
-        for error in [Errno::EIO, Errno::ENOMEM] {
-            for call in 0.. {
-                store.fail_at(call, Fault::Fail(error));
-                let result = check(&store, image);
-                if !store.hit() { break; }
-                // Never that it belongs to another image: the page would remove it.
-                assert!(!matches!(result, Err(Refusal::NoGeneration)), "{error:?} at call {call}: {result:?}");
-            }
+    for (record, files) in computers {
+        let store = Store::new(&image, true);
+        let mut put = |name: &str, bytes: &[u8]| {
+            let file = Bytes { live: bytes.to_vec(), flushed: bytes.to_vec(), last_write: None };
+            store.state().names.insert(name.into(), Arc::new(Mutex::new(file)));
+        };
+        for name in files { put(name, b"somebody's work"); }
+        if let Some(record) = &record {
+            for name in ["activation0", "activation1"] { put(name, record); }
         }
-        assert!(store.state().open.is_empty());
-        for (name, bytes) in before {
-            assert_eq!(store.contents(&name), bytes, "the check only reads");
+        let contents = || -> Vec<_> {
+            store.file_names().iter().map(|name| (name.clone(), store.contents(name))).collect()
+        };
+        let before = contents();
+        for options in [FROM_IMAGE, FROM_DISK, install, existing] {
+            let result = store.open(options).1;
+            assert_eq!(result, Err(Refusal::OlderFormat), "{files:?}, {record:?}, {options:?}");
+            assert_eq!(contents(), before);
         }
-        store.state().names.remove(needed);
-        assert_eq!(check(&store, image), Err(Refusal::NoGeneration), "without {needed}");
-    }
-    let store = Store::new(&[], true);
-    assert_eq!(check(&store, &volume), Ok(false));
-}
-
-/// An older journal beside records that nobody can read. Its owner may have
-/// moved on to a disk that is gone.
-#[test]
-fn damaged_records_refuse_an_older_journal() {
-    let _alone = alone();
-    for damaged in [false, true] {
-        let store = with_journal(true, 0, false).0.restart(Kept::All);
-        for name in ["activation0", "activation1"] {
-            store.state().names[name].lock().unwrap().live = vec![9; if damaged { 128 } else { 0 }];
-        }
-        let expected = if damaged { Err(Refusal::NoGeneration) } else { Ok(Outcome::Journal) };
-        assert_eq!(store.open(FROM_IMAGE).1, expected);
-        assert_eq!(store.file_names(), ["activation0", "activation1", "journal"]);
     }
 }
 

@@ -13,7 +13,7 @@ export interface FilesystemAdmissionMemory {
   owners: Record<string, FilesystemOwnerMemory>;
 }
 
-const ownerNames = ["namespace", "journal", "journal_writeback", "io", "io_writeback"];
+const ownerNames = ["namespace", "io", "io_writeback"];
 
 export function parseFilesystemMemory(output: string): FilesystemAdmissionMemory {
   const reports = [...output.replaceAll("\r\n", "\n").matchAll(/FS_MEMORY_BEGIN\n([\s\S]*?)FS_MEMORY_END/g)];
@@ -23,7 +23,7 @@ export function parseFilesystemMemory(output: string): FilesystemAdmissionMemory
 
 export function parseFilesystemMemoryReport(report: string): FilesystemAdmissionMemory {
   const lines = report.trimEnd().split("\n");
-  if (lines.length !== 9 || lines[0] !== "version 1" || lines[1] !== "units admission_credits" || lines[2] !== "lifetime kernel") {
+  if (lines.length !== 7 || lines[0] !== "version 1" || lines[1] !== "units admission_credits" || lines[2] !== "lifetime kernel") {
     throw new Error("Invalid filesystem memory report header");
   }
   const aggregate = /^aggregate current=(\d+) peak=(\d+)$/.exec(lines[3]);
@@ -52,8 +52,8 @@ export function parseFilesystemMemoryReport(report: string): FilesystemAdmission
 }
 
 // Namespace transactions and ordinary I/O staging (peer mapping refresh,
-// fork rollback bytes) hold bounded temporary credit; the journal and the
-// reserved writeback owners never do. See docs/architecture.md.
+// fork rollback bytes) hold bounded temporary credit; the reserved writeback
+// owner never does. See docs/architecture.md.
 const temporaryOwners = new Set(["namespace", "io"]);
 
 export function validateFilesystemMemoryBounds(report: FilesystemAdmissionMemory): void {

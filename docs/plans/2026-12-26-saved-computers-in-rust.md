@@ -17,16 +17,14 @@ writes, flushes, lists and removes files by name.
 
 What does not change:
 
-- **The format.** Every file keeps its name and its bytes. A computer saved by
-  an older version opens, and an older version of the same format generation
-  opens what this one wrote.
+- **The format.** Every file of a KIFS v3 disk keeps its name and its bytes.
 - **The order of writes and flushes**, which is what survives a crash.
 - **Which computers are refused.** Doubt about which generation is the latest
   still ends in a refusal, never in an older disk or an empty one.
 
 ## The host's part
 
-The kernel names files relative to the computer: `journal`, `activation0`,
+The kernel names files relative to the computer: `activation0`,
 `g0.volume`. The host adds its own prefix.
 
 | Import | Answer |
@@ -82,13 +80,7 @@ There is no waker and no queue. A second operation is refused while one runs.
 |---|---|
 | `files.rs` | names, handles that close when dropped, the replies |
 | `controls.rs` | the two activation records: read, choose, repair, publish |
-| `volumes.rs` | KIFS disks: install, open, compact, upgrade from a journal, retire the old files |
-| `journals.rs` | the older journals: seals, choosing a generation, conversion, compaction |
-| `check.rs` | what the page asks before it opens a computer: does it belong to this image |
-
-The policies in `overlay_generation_policy.rs`, `overlay_seal.rs` and
-`overlay_recovery.rs` keep their decisions and lose their packed records and
-operation numbers.
+| `volumes.rs` | KIFS disks: install, open, compact, remove the old files |
 
 ### Failure
 
@@ -119,9 +111,6 @@ new ones, whole. The existing scenarios stay as named tests.
 
 Beyond that:
 
-- one saved computer per format generation, written by the current release, is
-  opened, compacted and upgraded, and compared byte by byte with what the
-  TypeScript made of it (once, during development);
 - the existing host tests that go through a real kernel stay, on Node and in
   all three browsers;
 - the Wasmtime smoke test installs a computer in a directory, writes to it,
@@ -132,14 +121,15 @@ Beyond that:
 Each is one pull request that deletes what it replaces.
 
 1. **KIFS disks**: install, open, compact.
-2. **Older journals**: open, convert, compact, upgrade. Files have handles, and
+2. **Older journals**, first moved to Rust as they were. Files have handles, and
    the storage slots go.
 3. **The page's check** of a saved computer, in the image module, and the packed
    records.
+4. **Remove the older formats.** Saved computers are experimental and the page
+   says that they may not open in a later version, so there is no converter. A
+   computer from before KIFS v3 is refused, and its files stay.
 
 ## To decide in review
 
 - An `async fn` in the kernel, which has none so far.
 - Compaction is decided after each writeback, in the kernel.
-- When the older journals may go. Every generation of the format is kept here.
-  They are about a third of this work.

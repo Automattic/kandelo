@@ -202,11 +202,7 @@ export interface InitMessage {
   rootfsImageFile?: string;
   experimentalKifsV3Identity?: string;
   rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
-  rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
-  experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;
-  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
-  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsNosuid?: boolean;

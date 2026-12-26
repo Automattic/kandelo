@@ -10,7 +10,7 @@ describe("an image's lazy references", () => {
     fs.ensureDirRecursive("/usr/share");
     fs.registerLazyFile("/usr/share/program", "kandelo-lazy:programs/program.wasm", 7, 0o644, digest);
     fs.registerLazyFile("/usr/share/data", "https://demo.invalid/data.zip", 9, 0o644, digest);
-    expect(imageLazyReferences(fs.exportContainer())).toEqual([
+    expect(imageLazyReferences(fs.exportImage())).toEqual([
       { kind: "file", address: "kandelo-lazy:programs/program.wasm", bytes: 7 },
     ]);
   });

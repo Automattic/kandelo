@@ -4600,8 +4600,8 @@ says nothing is left to wait for. `host_resolution_failed(pointer, length,
 errno)` replaces `host_resolution_rejected`; errno 0 means the bytes failed
 their check. `kernel_resolve_restart` is gone.
 
-The kernel decides which files are a saved computer's disk, or its older
-journal, and in what order they change. `kernel_disk_open(flags, base words...)` opens or makes a
+The kernel decides which files are a saved computer's disk and in what order
+they change. `kernel_disk_open(flags, base words...)` opens or makes a
 disk and `kernel_disk_compact()` compacts it; both end with
 `host_disk_done(operation, how, detail)`. `kernel_disk_maintain()` writes
 changes back and compacts a disk that has grown enough. `kernel_disk_stop()` returns 1 while
@@ -4612,16 +4612,18 @@ host answers with `kernel_disk_reply(request, answer)`, after one
 `_flush`, `_truncate`, `_close` and `_flush_names` act at once on the handles
 those answers gave. `shared::disk_contract` has the flags and outcomes. This
 replaces `kernel_rootfs_install_image`, `kernel_rootfs_mount_kifs_v3_journaled`,
-`kernel_rootfs_kifs_compaction_needed`, the exports that enabled, converted,
-checkpointed and compacted a journal or staged a KIFS copy of it, and the
-fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` now takes one of
+`kernel_rootfs_kifs_compaction_needed` and the fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` now takes one of
 these handles. `kernel_overlay_activation_codec` is gone with the packed records
 it read.
 
-The positioned image module checks that a saved computer started from an image
-with `sm_saved_computer_check(digest words...)`, and reads its files through the
-same `host_disk_*` imports, `sm_disk_name` and `sm_disk_reply`. `sm_image_policy`
-replaces `sm_overlay_activation_codec` and keeps only its digest and
-image-binding operations.
+Images and disks from before KIFS v3 are no longer read. An image in one of
+those formats gives `EOPNOTSUPP`, and `kernel_disk_open` of such a computer ends
+with `DONE_OLDER_FORMAT` and changes none of its files. The exports that enabled,
+converted, checkpointed and compacted the older journal are gone, with
+`kernel_rootfs_load_persistent_image` and the three
+`kernel_rootfs_*journal_state*` exports.
+
+In the image module, `sm_image_policy` replaces `sm_overlay_activation_codec` and
+keeps only its digest operations.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

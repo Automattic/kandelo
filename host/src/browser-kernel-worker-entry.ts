@@ -78,7 +78,7 @@ import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { NoValidOverlayGenerationError, UnconfirmedDiskError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/saved-computer";
+import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
 import {
   BROWSER_MITM_CA_BUNDLE_PATH,
@@ -745,12 +745,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (observeProcessGenerations) generationObservations.enable();
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
-  validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistenceName !== undefined);
   const v3Identity = msg.experimentalKifsV3Identity;
   if (v3Identity !== undefined) {
     if (msg.opfsImage === undefined || msg.vfsImage.byteLength !== 0
-      || msg.opfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
-      || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined
+      || msg.opfsImageIntegrity !== undefined || msg.experimentalResizablePersistenceName !== undefined
       || msg.requireExistingRootfsPersistence || msg.rootfsNosuid !== undefined) {
       throw new Error("KIFS v3 requires a standalone disposable OPFS file with default mounts");
     }
@@ -758,12 +756,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     if (msg.vfsImage.byteLength !== 0) {
       throw new Error("rootfs image cannot have both OPFS and in-memory sources");
     }
-    if (msg.rootfsPersistentImageBinding !== undefined && msg.opfsImageIntegrity !== undefined) {
-      throw new Error("persistent image binding cannot be combined with whole-image integrity metadata");
-    }
     opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(msg.opfsImage), storageCloseLedger);
-  } else if (msg.rootfsPersistentImageBinding !== undefined) {
-    throw new Error("persistent image binding requires an OPFS source");
   }
   if (msg.savedDisk !== undefined && (msg.opfsImage !== undefined || msg.vfsImage.byteLength !== 0
     || msg.experimentalResizablePersistenceName === undefined)) {
@@ -1074,8 +1067,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     persistentOverlay = storage;
     kernelWorker.configureKifsV3Root(storage, v3Identity, false);
   }
-  if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
-    resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
+  if (v3Identity !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
+    resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName);
   }
   configureRootfsOverlayFromImage(kernelWorker, {
     ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
@@ -1083,7 +1076,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         ? imageReadFromContainer(msg.vfsImage)
         : (at, destination) => opfsImageReader!.readAt(at, destination),
       imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
-      persistentImageBinding: msg.rootfsPersistentImageBinding,
       integrity: msg.opfsImageIntegrity,
     }),
     onLazyProgress: (event) => post({ type: "lazy_download", event }),
@@ -1112,7 +1104,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistenceName !== undefined || msg.experimentalFixedPersistenceName !== undefined);
+    msg.experimentalResizablePersistenceName !== undefined);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total.
   if (msg.config.memoryGroups !== undefined) {
@@ -1248,19 +1240,14 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     resetBridgePendingRequests();
   }
 
-  const persistenceName = msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName;
+  const persistenceName = msg.experimentalResizablePersistenceName;
   if (msg.requireExistingRootfsPersistence && persistenceName === undefined) {
-    throw new Error("requireExistingRootfsPersistence requires a journal name");
+    throw new Error("requireExistingRootfsPersistence requires a name");
   }
   if (persistenceName !== undefined) {
-    if (msg.experimentalResizablePersistenceName !== undefined
-      && msg.experimentalFixedPersistenceName !== undefined) {
-      throw new Error("fixed and resizable persistence modes are mutually exclusive");
-    }
     if (!kernelWorker?.servesRoot) throw new Error("rootfs persistence requires a rootfs image");
-    const resizable = msg.experimentalResizablePersistenceName !== undefined;
     const directory = opfsDiskDirectory(persistenceName, storageCloseLedger);
-    const volume = await kernelWorker.openSavedComputer(
+    await kernelWorker.openSavedComputer(
       {
         ...directory,
         // The image that is loaded is the disk's first volume already.
@@ -1272,18 +1259,13 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         },
       },
       {
-        resizable, requireExisting: msg.requireExistingRootfsPersistence, profile: msg.kifsUpgradeProfile,
-        journalEnabled: msg.journalEnabled, disk: msg.savedDisk,
-        report: (message, source) => post({
-          type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
-        }),
+        requireExisting: msg.requireExistingRootfsPersistence, disk: msg.savedDisk,
+        report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
       },
     );
-    if (volume) {
-      // The disk has everything now, so the image's owner may remove it.
-      opfsImageReader?.close();
-      opfsImageReader = null;
-    }
+    // The disk has everything now, so the image's owner may remove it.
+    opfsImageReader?.close();
+    opfsImageReader = null;
   }
 
   if (msg.experimentalResizablePersistenceName !== undefined) installBrowserCa();
@@ -4043,7 +4025,8 @@ sw.onmessage = (e: MessageEvent) => {
           error,
           ...(err instanceof NoValidOverlayGenerationError
             ? { recovery: "no-valid-overlay-generation" as const }
-            : err instanceof UnfinishedDiskError ? { recovery: "unfinished-disk" as const } : {}),
+            : err instanceof UnfinishedDiskError ? { recovery: "unfinished-disk" as const }
+            : err instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
         });
       });
       break;

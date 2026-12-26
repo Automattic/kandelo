@@ -1016,8 +1016,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `apps/browser-demos/test/direct-file-reads.spec.ts`: a program checks every
   byte it reads from an image, an image file, a KIFS volume and a journaled
   saved computer, with direct syscalls on and off, and the counters show
-  which path ran. On Node also an image in the older format, a legacy saved
-  computer started from one, an unrelated host mount and a file still to be
+  which path ran. On Node also an unrelated host mount and a file still to be
   downloaded. The unit test
   `a_refused_kifs_read_leaves_nothing_behind` refuses each storage access of
   every such call in turn.

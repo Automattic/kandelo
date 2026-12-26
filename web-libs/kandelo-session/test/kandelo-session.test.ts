@@ -408,13 +408,13 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
 });
 
 describe("LiveKernelHost: mounted filesystem configuration", () => {
-  it("reports the mounted OPFS base instead of presenting the download URL as its storage", async () => {
+  it("reports the mounted OPFS directory instead of presenting the download URL as its storage", async () => {
     const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
-    const configuration = { storage: "opfs" as const, directory: "kandelo/computers/actual/filesystem", baseFile: "generation-7.base", baseGeneration: 7 };
+    const configuration = { storage: "opfs" as const, directory: "kandelo/computers/actual/filesystem" };
     host.setFilesystemConfiguration(configuration);
     configuration.directory = "mutated";
     expect((await host.getMounts())[0]).toMatchObject({
-      source: "opfs:kandelo/computers/actual/filesystem/generation-7.base", target: "/", fs: "kandelo-vfs", opts: "ro,relatime,journaled",
+      source: "opfs:kandelo/computers/actual/filesystem", target: "/", fs: "kandelo-vfs", opts: "ro,relatime,journaled",
     });
     const snapshot = host.getFilesystemConfiguration()!;
     snapshot.directory = "mutated again";

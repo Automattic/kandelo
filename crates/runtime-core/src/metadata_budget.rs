@@ -203,22 +203,6 @@ impl<'a> MetadataBytes<'a> {
         Ok(result)
     }
 
-    pub(crate) fn from_vec(budget: &'a MetadataBudget, bytes: Vec<u8>) -> Result<Self, Errno> {
-        let reservation = budget.reserve(bytes.capacity().checked_mul(2).ok_or(Errno::ENOMEM)?)?;
-        Ok(Self { bytes, reservation })
-    }
-
-    pub(crate) fn zeroed(budget: &'a MetadataBudget, length: usize) -> Result<Self, Errno> {
-        let reservation = budget.reserve(length.checked_mul(2).ok_or(Errno::ENOMEM)?)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
-        bytes.resize(length, 0);
-        let mut result = Self { bytes, reservation };
-        result.reservation.resize(result.bytes.capacity().checked_mul(2).ok_or(Errno::ENOMEM)?)?;
-        Ok(result)
-    }
-
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] { &mut self.bytes }
 }
 
 impl Deref for MetadataBytes<'_> {
@@ -237,8 +221,6 @@ impl<Other: AsRef<[u8]> + ?Sized> PartialEq<Other> for MetadataBytes<'_> {
 pub(crate) fn render_filesystem_memory() -> Result<crate::IoBuffer<u8>, Errno> {
     let owners = [
         ("namespace", ROOTFS_METADATA.snapshot()),
-        ("journal", crate::prepared_map::JOURNAL_STATE_MEMORY.snapshot()),
-        ("journal_writeback", crate::prepared_map::JOURNAL_WRITEBACK_MEMORY.snapshot()),
         ("io", crate::io_buffer::IO_MEMORY.snapshot()),
         ("io_writeback", crate::io_buffer::WRITEBACK_MEMORY.snapshot()),
     ];
@@ -401,21 +383,10 @@ mod tests {
         assert!(matches!(MetadataBytes::copy_from(&budget, b"x"), Err(Errno::ENOMEM)));
         drop(bytes);
         assert_eq!(budget.usage(), (0, 16));
-        let mut zeroed = MetadataBytes::zeroed(&budget, 8).unwrap();
-        zeroed.as_mut_slice()[3] = 9;
-        assert_eq!(zeroed[3], 9);
     }
 
     #[test]
     fn capacity_and_arithmetic_limits_are_not_silent() {
-        let budget = MetadataBudget::new(64);
-        let mut bytes = Vec::with_capacity(32);
-        bytes.extend_from_slice(b"one");
-        let owned = MetadataBytes::from_vec(&budget, bytes).unwrap();
-        assert_eq!(budget.usage(), (64, 64));
-        drop(owned);
-        assert!(matches!(MetadataBytes::zeroed(&budget, usize::MAX), Err(Errno::ENOMEM)));
-        assert_eq!(budget.usage(), (0, 64));
         let unlimited = MetadataBudget::new(usize::MAX);
         let reservation = unlimited.reserve(usize::MAX).unwrap();
         assert!(matches!(unlimited.reserve(1), Err(Errno::ENOMEM)));

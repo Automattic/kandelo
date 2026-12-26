@@ -1,11 +1,6 @@
 /** What a host and the page say about a saved computer. The kernel has the rest (`runtime-core::saved_computer`). */
 
-/**
- * Upgrading an older journal to a disk is opt-in while it is being qualified.
- * A computer that has a disk opens it, whatever is asked for.
- */
-export type SavedKifsProfile = "development" | "custom" | "legacy";
-export type PersistenceBootReport = (message: string, source?: "Filesystem upgrade") => void;
+export type PersistenceBootReport = (message: string) => void;
 
 /** A computer whose disk needs no image file beside it. */
 export interface SavedDiskSource {
@@ -17,22 +12,11 @@ export interface SavedDiskSource {
 }
 
 export interface SavedComputerOptions {
-  /** False keeps changes in the older journal that never changes which files exist. */
-  resizable: boolean;
   requireExisting?: boolean;
-  profile?: SavedKifsProfile;
-  /** Give a new computer's disk a redo journal. */
-  journalEnabled?: boolean;
   disk?: SavedDiskSource;
   report: PersistenceBootReport;
   /** The kernel has read the image. An error refuses the computer before anything is made for it. */
   imageLoaded?: () => void;
-}
-
-export function validateSavedKifsProfile(profile: unknown, resizable: boolean): void {
-  if (profile === undefined) return;
-  if (profile !== "development" && profile !== "custom" && profile !== "legacy") throw new Error("Unknown KIFS upgrade profile");
-  if (!resizable) throw new Error("KIFS upgrade requires a resizable computer");
 }
 
 export class NoValidOverlayGenerationError extends Error {
@@ -42,11 +26,6 @@ export class NoValidOverlayGenerationError extends Error {
     super("persistent overlay has no valid journal generation; refusing to reset the computer", options);
     this.name = "NoValidOverlayGenerationError";
   }
-}
-
-export function isNoValidOverlayGenerationError(error: unknown): error is NoValidOverlayGenerationError {
-  return error instanceof Error &&
-    "recovery" in error && error.recovery === "no-valid-overlay-generation";
 }
 
 /**
@@ -64,6 +43,20 @@ export class UnfinishedDiskError extends Error {
 
 export function isUnfinishedDiskError(error: unknown): error is UnfinishedDiskError {
   return error instanceof Error && "recovery" in error && error.recovery === "unfinished-disk";
+}
+
+/**
+ * A computer from before KIFS v3. Kandelo no longer reads its files, and has
+ * left them as they were.
+ */
+export class OlderComputerError extends Error {
+  readonly recovery = "older-computer" as const;
+
+  constructor() {
+    super("This computer was saved by an earlier version of Kandelo, in a format that this version no longer opens."
+      + " Its files are unchanged. Delete the computer to free their space.");
+    this.name = "OlderComputerError";
+  }
 }
 
 /** The disk may name its old generation or the new one. The next start finds out. */

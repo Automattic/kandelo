@@ -1,13 +1,12 @@
-//! Make a computer's disk of the loaded image. When both are KIFS v3 volumes,
-//! the disk is the image with an identity of its own, and no file is rewritten.
-//! An older image is converted once.
+//! Make a computer's disk of the loaded image. The disk is the image with an
+//! identity of its own, and no file is rewritten.
 use super::*;
 use crate::IoBuffer;
 use crate::image_reader::IMAGE_IDENTITY;
-use crate::kandelo_image_fs::BlockSource;
+use crate::block_source::BlockSource;
 use crate::kifs_v3::redo_journal::{RedoJournal, checkpoint_identity};
 use crate::kifs_v3::{
-    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, InodeRecord, Key, KifsVolume, KifsVolumeRoot,
+    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, InodeRecord, Key, KifsVolume,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -21,21 +20,10 @@ pub(super) fn install<V: PositionedStorage>(
     identity: [u8; 32],
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
-    let empty = volume.len()? == 0;
-    let volume = match image.body {
-        ImageBody::Volume(root) => {
-            if empty {
-                copy(&mut volume, image, byte_source)?;
-            }
-            adopt(volume, image, root, identity)?
-        }
-        ImageBody::Container { .. } if !empty => return Err(Errno::EEXIST),
-        ImageBody::Container { .. } => {
-            let capacity = loaded_image_capacity_bytes().ok_or(Errno::EIO)?;
-            let capacity = capacity.div_ceil(BLOCK_BYTES as u64).max(DEFAULT_VOLUME_BLOCKS);
-            stage_kifs_v3(volume, capacity, identity, byte_source)?.into_volume()
-        }
-    };
+    if volume.len()? == 0 {
+        copy(&mut volume, image, byte_source)?;
+    }
+    let volume = adopt(volume, image, identity)?;
     // Last, because a computer needs both files: until now no mount succeeds.
     RedoJournal::create(journal, checkpoint_identity(&volume))?;
     Ok(())
@@ -50,7 +38,6 @@ fn copy(
         byte_source: core::cell::RefCell::new(byte_source),
         len: image.image_len,
         pages: None,
-        export_cache: None,
     };
     let mut buffer = IoBuffer::try_filled(16 * BLOCK_BYTES, 0)?;
     let mut offset = 0;
@@ -66,14 +53,13 @@ fn copy(
 fn adopt<V: PositionedStorage>(
     mut volume: V,
     image: ImageGeometry,
-    loaded: KifsVolumeRoot,
     identity: [u8; 32],
 ) -> Result<KifsVolume<V>, Errno> {
     if volume.len()? != image.image_len {
         return Err(Errno::EIO);
     }
     let mut volume = KifsVolume::open(volume, IMAGE_IDENTITY)?;
-    if volume.root() != loaded {
+    if volume.root() != image.root {
         return Err(Errno::EIO);
     }
     let mut setid = IoBuffer::new();

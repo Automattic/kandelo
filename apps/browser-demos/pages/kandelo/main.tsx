@@ -67,14 +67,9 @@ void (async () => {
       // than silently create a computer with different checking.
       throw new Error("experimentalPersistenceIntegrity=sha256 is no longer supported; persistent images always use CRC32C checks");
     }
-    if (requestedPersistenceMode !== null &&
-      requestedPersistenceMode !== "fixed" && requestedPersistenceMode !== "resizable") {
-      throw new Error("experimental persistence mode must be fixed or resizable");
+    if (requestedPersistenceMode !== null && requestedPersistenceMode !== "resizable") {
+      throw new Error("experimentalPersistenceMode is no longer supported; every saved computer can grow");
     }
-    if (requestedPersistenceMode !== null && experimentalPersistenceName === null) {
-      throw new Error("experimental persistence mode requires a computer name");
-    }
-    const experimentalPersistenceMode = requestedPersistenceMode === "resizable" ? "resizable" : "fixed";
     if (qs.has(COMPUTER_QUERY_PARAM) && (experimentalPersistenceName !== null || bootQuery.vfsImageUrl !== null || location.hash)) {
       throw new Error("A saved computer URL cannot also select another image, experimental computer, or boot link");
     }
@@ -94,9 +89,6 @@ void (async () => {
     }
     if (experimentalPersistenceName !== null && !window.confirm(
       `Experimental persistence for computer "${experimentalPersistenceName}"?\n\n` +
-      (experimentalPersistenceMode === "resizable"
-        ? "File creation, appends, and metadata changes use an experimental journal. "
-        : "Only overwrites within existing files persist. Creating files, appending, truncating, and renaming will fail. ") +
       "Data stays in this browser profile " +
       "and can be lost if site storage is cleared. Do not use valuable data.\n\n" + PERSISTENCE_RELEASE_WARNING,
     )) {
@@ -155,7 +147,6 @@ void (async () => {
         parameters: linkDescriptor?.boot.parameters ?? null,
         legacyScriptIgnored,
         experimentalPersistenceName,
-        experimentalPersistenceMode,
         deferActivityLaunch: activityInvitation !== undefined,
       }));
     mount(host, invitation);

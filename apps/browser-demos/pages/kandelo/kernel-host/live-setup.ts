@@ -6,7 +6,7 @@ import { BrowserComputerStore, readBrowserComputerLocalImage } from "../../../..
 import { sha256 } from "@noble/hashes/sha2.js";
 import { openReferenceFiles } from "./reference-files";
 import type { ComputerLibrarySnapshot, ComputerRetention, StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
-import { type ComputerLazyAddresses, DEFAULT_COMPUTER_RETENTION, filesystemProfileId, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT, LOCAL_VFS_IMAGE_REF } from "../../../../../web-libs/kandelo-session/src/computer-library";
+import { type ComputerLazyAddresses, DEFAULT_COMPUTER_RETENTION, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT, LOCAL_VFS_IMAGE_REF } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { browserComputerIdForStorageName, browserComputerStorageName, browserPersistenceDirectory } from "../../../../../host/src/browser-computer-storage";
 import { observePreviewRequest } from "../panes/preview-progress";
 import { demoAssetFetchUrl } from "./configured-assets";
@@ -24,30 +24,16 @@ import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web
 
 import { BrowserKernel, PreparedKernelWorkers } from "@host/browser-kernel-host";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
-import { isNoValidOverlayGenerationError, isUnfinishedDiskError } from "@host/vfs/saved-computer";
+import { isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
 import { ABSOLUTE_POINTER_EXTENT } from "@host/input/input-source";
 import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
-import { persistentImageProgress, type PersistentImageProgress } from "./persistent-image-progress";
 import { imageMachine, machineProfileFile, resolveImageProfileId, type ComposeImageResult, type ImageMachine } from "./image-composer";
-import {
-  acquireFixedPersistenceRuntimeLease,
-  assertFixedPersistenceBootAllowed,
-  loadFixedPersistenceImageHandle,
-  loadPreviousFixedPersistenceImageHandle,
-  markFixedPersistenceJournalInitialized,
-  promoteFixedPersistenceRecovery,
-  type FixedPersistenceImageHandle,
-} from "./fixed-persistence-image";
-import {
-  assertPersistentImageBootMetadata,
-  persistentImageServices,
-  readDiskDemoConfig,
-  readDiskMachine,
-} from "./persistent-image-boot-metadata";
-import { hasDiskFiles, recordedLazyAddresses, removeUnfinishedDisk } from "./saved-disk";
+import { readDiskDemoConfig, readDiskMachine } from "./disk-machine";
+import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/src/browser-persistence-computer-lease";
+import { assertSavedComputerBootAllowed, hasDiskFiles, recordedLazyAddresses, refuseOlderComputer, removeUnfinishedDisk } from "./saved-disk";
 import { startFromDisk } from "./start-from-disk";
 import { UnconfirmedPersistentKernelQuiescence, UnconfirmedPersistentBridgeQuiescence } from "./persistent-kernel-lifecycle";
 import { UnconfirmedPersistentWebBridgeOwnership } from "../../../lib/init/service-worker-bridge";
@@ -341,14 +327,6 @@ class BootSuperseded extends Error {
   }
 }
 
-type PersistenceLease = Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>>;
-
-class RetryPreviousPersistenceGeneration extends Error {
-  constructor(readonly previous: FixedPersistenceImageHandle) {
-    super("retrying the prior persistent image generation");
-  }
-}
-
 type PagesVfsProductId =
   | "platform-rootfs"
   | "browser-main-shell"
@@ -590,7 +568,6 @@ export interface CreateLiveHostOptions {
   managedComputers?: boolean;
   computerId?: string | null;
   experimentalPersistenceName?: string | null;
-  experimentalPersistenceMode?: "fixed" | "resizable";
   /** Prepare the image, then wait for explicit Join and open consent. */
   deferActivityLaunch?: boolean;
   /**
@@ -619,7 +596,7 @@ export async function createLiveHost(
   opts: CreateLiveHostOptions = {},
 ): Promise<LiveKernelHost> {
   const initialLease = opts.computerId
-    ? await acquireFixedPersistenceRuntimeLease(browserComputerStorageName(opts.computerId))
+    ? await acquireBrowserPersistenceComputerLease(browserComputerStorageName(opts.computerId))
     : null;
   try { return await createLiveHostWithLease(opts, initialLease); }
   catch (error) { await initialLease?.(); throw error; }
@@ -627,20 +604,16 @@ export async function createLiveHost(
 
 async function createLiveHostWithLease(
   opts: CreateLiveHostOptions,
-  initialLease: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>> | null,
+  initialLease: BrowserPersistenceComputerLease | null,
 ): Promise<LiveKernelHost> {
   let currentKernel: BrowserKernel | null = null;
-  let currentPersistenceLease: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>> | null = null;
+  let currentPersistenceLease: BrowserPersistenceComputerLease | null = null;
   let currentProfile: LiveProfile | null = null;
   let currentRequestedDescriptor: BootDescriptor | null = null;
   let persistenceShutdownFailure: string | null = null;
   let bootInFlight: Promise<void> = Promise.resolve();
   let bootSeq = 0;
   const persistenceName = opts.experimentalPersistenceName ?? undefined;
-  const persistenceMode = opts.experimentalPersistenceMode ?? "fixed";
-  if (persistenceName === undefined && persistenceMode !== "fixed") {
-    throw new Error("resizable persistence requires a computer name");
-  }
   let serviceWorkerReady: Promise<ServiceWorker> | null = null;
   // Catalog resolution below fetches the authenticated group manifest before
   // startBoot runs. It must wait for an updating worker to retire its old cache.
@@ -755,21 +728,12 @@ async function createLiveHostWithLease(
     for (const listener of libraryListeners) listener();
   }
 
-  /** The page's record of a computer that was made before each one had a disk of its own. */
-  async function olderImage(computer: StoredComputer): Promise<FixedPersistenceImageHandle | null> {
-    const profile = await bindVfsProduct(profileForDescriptor(computer.descriptor, "none", computer.profileId, computer.id));
-    const identity = persistenceIdentity(profile, computer.descriptor, "resizable", filesystemProfileId(computer));
-    return loadFixedPersistenceImageHandle(browserComputerStorageName(computer.id), identity);
-  }
-
   /**
    * Read a computer's `demo.json` from its own disk. The computer that runs
    * has its disk open. For any other one, a kernel opens the disk for as long
    * as this takes; no program runs on it. The caller holds the computer's lease.
    */
-  async function savedDemoConfig(computer: StoredComputer, lease: PersistenceLease | null): Promise<KandeloDemoConfig> {
-    const older = await olderImage(computer);
-    if (older !== null) return older.composition.imageConfig;
+  async function savedDemoConfig(computer: StoredComputer, lease: BrowserPersistenceComputerLease | null): Promise<KandeloDemoConfig> {
     const name = browserComputerStorageName(computer.id);
     const unfinished = async () => new Error(await computerStore!.filesystemInitialized(computer.id)
       ? "Saved filesystem is missing; this computer's boot options cannot be read"
@@ -787,7 +751,9 @@ async function createLiveHostWithLease(
       await startFromDisk(kernel, { name, kernelWasm, persistenceComputerLease: lease ?? undefined });
       return await read(kernel);
     } catch (error) {
-      throw isUnfinishedDiskError(error) ? await unfinished() : error;
+      if (!isUnfinishedDiskError(error)) throw error;
+      await refuseOlderComputer(name);
+      throw await unfinished();
     } finally {
       await kernel.destroy();
       if (kernel.hasUnconfirmedKernelQuiescence()) {
@@ -797,7 +763,7 @@ async function createLiveHostWithLease(
   }
 
   async function updateBootProfile(
-    computer: StoredComputer, lease: PersistenceLease | null, profileId?: string,
+    computer: StoredComputer, lease: BrowserPersistenceComputerLease | null, profileId?: string,
   ): Promise<StoredComputer> {
     if (profileId === undefined || profileId === computer.profileId) return computer;
     resolveImageProfileId(await savedDemoConfig(computer, lease), profileId, "Boot options");
@@ -806,7 +772,7 @@ async function createLiveHostWithLease(
 
   async function activateComputer(computer: StoredComputer, profileId?: string, requireFilesystem = true): Promise<void> {
     const name = browserComputerStorageName(computer.id);
-    const lease = currentPersistenceLease?.computerName === name ? null : await acquireFixedPersistenceRuntimeLease(name);
+    const lease = currentPersistenceLease?.computerName === name ? null : await acquireBrowserPersistenceComputerLease(name);
     let transferred = false;
     try {
       computer = await computerStore!.read(computer.id);
@@ -877,7 +843,7 @@ async function createLiveHostWithLease(
       },
       bootProfiles: async id => {
         const name = browserComputerStorageName(id);
-        const lease = currentPersistenceLease?.computerName === name ? null : await acquireFixedPersistenceRuntimeLease(name);
+        const lease = currentPersistenceLease?.computerName === name ? null : await acquireBrowserPersistenceComputerLease(name);
         try {
           const computer = await computerStore.read(id);
           const config = await savedDemoConfig(computer, lease);
@@ -890,7 +856,7 @@ async function createLiveHostWithLease(
       },
       saveBootProfile: async (id, profileId) => {
         const name = browserComputerStorageName(id);
-        const lease = currentPersistenceLease?.computerName === name ? null : await acquireFixedPersistenceRuntimeLease(name);
+        const lease = currentPersistenceLease?.computerName === name ? null : await acquireBrowserPersistenceComputerLease(name);
         try {
           await updateBootProfile(await computerStore.read(id), lease, profileId);
           await refreshLibrary();
@@ -1025,10 +991,9 @@ async function createLiveHostWithLease(
     legacyScriptIgnored = false,
     deferActivityLaunch = false,
     computer: StoredComputer | null = currentComputer,
-    incomingLease: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>> | null = null,
+    incomingLease: BrowserPersistenceComputerLease | null = null,
   ): Promise<void> {
     const persistenceName = computer === null ? opts.experimentalPersistenceName ?? undefined : browserComputerStorageName(computer.id);
-    const persistenceMode = computer === null ? opts.experimentalPersistenceMode ?? "fixed" : "resizable";
     const seq = ++bootSeq;
     const bootStartedAt = performance.now();
     const precedingBoot = bootInFlight;
@@ -1049,7 +1014,7 @@ async function createLiveHostWithLease(
       if (persistenceName !== undefined) {
         preparedLease ??= previousLease?.computerName === persistenceName
           ? previousLease
-          : await acquireFixedPersistenceRuntimeLease(persistenceName);
+          : await acquireBrowserPersistenceComputerLease(persistenceName);
       }
       if (seq !== bootSeq) {
         if (preparedLease === previousLease) preparedLease = null;
@@ -1137,9 +1102,9 @@ async function createLiveHostWithLease(
         }
         const requireExistingFilesystem = computer !== null && await computerStore!.filesystemInitialized(computer.id);
         const managedComputerId = computer?.id;
-        const boot = async (preferred?: FixedPersistenceImageHandle, repeatInstall = false) => {
+        const boot = async (repeatInstall = false) => {
           const resources: BootResources = { workers: new PreparedKernelWorkers() };
-          try { return await bootWith(resources, preferred, repeatInstall); }
+          try { return await bootWith(resources, repeatInstall); }
           finally {
             resources.workers.dispose();
             // Usually the kernel is gone or has the disk. If its worker still
@@ -1148,12 +1113,11 @@ async function createLiveHostWithLease(
             await resources.newDiskSource?.remove().catch(() => {});
           }
         };
-        const bootWith = (resources: BootResources, preferred: FixedPersistenceImageHandle | undefined, repeatInstall: boolean) => bootProfile(
+        const bootWith = (resources: BootResources, repeatInstall: boolean) => bootProfile(
           h, profile, descriptor, bootStartedAt, () => seq === bootSeq,
           requireServiceWorker, resources, legacyScriptIgnored,
-          persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, deferActivityLaunch,
+          persistenceName, persistenceLease ?? undefined, deferActivityLaunch,
           requireExistingFilesystem, managedComputerId === undefined ? undefined : () => computerStore!.markFilesystemInitialized(managedComputerId),
-          computer === null ? undefined : filesystemProfileId(computer),
           computer?.referenceImageIdentity,
           managedComputerId === undefined ? undefined : async (referenceImageIdentity, lazyAddresses) => {
             await computerStore!.update(managedComputerId, { referenceImageIdentity, lazyAddresses });
@@ -1166,8 +1130,7 @@ async function createLiveHostWithLease(
           booted = await boot();
         } catch (error) {
           if (seq !== bootSeq) throw error;
-          if (error instanceof RetryPreviousPersistenceGeneration) booted = await boot(error.previous);
-          else if (error instanceof RepeatDiskInstall) booted = await boot(undefined, true);
+          if (error instanceof RepeatDiskInstall) booted = await boot(true);
           else throw error;
         }
         if (seq !== bootSeq) {
@@ -1604,29 +1567,6 @@ function bootLinkPromptCommand(path: string, recordedShell: BootJsonValue | unde
   return `unset PROMPT_COMMAND; if [ "$(tty)" = /dev/pts/0 ]; then ${source}; history -s ${quote(command)}; ${command}; fi`;
 }
 
-function persistenceIdentity(
-  profile: LiveProfile,
-  descriptor: BootDescriptor,
-  mode: "fixed" | "resizable",
-  storageProfileId: string | null = profile.requestedProfileId,
-): string {
-  return JSON.stringify({
-    vfsUrl: profile.vfsUrl,
-    // A partial image's URL stays the same across rebuilds; its bytes do not.
-    // Binding saved state to the build keeps a rebuilt image from booting on
-    // the previous build's filesystem (startBoot resets it first).
-    ...(isPartialImageUrl(profile.vfsUrl)
-      ? { partialImageSha256: PARTIAL_IMAGE!.manifest.sha256 }
-      : {}),
-    profileId: storageProfileId,
-    appPath: APP_PATH,
-    proto: PROTO,
-    preforkServiceProcesses: HOST_MEMORY_PROFILE.preforkServiceProcesses,
-    mounts: descriptor.mounts,
-    ...(mode === "resizable" ? { persistenceMode: "resizable" } : {}),
-  });
-}
-
 /** Boot again, and make the disk again: the kernel says that no install of it ever finished. */
 class RepeatDiskInstall extends Error {}
 
@@ -1663,14 +1603,12 @@ async function bootProfile(
   ) => Promise<ServiceWorker>,
   resources: BootResources,
   legacyScriptIgnored = false,
-  experimentalPersistenceName?: string,
-  experimentalPersistenceMode: "fixed" | "resizable" = "fixed",
-  experimentalPersistenceLease?: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>>,
-  preferredPersistenceImage?: FixedPersistenceImageHandle,
+  /** The computer's name in browser storage. Its disk is there or is made. Without it, the machine runs in memory. */
+  diskName?: string,
+  persistenceComputerLease?: BrowserPersistenceComputerLease,
   deferActivityLaunch = false,
   requireExistingFilesystem = false,
   markFilesystemInitialized?: () => Promise<void>,
-  storageProfileId?: string | null,
   referenceImageIdentity?: string,
   recordReferenceImage?: (identity: string, lazyAddresses: ComputerLazyAddresses) => Promise<void>,
   lazyAddresses?: ComputerLazyAddresses,
@@ -1678,8 +1616,6 @@ async function bootProfile(
   repeatInstall = false,
 ): Promise<{
   kernel: BrowserKernel;
-  persistenceIdentity: string | null;
-  persistenceJournalName: string | null;
 }> {
   const assertCurrent = () => {
     if (!isCurrent()) throw new BootSuperseded();
@@ -1699,15 +1635,11 @@ async function bootProfile(
       ...requestedDescriptor.boot.env,
     },
   };
-  if (experimentalPersistenceName !== undefined) {
-    if (experimentalPersistenceLease === undefined) {
+  if (diskName !== undefined) {
+    if (persistenceComputerLease === undefined) {
       throw new Error("persistent computer boot requires its runtime lease");
     }
-    assertFixedPersistenceBootAllowed(
-      experimentalPersistenceName,
-      profile.candidateEvidence !== undefined,
-      effectiveBoot,
-    );
+    assertSavedComputerBootAllowed(profile.candidateEvidence !== undefined, effectiveBoot);
   }
   host.setDescriptor({
     ...profile.descriptor,
@@ -1726,15 +1658,9 @@ async function bootProfile(
 
   const imageProgressId = crypto.randomUUID();
   const log = logEachStepOnce((line) => host.pushDmesg(line));
-  const tick = (msg: string, progress?: PersistentImageProgress) => {
+  const tick = (msg: string) => {
     if (!isCurrent()) return;
-    log({
-      t: bootElapsedMs(bootStartedAt),
-      level: progress?.status === "error" ? "err" : "info",
-      facility: progress ? "image" : "kandelo",
-      msg,
-      ...(progress === undefined ? {} : { progress: persistentImageProgress(imageProgressId, progress) }),
-    });
+    log({ t: bootElapsedMs(bootStartedAt), level: "info", facility: "kandelo", msg });
   };
   if (legacyScriptIgnored) {
     // The decoded #k1= link carried the removed top-level `script` field
@@ -1796,29 +1722,15 @@ async function bootProfile(
   assertCurrent();
   noteBootImage(profile.productId, profile.vfsUrl);
 
-  const persistence = experimentalPersistenceName === undefined
-    ? null
-    : {
-      name: experimentalPersistenceName,
-      identity: persistenceIdentity(profile, requestedDescriptor, experimentalPersistenceMode, storageProfileId),
-    };
-  // A Library computer runs from one disk of its own. One that was made before
-  // that, and a computer named in the URL, start from a checked copy of an
-  // image and the changes beside it.
-  const restoredHandle = persistence === null
-    ? null
-    : preferredPersistenceImage ?? await loadFixedPersistenceImageHandle(persistence.name, persistence.identity);
-  const diskName = persistence !== null && markFilesystemInitialized !== undefined && restoredHandle === null
-    ? persistence.name : null;
   // Any file at all may be an installed disk, and only the kernel can tell. An
   // install is for a computer that has none, or whose files the kernel refused
   // as unfinished.
-  const installDisk = diskName !== null && (repeatInstall || !await hasDiskFiles(diskName));
+  const installDisk = diskName !== undefined && (repeatInstall || !await hasDiskFiles(diskName));
   const missingFilesystem = () => new Error("This computer's saved filesystem is missing; refusing to reset it");
   if (installDisk && requireExistingFilesystem) throw missingFilesystem();
-  if (installDisk) await removeUnfinishedDisk(diskName!);
-  if (diskName !== null && !installDisk) lazyAddresses ??= await recordedLazyAddresses(diskName);
-  const downloadImage = diskName === null ? restoredHandle === null : installDisk;
+  if (installDisk) await removeUnfinishedDisk(diskName);
+  if (diskName !== undefined && !installDisk) lazyAddresses ??= await recordedLazyAddresses(diskName);
+  const downloadImage = diskName === undefined || installDisk;
   assertCurrent();
 
   tick("service worker active and cross-origin isolated");
@@ -1861,15 +1773,14 @@ async function bootProfile(
       .then(failOn("kernel.wasm"))
       .then((r) => r.arrayBuffer()),
     downloadImage
-      ? loadVfsImage(profile, reportVfsImageProgress, persistence?.name)
+      ? loadVfsImage(profile, reportVfsImageProgress, diskName)
       : Promise.resolve({
         imageBytes: new ArrayBuffer(0),
-        lazyAssets: restoredHandle?.lazyAssets ?? lazyAddresses?.assets,
+        lazyAssets: lazyAddresses?.assets,
       } as LoadedVfsImage),
   ]);
   if (installDisk) resources.newDiskSource = loadedVfs.positionedSource;
-  const lazyUrlBase = restoredHandle?.composition.lazyUrlBase
-    ?? (downloadImage ? undefined : lazyAddresses?.urlBase)
+  const lazyUrlBase = (downloadImage ? undefined : lazyAddresses?.urlBase)
     ?? imageSourceDirectory(loadedVfs.imageUrl ?? profile.vfsUrl);
   try {
     if (downloadImage) {
@@ -1885,10 +1796,9 @@ async function bootProfile(
     throw error;
   }
   tick(
-    `kernel: ${kib(kernelBytes.byteLength)}` + (diskName !== null && !installDisk ? "" : ` · vfs: ${kib(
-      restoredHandle?.length
-        ?? loadedVfs.positionedSource?.integrity.length ?? loadedVfs.imageBytes.byteLength
-    )}`),
+    `kernel: ${kib(kernelBytes.byteLength)}` + (downloadImage ? ` · vfs: ${kib(
+      loadedVfs.positionedSource?.integrity.length ?? loadedVfs.imageBytes.byteLength
+    )}` : ""),
   );
   // Compose the boot image in a DISPOSABLE worker, never on this thread.
   // Composition instantiates the image-writer module (KandeloImageFs), whose
@@ -1896,34 +1806,17 @@ async function bootProfile(
   // reclaims such memory deterministically — memory this persistent thread
   // merely dropped waits on a GC that reserved memory rarely provokes,
   // accumulating across machine switches until Safari throws "Out of memory".
-  // The worker returns plain transferable bytes for ephemeral boots. For a
-  // computer named in the URL it streams bounded chunks into OPFS. The kernel
-  // worker then owns the live VFS. A computer with a disk of its own needs none
-  // of this: its machine is read from the disk once the kernel has mounted it.
+  // The worker returns plain transferable bytes, and the kernel worker then
+  // owns the live VFS. A computer with a disk of its own needs none of this:
+  // its machine is read from the disk once the kernel has mounted it.
   // Supersession is enforced by terminating the worker,
   // which also frees its staging memory. See image-composer.ts for the
   // composition itself.
   let composed: ComposeImageResult | null = null;
-  try {
-    if (diskName === null) composed = restoredHandle === null ? await composeImageInWorker(
+  if (diskName === undefined) {
+    composed = await composeImageInWorker(
       {
         imageBytes: new Uint8Array(loadedVfs.imageBytes),
-        ...(loadedVfs.positionedSource === undefined ? {} : {
-          positionedSource: {
-            file: loadedVfs.positionedSource.reference,
-            integrity: loadedVfs.positionedSource.integrity,
-          },
-        }),
-        ...(persistence !== null
-          ? {
-            persistentImage: {
-              name: persistence.name,
-              identity: persistence.identity,
-              lazyAssets: loadedVfs.lazyAssets,
-              lazyUrlBase,
-            },
-          }
-          : {}),
         maxVfsByteLength: profile.maxVfsByteLength,
         imageLabel: imageLabel(profile),
         requestedProfileId: profile.requestedProfileId,
@@ -1935,19 +1828,10 @@ async function bootProfile(
         isCurrent,
         supersededError: () => new BootSuperseded(),
       },
-    ) : { ...restoredHandle.composition, imageBytes: new Uint8Array() };
-  } catch (error) {
-    if ((error as { retainSource?: unknown } | null)?.retainSource === true) loadedVfs.positionedSource?.retain();
-    else await loadedVfs.positionedSource?.remove().catch(() => {});
-    throw error;
+    );
   }
   if (installDisk && loadedVfs.positionedSource === undefined) {
     throw new Error("A new computer's image did not reach browser storage");
-  }
-  if (diskName === null) await loadedVfs.positionedSource?.remove();
-  const opfsImage = restoredHandle ?? composed?.imageFile;
-  if (persistence !== null && diskName === null && opfsImage == null) {
-    throw new Error("persistent computer composition did not produce a positioned image");
   }
   assertCurrent();
   // The image keeps its canonical lazy addresses: nothing rewrites them. WHERE
@@ -1974,7 +1858,6 @@ async function bootProfile(
   // the host takes it with the kernel.
   let displayPort: MessagePort | null = null;
   let displayPortAttached = false;
-  let filesystemUpgradeMessage: string | undefined;
   const linuxAssets = linuxRunAssets(location);
   const createKernel = (runtime: Pick<DemoRuntimeConfig, "features" | "requests">) => {
     // Every machine is a kgpu display machine. The kernel owns memory groups
@@ -2009,11 +1892,6 @@ async function bootProfile(
       onStderr: (data) => recordProcessOutput(data, "stderr"),
       onHostDiagnostic: (diagnostic) => {
         if (!isCurrent()) return;
-        if (diagnostic.source === "Filesystem upgrade") {
-          filesystemUpgradeMessage = diagnostic.message;
-          tick(diagnostic.message);
-          return;
-        }
         host.pushDmesg({
           t: bootElapsedMs(bootStartedAt),
           level: "warn",
@@ -2051,13 +1929,13 @@ async function bootProfile(
     // A saved computer's machine is on its disk, so the kernel comes first.
     // It starts without what that machine asks for, and runs no program yet.
     let source: Omit<ComposeImageResult, "imageBytes">;
-    if (diskName !== null) {
+    if (diskName !== undefined) {
       ({ kernel, displayPort } = createKernel({ features: [], requests: {} }));
       try {
         if (installDisk) tick("making the computer's disk...");
         await startFromDisk(kernel, {
           name: diskName, image: installDisk ? loadedVfs.positionedSource : undefined,
-          persistenceComputerLease: experimentalPersistenceLease, kernelWasm: kernelBytes, lazyUrlBase, lazyAssetDirectory,
+          persistenceComputerLease, kernelWasm: kernelBytes, lazyUrlBase, lazyAssetDirectory,
         });
         const onDisk = await readDiskMachine(kernel,
           { profileId: profile.requestedProfileId, source: profile.requestedProfileSource }, !requireExistingFilesystem);
@@ -2070,15 +1948,18 @@ async function bootProfile(
         host.setMachineProgress(null);
         tick("persistent filesystem mounted; file blocks load on demand");
       } catch (error) {
-        if (isUnfinishedDiskError(error)) throw requireExistingFilesystem ? missingFilesystem() : new RepeatDiskInstall();
-        reportVfsImageProgress({ loadedBytes: 0, status: "error", operation: "mount", error: formatErrorSummary(error) });
-        throw error;
+        let failure = error;
+        if (isUnfinishedDiskError(error)) {
+          failure = await refuseOlderComputer(diskName).catch((older: unknown) => older)
+            ?? (requireExistingFilesystem ? missingFilesystem() : new RepeatDiskInstall());
+        }
+        if (failure instanceof RepeatDiskInstall) throw failure;
+        reportVfsImageProgress({ loadedBytes: 0, status: "error", operation: "mount", error: formatErrorSummary(failure) });
+        throw failure;
       }
     } else source = composed!;
     const { imageConfig, terminalSession, bootInputManifest } = source;
-    const profileId = restoredHandle === null || storageProfileId === undefined
-      ? source.profileId
-      : resolveImageProfileId(imageConfig, profile.requestedProfileId, profile.requestedProfileSource);
+    const profileId = source.profileId;
     // ── The machine, read from the image it lives in ────────────────────────
     //
     // Its reader already failed the boot if the image declares no machine
@@ -2138,74 +2019,12 @@ async function bootProfile(
         isCurrent,
       );
     };
-    if (diskName === null) ({ kernel, displayPort } = createKernel(machine.runtime));
+    if (diskName === undefined) ({ kernel, displayPort } = createKernel(machine.runtime));
     if (kernel === null) throw new Error("The machine has no kernel");
     // Typed against the host's own init contract, so an option the host does
     // not accept (the lazy-asset directory above) is a type error, never a field the
     // host silently drops.
-    if (diskName === null && opfsImage !== undefined && opfsImage !== null && persistence !== null) {
-      // The Library owns first boot. Keep a failed initialization eligible for
-      // retry, and let initialized computers reopen their saved generation.
-      const initializeKifsV3 = markFilesystemInitialized !== undefined
-        && !requireExistingFilesystem && !opfsImage.journalInitialized;
-      try {
-        try {
-          await kernel.initFromOpfsImage({
-            kernelWasm: kernelBytes,
-            vfsImageFile: opfsImage.file,
-            persistentImageBinding: opfsImage.persistentImageBinding,
-            lazyUrlBase,
-            lazyAssetDirectory,
-            ...(experimentalPersistenceMode === "resizable"
-              ? { experimentalResizablePersistenceName: opfsImage.journalName }
-              : { experimentalFixedPersistenceName: opfsImage.journalName }),
-            persistentComputerName: experimentalPersistenceName,
-            persistenceComputerLease: experimentalPersistenceLease,
-            requireExistingRootfsPersistence: opfsImage.journalInitialized,
-            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development", journalEnabled: true } : {}),
-          });
-        } catch (error) {
-          if (isNoValidOverlayGenerationError(error) &&
-            preferredPersistenceImage === undefined && restoredHandle !== null) {
-            const previous = await loadPreviousFixedPersistenceImageHandle(
-              persistence.name, persistence.identity, restoredHandle,
-            );
-            if (previous !== null) throw new RetryPreviousPersistenceGeneration(previous);
-          }
-          throw error;
-        }
-        if (initializeKifsV3 && (kernel.getRootfsFormatVersion() !== 3 || !kernel.getRootfsJournalEnabled())) {
-          const reason = filesystemUpgradeMessage === undefined ? "" : ` ${filesystemUpgradeMessage}`;
-          throw new Error(`Could not initialize the new computer as journaled KIFS v3.${reason}`);
-        }
-        await assertPersistentImageBootMetadata(kernel, opfsImage.composition);
-        if (profileId !== opfsImage.composition.profileId) {
-          requiredServices.clear();
-          for (const service of await persistentImageServices(kernel, imageConfig, profileId)) requiredServices.add(service);
-        }
-        if (opfsImage.recovery !== undefined) {
-          await promoteFixedPersistenceRecovery(
-            persistence.name, persistence.identity, opfsImage, assertCurrent,
-          );
-          host.pushDmesg({
-            t: bootElapsedMs(bootStartedAt),
-            level: "warn",
-            facility: "kandelo",
-            msg: "persistent image recovery restored a verified current image and journal binding",
-          });
-        }
-        if (!opfsImage.journalInitialized) {
-          await markFixedPersistenceJournalInitialized(persistence.name, persistence.identity, opfsImage);
-        }
-        assertCurrent();
-        reportVfsImageProgress({ loadedBytes: 0, status: "complete", operation: "mount" });
-        host.setMachineProgress(null);
-        tick("persistent filesystem mounted; file blocks load on demand");
-      } catch (error) {
-        reportVfsImageProgress({ loadedBytes: 0, status: "error", operation: "mount", error: formatErrorSummary(error) });
-        throw error;
-      }
-    } else if (diskName === null) {
+    if (diskName === undefined) {
       const kernelInitOptions: Parameters<BrowserKernel["initFromImage"]>[0] =
         profile.candidateEvidence === undefined
         ? {
@@ -2213,15 +2032,6 @@ async function bootProfile(
           vfsImage: composed!.imageBytes,
           lazyUrlBase,
           lazyAssetDirectory,
-          ...(experimentalPersistenceName === undefined
-            ? {}
-            : {
-              ...(experimentalPersistenceMode === "resizable"
-                ? { experimentalResizablePersistenceName: experimentalPersistenceName }
-                : { experimentalFixedPersistenceName: experimentalPersistenceName }),
-              persistentComputerName: experimentalPersistenceName,
-              persistenceComputerLease: experimentalPersistenceLease,
-            }),
         }
         : candidateEvidenceKernelInitOptions(
           profile.candidateEvidence,
@@ -2275,7 +2085,7 @@ async function bootProfile(
         if (referenceUnavailable) throw new Error(referenceUnavailable);
         signal.throwIfAborted();
         assertCurrent();
-        const reference = await loadVfsImage(profile, () => {}, persistence?.name);
+        const reference = await loadVfsImage(profile, () => {}, diskName);
         let readerOwnsSource = false;
         try {
           signal.throwIfAborted();
@@ -2305,30 +2115,17 @@ async function bootProfile(
       },
     };
     host.services = createServiceControls(host, agentIdentity(), assertCurrent);
-    const storageId = persistence === null ? null : browserComputerIdForStorageName(persistence.name);
+    const storageId = diskName === undefined ? null : browserComputerIdForStorageName(diskName);
     const version = kernel.getRootfsFormatVersion();
-    host.setFilesystemConfiguration(diskName !== null ? {
-      storage: "opfs",
-      version,
-      computerId: storageId ?? undefined,
-      format: JOURNALED_OPFS_IMAGE_STORAGE_FORMAT,
-      directory: `kandelo/computers/${storageId}/filesystem`,
-      mode: "resizable",
-      verification: "crc32c",
-      journalNamespace: diskName,
-    } : opfsImage && persistence ? {
+    host.setFilesystemConfiguration(diskName === undefined ? { storage: "memory", version } : {
       storage: "opfs",
       version,
       computerId: storageId ?? undefined,
       format: JOURNALED_OPFS_IMAGE_STORAGE_FORMAT,
       directory: storageId === null ? "kandelo-persistent-overlay" : `kandelo/computers/${storageId}/filesystem`,
-      mode: experimentalPersistenceMode,
-      baseFile: opfsImage.file.name,
-      baseGeneration: opfsImage.generation,
-      baseBytes: opfsImage.length,
       verification: "crc32c",
-      journalNamespace: opfsImage.journalName,
-    } : { storage: "memory", version });
+      journalNamespace: diskName,
+    });
     host.imageActivities = {
       list: async () => {
         assertCurrent();
@@ -2413,7 +2210,7 @@ async function bootProfile(
           HTTP_PORT,
           sessionId,
           {
-            persistentComputerName: persistence?.name,
+            persistentComputerName: diskName,
             isActive: isCurrent,
             timeoutMs: 90_000,
             onRequestStart: (request) => isCurrent() ? observePreviewRequest(host, request.url) : undefined,
@@ -2659,11 +2456,7 @@ async function bootProfile(
       tick("ready");
       host.setStatus("running");
     }
-    return {
-      kernel,
-      persistenceIdentity: persistence?.identity ?? null,
-      persistenceJournalName: opfsImage?.journalName ?? diskName,
-    };
+    return { kernel };
   } catch (err) {
     webReadiness.controller.abort(new BootSuperseded());
     // Before the host took it, the display port is this boot's to close.
@@ -2674,7 +2467,7 @@ async function bootProfile(
       if (err instanceof UnconfirmedPersistentWebBridgeOwnership) {
         throw new UnconfirmedPersistentBridgeQuiescence(kernel, err);
       }
-      if (experimentalPersistenceName !== undefined && kernel.hasUnconfirmedKernelQuiescence()) {
+      if (diskName !== undefined && kernel.hasUnconfirmedKernelQuiescence()) {
         throw new UnconfirmedPersistentKernelQuiescence(kernel, { cause: err });
       }
     }

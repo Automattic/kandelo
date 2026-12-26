@@ -191,7 +191,6 @@ test("MariaDB updates, media deletion and 32 MiB guest files survive source-free
       });
       const targetUrl = new URL(await machineUrl(page, "wordpress-mariadb", { search: {
         experimentalPersistence: `wordpress-workload-${crypto.randomUUID()}`,
-        experimentalPersistenceMode: "resizable",
       } }), projectUse.baseURL);
       const originalImage = targetUrl.searchParams.get("vfs");
       if (!originalImage) throw new Error("WordPress machine URL has no image");

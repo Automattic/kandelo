@@ -774,7 +774,7 @@ export interface KernelCallbacks {
 export interface DiskHost {
   files: DiskFiles;
   loadImage(): void;
-  note(text: string, upgrade: boolean): void;
+  note(text: string): void;
   done(operation: number, how: number, detail: number): void;
 }
 
@@ -2030,9 +2030,9 @@ export class WasmPosixKernel {
           try { this.#requireDisk().files.flushNames(); return 0; }
           catch (error) { return this.#diskErrno("flush", error); }
         },
-        host_disk_note: (upgrade: number, textPtr: KernelPointer, textLen: number): void => {
+        host_disk_note: (textPtr: KernelPointer, textLen: number): void => {
           const text = this.#readComponentFromMemory(textPtr, textLen);
-          try { this.#requireDisk().note(text, upgrade !== 0); }
+          try { this.#requireDisk().note(text); }
           catch (error) { console.error("A disk message could not be delivered", text, error); }
         },
         host_disk_done: (operation: number, how: number, detail: number): void => {

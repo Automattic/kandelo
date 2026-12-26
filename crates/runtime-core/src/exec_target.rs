@@ -589,7 +589,7 @@ pub(crate) fn source_authority(
     let statfs = if crate::executable_backing::is_executable_handle(handle) {
         crate::executable_backing::source_statfs(handle, host)?
     } else if crate::rootfs::is_rootfs_file_handle(handle) {
-        crate::rootfs::statfs_for_exec(diagnostic_path)?
+        crate::rootfs::statfs(diagnostic_path)?
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
         crate::tmpfs::fstatfs(handle)?
     } else {

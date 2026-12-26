@@ -10,7 +10,6 @@ use spin::Mutex;
 use wasm_posix_shared::Errno;
 
 use super::Refusal;
-use super::journals::Fault;
 use crate::positioned_storage::PositionedStorage;
 
 /// The files of a computer. Names are relative to it.
@@ -37,7 +36,7 @@ pub trait FileHost: Clone + Send + Sync + 'static {
     /// Make the names of files durable, where the platform can.
     fn flush_names(&self) -> Result<(), Errno>;
     /// Tell the operator.
-    fn note(&self, note: Note, text: &str);
+    fn note(&self, text: &str);
 }
 
 /// What the kernel needs beside the files.
@@ -52,13 +51,7 @@ pub trait DiskHost: FileHost {
     /// Write back what programs stored through shared mappings.
     fn fence_mappings(&self) -> Result<(), Errno>;
     /// An operation ended.
-    fn done(&self, operation: super::Operation, result: Result<super::Outcome, Refusal>);
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Note {
-    General,
-    Upgrade,
+    fn done(&self, operation: super::Operation, result: Result<super::Mounted, Refusal>);
 }
 
 /// Files a computer can have. Real ones have a dozen.
@@ -141,13 +134,11 @@ impl Question {
 pub(super) struct Files<H> {
     pub(super) host: H,
     pub(super) question: Arc<Mutex<Question>>,
-    /// The first call on an open file that the host failed.
-    failure: Arc<Mutex<Option<Errno>>>,
 }
 
 impl<H: FileHost> Files<H> {
     pub(super) fn new(host: H) -> Self {
-        Self { host, question: Arc::default(), failure: Arc::default() }
+        Self { host, question: Arc::default() }
     }
 
     async fn ask(&self, ask: impl FnOnce(&H, u32)) -> Result<u32, Errno> {
@@ -207,39 +198,17 @@ impl<H: FileHost> Files<H> {
     }
 
     fn file(&self, handle: u32) -> File<H> {
-        File(Arc::new(Open { host: self.host.clone(), handle, failure: self.failure.clone() }))
-    }
-
-    /// Have the kernel use open files. The kernel reports bad contents and a
-    /// failure of the host alike, and only the first says something about the
-    /// disk.
-    pub(super) fn attempt<T>(&self, run: impl FnOnce() -> Result<T, Errno>) -> Result<T, Fault> {
-        *self.failure.lock() = None;
-        let result = run();
-        match self.failure.lock().take() {
-            Some(error) => Err(Fault::Storage(error)),
-            None => result.map_err(Fault::Refused),
-        }
+        File(Arc::new(Open { host: self.host.clone(), handle }))
     }
 
     pub(super) fn cleanup_failed(&self, what: &str, error: Errno) {
-        self.host.note(Note::General, &format!("{what} ({error:?})."));
+        self.host.note(&format!("{what} ({error:?})."));
     }
 }
 
 struct Open<H: FileHost> {
     host: H,
     handle: u32,
-    failure: Arc<Mutex<Option<Errno>>>,
-}
-
-impl<H: FileHost> Open<H> {
-    fn note<T>(&self, result: Result<T, Errno>) -> Result<T, Errno> {
-        if let Err(error) = &result {
-            self.failure.lock().get_or_insert(*error);
-        }
-        result
-    }
 }
 
 impl<H: FileHost> Drop for Open<H> {
@@ -280,14 +249,6 @@ impl<H: FileHost> File<H> {
         self.flush()
     }
 
-    pub(super) fn digest(&self) -> Result<[u8; 32], Errno> {
-        let Open { host, handle, .. } = &*self.0;
-        crate::storage_digest::digest(host.len(*handle)?, |offset, bytes| {
-            host.read(*handle, offset, bytes)?;
-            Ok(bytes.len())
-        })
-    }
-
     pub(super) fn boxed(&self) -> Box<dyn PositionedStorage + Send> {
         Box::new(self.clone())
     }
@@ -295,7 +256,7 @@ impl<H: FileHost> File<H> {
 
 impl<H: FileHost> PositionedStorage for File<H> {
     fn len(&mut self) -> Result<u64, Errno> {
-        self.0.note(self.0.host.len(self.0.handle))
+        self.0.host.len(self.0.handle)
     }
 
     fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
@@ -304,18 +265,18 @@ impl<H: FileHost> PositionedStorage for File<H> {
         if result.is_err() && self.len()? < offset.saturating_add(bytes.len() as u64) {
             return Err(Errno::EIO);
         }
-        self.0.note(result)
+        result
     }
 
     fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        self.0.note(self.0.host.write(self.0.handle, offset, bytes))
+        self.0.host.write(self.0.handle, offset, bytes)
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
-        self.0.note(self.0.host.flush(self.0.handle))
+        self.0.host.flush(self.0.handle)
     }
 
     fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.note(self.0.host.truncate(self.0.handle, length))
+        self.0.host.truncate(self.0.handle, length)
     }
 }

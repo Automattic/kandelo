@@ -1,4 +1,4 @@
-//! Load a `/` image that is itself a KIFS v3 volume.
+//! Load a `/` image, which is a KIFS v3 volume.
 //!
 //! One pass over the tree checks it and loads it. File contents are left alone:
 //! a boot may read the image in pages, and each read checks its own blocks. Records arrive in
@@ -12,7 +12,7 @@
 use super::*;
 use crate::IoBuffer;
 use crate::image_reader::{ImageStorage, open_volume};
-use crate::kandelo_image_fs::BlockSource;
+use crate::block_source::BlockSource;
 use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, InodeRecord, Key, KifsNamespace, KifsVolume,
     KifsVolumeRoot, ROOT_INODE, SYMLINK_TARGET, deferred::AssembledDescriptor,
@@ -124,9 +124,8 @@ pub(super) fn load(
         state.image_capacity_bytes = Some(capacity_bytes);
         state.image = Some(ImageGeometry {
             image_len: source.len(),
-            capacity_bytes,
             pages,
-            body: ImageBody::Volume(volume.root()),
+            root: volume.root(),
         });
     });
     demote_unverifiable_setid();
@@ -309,7 +308,8 @@ impl Loader {
                 kind: IMAGE_METADATA,
             } => {
                 // `EPROTO`, not `EIO`: the image is whole, and was built for
-                // another kernel. See `load_image_inner`.
+                // another kernel. An image lives longer than a kernel, so
+                // this is what not rebuilding one looks like.
                 crate::image_policy::check_declared_abi(
                     Some(&bytes),
                     wasm_posix_shared::ABI_VERSION,

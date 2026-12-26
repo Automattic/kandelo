@@ -65,7 +65,6 @@ inputs = [
   "host/src/vfs/image-integrity.ts",
   "host/src/vfs/image-manifest-memory.ts",
   "host/src/vfs/disk-files.ts",
-  "images/vfs/lib/saved-computer-files.ts",
   "host/src/vfs/storage-memory-budget.ts",
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",

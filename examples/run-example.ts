@@ -24,7 +24,7 @@ import {
     type ResolvedBuiltinPrograms,
 } from "./run-example-builtins";
 import { isWithinRealDirectory } from "./run-example-paths";
-import { prepareCheckedPersistentRunExampleRootfs, prepareDefaultRunExampleRootfs } from "./run-example-rootfs";
+import { prepareDefaultRunExampleRootfs, preparePersistentRunExampleRootfs } from "./run-example-rootfs";
 import {
     buildRunExampleGuestEnvironment,
     resolveRunExampleFilesystem,
@@ -455,13 +455,15 @@ async function main() {
             }
             throw error;
         }
-        const persistentImage = runnerFilesystem.persistentFixtureRoot === undefined
-            ? undefined
-            : await prepareCheckedPersistentRunExampleRootfs(
+        let persistentImage: { rootfsImageFile: string } | undefined;
+        if (runnerFilesystem.persistentFixtureRoot !== undefined) {
+            const rootfsImageFile = runnerFilesystem.experimentalResizablePersistencePath! + ".base";
+            writeFileSync(rootfsImageFile, await preparePersistentRunExampleRootfs(
                 rootfs!.rootfsImage,
                 runnerFilesystem.persistentFixtureRoot,
-                runnerFilesystem.experimentalResizablePersistencePath! + ".base",
-            );
+            ));
+            persistentImage = { rootfsImageFile };
+        }
         host = new NodeKernelHost({
             maxWorkers: 4,
             // Exec authority stays in the image; local bytes only supply

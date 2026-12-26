@@ -4,12 +4,9 @@ pub(crate) mod kifs_generation;
 
 /// How an activation record and the generation it names are checked.
 ///
-/// `Sha256` is the format of every activation written for the legacy
-/// KOVL overlay journal, which `main` builds still use for saved
-/// computers. It stays readable so those computers can be converted to
-/// KIFS v3 generations, which always use CRC32C. Remove it together with
-/// the legacy journal, once `main` ships the conversion and saved
-/// computers have had time to convert.
+/// A disk is checked with CRC32C. `Sha256` is the format of the record that
+/// names the image a computer is made of. It was also that of computers from
+/// before KIFS v3, which are refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Checksum {
     Sha256,
@@ -61,8 +58,6 @@ impl ActivationRecord {
         self.validate()?;
         let mut bytes = [0u8; RECORD_BYTES];
         bytes[..4].copy_from_slice(b"KOGA");
-        // 2026-12-01: A CRC activation uses a versioned record so a
-        // legacy generation and its repair retain their original format.
         let version = if self.checksum == Checksum::Crc32c { 2u32 } else { 1 };
         bytes[4..8].copy_from_slice(&version.to_le_bytes());
         bytes[8..16].copy_from_slice(&self.sequence.to_le_bytes());

@@ -32,9 +32,6 @@ const rootfsImage = (() => {
  * /usr/bin/dash is no longer a rootfs lazy entry. The two set-user-ID
  * programs are named too, because a deferred file that runs as root is the
  * one whose address most needs to resolve.
- *
- * The image is read with `KandeloImageFs`, the reader that sees an `SDEF`
- * image's deferred half, so the assertions are about real deferred entries.
  */
 describe("rootfs lazy assets resolve", () => {
   const directory = "https://kandelo.invalid/lazy/";

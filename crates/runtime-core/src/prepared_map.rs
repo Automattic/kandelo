@@ -9,28 +9,6 @@ use core::mem::MaybeUninit;
 use wasm_posix_shared::Errno;
 use crate::metadata_budget::{MetadataBudget, MetadataReservation};
 
-pub(crate) const DEFAULT_JOURNAL_STATE_BYTES: usize = 32 * 1024 * 1024;
-pub(crate) const JOURNAL_WRITEBACK_HEADROOM: usize = 256 * 1024;
-pub(crate) static JOURNAL_STATE_MEMORY: MetadataBudget = MetadataBudget::tracked(DEFAULT_JOURNAL_STATE_BYTES - JOURNAL_WRITEBACK_HEADROOM, &crate::metadata_budget::FILESYSTEM_ADMISSION);
-pub(crate) static JOURNAL_WRITEBACK_MEMORY: MetadataBudget = MetadataBudget::tracked(JOURNAL_WRITEBACK_HEADROOM, &crate::metadata_budget::FILESYSTEM_ADMISSION);
-
-pub(crate) fn writeback_reserve_in_use() -> bool { JOURNAL_WRITEBACK_MEMORY.usage().0 != 0 }
-
-#[cfg(test)]
-pub(crate) struct JournalBudgetGuard(usize);
-
-#[cfg(test)]
-pub(crate) fn test_budget(limit: usize) -> JournalBudgetGuard {
-    let previous = JOURNAL_STATE_MEMORY.usage().1;
-    JOURNAL_STATE_MEMORY.set_limit(limit).unwrap();
-    JournalBudgetGuard(previous)
-}
-
-#[cfg(test)]
-impl Drop for JournalBudgetGuard {
-    fn drop(&mut self) { JOURNAL_STATE_MEMORY.set_limit(self.0).unwrap(); }
-}
-
 pub(crate) trait MapMemory {
     fn heap_bytes(&self) -> Result<usize, Errno>;
 }
@@ -132,17 +110,8 @@ impl<Key, Value> PreparedEntry<Key, Value> {
             .and_then(|bytes| bytes.checked_mul(2)).ok_or(Errno::ENOMEM)
     }
 
-    pub(crate) fn reserve(heap_bytes: usize) -> Result<MetadataReservation<'static>, Errno> {
-        if writeback_reserve_in_use() { return Err(Errno::ENOMEM); }
-        Self::reserve_in(&JOURNAL_STATE_MEMORY, heap_bytes)
-    }
-
     pub(crate) fn reserve_in(budget: &'static MetadataBudget, heap_bytes: usize) -> Result<MetadataReservation<'static>, Errno> {
         budget.reserve(Self::memory_bytes(heap_bytes)?)
-    }
-
-    pub(crate) fn reserve_writeback(heap_bytes: usize) -> Result<MetadataReservation<'static>, Errno> {
-        Self::reserve(heap_bytes).or_else(|_| JOURNAL_WRITEBACK_MEMORY.reserve(Self::memory_bytes(heap_bytes)?))
     }
 
     pub(crate) fn key(&self) -> &Key { &self.0.key }
@@ -161,22 +130,6 @@ impl<Key, Value> PreparedEntry<Key, Value> {
 }
 
 impl<Key: MapMemory, Value: MapMemory> PreparedEntry<Key, Value> {
-    pub(crate) fn new(key: Key, value: Value) -> Result<Self, Errno> {
-        let heap = key.heap_bytes()?.checked_add(value.heap_bytes()?).ok_or(Errno::ENOMEM)?;
-        Self::new_reserved(key, value, Self::reserve(heap)?)
-    }
-
-    pub(crate) fn new_writeback(key: Key, value: Value) -> Result<Self, Errno> {
-        let heap = key.heap_bytes()?.checked_add(value.heap_bytes()?).ok_or(Errno::ENOMEM)?;
-        Self::new_reserved(key, value, Self::reserve_writeback(heap)?)
-    }
-
-    pub(crate) fn new_reserved(key: Key, value: Value, reservation: MetadataReservation<'static>) -> Result<Self, Errno> {
-        if !core::ptr::eq(reservation.budget(), &JOURNAL_STATE_MEMORY)
-            && !core::ptr::eq(reservation.budget(), &JOURNAL_WRITEBACK_MEMORY) { return Err(Errno::EIO); }
-        Self::new_reserved_in(reservation.budget(), key, value, reservation)
-    }
-
     pub(crate) fn new_reserved_in(budget: &'static MetadataBudget, key: Key, value: Value, mut reservation: MetadataReservation<'static>) -> Result<Self, Errno> {
         if !core::ptr::eq(reservation.budget(), budget) { return Err(Errno::EIO); }
         let heap = key.heap_bytes()?.checked_add(value.heap_bytes()?).ok_or(Errno::ENOMEM)?;
@@ -416,13 +369,6 @@ impl<Key: Ord, Value> PreparedMap<Key, Value> {
         Ok(None)
     }
 
-    pub(crate) fn try_clone_io(&self) -> Result<Self, Errno>
-    where Key: Copy + MapMemory, Value: Copy + MapMemory {
-        let mut cloned = Self::new();
-        for (key, value) in self { cloned.try_insert_io(*key, *value)?; }
-        Ok(cloned)
-    }
-
     pub(crate) fn into_pairs(self) -> MapIntoIter<Key, Value> { MapIntoIter { map: self } }
 
     #[cfg(test)]
@@ -623,12 +569,27 @@ impl<Key: Ord, Value> ExactSizeIterator for MapIntoIter<Key, Value> {}
 
 #[cfg(test)]
 impl<Key: Ord + Copy + MapMemory, Value: Copy + MapMemory> Clone for PreparedMap<Key, Value> {
-    fn clone(&self) -> Self { self.try_clone_io().unwrap() }
+    fn clone(&self) -> Self {
+        let mut cloned = Self::new();
+        for (key, value) in self { cloned.insert(*key, *value); }
+        cloned
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn budget() -> &'static MetadataBudget {
+        Box::leak(Box::new(MetadataBudget::new(32 * 1024 * 1024)))
+    }
+
+    fn entry<Key: MapMemory, Value: MapMemory>(
+        budget: &'static MetadataBudget, key: Key, value: Value,
+    ) -> Result<PreparedEntry<Key, Value>, Errno> {
+        let reservation = PreparedEntry::<Key, Value>::reserve_in(budget, 0)?;
+        PreparedEntry::new_reserved_in(budget, key, value, reservation)
+    }
 
     #[test]
     fn prepared_slot_owns_allocation_before_value_and_finishes_at_full_allowance() {
@@ -697,6 +658,7 @@ mod tests {
 
     #[test]
     fn detached_nodes_keep_leaf_heights_and_avl_balance_when_transferred() {
+        let budget = budget();
         fn validate(root: &Link<u64, u64>) -> u8 {
             let Some(node) = root else { return 0; };
             let left = validate(&node.left);
@@ -766,6 +728,7 @@ mod tests {
 
     #[test]
     fn insertion_pruning_ranges_and_successors_match_a_standard_map() {
+        let budget = budget();
         let mut actual = PreparedMap::default();
         let mut expected = BTreeMap::new();
         let mut random = 0x72fb_4c23u32;
@@ -774,7 +737,7 @@ mod tests {
             random ^= random >> 17;
             random ^= random << 5;
             let key = random % 512;
-            let prior = actual.insert_prepared(PreparedEntry::new(key, step).unwrap());
+            let prior = actual.insert_prepared(entry(budget, key, step).unwrap());
             assert_eq!(prior.as_ref().map(|entry| *entry.value()), expected.insert(key, step));
             if step % 131 == 0 {
                 actual.retain(|key, value| { *value += 1; key % 7 != 0 });
@@ -800,28 +763,30 @@ mod tests {
 
     #[test]
     fn mutable_lookup_and_predecessors_cover_scalar_boundaries_without_new_credit() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
+        let budget = budget();
+        let baseline = budget.usage().0;
         let mut map = PreparedMap::default();
         for key in [0, 9, u32::MAX] {
-            map.insert_prepared(PreparedEntry::new(key, key).unwrap());
+            map.insert_prepared(entry(budget, key, key).unwrap());
         }
-        let used = JOURNAL_STATE_MEMORY.usage().0;
+        let used = budget.usage().0;
         {
-            let _limit = test_budget(used);
+            budget.set_limit(used).unwrap();
             *map.get_mut(&9).unwrap() = 27;
             assert_eq!(map.get_mut(&8), None);
             assert_eq!(map.at_or_before(&8), Some((&0, &0)));
             assert_eq!(map.at_or_before(&9), Some((&9, &27)));
             assert_eq!(map.at_or_before(&u32::MAX), Some((&u32::MAX, &u32::MAX)));
             assert_eq!(map.last_key_value(), Some((&u32::MAX, &u32::MAX)));
-            assert_eq!(JOURNAL_STATE_MEMORY.usage().0, used);
+            assert_eq!(budget.usage().0, used);
         }
         drop(map);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
+        assert_eq!(budget.usage().0, baseline);
     }
 
     #[test]
     fn removal_and_mutable_visits_match_a_standard_map_without_allocating() {
+        let budget = budget();
         let mut actual = PreparedMap::default();
         let mut expected = BTreeMap::new();
         let mut random = 0x72fb_4c23u32;
@@ -834,7 +799,7 @@ mod tests {
                 let removed = actual.remove_entry(&key);
                 assert_eq!(removed.as_ref().map(|entry| *entry.value()), expected.remove(&key));
             } else {
-                actual.insert_prepared(PreparedEntry::new(key, step).unwrap());
+                actual.insert_prepared(entry(budget, key, step).unwrap());
                 expected.insert(key, step);
             }
             if step % 131 == 0 {
@@ -852,14 +817,14 @@ mod tests {
             assert_eq!(verify(&actual.root, None, None).0, actual.len());
         }
         assert!(actual.is_empty());
-        assert!(matches!(PreparedEntry::new(1u32, 2u32), Err(Errno::ENOMEM)));
+        assert!(matches!(entry(budget, 1u32, 2u32), Err(Errno::ENOMEM)));
     }
 
     #[test]
     fn caller_budget_is_checked_and_removed_values_keep_their_credit() {
+        let budget = budget();
         static BUDGET: MetadataBudget = MetadataBudget::new(4096);
         static OTHER: MetadataBudget = MetadataBudget::new(4096);
-        let journal_usage = JOURNAL_STATE_MEMORY.usage();
         let bytes = PreparedEntry::<u64, Vec<u8>>::memory_bytes(16).unwrap();
         let reservation = PreparedEntry::<u64, Vec<u8>>::reserve_in(&BUDGET, 16).unwrap();
         assert!(matches!(PreparedEntry::new_reserved_in(&OTHER, 1u64, Vec::<u8>::new(), reservation), Err(Errno::EIO)));
@@ -877,21 +842,21 @@ mod tests {
         drop(value);
         drop(credit);
         assert_eq!(BUDGET.usage().0, 0);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage(), journal_usage);
     }
 
     #[test]
     fn borrowed_iterator_clones_do_not_clone_values_or_allocate() {
+        let budget = budget();
         struct Owner(u32);
         impl MapMemory for Owner {
             fn heap_bytes(&self) -> Result<usize, Errno> { Ok(0) }
         }
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
+        let baseline = budget.usage().0;
         let mut map = PreparedMap::default();
-        for key in 0..32 { map.insert_prepared(PreparedEntry::new(key, Owner(key)).unwrap()); }
-        let retained = JOURNAL_STATE_MEMORY.usage().0;
+        for key in 0..32 { map.insert_prepared(entry(budget, key, Owner(key)).unwrap()); }
+        let retained = budget.usage().0;
         {
-            let _limit = test_budget(retained);
+            budget.set_limit(retained).unwrap();
             let mut first = map.values();
             assert_eq!(first.next().unwrap().0, 0);
             let mut second = first.clone();
@@ -900,110 +865,98 @@ mod tests {
             assert_eq!(second.next().unwrap().0, 1);
             assert_eq!(second.count(), 30);
             assert_eq!(first.count(), 30);
-            assert_eq!(JOURNAL_STATE_MEMORY.usage().0, retained);
+            assert_eq!(budget.usage().0, retained);
         }
         drop(map);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
+        assert_eq!(budget.usage().0, baseline);
     }
 
     #[test]
     fn failed_preparation_leaves_existing_entries_unchanged() {
+        let budget = budget();
         let mut actual = PreparedMap::default();
-        actual.insert_prepared(PreparedEntry::new(1, 7).unwrap());
+        actual.insert_prepared(entry(budget, 1, 7).unwrap());
         fail_after_allocations(0);
-        assert!(matches!(PreparedEntry::new(2, 8), Err(Errno::ENOMEM)));
+        assert!(matches!(entry(budget, 2, 8), Err(Errno::ENOMEM)));
         assert_eq!(actual.get(&1), Some(&7));
         assert!(!actual.contains_key(&2));
-        actual.insert_prepared(PreparedEntry::new(2, 8).unwrap());
+        actual.insert_prepared(entry(budget, 2, 8).unwrap());
         assert_eq!(actual.len(), 2);
     }
 
     #[test]
     fn byte_credits_follow_replacement_ownership_until_the_retired_entry_drops() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
+        let budget = budget();
+        let baseline = budget.usage().0;
         let mut key = Vec::with_capacity(256);
         key.extend_from_slice(b"key");
         let mut value = Vec::with_capacity(512);
         value.extend_from_slice(b"old");
         let old_bytes = PreparedEntry::<Vec<u8>, Vec<u8>>::memory_bytes(key.capacity() + value.capacity()).unwrap();
-        let entry = PreparedEntry::new(key, value).unwrap();
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + old_bytes);
+        let old = entry(budget, key, value).unwrap();
+        assert_eq!(budget.usage().0, baseline + old_bytes);
         let mut map = PreparedMap::default();
-        map.insert_prepared(entry);
+        map.insert_prepared(old);
         let key = b"key".to_vec();
         let value = b"new".to_vec();
         let new_bytes = PreparedEntry::<Vec<u8>, Vec<u8>>::memory_bytes(key.capacity() + value.capacity()).unwrap();
-        let retired = map.insert_prepared(PreparedEntry::new(key, value).unwrap()).unwrap();
+        let retired = map.insert_prepared(entry(budget, key, value).unwrap()).unwrap();
         assert_eq!(retired.value(), b"old");
         assert_eq!(map.len(), 1);
         assert_eq!(map.get(&b"key".to_vec()).unwrap(), b"new");
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + old_bytes + new_bytes);
+        assert_eq!(budget.usage().0, baseline + old_bytes + new_bytes);
         drop(retired);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + new_bytes);
+        assert_eq!(budget.usage().0, baseline + new_bytes);
         map.clear();
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
+        assert_eq!(budget.usage().0, baseline);
     }
 
     #[test]
     fn aggregate_admission_precedes_node_allocation_and_preserves_existing_entries() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
+        let budget = budget();
+        let baseline = budget.usage().0;
         let bytes = PreparedEntry::<u64, u64>::memory_bytes(0).unwrap();
-        let _budget = test_budget(baseline + bytes);
+        budget.set_limit(baseline + bytes).unwrap();
         let mut map = PreparedMap::default();
-        map.insert_prepared(PreparedEntry::new(1u64, 7u64).unwrap());
+        map.insert_prepared(entry(budget, 1u64, 7u64).unwrap());
         fail_after_allocations(0);
-        assert!(matches!(PreparedEntry::new(2u64, 8u64), Err(Errno::ENOMEM)));
+        assert!(matches!(entry(budget, 2u64, 8u64), Err(Errno::ENOMEM)));
         assert_eq!(map.get(&1), Some(&7));
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + bytes);
+        assert_eq!(budget.usage().0, baseline + bytes);
         map.clear();
-        assert!(matches!(PreparedEntry::new(2u64, 8u64), Err(Errno::ENOMEM)));
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
-        map.insert_prepared(PreparedEntry::new(2u64, 8u64).unwrap());
+        assert!(matches!(entry(budget, 2u64, 8u64), Err(Errno::ENOMEM)));
+        assert_eq!(budget.usage().0, baseline);
+        map.insert_prepared(entry(budget, 2u64, 8u64).unwrap());
         assert_eq!(map.get(&2), Some(&8));
     }
 
     #[test]
     fn pruning_releases_only_removed_nodes_and_admitted_heap_capacity() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
+        let budget = budget();
+        let baseline = budget.usage().0;
         let mut map = PreparedMap::default();
         let bytes = PreparedEntry::<u64, Vec<u8>>::memory_bytes(16).unwrap();
         for key in 0u64..64 {
             let mut value = Vec::with_capacity(16);
             value.push(key as u8);
-            map.insert_prepared(PreparedEntry::new(key, value).unwrap());
+            map.insert_prepared(entry(budget, key, value).unwrap());
         }
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + 64 * bytes);
+        assert_eq!(budget.usage().0, baseline + 64 * bytes);
         map.retain(|key, _| key % 4 == 0);
         assert_eq!(map.len(), 16);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline + 16 * bytes);
+        assert_eq!(budget.usage().0, baseline + 16 * bytes);
         drop(map);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
+        assert_eq!(budget.usage().0, baseline);
     }
 
     #[test]
     fn byte_overflow_and_failed_allocation_do_not_leak_admission() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
-        assert!(matches!(PreparedEntry::<u64, u64>::reserve(usize::MAX), Err(Errno::ENOMEM)));
+        let budget = budget();
+        let baseline = budget.usage().0;
+        assert!(matches!(PreparedEntry::<u64, u64>::reserve_in(budget, usize::MAX), Err(Errno::ENOMEM)));
         fail_after_allocations(0);
-        assert!(matches!(PreparedEntry::new(1u64, 2u64), Err(Errno::ENOMEM)));
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
+        assert!(matches!(entry(budget, 1u64, 2u64), Err(Errno::ENOMEM)));
+        assert_eq!(budget.usage().0, baseline);
     }
 
-    #[test]
-    fn pressure_and_limit_changes_observe_prepared_as_well_as_published_nodes() {
-        let baseline = JOURNAL_STATE_MEMORY.usage().0;
-        let bytes = PreparedEntry::<u64, u64>::memory_bytes(0).unwrap();
-        let _budget = test_budget(baseline + 4 * bytes);
-        let first = PreparedEntry::new(1u64, 1u64).unwrap();
-        assert!(!crate::rootfs::journal_state_memory_pressure());
-        let second = PreparedEntry::new(2u64, 2u64).unwrap();
-        assert!(crate::rootfs::journal_state_memory_pressure());
-        let before = JOURNAL_STATE_MEMORY.usage();
-        assert_eq!(JOURNAL_STATE_MEMORY.set_limit(before.0 - 1), Err(Errno::ENOMEM));
-        assert_eq!(JOURNAL_STATE_MEMORY.usage(), before);
-        drop(second);
-        assert!(!crate::rootfs::journal_state_memory_pressure());
-        drop(first);
-        assert_eq!(JOURNAL_STATE_MEMORY.usage().0, baseline);
-    }
 }

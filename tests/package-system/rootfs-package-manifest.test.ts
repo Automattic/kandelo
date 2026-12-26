@@ -17,7 +17,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 // Read through the module that writes the image: it is the reader that sees
-// the deferred files an image describes in its in-body `SDEF` section.
+// the deferred files an image describes.
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import {
   EXPERIMENTAL_TERMINAL_SESSION_PATH,

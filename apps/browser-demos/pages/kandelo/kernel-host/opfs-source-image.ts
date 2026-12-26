@@ -1,12 +1,10 @@
 import { Decompress } from "fzstd";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
-import { stageSourceImageFile, UnprovenImageCodecCleanupError } from "./persistent-image-codec";
-import type { ImageCodecOptions } from "./persistent-image-codec";
+import { stageSourceImageFile, UnprovenStagingError, type ImageStagerOptions } from "./image-stager";
 import type { ImageIntegrity } from "../../../../../host/src/vfs/image-integrity";
 import { identityEncodedContentLength } from "../../../../../web-libs/kandelo-session/src/sized-download";
 import type { ImageDecompressionProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host";
-import { referenceOpfsFile, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 
 const CHUNK_BYTES = 1024 * 1024;
 export const MAX_STAGED_VFS_IMAGE_BYTES = 64 * 1024 * 1024 * 1024;
@@ -20,8 +18,8 @@ function assertSourceStagingAvailable(): void {
   if (sourceStagingQuarantined) throw sourceQuarantineError();
 }
 
-function sourceQuarantineError(): UnprovenImageCodecCleanupError {
-  const error = new UnprovenImageCodecCleanupError(new Error("Source staging ownership is quarantined until page close"));
+function sourceQuarantineError(): UnprovenStagingError {
+  const error = new UnprovenStagingError(new Error("Source staging ownership is quarantined until page close"));
   error.message = "Source staging ownership is quarantined until page close";
   return error;
 }
@@ -223,7 +221,6 @@ async function* decodeZstdToSource(
 
 export interface StagedSourceImage {
   file: FileSystemFileHandle;
-  reference: OpfsFileReference;
   integrity: ImageIntegrity;
   remove(): Promise<void>;
   /**
@@ -231,7 +228,6 @@ export interface StagedSourceImage {
    * this source.
    */
   moveTo(directory: FileSystemDirectoryHandle, name: string): Promise<void>;
-  retain(): void;
 }
 
 export interface VfsSourceIdentity {
@@ -245,7 +241,7 @@ export async function stageRawVfsSourceImage(
   stagingDirectory?: FileSystemDirectoryHandle,
   sourceIdentity?: VfsSourceIdentity,
   onDecompressionProgress?: (progress: ImageDecompressionProgress) => void,
-  options: ImageCodecOptions = {},
+  options: ImageStagerOptions = {},
 ): Promise<StagedSourceImage> {
   assertSourceStagingAvailable();
   if (sourceIdentity !== undefined && (
@@ -332,19 +328,16 @@ export async function stageRawVfsSourceImage(
       await release();
       throw error;
     }
-    let retained = false;
     let stagingDispatched = false;
     let gone = false;
     const remove = async () => {
       if (gone) return;
-      if (retained) throw sourceQuarantineError();
       // Failed deletion does not retire this source's ownership.
       await directory.removeEntry(name);
       gone = true;
       await release();
     };
     const moveTo = async (target: FileSystemDirectoryHandle, targetName: string) => {
-      if (retained) throw sourceQuarantineError();
       // Not in TypeScript's DOM types. Every engine that has the synchronous
       // handles this staging file was written with has it too.
       const movable = file as FileSystemFileHandle & {
@@ -395,10 +388,9 @@ export async function stageRawVfsSourceImage(
       if (staged.length !== length) throw new Error("Source staging worker returned a different byte length");
       onProgress(sourceLength, sourceLength);
       if (compressed) onDecompressionProgress?.({ completed: length, total: length, status: "complete" });
-      return { file, reference: await referenceOpfsFile(file), integrity: { length, imageSha256: staged.imageSha256 }, remove, moveTo,
-        retain: () => { retained = true; sourceStagingQuarantined = true; } };
+      return { file, integrity: { length, imageSha256: staged.imageSha256 }, remove, moveTo };
     } catch (error) {
-      if (stagingDispatched && error instanceof UnprovenImageCodecCleanupError) { retained = true; sourceStagingQuarantined = true; }
+      if (stagingDispatched && error instanceof UnprovenStagingError) sourceStagingQuarantined = true;
       else await remove().catch(() => {});
       throw error;
     }
