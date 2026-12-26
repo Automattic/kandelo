@@ -13,6 +13,9 @@
 //! | A published output, `outbox/<name>` | a streamed output's `user.kandelo.end`, once (see `outputs::set_end`) |
 //! | The mount root, `inbox/`, `work/`, `outbox/`, device nodes | nothing |
 //!
+//! A work session file or FIFO has a `user.kandelo.id` from the first time it
+//! is read, and keeps it when it is published (see `outputs::takes_id`).
+//!
 //! Published outputs are otherwise frozen. Linux permits `user.`
 //! attributes only on regular files and directories; this filesystem also
 //! allows them on FIFOs, a documented difference from Linux that POSIX, which

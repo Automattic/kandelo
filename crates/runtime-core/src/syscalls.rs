@@ -4051,7 +4051,7 @@ fn fs_lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
 /// accurate atime/mtime/ctime. One host clock read per mutating syscall; both
 /// in-kernel filesystem cores stay host-free.
 /// Unix time in milliseconds, for exchange IDs.
-fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
+pub(crate) fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
     let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
     let sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
     let nsec = u64::try_from(nsec).map_err(|_| Errno::EINVAL)?;
@@ -65894,6 +65894,55 @@ impl HostIO for RelSymlinkMock {
             assert_eq!(sys_rename(&mut proc, &mut host, &again, published), Err(Errno::EEXIST));
             sys_unlink(&mut proc, &mut host, published).unwrap();
             assert!(batches::take_notifications().contains(&Notification::OutputWithdrawn { output }));
+            sys_close(&mut proc, &mut host, session).unwrap();
+        }
+
+        /// The host may take an output and release it before the publisher's
+        /// next call, so its ID has to be readable before the rename.
+        #[test]
+        fn a_publisher_knows_the_output_id_before_the_host_can_release_it() {
+            use crate::exchange::batches::{self, Notification};
+            use crate::xattr::{sys_getxattr, sys_removexattr, XattrTarget};
+            let _batches = batches::tests::TestGuard::acquire();
+            let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+            let mut proc = Process::new(7);
+            set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
+            let mut host = MockHostIO::new();
+            let (session, dir) = open_session(&mut proc, &mut host);
+            crate::exchange::device::set_outputs_accepting(true);
+            let id_of = |proc: &mut Process, host: &mut MockHostIO, path: &[u8]| {
+                let mut id = [0u8; 36];
+                sys_getxattr(proc, host, XattrTarget::Path { path, follow: true }, b"user.kandelo.id", &mut id).map(|_| id)
+            };
+            let mut seen = Vec::new();
+            for name in [&b"file"[..], b"stream"] {
+                let staged = join(&dir, name);
+                if name == b"stream" {
+                    sys_mkfifo(&mut proc, &mut host, &staged, 0o600).unwrap();
+                } else {
+                    let fd = sys_open(&mut proc, &mut host, &staged, O_WRONLY | O_CREAT, 0o644).unwrap();
+                    sys_close(&mut proc, &mut host, fd).unwrap();
+                }
+                let id = id_of(&mut proc, &mut host, &staged).unwrap();
+                assert_eq!(id_of(&mut proc, &mut host, &staged), Ok(id), "the ID stays");
+                assert_eq!(
+                    sys_removexattr(&mut proc, &mut host, XattrTarget::Path { path: &staged, follow: true }, b"user.kandelo.id"),
+                    Err(Errno::EPERM),
+                );
+                let published = join(b"/run/kandelo/exchange/outbox", name);
+                sys_rename(&mut proc, &mut host, &staged, &published).unwrap();
+                let notes = batches::take_notifications();
+                let Some(Notification::OutputPublished { output, .. }) = notes.last() else {
+                    panic!("no publication in {notes:?}");
+                };
+                assert_eq!(crate::exchange::ids::format(output), id);
+                assert_eq!(id_of(&mut proc, &mut host, &published), Ok(id));
+                crate::exchange::outputs::release_output(output).unwrap();
+                assert!(!seen.contains(&id));
+                seen.push(id);
+            }
+            // Only what can be published has an ID here.
+            assert_eq!(id_of(&mut proc, &mut host, &dir), Err(Errno::ENODATA));
             sys_close(&mut proc, &mut host, session).unwrap();
         }
 

@@ -72,10 +72,10 @@ static inline int kx_session_open(char *path, size_t path_size)
 }
 
 /* Publish `staged`, a regular file or FIFO in a session, as outbox/<name>:
- * the rename is atomic, the output is then frozen and gets its own ID,
- * written to `id` (KX_ID_SIZE bytes) when `id` is not NULL. Fails with
- * ENXIO when no host takes outputs, EBUSY while the file is open, EEXIST
- * for a name already published. */
+ * the rename is atomic and freezes the output. Its ID is written to `id`
+ * (KX_ID_SIZE bytes) when `id` is not NULL. Fails with ENXIO when no host
+ * takes outputs, EBUSY while the file is open, EEXIST for a name already
+ * published. */
 static inline int kx_publish(const char *staged, const char *name, char *id)
 {
 	char target[512];
@@ -88,12 +88,14 @@ static inline int kx_publish(const char *staged, const char *name, char *id)
 		errno = ENAMETOOLONG;
 		return -1;
 	}
-	if (rename(staged, target) != 0) return -1;
-	if (!id) return 0;
-	n = getxattr(target, KX_XATTR_ID, id, KX_ID_SIZE - 1);
-	if (n < 0) return -1;
-	id[n] = '\0';
-	return 0;
+	/* The rename comes last: the host may take the output and remove it
+	 * before the next call, so nothing after it could still find the file. */
+	if (id) {
+		n = getxattr(staged, KX_XATTR_ID, id, KX_ID_SIZE - 1);
+		if (n < 0) return -1;
+		id[n] = '\0';
+	}
+	return rename(staged, target);
 }
 
 /* Declare how a published stream ended, before closing it: complete, or

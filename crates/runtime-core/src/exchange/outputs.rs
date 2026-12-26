@@ -15,8 +15,11 @@
 //! - fewer than 64 outputs await the host, and fewer than 8 of them are
 //!   unfinished streams (ENOSPC).
 //!
-//! On success the output is frozen, gets its exchange ID, and is announced
-//! to the host. A guest may still unlink it, which withdraws it. A streamed
+//! On success the output is frozen and announced to the host under its
+//! exchange ID. A staged file gets that ID when a program first reads it
+//! ([`takes_id`]), or else here. A publisher that wants the ID reads it before
+//! the rename: the host may release an output before the publisher's next
+//! call, and then no name leads to it any more. A guest may still unlink it, which withdraws it. A streamed
 //! output's one permitted change is `user.kandelo.end` ([`set_end`]), which
 //! declares how the stream ended and seals it against further writes.
 
@@ -26,7 +29,7 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG};
-use wasm_posix_shared::Errno;
+use wasm_posix_shared::{Errno, WasmStat};
 
 use super::batches::{self, Notification};
 use super::{device, ids};
@@ -113,7 +116,10 @@ pub fn publish(old: &[u8], new: &[u8], now_ms: u64) -> Result<(), Errno> {
     if crate::tmpfs::dir_entry_count(OUTBOX)? >= MAX_STORED_OUTPUTS {
         return Err(Errno::ENOSPC);
     }
-    let output = batches::issue_id(now_ms)?;
+    let output = match output_id(old) {
+        Some(id) => id,
+        None => batches::issue_id(now_ms)?,
+    };
     let prepared_fifo = if stream_pipe.is_some() {
         Some(unsafe { crate::fifo::global_fifo_table() }.prepare_rename(old, new)?)
     } else { None };
@@ -141,6 +147,14 @@ pub fn publish(old: &[u8], new: &[u8], now_ms: u64) -> Result<(), Errno> {
         derived_from,
     });
     Ok(())
+}
+
+/// Whether a program reading `name` at `path`, where it is not set, gives the
+/// file its output ID: it is staged and of a kind that can be published.
+pub fn takes_id(path: &[u8], stat: &WasmStat, name: &[u8]) -> bool {
+    name == ID_NAME
+        && super::xattr::area(path) == super::xattr::Area::Session
+        && matches!(stat.st_mode & S_IFMT, S_IFREG | S_IFIFO)
 }
 
 /// The output's ID, read before its name goes (an unlink withdraws it).
