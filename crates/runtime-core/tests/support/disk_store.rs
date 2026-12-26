@@ -2,7 +2,7 @@
 //! last before the power goes.
 #![allow(dead_code)]
 use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
+use runtime_core::saved_computer::{DiskHost, FileHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
 use std::collections::BTreeMap;
 use std::format;
 use std::println;
@@ -218,7 +218,7 @@ impl Store {
     }
 }
 
-impl DiskHost for Store {
+impl FileHost for Store {
     fn open(&self, request: u32, name: &[u8], create: bool) {
         let name = String::from_utf8(name.to_vec()).unwrap();
         self.state().asked.push((request, Ask::Open(name, create)));
@@ -228,9 +228,6 @@ impl DiskHost for Store {
     }
     fn list(&self, request: u32) {
         self.state().asked.push((request, Ask::List));
-    }
-    fn load_image(&self, request: u32) {
-        self.state().asked.push((request, Ask::LoadImage));
     }
     fn len(&self, handle: u32) -> Result<u64, Errno> {
         Ok(self.state().file(handle)?.lock().unwrap().live.len() as u64)
@@ -271,6 +268,15 @@ impl DiskHost for Store {
         state.flushed_names = state.names.clone();
         Ok(())
     }
+    fn note(&self, _note: Note, text: &str) {
+        println!("{text}");
+    }
+}
+
+impl DiskHost for Store {
+    fn load_image(&self, request: u32) {
+        self.state().asked.push((request, Ask::LoadImage));
+    }
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
         reader(&self.state().image)(ByteReq::Image { offset }, bytes)
     }
@@ -283,9 +289,6 @@ impl DiskHost for Store {
     }
     fn fence_mappings(&self) -> Result<(), Errno> {
         Ok(())
-    }
-    fn note(&self, _note: Note, text: &str) {
-        println!("{text}");
     }
     fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
         self.state().done.push((operation, result));

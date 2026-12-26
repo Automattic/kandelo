@@ -3460,7 +3460,9 @@ pub mod abi {
     ///     order they change (`disk_contract`).
     /// 110: the kernel handles the older journals of saved computers too; storage
     ///     slots are gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 110;
+    /// 111: the image module checks saved computers itself;
+    ///     `kernel_overlay_activation_codec` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 111;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

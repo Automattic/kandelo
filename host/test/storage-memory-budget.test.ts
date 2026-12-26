@@ -4,8 +4,11 @@ import { decodeInspectionResourceLimits } from "../src/vfs/rootfs-inspection";
 import { selectRootfsHostMetadataBytes } from "../src/runtime-memory-profile";
 import { StorageMemoryBudget, StorageMetadataMap, STORAGE_ENTRY_BYTES, storageEntryBytes, validateStorageMemoryUsage } from "../src/vfs/storage-memory-budget";
 import { selectImageBinding, validateImageBindingState, UnprovenImageFreshnessError, type ImageBindingIdentity } from "../src/vfs/image-binding-state";
-import { nativeOverlayControlCall } from "./fixtures/native-overlay-activation";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ERRNO } from "../src/generated/abi";
+
+const images = KandeloImageFs.create();
+const imagePolicy = (operation: number, input: Uint8Array) => images.imagePolicyCall(operation, input);
 
 function bindingIdentity(generation: number, label: string, initialized = true, version = 6): ImageBindingIdentity {
   return { generation, digest: label, content: label, initialized, version };
@@ -17,47 +20,47 @@ describe("persistent active image binding selection", () => {
 
   it("does not make a prepared replacement authoritative before primary commit", async () => {
     const prepared = { phase: "prepared" as const, source, target };
-    expect(await selectImageBinding(nativeOverlayControlCall, source, prepared)).toEqual({ choice: "source", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, null, prepared)).toEqual({ choice: "source", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, target, prepared)).toEqual({ choice: "target", repair: true });
-    await expect(selectImageBinding(nativeOverlayControlCall, bindingIdentity(3, "different source"), prepared)).rejects.toThrow(UnprovenImageFreshnessError);
+    expect(await selectImageBinding(imagePolicy, source, prepared)).toEqual({ choice: "source", repair: true });
+    expect(await selectImageBinding(imagePolicy, null, prepared)).toEqual({ choice: "source", repair: true });
+    expect(await selectImageBinding(imagePolicy, target, prepared)).toEqual({ choice: "target", repair: true });
+    await expect(selectImageBinding(imagePolicy, bindingIdentity(3, "different source"), prepared)).rejects.toThrow(UnprovenImageFreshnessError);
   });
 
   it("uses the active current pair rather than an older intact primary", async () => {
     const active = { phase: "active" as const, target };
-    expect(await selectImageBinding(nativeOverlayControlCall, source, active)).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, null, active)).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, target, active)).toEqual({ choice: "target", repair: false });
-    await expect(selectImageBinding(nativeOverlayControlCall, bindingIdentity(4, "ambiguous target"), active)).rejects.toThrow(UnprovenImageFreshnessError);
+    expect(await selectImageBinding(imagePolicy, source, active)).toEqual({ choice: "target", repair: true });
+    expect(await selectImageBinding(imagePolicy, null, active)).toEqual({ choice: "target", repair: true });
+    expect(await selectImageBinding(imagePolicy, target, active)).toEqual({ choice: "target", repair: false });
+    await expect(selectImageBinding(imagePolicy, bindingIdentity(4, "ambiguous target"), active)).rejects.toThrow(UnprovenImageFreshnessError);
   });
 
   it("repairs a missing binding and does not regress a newer committed primary", async () => {
     const latest = bindingIdentity(5, "latest");
-    expect(await selectImageBinding(nativeOverlayControlCall, null, null)).toEqual({ choice: "empty", repair: false });
-    expect(await selectImageBinding(nativeOverlayControlCall, latest, null)).toEqual({ choice: "primary", repair: true });
+    expect(await selectImageBinding(imagePolicy, null, null)).toEqual({ choice: "empty", repair: false });
+    expect(await selectImageBinding(imagePolicy, latest, null)).toEqual({ choice: "primary", repair: true });
     for (const binding of [{ phase: "active" as const, target }, { phase: "prepared" as const, source, target }]) {
-      expect(await selectImageBinding(nativeOverlayControlCall, latest, binding)).toEqual({ choice: "primary", repair: true });
+      expect(await selectImageBinding(imagePolicy, latest, binding)).toEqual({ choice: "primary", repair: true });
     }
   });
 
   it("admits same-pair initialization without confusing it with a new image", async () => {
     const pending = bindingIdentity(0, "uninitialized", false);
     const ready = { ...bindingIdentity(0, "initialized"), content: pending.content };
-    await validateImageBindingState(nativeOverlayControlCall, { phase: "prepared", source: pending, target: ready });
-    expect(await selectImageBinding(nativeOverlayControlCall, pending, { phase: "active", target: ready })).toEqual({ choice: "target", repair: true });
-    expect(await selectImageBinding(nativeOverlayControlCall, ready, { phase: "active", target: pending })).toEqual({ choice: "primary", repair: true });
+    await validateImageBindingState(imagePolicy, { phase: "prepared", source: pending, target: ready });
+    expect(await selectImageBinding(imagePolicy, pending, { phase: "active", target: ready })).toEqual({ choice: "target", repair: true });
+    expect(await selectImageBinding(imagePolicy, ready, { phase: "active", target: pending })).toEqual({ choice: "primary", repair: true });
   });
 
   it.each([1, 2, 3, 4, 5, 7])("refuses unsupported envelope version %s in every selection position", async version => {
     const unsupported = { ...source, version };
-    await expect(selectImageBinding(nativeOverlayControlCall, unsupported, null)).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, unsupported, { phase: "active", target })).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, null, { phase: "prepared", source: unsupported, target })).rejects.toThrow(UnprovenImageFreshnessError);
-    await expect(selectImageBinding(nativeOverlayControlCall, null, { phase: "active", target: unsupported })).rejects.toThrow(UnprovenImageFreshnessError);
+    await expect(selectImageBinding(imagePolicy, unsupported, null)).rejects.toThrow(UnprovenImageFreshnessError);
+    await expect(selectImageBinding(imagePolicy, unsupported, { phase: "active", target })).rejects.toThrow(UnprovenImageFreshnessError);
+    await expect(selectImageBinding(imagePolicy, null, { phase: "prepared", source: unsupported, target })).rejects.toThrow(UnprovenImageFreshnessError);
+    await expect(selectImageBinding(imagePolicy, null, { phase: "active", target: unsupported })).rejects.toThrow(UnprovenImageFreshnessError);
   });
 
   it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("refuses invalid generation %s", async generation => {
-    await expect(selectImageBinding(nativeOverlayControlCall, source, { phase: "active", target: { ...target, generation } })).rejects.toThrow(UnprovenImageFreshnessError);
+    await expect(selectImageBinding(imagePolicy, source, { phase: "active", target: { ...target, generation } })).rejects.toThrow(UnprovenImageFreshnessError);
   });
 
   it("refuses skipped generations, deinitialization and cross-image same-generation preparations", async () => {
@@ -67,7 +70,7 @@ describe("persistent active image binding selection", () => {
       { phase: "prepared" as const, source, target: { ...source, initialized: false } },
       { phase: "prepared" as const, source, target: bindingIdentity(source.generation, "different") },
       { phase: "active" as const, target: { ...target, version: 4 } },
-    ]) await expect(validateImageBindingState(nativeOverlayControlCall, invalid)).rejects.toThrow(UnprovenImageFreshnessError);
+    ]) await expect(validateImageBindingState(imagePolicy, invalid)).rejects.toThrow(UnprovenImageFreshnessError);
   });
 
   it("does not turn protocol or resource failures into image damage or fallback", async () => {
@@ -95,7 +98,7 @@ describe("persistent active image binding selection", () => {
     for (const value of [null, false, "6", "0", {}, 6n]) {
       for (const field of ["version", "generation"] as const) {
         const invalid = { ...target, [field]: value } as unknown as ImageBindingIdentity;
-        await expect(selectImageBinding(nativeOverlayControlCall, source, { phase: "active", target: invalid })).rejects.toThrow(UnprovenImageFreshnessError);
+        await expect(selectImageBinding(imagePolicy, source, { phase: "active", target: invalid })).rejects.toThrow(UnprovenImageFreshnessError);
       }
     }
   });

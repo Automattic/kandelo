@@ -4,7 +4,7 @@ import type { ImageCodecRequest, ImageCodecResponse } from "../../apps/browser-d
 const { write, control, memory } = vi.hoisted(() => ({ write: vi.fn(), control: vi.fn(), memory: vi.fn(() => 19) }));
 vi.mock("../src/vfs/opfs-file-reference", () => ({ openOpfsFileReference: async (file: unknown) => file }));
 vi.mock("../../images/vfs/lib/kandelo-image-fs", () => ({
-  KandeloImageFs: { createPositioned: () => ({ writePersistentImageTo: write, overlayActivationCodecCall: control, getMemoryPages: memory }) },
+  KandeloImageFs: { createPositioned: () => ({ writePersistentImageTo: write, imagePolicyCall: control, getMemoryPages: memory }) },
 }));
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); write.mockReset(); control.mockReset(); memory.mockReset().mockReturnValue(19); });
 

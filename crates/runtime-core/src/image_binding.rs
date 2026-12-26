@@ -1,8 +1,18 @@
 use wasm_posix_shared::Errno;
 
-use crate::overlay_activation::wire_integer;
-
 const INPUT_BYTES: usize = 64;
+
+/// An integer as JavaScript sends it, in an `f64`.
+fn wire_integer(bytes: &[u8], offset: usize) -> Result<u64, Errno> {
+    let bits = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+    if bits & 0x7fff_ffff_ffff_ffff == 0 { return Ok(0); }
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if bits >> 63 != 0 || !(0..=52).contains(&exponent) { return Err(Errno::EINVAL); }
+    let significand = (bits & 0x000f_ffff_ffff_ffff) | (1 << 52);
+    let shift = (52 - exponent) as u32;
+    if significand & ((1u64 << shift) - 1) != 0 { return Err(Errno::EINVAL); }
+    Ok(significand >> shift)
+}
 
 #[derive(Clone, Copy)]
 struct Identity {
@@ -87,7 +97,7 @@ impl Evidence {
     }
 }
 
-pub(crate) fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
+pub fn codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
     let evidence = Evidence::decode(input)?;
     match operation {
         19 => {

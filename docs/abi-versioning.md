@@ -4899,3 +4899,14 @@ are the fifteen `host_overlay_*` imports. `kernel_rootfs_export_image` and
 slot.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 111
+
+The positioned image module checks that a saved computer started from an image
+with `sm_saved_computer_check(digest words...)`, and reads its files through the
+same `host_disk_*` imports, `sm_disk_name` and `sm_disk_reply`. `sm_image_policy`
+replaces `sm_overlay_activation_codec` and keeps only its digest and
+image-binding operations. `kernel_overlay_activation_codec` is gone with the
+packed records it read.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

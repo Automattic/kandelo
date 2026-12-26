@@ -419,22 +419,6 @@ pub fn read_overlay_base_digest<S: OverlayStorage>(storage: &mut S) -> Result<[u
     journal_header_base_digest(&header)
 }
 
-pub(crate) fn journal_header_codec(operation: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
-    let digest;
-    let length = (HEADER_BYTES as u32).to_le_bytes();
-    let result = match operation {
-        11 if input == [0] => length.as_slice(),
-        12 => {
-            digest = journal_header_base_digest(input)?;
-            digest.as_slice()
-        },
-        _ => return Err(Errno::EINVAL),
-    };
-    if output.len() < result.len() { return Err(Errno::EINVAL); }
-    output[..result.len()].copy_from_slice(result);
-    Ok(result.len())
-}
-
 fn read_overlay_header<S: OverlayStorage>(
     storage: &mut S,
     base_digest: [u8; 32],
