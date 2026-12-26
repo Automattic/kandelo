@@ -13,6 +13,8 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 PIN = HERE.parents[1] / "packages/registry/node-core-source/package.toml"
 RUNNER = {"tools/test.py", "tools/utils.py", "tools/pseudo-tty.py"}
+SUPPLEMENTAL_DIRECTORIES = {PurePosixPath("test/parallel"), PurePosixPath("test/sequential"), PurePosixPath("test/es-module")}
+UPSTREAM_MARKER = "// kandelo-upstream: "
 
 
 def digest(path):
@@ -34,13 +36,23 @@ def prepare(archive, selection, output):
             raise ValueError(f"Unexpected fixture directory {directory}")
     staged_directories = set()
     supplemental = {}
+    # A Kandelo copy of an upstream test names its source and that source's
+    # hash, so a changed upstream test fails staging instead of leaving a
+    # stale copy in the survey.
+    copied_from = {}
     for case in shard["cases"]:
         if case.get("origin") != "kandelo":
             continue
         path = PurePosixPath(case["file"])
-        if path.parent != PurePosixPath("test/parallel") or not path.name.startswith("test-kandelo-"):
+        if path.parent not in SUPPLEMENTAL_DIRECTORIES or not path.name.startswith("test-kandelo-"):
             raise ValueError(f"Unexpected Kandelo test path {path}")
-        supplemental[str(path)] = (HERE / "supplemental" / path.name).read_bytes()
+        content = (HERE / "supplemental" / path.name).read_bytes()
+        supplemental[str(path)] = content
+        for line in content.decode().splitlines():
+            if line.startswith(UPSTREAM_MARKER):
+                upstream_file, upstream_sha256 = line[len(UPSTREAM_MARKER):].split()
+                copied_from[upstream_file] = upstream_sha256
+    required |= copied_from.keys()
     optional = set()
     for case in shard["cases"]:
         if case["selector"].startswith("pseudo-tty/"):
@@ -83,6 +95,9 @@ def prepare(archive, selection, output):
 
     if missing := required - files.keys():
         raise ValueError(f"Missing shard inputs: {sorted(missing)}")
+    for upstream_file, upstream_sha256 in sorted(copied_from.items()):
+        if files[upstream_file] != upstream_sha256:
+            raise ValueError(f"{upstream_file} changed upstream; update the Kandelo copy that names it")
     if missing_directories := fixture_directories - staged_directories:
         raise ValueError(f"Missing fixture directories: {sorted(map(str, missing_directories))}")
     identity = {

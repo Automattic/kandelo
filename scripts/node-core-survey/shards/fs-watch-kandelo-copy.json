@@ -1,0 +1,20 @@
+{
+  "id": "fs-watch-kandelo-copy",
+  "cases": [
+    {
+      "selector": "sequential/test-kandelo-fs-watch",
+      "file": "test/sequential/test-kandelo-fs-watch.js",
+      "origin": "kandelo",
+      "family": "filesystem",
+      "modules": [
+        "node:fs"
+      ],
+      "contract": "Node's sequential/test-fs-watch with Kandelo added to the systems whose fs.watch reports the changed file's name; the copy pins the upstream source hash.",
+      "owners": [
+        "upstream Node filesystem",
+        "Kandelo VFS and libuv"
+      ]
+    }
+  ],
+  "fixtures": []
+}

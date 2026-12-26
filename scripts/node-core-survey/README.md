@@ -121,6 +121,37 @@ path. A unique matching launch request earns `runner-timeout` or
 An upstream child timeout has its own `timeout` verdict. The combined index
 retains the original classification when it reconciles older receipts.
 
+## Kandelo copies of upstream tests
+
+A few upstream tests list the platforms they expect a behavior on and
+treat every other platform differently. When Kandelo behaves like the listed
+systems, `supplemental/` carries a copy named `test-kandelo-<name>` that adds
+Kandelo to that list and changes nothing else. The copy's header links the
+upstream file and gives a `// kandelo-upstream: <path> <sha256>` line.
+`prepare.py` stages that upstream file too and stops if its hash differs, so
+a changed upstream test cannot leave a stale copy running. The original stays
+in the survey and keeps failing; its family's accepted list points to the
+copy. `shards/fs-watch-kandelo-copy.json` runs the copy of
+`sequential/test-fs-watch`.
+
+Some ES module tests match V8's wording of engine errors, such as
+`Unexpected token 'export'`. Kandelo's Node runs on SpiderMonkey, which
+raises the same errors in its own words (`export declarations may only
+appear at top level of a module`). Their copies change only those patterns,
+each to accept either engine's wording, so they keep checking the same
+behavior and stay valid once the bridge reports these errors in V8's words.
+`shards/esm-wording-kandelo-copies-a.json` and `-b.json` run the seven
+copies, split so each launch stays inside the 120-second limit.
+
+- [ ] `[KANDELO-MUST-REPLACE]` Retire the seven ES module wording copies
+  (`supplemental/test-kandelo-*` that name a `test/es-module` original).
+  The maintainer tolerates them for now (2026-12-21); the replacement is
+  the Node bridge reporting those engine errors in V8's words, after which
+  the originals must pass.
+
+Kandelo copies live in `test/parallel`, `test/sequential` or
+`test/es-module`, matching the original.
+
 ## Supplemental HTTPS checks
 
 The `fetch-https-streaming` shard uses a Kandelo-authored test marked
