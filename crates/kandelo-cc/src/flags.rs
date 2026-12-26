@@ -804,9 +804,8 @@ fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
 const PROGRAM_LIBRARIES: &[&str] = &["-lc", "-lc++", "-lc++abi", "-lstdc++"];
 
 /// What is left of one `-Wl,` argument of a program link, or of a library that
-/// programs link against. A library's name and a program's run path mean what
-/// they mean on other systems. A library's own run path does not count: its
-/// dependencies are looked for beside it (libc/glue/dlopen.c).
+/// programs link against. A library's name and a run path mean what they mean
+/// on other systems.
 ///
 /// Build systems put several options in one argument; zlib passes
 /// `-Wl,-soname,libz.so.1,--version-script,zlib.map`. So each option is
@@ -833,7 +832,7 @@ fn shared_library_linker_options(arg: &str, library: bool) -> Option<String> {
         };
         match name {
             "soname" | "h" if library => kept.extend(["-soname", value]),
-            "rpath" if !library => kept.extend(["-rpath", value]),
+            "rpath" => kept.extend(["-rpath", value]),
             "z" if !IGNORED_EXACT.contains(&format!("-Wl,-z,{value}").as_str()) => {
                 kept.extend(["-z", value]);
             }
