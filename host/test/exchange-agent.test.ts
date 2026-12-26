@@ -171,6 +171,34 @@ describe("Kandelo exchange userland", () => {
     }
   }, 60_000);
 
+  it.skipIf(!built)("reports each output's ID to its publisher, even when the host releases it at once", async () => {
+    let printed = "";
+    const host = new NodeKernelHost({
+      rootfsImage: await exchangeImage(),
+      onStdout: (_pid, data) => { printed += new TextDecoder().decode(data); },
+    });
+    const listening = new AbortController();
+    try {
+      await host.init();
+      const taken: string[] = [];
+      host.exchange.onOutput((output) => { taken.push(output.id); }, { signal: listening.signal });
+      await host.writeFileToVfs("/tmp/report.txt", text("a report"));
+      const program = new Uint8Array(readFileSync(publish!)).buffer;
+      for (let i = 0; i < 20; i++) {
+        expect(await host.spawn(program, ["kandelo-publish", "/tmp/report.txt"])).toBe(0);
+        // The name is free again once the host has released the output.
+        const deadline = Date.now() + 20_000;
+        while ((taken.length <= i || host.exchange.stats().leases > 0) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1));
+        }
+      }
+      expect(printed.trimEnd().split("\n")).toEqual(taken);
+    } finally {
+      listening.abort();
+      await host.destroy();
+    }
+  }, 60_000);
+
   it.skipIf(!built)("does not run as root without saying so in exchange.conf", async () => {
     const host = new NodeKernelHost({ rootfsImage: await exchangeImage() });
     try {
