@@ -121,7 +121,7 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       exitCode: 0,
       stderr: "",
       stdout: "initial: 41 41 one\nshared: 50 50 50 51\none variable: 1 1 1 1\none function: 1 1, 8 10\n" +
-        "another library: 1\nthread: 304 152\nfork: 7 152\n",
+        "another library: 1\njump: 9\nthread: 304 152\nfork: 7 152\n",
     });
     expect(await machine.run("/bin/program-static", ["program"])).toEqual(result);
     expect(machine.diagnostics).toEqual([]);
