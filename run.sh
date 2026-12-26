@@ -327,7 +327,7 @@ pkg_has_output() {
     rel=$(pkg_output_rel "$pkg" "$wasm" "$arch") || return 1
     if [ "$arch" = "wasm32" ]; then
         # `has_resolvable programs/<x>` injects `wasm32/` per the
-        # default-arch shim (matches host/src/binary-resolver.ts). No
+        # default-arch shim (matches crates/artifact-resolver). No
         # explicit arch segment needed.
         has_resolvable "programs/$rel"
     else

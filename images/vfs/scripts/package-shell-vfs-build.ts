@@ -7,13 +7,7 @@ import type {
   VfsImageFilesystem,
   VfsImageMetadata,
 } from "../../../host/src/vfs/vfs-image-filesystem";
-import {
-  programWasmArtifactPolicy,
-  resolveBinary,
-  resolveDirectProgramPackageArtifact,
-  tryResolveBinary,
-  type ResolvedDirectProgramPackageArtifact,
-} from "../../../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../../../host/src/binary-resolver";
 import {
   SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
 } from "../../../web-libs/kandelo-session/src/vfs-capacity";
@@ -44,16 +38,6 @@ function artifactDepName(relPath: string, depName?: string): string {
   return basename(relPath).replace(/\.(wasm|zip|zst)$/, "");
 }
 
-function policyBoundDirectDepArtifact(
-  relPath: string,
-  depName?: string,
-): ResolvedDirectProgramPackageArtifact | null {
-  const packageName = artifactDepName(relPath, depName);
-  const depDir = process.env[`WASM_POSIX_DEP_${depEnvKey(packageName)}_DIR`];
-  if (!depDir) return null;
-  return resolveDirectProgramPackageArtifact(relPath, packageName, depDir);
-}
-
 function depArtifactPath(relPath: string, depName?: string): string | null {
   const packageName = artifactDepName(relPath, depName);
   const depDir = process.env[`WASM_POSIX_DEP_${depEnvKey(packageName)}_DIR`];
@@ -75,35 +59,6 @@ export function tryResolveVfsArtifact(
 
 export function resolveVfsArtifact(relPath: string, depName?: string): string {
   return tryResolveVfsArtifact(relPath, depName) ?? resolveBinary(relPath);
-}
-
-export function resolvePolicyBoundVfsWasmArtifact(
-  relPath: string,
-  depName: string,
-  forkInstrumentation: "auto" | "disabled",
-): string {
-  const expectedPackageName = artifactDepName(relPath, depName);
-  const direct = policyBoundDirectDepArtifact(relPath, depName);
-  const packagePolicy = direct ?? programWasmArtifactPolicy(relPath);
-  if (packagePolicy === null) {
-    throw new Error(
-      `VFS Wasm artifact ${relPath} has no selected generated package policy`,
-    );
-  }
-  if (packagePolicy.packageName !== expectedPackageName) {
-    throw new Error(
-      `VFS Wasm artifact ${relPath} is owned by package ` +
-        `${packagePolicy.packageName}, expected ${expectedPackageName}`,
-    );
-  }
-  if (packagePolicy.forkInstrumentation !== forkInstrumentation) {
-    throw new Error(
-      `VFS Wasm artifact ${relPath} declares fork instrumentation ` +
-        `${packagePolicy.forkInstrumentation}, but its image builder requires ` +
-        `${forkInstrumentation}`,
-    );
-  }
-  return direct?.path ?? resolveVfsArtifact(relPath, depName);
 }
 
 export async function loadShellBaseFileSystem(

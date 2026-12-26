@@ -1276,16 +1276,15 @@ executable and one runtime archive: both paths move under the package directory
 and form one closure. Rust's complete TOML parser generates
 `packages/registry/program-packages.json`, a closed, versioned projection of
 package identity, target arches, exact source artifacts, resolver mirror paths,
-fork policy, and runtime-file metadata. TypeScript and shell consumers read
-that JSON; neither reparses `package.toml`.
+fork policy, and runtime-file metadata. Consumers read that JSON or ask
+`xtask`; none reparses `package.toml`.
 
 Schema `kandelo-program-packages-v2` records every library, program, and source
 package's manifest SHA-256 and cache key in both wasm32 and wasm64 consumer
 contexts. A source package has the same cache key in both contexts because its
 identity is architecture-independent. Each projected program also records its
 complete transitive selected dependency identity for every supported
-architecture. The host resolver, standalone shell bundle, and browser scanner
-therefore validate the same first-hit registry context before accepting a
+architecture. The resolver and browser scanner therefore validate the same first-hit registry context before accepting a
 program mirror. Dependency order has no selection meaning and names must be
 unique. The Rust generator emits a deterministic order so the generated JSON
 is reproducible and CI can detect stale projections. Runtime consumers compare
@@ -1357,29 +1356,46 @@ so it is released when its holder exits, even after a crash.
 
 `program-index-context-check` is the stricter consumer boundary: it skips
 nonexistent optional roots, requires an index for every existing configured
-root, and validates each in its exact suffix context. Source-checkout program
-resolution runs that Rust check before consuming generated policy.
-The standalone `wasm-posix-host` package ships the same projection under
-`wasm/`, so installed consumers retain closure and fork policy without carrying
-source manifests.
+root, and validates each in its exact suffix context.
 
-`scripts/resolve-binary.sh` runs a checked-in standalone Node bundle generated
-from the same TypeScript resolver, so clean checkouts do not need
-`node_modules` merely to probe fetched artifacts. After changing the resolver
-or its policy dependencies, regenerate and verify that bundle with
-`scripts/build-resolve-binary-bundle.sh` and
-`scripts/test-resolve-binary-bundle.sh`.
-For program paths the wrapper incrementally builds the current release xtask
-and exports its path as `WASM_POSIX_XTASK_BIN`. A direct caller may provide that
-override, but doing so is an attestation that the executable was prepared from
-the current source; the resolver deliberately does not rebuild an explicit
-caller-owned tool path.
+### Finding a built artifact
+
+`crates/artifact-resolver` holds the only rules for which file serves a name
+such as `kernel.wasm` or `programs/bash/bash.wasm`. It tries
+`local-binaries/source-only-v1`, `local-binaries`, `binaries` and `host/wasm`
+in that order. Rust tools call it as a library. Everything else uses one of:
+
+- `scripts/resolve-binary.sh PATH...` prints one path per line.
+- `host/src/binary-resolver.ts` has the synchronous functions that the Node
+  host, tests and Vite use. It holds no rules; it sends the names to
+  `xtask resolve-artifacts --batch`.
+- `xtask check-artifact-closures` reports every built package that would not
+  resolve.
+
+All of them run the xtask that `scripts/prepare-xtask.sh` builds from the
+checkout, or the one named by `WASM_POSIX_XTASK_BIN`. A caller that sets the
+variable vouches that the program was built from the current source.
+
+Each lookup call runs one short xtask process and nothing stays resident.
+Starting xtask takes 6-8 ms, while a call that names a program first brings the
+program index up to date, which takes over a second. A resident process would
+therefore save little, and it would have to be started, stopped, kept current
+with changing files, and reached over a channel that synchronous callers can
+block on. The choice can be revisited when the index check is cheap enough for
+the start to show, or when a caller has many lookups it cannot send together.
+Callers see only the functions above, so none of them would change. Until then,
+ask for several names in one call: they share one index check and one view of
+the trees.
+
+An installed host package has no xtask and no index. It holds a fixed set of
+files, so it finds each one by its name under `wasm/`.
+`scripts/prepare-host-package.sh` decides what goes in; if the package ever
+carries program packages, their completeness is to be checked there.
 
 A registry directory without a regular `package.toml` is an ordinary
 non-package path, matching Rust's lookup. A regular manifest is a first-hit
-claim on that package name. If that selected package has no contextual
-identity, a selected program has no program projection, or either manifest
-digest is stale, package-owned lookup fails. Undeclared
+claim on that package name. If that selected package declares no program
+artifacts, package-owned lookup fails. Undeclared
 nested members and the former flat spelling of a package-owned output are
 errors too; they never fall through to scalar lookup. This also rejects stale
 nested paths after a package changes from multi-member to scalar. All public
@@ -1387,14 +1403,12 @@ resolver entries reject
 absolute, backslash, drive-prefixed, empty-component, `.`/`..`, and NUL path
 spellings. `tryResolveBinary` returns `null` only for genuine absence and
 rethrows corruption, policy rejection, and malformed package state.
-Consumers that probe many unrelated optional programs synchronously use
-`tryResolveBinaries`: it performs one source-projection freshness check, then
-returns one path or `null` per request. This is intentionally different from
-`tryResolveBinarySet`, which requires every requested path to be the complete
-closure of one package and returns that closure from one provenance tier.
-Batching independent probes does not weaken package closure validation:
-requests that belong to the same package share one complete, pinned
-generation, even when the caller requests only some members or repeats one.
+Consumers that need several files use `resolveBinaries` or
+`tryResolveBinaries`: one call checks the program index once, then answers each
+request. Names that belong to the same package share one complete, pinned
+generation, even when the caller asks for only some of its files or repeats
+one. `tryResolveBinarySet` also requires that all of the named files exist, or
+none.
 
 Tier membership alone is not a package identity. Every selected symlink under
 the mutable `local-binaries/` or `binaries/` mirrors must resolve through its
@@ -1403,10 +1417,8 @@ generation root must be a canonically named direct child of the program-cache
 namespace (or, for a library's side modules, of the library-cache namespace); a local generation root must be a direct child of that package's
 hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
-exists. A versioned installed host package is one immutable installation
-identity, so a complete
-all-regular-file closure under its `wasm/` tree remains supported;
-regular-file/symlink mixtures and installed symlink closures are rejected.
+exists. Regular files are accepted as a package only in the source-only tree,
+whose receipt names each one.
 Relocatable prepared workspaces preserve fetched package identity by copying
 each referenced canonical generation under `.ci-test-binary-cache/programs/`
 and rewriting the `binaries/` mirrors as contained relative symlinks. Consumers
@@ -1655,7 +1667,7 @@ only in their work root" below):
 arches = ["wasm32", "wasm64"]
 ```
 
-The resolver cache and `binary-resolver.ts` are arch-aware
+The resolver cache and the binary resolver are arch-aware
 independent of this field — `arches` only governs which arches the
 local-build DAG resolves for a package. A locally-built wasm64 artifact
 still populates `local-binaries/programs/wasm64/...` regardless of what
@@ -1832,16 +1844,13 @@ There is no remote-fetch tier: a cache miss always falls through to a
 local source build.
 
 `cache_root` is `WASM_POSIX_BINARY_CACHE_ROOT` when set, otherwise
-`$XDG_CACHE_HOME/kandelo` or `$HOME/.cache/kandelo`. Rust, TypeScript, the
-standalone resolver bundle, and Vite share this override. Absolute values are
-used directly; relative values are anchored at the Kandelo repository root so
-different process working directories cannot silently select different
-caches. Installed npm consumers without a Kandelo source root must use an
-absolute value. The resolver also exports the exact selected root to every
+`$XDG_CACHE_HOME/kandelo` or `$HOME/.cache/kandelo`. Rust and Vite share this
+override. Absolute values are used directly; relative values are anchored at
+the Kandelo repository root so different process working directories cannot
+silently select different caches. The resolver also exports the exact selected root to every
 source-build child as `WASM_POSIX_BINARY_CACHE_ROOT`. This value comes from
 that invocation's `ResolveOpts`, not from ambient child state, so nested
-Rust, TypeScript, and standalone resolver calls share the direct
-dependencies' cache identity.
+resolver calls share the direct dependencies' cache identity.
 
 The SDK's `pkg-config` wrapper filters inherited host-library search paths so a
 native Nix library cannot satisfy a Wasm configure probe. Today that filter
@@ -1957,7 +1966,7 @@ companion generations below the reserved
 `programs/<arch>/.originals/<package>/<cache-key>/` namespace. Originals are
 associated data, not executable/runtime members that change scalar layout.
 Companions become durable before executable activation and are never replaced
-with different content at the same generation path. The default Node resolver
+with different content at the same generation path. The binary resolver
 uses the executable's selected tier to identify the companion. When it selects
 the local SourceOnly projection, the companion path and receipt use that
 projection's cache key. The `less` recipe is the
@@ -3090,9 +3099,8 @@ Colon-separated. First hit wins — later entries have lower priority,
 like `$PATH`. This is how third parties bring their own packages
 without patching the repo: they drop a `<lib>/package.toml` into their
 own directory tree, generate that root's `program-packages.json`, and prepend
-it to the registry path. Rust builds, TypeScript resolution, and
-`scripts/resolve-binary.sh` use the same exact roots and first-hit package
-selection.
+it to the registry path. Builds and artifact lookup use the same exact roots
+and first-hit package selection.
 
 Generate the external root's index against `external:main`. That complete top
 index includes external programs and every selected lower program, each with

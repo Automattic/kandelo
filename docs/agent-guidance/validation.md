@@ -666,9 +666,9 @@ run used the wrong config and toolchain, and its results are invalid.
     recorded result. Wait by id to retain that job's outcome.
   - The locked-run check is per worktree: a peer's `local-build` does not
     stop yours from starting. Choosing to wait on it is the agent's call.
-- **Before a suite**, `npx tsx scripts/check-artifact-closures.ts` reports
+- **Before a suite**, `cargo xtask check-artifact-closures` reports
   any program package whose artifact closure would fail to resolve with
-  "Package artifact closure is incomplete". It takes about 3 s once warm, and
+  "Package artifact closure is incomplete". It takes a few seconds, and
   saves the minutes a suite would spend reaching the same error.
 - **Results:** both `agent-job wait <id>` and `agent-job result <id>`
   report a completed job's exit status, log tail and `[suite-health]`

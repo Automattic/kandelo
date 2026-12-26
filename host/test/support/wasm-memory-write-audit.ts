@@ -7899,13 +7899,6 @@ export function repositoryRuntimeSourceFiles(rootDir: string): string[] {
       }
       if (!entry.isFile() || !isRuntimeSourceFile(entry.name)) continue;
       const relative = toPosix(path.relative(rootDir, absolute));
-      if (relative === "scripts/resolve-binary.bundle.mjs") {
-        // This minified standalone executable is reproduced exactly from
-        // scripts/resolve-binary.ts and host/src/binary-resolver.ts by the
-        // resolver-bundle freshness gate. Auditing both sources preserves the
-        // ownership contract without propagating through generated aliases.
-        continue;
-      }
       if (!isOrdinaryTestHarness(relative)) files.push(absolute);
     }
   };

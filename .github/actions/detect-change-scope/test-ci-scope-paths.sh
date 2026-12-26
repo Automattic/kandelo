@@ -224,11 +224,10 @@ assert_matches binary_materialization_changed_files \
   "scripts/test-wasm-artifact-guards.sh"
 for resolver_input in \
   host/src/binary-resolver.ts \
-  scripts/resolve-binary.ts \
-  scripts/resolve-binary.bundle.mjs \
-  scripts/resolve-binary.bundle.LICENSES.txt \
-  scripts/build-resolve-binary-bundle.sh \
-  scripts/test-resolve-binary-bundle.sh; do
+  crates/artifact-resolver/src/lib.rs \
+  tools/xtask/src/resolve_artifacts.rs \
+  scripts/prepare-xtask.sh \
+  scripts/resolve-binary.sh; do
   assert_matches binary_materialization_changed_files \
     "$resolver_input" \
     "$resolver_input"

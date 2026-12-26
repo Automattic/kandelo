@@ -21,9 +21,7 @@ import {
   tryResolveBinary,
   tryResolveBinaries,
   resolveIndependentBinaries,
-  withProgramIndexFreshness,
 } from "../../host/src/binary-resolver";
-import { browserRootfsCandidates } from "../../host/src/browser-rootfs-candidates";
 import {
   browserRootfsRequest,
   resolveDefaultBrowserRootfs,
@@ -447,12 +445,11 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
         if (configuredSourceOnlyRoot !== null) {
           return sourceOnlyViteAssets!.resolve(browserRootfsRequest);
         }
-        const resolved = resolveDefaultBrowserRootfs(repoRoot);
+        const resolved = resolveDefaultBrowserRootfs();
         if (resolved) return access.approve(resolved) + query;
         this.error(
           "rootfs.kandelo-disk not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
-            `  Resolver request: ${browserRootfsRequest}\n` +
-            browserRootfsCandidates(repoRoot).map((file) => `  Looked at: ${file}`).join("\n"),
+            `  Resolver request: ${browserRootfsRequest}`,
         );
       }
       return null;
@@ -986,8 +983,7 @@ export default defineConfig(() => {
                 (JSON.parse(fs.readFileSync(file, "utf8")) as {
                   nodes: { members: { mirrorPath: string }[] }[];
                 }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
-              resolveBatch: (relPaths) =>
-                withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
+              resolveBatch: resolveIndependentBinaries,
               resolveOne: tryResolveBinary,
               approve: (file) => binaryDevAccess.approve(file),
             }),

@@ -2011,10 +2011,7 @@ startup, could not be created. A guest GLES library that emits them needs a
 host that decodes them, so they ride this epoch rather than `OP_VERSION`.
 
 Every artifact is rebuilt for ABI 47; the strict `__abi_version` equality
-check rejects ABI 46 programs. As with any bump, the committed resolver bundle
-`scripts/resolve-binary.bundle.mjs` embeds the ABI version and the required
-kernel exports, so it is regenerated (`scripts/build-resolve-binary-bundle.sh`)
-in the same change; a stale bundle rejects the new kernel "by artifact policy".
+check rejects ABI 46 programs.
 
 ### ABI 48 opaque transport, kernel-owned marshalling, and kernel-owned readiness
 

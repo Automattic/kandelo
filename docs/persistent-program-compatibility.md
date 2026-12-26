@@ -237,15 +237,15 @@ before activation and rechecks companion content and ancestry before changing
 the executable. This native build-publication ordering is not the unfinished
 guest package-upgrade transaction or a device power-loss guarantee.
 
-The Node build resolver derives the original role only from the selected
+The binary resolver derives the original role only from the selected
 package declaration and cache identity. Aggregate receipt ownership is exact:
 missing, extra, wrong-generation, unsafe-mode and caller-invented role records
 are refused. Originals retain stable-file and SHA-256 verification but are not
 subjected to executable ABI/fork admission or accepted as executable outputs.
-Unrequested originals are hashed in bounded chunks; explicitly captured bytes
-count toward the snapshot session's aggregate byte limit. The
-`programOriginalWasmArtifact()` lookup exposes the selected association metadata
-under SourceOnly, not an ambient original-store search or permission to execute.
+A snapshot session counts explicitly captured bytes toward its byte limit. The
+`resolveProgramOriginalWasmArtifact()` lookup returns the original of the
+program's own selected build, not one from an ambient original-store search,
+and grants no permission to execute.
 
 Sealed installation checks each output against resolver-supplied metadata,
 including recipes that deliberately disable fork instrumentation. Their

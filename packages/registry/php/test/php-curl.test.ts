@@ -12,7 +12,7 @@ import {
   runCentralizedProgram,
 } from "../../../../host/test/centralized-test-helper";
 import {
-  prepareProgramIndexChecker,
+  prepareXtask,
   tryResolveBinary,
 } from "../../../../host/src/binary-resolver";
 import { NodePlatformIO } from "../../../../host/src/platform/node";
@@ -40,7 +40,7 @@ describe.skipIf(!READY)("PHP curl as a runtime-loadable side module", () => {
   it("finds every symbol curl.so needs in php.wasm", () => {
     // PHP offers most symbols through its dynamic symbol index, not as Wasm
     // exports. xtask applies the loader's own binding rule to both.
-    const missing = execFileSync(prepareProgramIndexChecker(repoRoot), [
+    const missing = execFileSync(prepareXtask(repoRoot), [
       "side-module-imports",
       "--missing",
       phpBinaryPath,

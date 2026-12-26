@@ -26,6 +26,7 @@ members = [
     "crates/kandelo-memgroup",
     "crates/wasm-local-root-spill",
     "crates/wasm-artifact",
+    "crates/artifact-resolver",
     "crates/program-policy",
     "crates/syscall-submit",
     "sdk/kandelo/continuation",

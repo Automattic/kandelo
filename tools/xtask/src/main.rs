@@ -126,6 +126,7 @@ mod wasm_indirect_call_report;
 mod package_imports;
 mod recipe_tree_guard;
 mod remote_fetch;
+mod resolve_artifacts;
 mod root_js_deps;
 mod runtime_workarounds;
 mod source_archive_cache;
@@ -189,6 +190,8 @@ fn main() -> ExitCode {
         "package-dependency-artifacts" => package_matrix::run_dependency_artifacts(rest),
         "package-source" => package_source::run(rest),
         "artifact-policy" => artifact_policy::run(rest),
+        "resolve-artifacts" => resolve_artifacts::run(rest),
+        "check-artifact-closures" => resolve_artifacts::run_check(rest),
         "php-test" => php_test::run(rest),
         "mariadb-test" => mariadb_test::run(rest),
         "image-family" => image_family::run(rest),

@@ -16,7 +16,7 @@
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary, tryResolveBinaries, withProgramIndexFreshness } from "../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
 import {
@@ -444,12 +444,8 @@ async function main() {
         let rootfs: ReturnType<typeof prepareDefaultRunExampleRootfs> | undefined;
         let kernelWasm: ArrayBuffer;
         try {
-            // The rootfs, its lazy members, and the kernel belong to one
-            // validated program projection. Reuse that validation for setup.
-            ({ rootfs, kernelWasm } = withProgramIndexFreshness(() => ({
-                rootfs: runnerFilesystem.isolated ? prepareDefaultRunExampleRootfs() : undefined,
-                kernelWasm: loadBytes(resolveBinary("kernel.wasm")),
-            })));
+            rootfs = runnerFilesystem.isolated ? prepareDefaultRunExampleRootfs() : undefined;
+            kernelWasm = loadBytes(resolveBinary("kernel.wasm"));
         } catch (error) {
             // Only this host-side stage can write a setup result. Guest exit
             // codes and diagnostics retain their ordinary test meanings.
