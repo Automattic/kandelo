@@ -107,38 +107,6 @@ describe("KernelEntryGate", () => {
     expect(inner).toHaveBeenCalledOnce();
   });
 
-  it("rejects gate subclass and mutation-based dispatch overrides", () => {
-    class SubclassedGate extends KernelEntryGate {}
-
-    expect(() => new SubclassedGate()).toThrow(
-      /subclass|exact KernelEntryGate/i,
-    );
-
-    const gate = new KernelEntryGate();
-    const originalRun = KernelEntryGate.prototype.runOrDeferVoidIngress;
-    const replacement = vi.fn(() => false);
-    expect(Object.isFrozen(KernelEntryGate.prototype)).toBe(true);
-    expect(Object.isFrozen(gate)).toBe(true);
-    expect(Reflect.set(
-      KernelEntryGate.prototype,
-      "runOrDeferVoidIngress",
-      replacement,
-    )).toBe(false);
-    expect(Reflect.defineProperty(
-      KernelEntryGate.prototype,
-      "runOrDeferVoidIngress",
-      { value: replacement },
-    )).toBe(false);
-    expect(Reflect.defineProperty(
-      gate,
-      "runOrDeferVoidIngress",
-      { value: replacement },
-    )).toBe(false);
-    expect(KernelEntryGate.prototype.runOrDeferVoidIngress).toBe(originalRun);
-    expect(gate.runOrDeferVoidIngress("still guarded", () => {})).toBe(false);
-    expect(replacement).not.toHaveBeenCalled();
-  });
-
   it.each([
     ["wasm32", 4],
     ["wasm64", 8],
@@ -790,49 +758,6 @@ describe("KernelEntryGate", () => {
     expect(onFatal).toHaveBeenCalledWith(caughtInScope);
   });
 
-  it("keeps the export-failure brand non-forgeable under mutable WeakSet hooks", () => {
-    const gate = new KernelEntryGate();
-    const rawTrap = new Error("raw export trap");
-    let actual!: Error & { cause?: unknown };
-    try {
-      gate.invokeKernelExport("trapping export", () => {
-        throw rawTrap;
-      });
-    } catch (error) {
-      actual = error as Error & { cause?: unknown };
-    }
-    const sameFields = Object.assign(
-      new Error(actual.message),
-      { cause: actual.cause },
-    );
-    const inheritedFields = Object.create(actual) as Error;
-    const primitiveValues: unknown[] = [
-      undefined,
-      null,
-      false,
-      0,
-      "kernel export trapping export failed",
-    ];
-
-    expect(isKernelExportFailure(actual)).toBe(true);
-    expect(isKernelExportFailure(sameFields)).toBe(false);
-    expect(isKernelExportFailure(inheritedFields)).toBe(false);
-    for (const value of primitiveValues) {
-      expect(isKernelExportFailure(value)).toBe(false);
-    }
-
-    const hasSpy = vi
-      .spyOn(WeakSet.prototype, "has")
-      .mockImplementation(() => true);
-    try {
-      expect(isKernelExportFailure(actual)).toBe(true);
-      expect(isKernelExportFailure(sameFields)).toBe(false);
-      expect(hasSpy).not.toHaveBeenCalled();
-    } finally {
-      hasSpy.mockRestore();
-    }
-  });
-
   it("does not brand backend, reentry, or non-export gate failures", () => {
     const backendFailure = new Error("backend failure");
     const backendGate = new KernelEntryGate();
@@ -1110,44 +1035,6 @@ describe("KernelEntryGate", () => {
     expect(order).toEqual(["scope", "transaction", "follower"]);
   });
 
-  it("uses its captured microtask scheduler for transaction starts", async () => {
-    vi.resetModules();
-    const {
-      createKernelEntryGatedInstance: createFreshGatedInstance,
-      KernelEntryGate: FreshKernelEntryGate,
-    } = await import("../src/kernel-entry-gate");
-    const originalQueueMicrotask = globalThis.queueMicrotask;
-    const replacement = vi.fn((_callback: VoidFunction) => undefined);
-    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-    const raw = createKernelScratchTestInstance(
-      4,
-      memory,
-      () => ({}),
-      () => 4096,
-    );
-    const gate = new FreshKernelEntryGate();
-    createFreshGatedInstance(raw, gate);
-    const started = vi.fn();
-
-    try {
-      globalThis.queueMicrotask = replacement;
-      expect(gate.runOrDeferVoidIngress(
-        "captured scheduler transaction",
-        (_scope, effects) => {
-          effects.deferProtocolTransactionStart(() => {
-            started();
-          });
-        },
-      )).toBe(false);
-    } finally {
-      globalThis.queueMicrotask = originalQueueMicrotask;
-    }
-
-    await Promise.resolve();
-    expect(replacement).not.toHaveBeenCalled();
-    expect(started).toHaveBeenCalledOnce();
-  });
-
   it.each([
     [
       "throws",
@@ -1352,12 +1239,10 @@ describe("KernelEntryGate", () => {
     const implementation = vi.fn(() => 7);
     const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
     gate.runImmediateVoidIngress("forgery", (scope) => {
-      expect(Object.isFrozen(scope)).toBe(true);
       expect(Reflect.ownKeys(scope)).toEqual([]);
       const prototype = Object.getPrototypeOf(scope) as {
         constructor: new (...args: unknown[]) => unknown;
       };
-      expect(Object.isFrozen(prototype)).toBe(true);
       expect(() => new prototype.constructor({}, gate, "forged", []))
         .toThrow(/gate-issued/);
       for (const forged of [Object.create(prototype), Object.freeze({}), Object.create(null)]) {

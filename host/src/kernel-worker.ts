@@ -113,7 +113,7 @@ import {
   checkedMemoryRange,
   checkedWasmAddressRange,
   checkedWasmPointer,
-  intrinsicUint8ArrayView,
+  plainUint8Array,
   KernelScratchError,
   reserveKernelScratchRegion,
   validateKernelScratchRegionOwnership,
@@ -359,59 +359,14 @@ import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDa
 import { hostFileKey } from "./types";
 import type { RealtimeClockBinding } from "./vfs/time";
 
-// WHY: kernel exports can synchronously reach hostile host hooks. Capture the
-// mutable intrinsics used by the split scoped/detached entry protocol before
-// any such hook can replace a prototype method and execute a host effect while
-// the Wasm scope is still live.
-const kernelEntryIntrinsicApply = Reflect.apply;
-const kernelEntryIntrinsicArrayPush = Array.prototype.push;
-const KernelEntryIntrinsicDataView = DataView;
-const KernelEntryIntrinsicInt32Array = Int32Array;
-const KernelEntryIntrinsicBigInt = BigInt;
-const kernelEntryIntrinsicConsoleError = console.error;
-const kernelEntryIntrinsicError = Error;
-const kernelEntryIntrinsicConstruct = Reflect.construct;
-const kernelEntryIntrinsicObjectCreate = Object.create;
-const kernelEntryIntrinsicObjectDefineProperty = Object.defineProperty;
-const kernelEntryIntrinsicObjectEntries = Object.entries;
-const kernelEntryIntrinsicObjectFreeze = Object.freeze;
-const kernelEntryIntrinsicObjectGetOwnPropertyDescriptor =
-  Object.getOwnPropertyDescriptor;
-const kernelEntryIntrinsicObjectSeal = Object.seal;
-const kernelEntryIntrinsicMemoryBuffer =
-  kernelEntryIntrinsicObjectGetOwnPropertyDescriptor(
-    WebAssembly.Memory.prototype,
-    "buffer",
-  )!.get!;
-const kernelEntryIntrinsicDataViewSetBigInt64 =
-  KernelEntryIntrinsicDataView.prototype.setBigInt64;
-const kernelEntryIntrinsicDataViewSetUint32 =
-  KernelEntryIntrinsicDataView.prototype.setUint32;
-const kernelEntryIntrinsicAtomics = Atomics;
-const kernelEntryIntrinsicAtomicsLoad = Atomics.load;
-const kernelEntryIntrinsicAtomicsStore = Atomics.store;
-const kernelEntryIntrinsicAtomicsNotify = Atomics.notify;
 const KERNEL_ENTRY_I32_BYTES = 4;
-
-// WHY: callers already hold the KernelEntryGate token for the exact process
-// memory they are materializing. Use the captured intrinsic getter so guest
-// hooks cannot replace WebAssembly.Memory.prototype.buffer mid-entry.
-function kernelEntryMemoryBuffer(
-  memory: WebAssembly.Memory,
-): ArrayBufferLike {
-  return kernelEntryIntrinsicApply(
-    kernelEntryIntrinsicMemoryBuffer,
-    memory,
-    [],
-  ) as ArrayBufferLike;
-}
 
 function kernelEntryEffectFailure(
   message: string,
   cause: unknown,
 ): Error {
-  const error = new kernelEntryIntrinsicError(message);
-  kernelEntryIntrinsicObjectDefineProperty(error, "cause", {
+  const error = new Error(message);
+  Object.defineProperty(error, "cause", {
     configurable: true,
     enumerable: false,
     writable: true,
@@ -2093,6 +2048,12 @@ interface PendingEntropyRead {
   request: object;
   timer: ReturnType<typeof setTimeout> | null;
 }
+/** A promise, and what settles it. */
+function settlement(): { readonly promise: Promise<void>; readonly settle: () => void } {
+  let settle!: () => void;
+  return { promise: new Promise<void>((resolve) => { settle = resolve; }), settle: () => settle() };
+}
+
 interface PendingGroupImageOperation {
   readonly channel: ChannelInfo;
   readonly registration: ProcessRegistration;
@@ -2586,7 +2547,7 @@ interface CentralizedKernelWorkerTestOptions {
 export function createCentralizedKernelWorkerTestDouble(
   options: CentralizedKernelWorkerTestOptions = {},
 ): CentralizedKernelWorkerTestDouble {
-  return kernelEntryIntrinsicConstruct(
+  return Reflect.construct(
     CentralizedKernelWorker,
     [
       options.config ?? {
@@ -3372,20 +3333,6 @@ export class CentralizedKernelWorker {
    *  drawing buffer that has no framebuffer yet, so it and the mode the
    *  guest reads can never disagree by a pixel. */
   private kmsModeSizes = new Map<number, KmsDisplaySize>();
-  /** Construction-time schedulers include the browser worker's installed
-   * polyfill but cannot be replaced by a later guest/host callback. */
-  readonly #schedulerReceiver: typeof globalThis;
-  readonly #scheduleImmediate: typeof setImmediate;
-  readonly #cancelImmediate: typeof clearImmediate;
-  readonly #scheduleMicrotask: typeof queueMicrotask;
-  readonly #scheduleTimeout: typeof setTimeout;
-  readonly #cancelTimeout: typeof clearTimeout;
-  readonly #scheduleInterval: typeof setInterval;
-  readonly #cancelInterval: typeof clearInterval;
-  readonly #promiseReceiver: PromiseConstructor;
-  readonly #promiseResolve: typeof Promise.resolve;
-  readonly #promiseThen: typeof Promise.prototype.then;
-
   constructor(
     private config: KernelConfig,
     private io: PlatformIO,
@@ -3419,17 +3366,6 @@ export class CentralizedKernelWorker {
       onFrame: frame => this.#kgpuFrameStats(frame),
       onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
     });
-    this.#schedulerReceiver = globalThis;
-    this.#scheduleImmediate = setImmediate;
-    this.#cancelImmediate = clearImmediate;
-    this.#scheduleMicrotask = queueMicrotask;
-    this.#scheduleTimeout = setTimeout;
-    this.#cancelTimeout = clearTimeout;
-    this.#scheduleInterval = setInterval;
-    this.#cancelInterval = clearInterval;
-    this.#promiseReceiver = Promise;
-    this.#promiseResolve = Promise.resolve;
-    this.#promiseThen = Promise.prototype.then;
     this.#kernel = new WasmPosixKernel(config, io, {
       // Process-lifecycle callbacks are handled by the kernel worker: the
       // kernel returns EAGAIN and JS performs the host-side action.
@@ -3670,17 +3606,13 @@ export class CentralizedKernelWorker {
     runtimeAccess.onGroupMemoryDropped(resource => this.#forgetDroppedMemoryGroupStore(resource));
 
     if (arguments[3] === centralizedKernelWorkerTestCapability) {
-      kernelEntryIntrinsicObjectDefineProperty(this, "testAuthority", {
+      Object.defineProperty(this, "testAuthority", {
         configurable: false,
         enumerable: false,
         writable: false,
         value: this.#createTestAuthority(),
       });
     }
-    // WHY: the worker crosses untrusted observers while retaining a live
-    // entry graph on its prototype. Sealing prevents an observer from
-    // shadowing an entry-taking method on either production or test instances.
-    kernelEntryIntrinsicObjectSeal(this);
   }
 
   #createTestAuthority(): CentralizedKernelWorkerTestAuthority {
@@ -3738,7 +3670,7 @@ export class CentralizedKernelWorker {
         // WHY: make replacement atomic and immutable. A test can refine one
         // observation seam without exposing a generic property-name mutation
         // primitive or replacing any method on the sealed worker.
-        this.#scratchBoundaryTestHooks = kernelEntryIntrinsicObjectFreeze({
+        this.#scratchBoundaryTestHooks = Object.freeze({
           fdSupportsMmapWriteback:
             options.fdSupportsMmapWriteback
               ?? previous?.fdSupportsMmapWriteback,
@@ -3834,7 +3766,7 @@ export class CentralizedKernelWorker {
               if (returnValue === 0) {
                 if (
                   outputValue !== undefined
-                  && intrinsicUint8ArrayView(
+                  && plainUint8Array(
                     outputValue,
                     "read copy-back test output",
                   ).byteLength !== 0
@@ -3849,7 +3781,7 @@ export class CentralizedKernelWorker {
                     "successful read copy-back test requires output bytes",
                   );
                 }
-                const outputBytes = intrinsicUint8ArrayView(
+                const outputBytes = plainUint8Array(
                   outputValue,
                   "read copy-back test output",
                 );
@@ -3903,7 +3835,7 @@ export class CentralizedKernelWorker {
             }
 
             const destination = options.destination;
-            const outputBytes = intrinsicUint8ArrayView(
+            const outputBytes = plainUint8Array(
               options.outputBytes,
               "fixed-record copy-back test output",
             );
@@ -3967,7 +3899,7 @@ export class CentralizedKernelWorker {
                 "immediate poll timeout copy-back test",
               );
             const pollfdPointer = options.pollfdPointer;
-            const outputBytes = intrinsicUint8ArrayView(
+            const outputBytes = plainUint8Array(
               options.outputBytes,
               "immediate poll timeout test output",
             );
@@ -4105,14 +4037,7 @@ export class CentralizedKernelWorker {
           || channel === undefined
           || channel.pid !== pid
           || channel.i32View === undefined
-          || kernelEntryIntrinsicApply(
-            kernelEntryIntrinsicAtomicsLoad,
-            kernelEntryIntrinsicAtomics,
-            [
-              channel.i32View,
-              CH_STATUS / KERNEL_ENTRY_I32_BYTES,
-            ],
-          ) !== CH_PENDING
+          || Atomics.load(channel.i32View, CH_STATUS / KERNEL_ENTRY_I32_BYTES) !== CH_PENDING
         ) {
           throw new Error(
             "advisory-lock test requires one exact pending main channel",
@@ -4131,14 +4056,7 @@ export class CentralizedKernelWorker {
               || current.channels.length !== 1
               || current.channels[0] !== channel
               || channel.i32View === undefined
-              || kernelEntryIntrinsicApply(
-                kernelEntryIntrinsicAtomicsLoad,
-                kernelEntryIntrinsicAtomics,
-                [
-                  channel.i32View,
-                  CH_STATUS / KERNEL_ENTRY_I32_BYTES,
-                ],
-              ) !== CH_PENDING
+              || Atomics.load(channel.i32View, CH_STATUS / KERNEL_ENTRY_I32_BYTES) !== CH_PENDING
             ) {
               throw new Error(
                 "advisory-lock test main channel changed before dispatch",
@@ -4325,7 +4243,7 @@ export class CentralizedKernelWorker {
                 };
               },
             );
-            outcome.value = kernelEntryIntrinsicObjectFreeze(probe);
+            outcome.value = Object.freeze(probe);
             return undefined;
           },
         );
@@ -4377,7 +4295,7 @@ export class CentralizedKernelWorker {
                 activeThreadChannels++;
               }
             }
-            outcome.value = kernelEntryIntrinsicObjectFreeze({
+            outcome.value = Object.freeze({
               channelTidEntries,
               activeThreadChannels,
             });
@@ -4614,7 +4532,7 @@ export class CentralizedKernelWorker {
                 "lifecycle process Memory must not be kernel Memory",
               );
             }
-            const memoryBuffer = kernelEntryMemoryBuffer(memory);
+            const memoryBuffer = memory.buffer;
             const memoryBytes = new Uint8Array(memoryBuffer);
             const channels: ChannelInfo[] = [];
             for (
@@ -4634,40 +4552,32 @@ export class CentralizedKernelWorker {
                   "lifecycle test channel is outside process memory",
                 );
               }
-              kernelEntryIntrinsicApply(
-                kernelEntryIntrinsicArrayPush,
-                channels,
-                [{
+              channels.push({
                   pid,
                   memory,
                   source: memory,
                   channelOffset,
-                  i32View: new KernelEntryIntrinsicInt32Array(
+                  i32View: new Int32Array(
                     memoryBuffer,
                     channelOffset,
                   ),
                   consecutiveSyscalls: 0,
-                } satisfies ChannelInfo],
-              );
+                } satisfies ChannelInfo);
             }
             const exposedChannels: ChannelInfo[] = [];
             for (let index = 0; index < channels.length; index++) {
-              kernelEntryIntrinsicApply(
-                kernelEntryIntrinsicArrayPush,
-                exposedChannels,
-                [channels[index]!],
-              );
+              exposedChannels.push(channels[index]!);
             }
             registeredPid = pid;
             listener = requestedListener === undefined
               ? undefined
-              : kernelEntryIntrinsicObjectFreeze({
+              : Object.freeze({
                   fd: requestedListener.fd,
                   port: requestedListener.port,
                 });
             return {
               pid, memory, pointerWidth, channels,
-              exposedChannels: kernelEntryIntrinsicObjectFreeze(exposedChannels),
+              exposedChannels: Object.freeze(exposedChannels),
             };
           },
         );
@@ -4687,7 +4597,7 @@ export class CentralizedKernelWorker {
               execGeneration, borrowedAddressSpace: false,
               ptrWidth: staged.pointerWidth,
             };
-            kernelEntryIntrinsicObjectDefineProperty(registration, "execGeneration", {
+            Object.defineProperty(registration, "execGeneration", {
               value: execGeneration,
               writable: false, configurable: false, enumerable: true,
             });
@@ -4764,20 +4674,20 @@ export class CentralizedKernelWorker {
         this.#tcpScratchRegion = owner.region;
       },
     };
-    const authority = kernelEntryIntrinsicObjectCreate(
+    const authority = Object.create(
       null,
     ) as CentralizedKernelWorkerTestAuthority;
-    const methodEntries = kernelEntryIntrinsicObjectEntries(methods);
+    const methodEntries = Object.entries(methods);
     for (let index = 0; index < methodEntries.length; index++) {
       const [name, value] = methodEntries[index]!;
-      kernelEntryIntrinsicObjectDefineProperty(authority, name, {
+      Object.defineProperty(authority, name, {
         configurable: false,
         enumerable: true,
         writable: false,
         value,
       });
     }
-    return kernelEntryIntrinsicObjectFreeze(authority);
+    return Object.freeze(authority);
   }
 
   /**
@@ -4936,7 +4846,7 @@ export class CentralizedKernelWorker {
     call: (entry: KernelWorkerEntryContext) => number,
   ): Promise<number> {
     return new Promise((resolve, reject) => {
-      this.#registerImmediate(() => {
+      setImmediate(() => {
         this.#runOrDeferKernelEntry(label, (entry) => {
           try {
             resolve(call(entry));
@@ -4980,7 +4890,7 @@ export class CentralizedKernelWorker {
   #scheduleBackgroundStep(): void {
     if (this.#backgroundStepScheduled) return;
     this.#backgroundStepScheduled = true;
-    this.#registerImmediate(() => {
+    setImmediate(() => {
       this.#runOrDeferKernelEntry("kernel background step", (entry) => {
         this.#backgroundStepScheduled = false;
         try {
@@ -5171,7 +5081,7 @@ export class CentralizedKernelWorker {
 
   startRootfsWriteback(): void {
     if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
-    this.#rootfsWritebackTimer = this.#registerInterval(() => {
+    this.#rootfsWritebackTimer = setInterval(() => {
       let status = 0;
       try {
         this.#runImmediateKernelEntry("write the disk's changes back", (entry) => {
@@ -5186,7 +5096,7 @@ export class CentralizedKernelWorker {
   }
 
   stopRootfsWriteback(): void {
-    if (this.#rootfsWritebackTimer !== undefined) this.#cancelRegisteredInterval(this.#rootfsWritebackTimer);
+    if (this.#rootfsWritebackTimer !== undefined) clearInterval(this.#rootfsWritebackTimer);
     this.#rootfsWritebackTimer = undefined;
   }
 
@@ -7533,7 +7443,7 @@ export class CentralizedKernelWorker {
       const status = await retryKernelEntryResult(ask);
       if (status !== -EINTR_ERRNO || waited >= patience) return status;
       const pause = delay;
-      await new this.#promiseReceiver<void>((resolve) => { this.#registerTimeout(resolve, pause); });
+      await new Promise<void>((resolve) => { this.#registerTimeout(resolve, pause); });
     }
   }
 
@@ -8173,7 +8083,7 @@ export class CentralizedKernelWorker {
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
         this.#noteGuestMayRun(source);
-        kernelEntryIntrinsicObjectDefineProperty(registration, "execGeneration", {
+        Object.defineProperty(registration, "execGeneration", {
           value: execGeneration,
           writable: false, configurable: false, enumerable: true,
         });
@@ -8551,7 +8461,7 @@ export class CentralizedKernelWorker {
     close: boolean,
     label: string,
   ): void {
-    const owned = new Uint8Array(intrinsicUint8ArrayView(data, label));
+    const owned = new Uint8Array(plainUint8Array(data, label));
     this.#runOrDeferKernelEntry(
       `${label} pid=${pid}`,
       (entry) => {
@@ -8740,7 +8650,7 @@ export class CentralizedKernelWorker {
    * Wakes any process blocked on reading the slave side.
    */
   ptyMasterWrite(ptyIdx: number, data: Uint8Array): void {
-    const exactData = intrinsicUint8ArrayView(data, "PTY input");
+    const exactData = plainUint8Array(data, "PTY input");
     const input = this.#kernelEntryGate.mayDeferVoidIngress
       ? new Uint8Array(exactData)
       : exactData;
@@ -9582,7 +9492,7 @@ export class CentralizedKernelWorker {
       this.posixTimers.delete(key);
       this.#cancelRegisteredTimeout(timer.timeout);
       if (timer.interval !== undefined) {
-        this.#cancelRegisteredInterval(timer.interval);
+        clearInterval(timer.interval);
       }
       if (timer.longInterval !== undefined) {
         this.#cancelRegisteredTimeout(timer.longInterval);
@@ -9972,7 +9882,7 @@ export class CentralizedKernelWorker {
     destination: Uint8Array,
   ): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const exactDestination = intrinsicUint8ArrayView(
+    const exactDestination = plainUint8Array(
       destination,
       "prepared exec target destination",
     );
@@ -10915,13 +10825,13 @@ export class CentralizedKernelWorker {
     const poll = this.pendingPollRetries?.get(channel);
     if (poll?.timer !== null && poll?.timer !== undefined) {
       this.#cancelRegisteredTimeout(poll.timer);
-      this.#cancelRegisteredImmediate(poll.timer);
+      clearImmediate(poll.timer);
     }
     this.pendingPollRetries?.delete(channel);
     const select = this.pendingSelectRetries?.get(channel);
     if (select?.timer !== null && select?.timer !== undefined) {
       this.#cancelRegisteredTimeout(select.timer);
-      this.#cancelRegisteredImmediate(select.timer);
+      clearImmediate(select.timer);
     }
     this.pendingSelectRetries?.delete(channel);
     channel.readinessFinalCheck = undefined;
@@ -11216,17 +11126,9 @@ export class CentralizedKernelWorker {
   /** Delays past an engine timer's limit; see long-timeout.ts. */
   readonly #longTimeouts = new LongTimeouts<ReturnType<typeof setTimeout>>({
     schedule: (operation, delayMs) =>
-      kernelEntryIntrinsicApply(
-        this.#scheduleTimeout,
-        this.#schedulerReceiver,
-        [operation, delayMs],
-      ) as ReturnType<typeof setTimeout>,
+      setTimeout(operation, delayMs) as ReturnType<typeof setTimeout>,
     cancel: (handle) => {
-      kernelEntryIntrinsicApply(
-        this.#cancelTimeout,
-        this.#schedulerReceiver,
-        [handle],
-      );
+      clearTimeout(handle);
     },
     now: () => Date.now(),
   });
@@ -11248,57 +11150,16 @@ export class CentralizedKernelWorker {
     this.#longTimeouts.cancel(timer as ReturnType<typeof setTimeout>);
   }
 
-  #registerInterval(
-    operation: () => void,
-    delayMs: number,
-  ): ReturnType<typeof setInterval> {
-    return kernelEntryIntrinsicApply(
-      this.#scheduleInterval,
-      this.#schedulerReceiver,
-      [operation, delayMs],
-    ) as ReturnType<typeof setInterval>;
-  }
 
-  #cancelRegisteredInterval(
-    timer: Parameters<typeof clearInterval>[0],
-  ): void {
-    kernelEntryIntrinsicApply(
-      this.#cancelInterval,
-      this.#schedulerReceiver,
-      [timer],
-    );
-  }
 
-  #registerImmediate(
-    operation: () => void,
-  ): ReturnType<typeof setImmediate> {
-    return kernelEntryIntrinsicApply(
-      this.#scheduleImmediate,
-      this.#schedulerReceiver,
-      [operation],
-    ) as ReturnType<typeof setImmediate>;
-  }
 
-  #cancelRegisteredImmediate(
-    immediate: Parameters<typeof clearImmediate>[0],
-  ): void {
-    kernelEntryIntrinsicApply(
-      this.#cancelImmediate,
-      this.#schedulerReceiver,
-      [immediate],
-    );
-  }
 
   #scheduleImmediateListenerRoot(
     label: string,
     operation: () => void,
   ): void {
     try {
-      kernelEntryIntrinsicApply(
-        this.#scheduleImmediate,
-        this.#schedulerReceiver,
-        [() => this.#runScheduledListenerRoot(label, operation)],
-      );
+      setImmediate(() => this.#runScheduledListenerRoot(label, operation));
     } catch (cause) {
       this.#failKernelInstance(kernelEntryEffectFailure(
         `${label} scheduling failed`,
@@ -11313,27 +11174,17 @@ export class CentralizedKernelWorker {
     runAfterFatal = false,
   ): void {
     try {
-      kernelEntryIntrinsicApply(
-        this.#scheduleMicrotask,
-        this.#schedulerReceiver,
-        [
-          () => this.#runScheduledListenerRoot(
+      queueMicrotask(() => this.#runScheduledListenerRoot(
             label,
             operation,
             runAfterFatal,
-          ),
-        ],
-      );
+          ));
     } catch (cause) {
       if (runAfterFatal) {
         // Scheduling the best-effort fatal observer cannot replace the
         // generation error that has already been latched.
         try {
-          kernelEntryIntrinsicApply(
-            kernelEntryIntrinsicConsoleError,
-            console,
-            ["[kernel-worker] kernel fatal observer scheduling failed", cause],
-          );
+          console.error("[kernel-worker] kernel fatal observer scheduling failed", cause);
         } catch {
           /* reporting remains best-effort after the fatal latch */
         }
@@ -11368,10 +11219,7 @@ export class CentralizedKernelWorker {
       }
     };
     try {
-      kernelEntryIntrinsicApply(
-        this.#promiseThen,
-        promise,
-        [
+      promise.then(
           () => {
             if (settle()) this.#runScheduledListenerRoot(label, operation);
           },
@@ -11382,7 +11230,6 @@ export class CentralizedKernelWorker {
               cause,
             ));
           },
-        ],
       );
     } catch (cause) {
       settle();
@@ -11397,40 +11244,9 @@ export class CentralizedKernelWorker {
    * fresh ingress. This observer neither enters Rust nor publishes a mailbox,
    * and must also consume a rejection after that ingress has failed the gate. */
   #observeProtocolCompletionFailure(completion: Promise<unknown>): void {
-    kernelEntryIntrinsicApply(this.#promiseThen, completion, [undefined, (cause: unknown) => {
+    completion.catch((cause: unknown) => {
       this.#failKernelInstance(kernelEntryEffectFailure('protocol completion failed', cause));
-    }]);
-  }
-
-  #continuePromise<T>(
-    promise: Promise<T>,
-    onFulfilled: (value: T) => unknown,
-    onRejected?: (cause: unknown) => unknown,
-  ): Promise<unknown> {
-    const continuation = kernelEntryIntrinsicApply(
-      this.#promiseThen,
-      promise,
-      [onFulfilled],
-    ) as Promise<unknown>;
-    if (onRejected === undefined) return continuation;
-    // Preserve `.then(onFulfilled).catch(onRejected)`: a rejection thrown or
-    // returned by the fulfillment continuation must reach the same rollback
-    // path as rejection of the original host operation.
-    return kernelEntryIntrinsicApply(
-      this.#promiseThen,
-      continuation,
-      [undefined, onRejected],
-    ) as Promise<unknown>;
-  }
-
-  #resolvePromise<T>(
-    value: T | PromiseLike<T>,
-  ): Promise<Awaited<T>> {
-    return kernelEntryIntrinsicApply(
-      this.#promiseResolve,
-      this.#promiseReceiver,
-      [value],
-    ) as Promise<Awaited<T>>;
+    });
   }
 
   /** Refresh the exact mailbox word on both address-space backends. */
@@ -11801,7 +11617,7 @@ export class CentralizedKernelWorker {
     if (!blocked) return false;
     const poll = this.pendingPollRetries.get(channel), select = this.pendingSelectRetries.get(channel);
     for (const timer of [poll?.timer, select?.timer]) if (timer !== null && timer !== undefined) {
-      this.#cancelRegisteredTimeout(timer); this.#cancelRegisteredImmediate(timer);
+      this.#cancelRegisteredTimeout(timer); clearImmediate(timer);
     }
     this.pendingPollRetries.delete(channel); this.pendingSelectRetries.delete(channel);
     this.removePendingPipeReader(channel); this.removePendingPipeWriter(channel);
@@ -11933,7 +11749,7 @@ export class CentralizedKernelWorker {
       this.completeChannelRawAndRelisten(channel, -1, EINVAL, entry);
       return null;
     }
-    const request = kernelEntryIntrinsicObjectFreeze({
+    const request = Object.freeze({
       syscallNr,
       requestFlags,
       cancellationPoint,
@@ -12189,7 +12005,7 @@ export class CentralizedKernelWorker {
       if (!scheduleFsDrain) return undefined;
       // A lifecycle transaction starts in a microtask and may immediately read
       // the filesystem. Open the drain's own entry on the next worker turn.
-      this.#registerImmediate(() => {
+      setImmediate(() => {
         this.#runOrDeferKernelEntry("drain native filesystem changes", (entry) => {
           entry.deferProtocolEffect(() => {
             this.#nativeFsDrainPending = false;
@@ -12236,20 +12052,16 @@ export class CentralizedKernelWorker {
       transactionStart: () => undefined,
     ): undefined => {
       if (!acceptingFinalTransactionStarts) {
-        throw new kernelEntryIntrinsicError(
+        throw new Error(
           "final protocol transaction registration is no longer active",
         );
       }
       if (typeof transactionStart !== "function") {
-        throw new kernelEntryIntrinsicError(
+        throw new Error(
           "final protocol transaction start must be callable",
         );
       }
-      kernelEntryIntrinsicApply(
-        kernelEntryIntrinsicArrayPush,
-        finalTransactionStarts,
-        [transactionStart],
-      );
+      finalTransactionStarts.push(transactionStart);
       return undefined;
     };
     const entry = this.#kernelEntryContext(
@@ -12264,12 +12076,12 @@ export class CentralizedKernelWorker {
     }
     if (finalTransactionStarts.length === 0) return undefined;
 
-    kernelEntryIntrinsicObjectFreeze(finalTransactionStarts);
+    Object.freeze(finalTransactionStarts);
     effects.deferProtocolTransactionStart(() => {
       for (let index = 0; index < finalTransactionStarts.length; index++) {
         const result: unknown = finalTransactionStarts[index]!();
         if (result !== undefined) {
-          throw new kernelEntryIntrinsicError(
+          throw new Error(
             `final protocol transaction start ${index} returned a value`,
           );
         }
@@ -12323,24 +12135,17 @@ export class CentralizedKernelWorker {
       }
       return channel;
     }
-    const buffer = kernelEntryMemoryBuffer(channel.source);
+    const buffer = channel.source.buffer;
     if (channel.channelOffset > buffer.byteLength - CH_TOTAL_SIZE) {
       throw new TypeError(
         `${purpose} main channel is outside process Memory`,
       );
     }
-    const status = kernelEntryIntrinsicApply(
-      kernelEntryIntrinsicAtomicsLoad,
-      kernelEntryIntrinsicAtomics,
-      [
-        new KernelEntryIntrinsicInt32Array(
+    const status = Atomics.load(new Int32Array(
           buffer,
           channel.channelOffset,
           CH_TOTAL_SIZE / KERNEL_ENTRY_I32_BYTES,
-        ),
-        CH_STATUS / KERNEL_ENTRY_I32_BYTES,
-      ],
-    );
+        ), CH_STATUS / KERNEL_ENTRY_I32_BYTES);
     if (status !== CH_PENDING) {
       throw new TypeError(`${purpose} main channel is not pending`);
     }
@@ -12403,7 +12208,7 @@ export class CentralizedKernelWorker {
       ) {
         return invalidWitness();
       }
-      const buffer = kernelEntryMemoryBuffer(memory);
+      const buffer = memory.buffer;
       if (channelOffset > buffer.byteLength - CH_TOTAL_SIZE) {
         return invalidWitness();
       }
@@ -12464,7 +12269,7 @@ export class CentralizedKernelWorker {
         return invalidChannel();
       }
       const memory = registration.memory;
-      const memoryBuffer = kernelEntryMemoryBuffer(memory);
+      const memoryBuffer = memory.buffer;
       if (
         channelOffset > memoryBuffer.byteLength - CH_TOTAL_SIZE
       ) {
@@ -12479,7 +12284,7 @@ export class CentralizedKernelWorker {
           memory,
           source: registration.source,
           channelOffset,
-          i32View: new KernelEntryIntrinsicInt32Array(
+          i32View: new Int32Array(
             memoryBuffer,
             channelOffset,
           ),
@@ -12531,11 +12336,7 @@ export class CentralizedKernelWorker {
       for (let index = 0; index < length; index++) {
         const value = origArgs[index];
         if (!Number.isSafeInteger(value)) return invalidArgs();
-        kernelEntryIntrinsicApply(
-          kernelEntryIntrinsicArrayPush,
-          args,
-          [value],
-        );
+        args.push(value);
       }
       return { args };
     } catch {
@@ -12614,7 +12415,7 @@ export class CentralizedKernelWorker {
     if (!this.#kernelInstance) {
       throw new Error("Kernel is not initialized for kernel entry");
     }
-    return kernelEntryIntrinsicObjectFreeze({
+    return Object.freeze({
       instance: createKernelEntryScopedInstance(
         this.#kernelInstance,
         scope,
@@ -15268,21 +15069,13 @@ export class CentralizedKernelWorker {
     }
 
     channel.handling = false;
-    const buffer = kernelEntryMemoryBuffer(channel.source);
-    const processView = new KernelEntryIntrinsicDataView(
+    const buffer = channel.source.buffer;
+    const processView = new DataView(
       buffer,
       channel.channelOffset,
     );
-    kernelEntryIntrinsicApply(
-      kernelEntryIntrinsicDataViewSetBigInt64,
-      processView,
-      [CH_RETURN, KernelEntryIntrinsicBigInt(prepared.retVal), true],
-    );
-    kernelEntryIntrinsicApply(
-      kernelEntryIntrinsicDataViewSetUint32,
-      processView,
-      [CH_ERRNO, prepared.errVal, true],
-    );
+    processView.setBigInt64(CH_RETURN, BigInt(prepared.retVal), true);
+    processView.setUint32(CH_ERRNO, prepared.errVal, true);
 
     this.#noteGuestMayRun(channel.source);
     const statLease = prepared.statLease;
@@ -15294,21 +15087,13 @@ export class CentralizedKernelWorker {
         publisher.publish(statLease.token, statLease.bytes);
       }
     }
-    const i32View = new KernelEntryIntrinsicInt32Array(
+    const i32View = new Int32Array(
       buffer,
       channel.channelOffset,
     );
     const statusIndex = CH_STATUS / KERNEL_ENTRY_I32_BYTES;
-    kernelEntryIntrinsicApply(
-      kernelEntryIntrinsicAtomicsStore,
-      kernelEntryIntrinsicAtomics,
-      [i32View, statusIndex, CH_COMPLETE],
-    );
-    kernelEntryIntrinsicApply(
-      kernelEntryIntrinsicAtomicsNotify,
-      kernelEntryIntrinsicAtomics,
-      [i32View, statusIndex, 1],
-    );
+    Atomics.store(i32View, statusIndex, CH_COMPLETE);
+    Atomics.notify(i32View, statusIndex, 1);
     if (prepared.relistenRequested && this.isRegisteredChannel(channel)) {
       this.relistenChannel(channel);
     }
@@ -15558,9 +15343,9 @@ export class CentralizedKernelWorker {
     // 2026-12-02: A boot rejected before Wasm instantiation has no guest
     // processes to wake. Let the owner close storage and release its lease.
     if (this.#kernelInstance === null || this.#kernelFatalError !== null) {
-      return this.#resolvePromise(new Set<number>());
+      return Promise.resolve(new Set<number>());
     }
-    return new this.#promiseReceiver<Set<number>>((resolve, reject) => {
+    return new Promise<Set<number>>((resolve, reject) => {
       try {
         this.#runOrDeferKernelEntry(
           "blocked-process teardown wake",
@@ -15721,17 +15506,17 @@ export class CentralizedKernelWorker {
     space?: ProcessMemorySource,
   ): Promise<Set<number>> {
     if (this.#kernelFatalError !== null) {
-      return this.#resolvePromise(new Set<number>());
+      return Promise.resolve(new Set<number>());
     }
     const registration = this.processes.get(pid);
     const woken = this.#wakeBlockedProcessForTeardown(pid, space);
     if (!registration?.grouped || (space && registration.source !== space)) return woken;
     // Its threads also wait where only their group can wake them.
-    return this.#continuePromise(this.#stopGroupProgram(registration), () => woken, () => woken) as Promise<Set<number>>;
+    return this.#stopGroupProgram(registration).then(() => woken, () => woken);
   }
 
   #wakeBlockedProcessForTeardown(pid: number, space?: ProcessMemorySource): Promise<Set<number>> {
-    return new this.#promiseReceiver<Set<number>>((resolve, reject) => {
+    return new Promise<Set<number>>((resolve, reject) => {
       try {
         this.#runOrDeferKernelEntry(
           `blocked-process teardown wake pid=${pid}`,
@@ -16604,7 +16389,7 @@ export class CentralizedKernelWorker {
       if (entry.channel.pid === pid) {
         if (entry.timer !== null) {
           this.#cancelRegisteredTimeout(entry.timer);
-          this.#cancelRegisteredImmediate(entry.timer);
+          clearImmediate(entry.timer);
         }
         this.pendingSelectRetries.delete(key);
       }
@@ -17017,7 +16802,7 @@ export class CentralizedKernelWorker {
       // chains from queueMicrotask starve all macrotasks, breaking progress
       // updates and timeouts.  setImmediate goes through the polyfill which
       // yields to the timer queue periodically.
-      this.#registerImmediate(() => {
+      setImmediate(() => {
         this.wakeScheduled = false;
         this.wakeAllBlockedRetries();
       });
@@ -17053,7 +16838,7 @@ export class CentralizedKernelWorker {
       if (!this.isRegisteredChannel(entry.channel)) continue;
       // Cancel both setTimeout and setImmediate handles (one will be a no-op)
       this.#cancelRegisteredTimeout(entry.timer);
-      this.#cancelRegisteredImmediate(entry.timer);
+      clearImmediate(entry.timer);
       // Re-dispatch to the right handler — SYS_SELECT and SYS_PSELECT6 have
       // different time-struct shapes (timeval vs timespec).
       this.retrySyscall(entry.channel);
@@ -17253,7 +17038,7 @@ export class CentralizedKernelWorker {
     if (selectEntry) {
       if (selectEntry.timer !== null) {
         this.#cancelRegisteredTimeout(selectEntry.timer);
-        this.#cancelRegisteredImmediate(selectEntry.timer);
+        clearImmediate(selectEntry.timer);
       }
       this.pendingSelectRetries.delete(channel);
     }
@@ -17465,7 +17250,7 @@ export class CentralizedKernelWorker {
     if (isWakeableCancellationPoint(selEntry)) {
       this.pendingCancels.delete(target);
       this.#cancelRegisteredTimeout(selEntry.timer);
-      this.#cancelRegisteredImmediate(selEntry.timer);
+      clearImmediate(selEntry.timer);
       this.pendingSelectRetries.delete(target);
       this.completeChannelRawAndRelisten(
         target,
@@ -17854,7 +17639,7 @@ export class CentralizedKernelWorker {
   ): never {
     const error = new KernelBlockingRetryProtocolError(message);
     if (cause !== undefined) {
-      kernelEntryIntrinsicObjectDefineProperty(error, "cause", {
+      Object.defineProperty(error, "cause", {
         configurable: true,
         enumerable: false,
         writable: true,
@@ -19718,8 +19503,7 @@ export class CentralizedKernelWorker {
       const result = this.#readGroupMemoryBreak(channel.pid, tid, entry);
       this.#completeGroupMemorySyscall(channel, result < 0 ? -1 : result, result < 0 ? -result : 0, entry); return;
     }
-    let finish!: () => void;
-    const finished = new this.#promiseReceiver<void>(resolve => { finish = resolve; });
+    const { promise: finished, settle: finish } = settlement();
     // Host custody is allocated before asking Rust to retain a metadata plan.
     const pending: PendingGroupMapping = { channel, registration, request, receipt, syscall, args: Object.freeze(copied),
       store: grouped.store, finished, finish, scheduled: false, done: false,
@@ -20464,7 +20248,7 @@ export class CentralizedKernelWorker {
       }
       let transaction: Promise<void>;
       try {
-        transaction = this.#resolvePromise(
+        transaction = Promise.resolve(
           this.callbacks.onClone!(attachment),
         );
       } catch (cause) {
@@ -20481,7 +20265,7 @@ export class CentralizedKernelWorker {
         );
         return undefined;
       }
-      const completion = this.#continuePromise(transaction, () => {
+      const completion = transaction.then(() => {
         this.#runOrDeferAllocatedCloneCompletionKernelEntry(
           tid,
           `clone launch completion pid=${channel.pid}`,
@@ -20523,7 +20307,7 @@ export class CentralizedKernelWorker {
           },
           cloneState,
         );
-      }, (cause) => {
+      }).catch((cause: unknown) => {
         this.#runOrDeferAllocatedCloneCompletionKernelEntry(
           tid,
           `clone launch rejection pid=${channel.pid}`,
@@ -21383,7 +21167,7 @@ export class CentralizedKernelWorker {
     for (const [key, selectEntry] of selectMatches) {
       if (this.pendingSelectRetries.get(key) !== selectEntry) continue;
       this.#cancelRegisteredTimeout(selectEntry.timer);
-      this.#cancelRegisteredImmediate(selectEntry.timer);
+      clearImmediate(selectEntry.timer);
       this.pendingSelectRetries.delete(key);
       if (!this.processes.has(targetPid)) continue;
       // A directed signal may target another pending mailbox. Re-enter that
@@ -25459,7 +25243,7 @@ export class CentralizedKernelWorker {
   #requestKernelWaitSettle(): void {
     if (this.#kernelWaitSettleScheduled) return;
     this.#kernelWaitSettleScheduled = true;
-    this.#registerImmediate(() => {
+    setImmediate(() => {
       this.#kernelWaitSettleScheduled = false;
       this.#runOrDeferKernelEntry("kernel wait settle", (entry) => {
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
@@ -25654,11 +25438,7 @@ export class CentralizedKernelWorker {
       // WHY: SharedArrayBuffer cannot lend a bounded subrange. The trusted
       // machine-level audio driver receives the backing plus checked offsets;
       // its protocol exposes only this validated control-and-ring window.
-      const buffer = kernelEntryIntrinsicApply(
-        kernelEntryIntrinsicMemoryBuffer,
-        this.#kernelMemory!,
-        [],
-      ) as ArrayBufferLike;
+      const buffer = this.#kernelMemory!.buffer as ArrayBufferLike;
       if (!(buffer instanceof SharedArrayBuffer)) {
         throw new KernelScratchError(
           "PCM transport is not backed by shared kernel memory",
@@ -25666,7 +25446,7 @@ export class CentralizedKernelWorker {
         );
       }
 
-      const candidate = kernelEntryIntrinsicObjectFreeze({
+      const candidate = Object.freeze({
         buffer,
         controlOffset: range.pointer,
         controlBytes: PCM_CONTROL_BYTES,
@@ -26108,11 +25888,11 @@ export class CentralizedKernelWorker {
       : null;
     const oldAlias = resolvedOldAlias === null
       ? null
-      : kernelEntryIntrinsicObjectFreeze({ ...resolvedOldAlias });
+      : Object.freeze({ ...resolvedOldAlias });
     // WHY: host listener publication runs only after the entry token is
     // revoked. Carry an immutable scalar identity, never a live kernel view or
     // a mutable target-map entry, across that boundary.
-    return kernelEntryIntrinsicObjectFreeze({ liveWakeIdx, oldAlias });
+    return Object.freeze({ liveWakeIdx, oldAlias });
   }
 
   #startTcpListenerHostPhase(
@@ -26507,7 +26287,7 @@ export class CentralizedKernelWorker {
     data: Uint8Array,
     entry: KernelWorkerEntryContext,
   ): number {
-    const exactData = intrinsicUint8ArrayView(data, "kernel pipe input");
+    const exactData = plainUint8Array(data, "kernel pipe input");
     const scratch = this.#requireTcpScratchRegion();
     let written = 0;
     while (written < exactData.byteLength) {
@@ -26567,7 +26347,7 @@ export class CentralizedKernelWorker {
 
   /** Write through one raw kernel pipe using the capacity-checked TCP scratch. */
   writePipeData(pid: number, pipeIdx: number, data: Uint8Array): number {
-    const exactData = intrinsicUint8ArrayView(data, "host pipe input");
+    const exactData = plainUint8Array(data, "host pipe input");
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError("host pipe write");
@@ -26754,7 +26534,7 @@ export class CentralizedKernelWorker {
     rawRequest: Uint8Array,
     connectionId: number,
   ): Promise<HttpResponse> {
-    return new this.#promiseReceiver<HttpResponse>((resolve, reject) => {
+    return new Promise<HttpResponse>((resolve, reject) => {
       const chunks = new BoundedHttpResponseChunks(maxResponseBytes);
       const start = Date.now();
       let settled = false;
@@ -27056,7 +26836,7 @@ export class CentralizedKernelWorker {
 
     const schedulePump = (): void => {
       if (scheduled !== null || cleaned) return;
-      const handle = this.#registerImmediate(() => {
+      const handle = setImmediate(() => {
         if (scheduled !== handle) return;
         scheduled = null;
         pump();
@@ -27245,7 +27025,7 @@ export class CentralizedKernelWorker {
     readonly addr: [number, number, number, number];
     readonly port: number;
   } {
-    const exactAddr = intrinsicUint8ArrayView(
+    const exactAddr = plainUint8Array(
       remote.addr,
       "virtual TCP remote address",
     );
@@ -27431,7 +27211,7 @@ export class CentralizedKernelWorker {
         && !abortRequested
       ) {
         try {
-          const received = intrinsicUint8ArrayView(
+          const received = plainUint8Array(
             peer.recv(65536, 0),
             "virtual TCP peer receive",
           );
@@ -27646,15 +27426,15 @@ export class CentralizedKernelWorker {
     let srcAddr: Uint8Array;
     let dstAddr: Uint8Array;
     try {
-      exactData = intrinsicUint8ArrayView(
+      exactData = plainUint8Array(
         datagram.data,
         "virtual UDP datagram",
       );
-      srcAddr = intrinsicUint8ArrayView(
+      srcAddr = plainUint8Array(
         datagram.srcAddr,
         "UDP source address",
       );
-      dstAddr = intrinsicUint8ArrayView(
+      dstAddr = plainUint8Array(
         datagram.dstAddr,
         "UDP destination address",
       );
@@ -28096,12 +27876,6 @@ export class CentralizedKernelWorker {
     );
   }
 }
-
-// WHY: observers receive host callbacks after scoped Rust work and may retain
-// a reference to the owning worker. A frozen prototype plus sealed production
-// instances prevents either prototype replacement or own-property shadowing
-// from redirecting a later entry-taking call and stealing its live context.
-kernelEntryIntrinsicObjectFreeze(CentralizedKernelWorker.prototype);
 
 /**
  * Identifies one kernel memory, so a Worker never attaches an instance it

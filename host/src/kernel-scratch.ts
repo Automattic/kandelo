@@ -24,107 +24,6 @@ export type WasmPointerWidth = 4 | 8;
 
 const WASM32_MAX_POINTER = 0xffff_ffff;
 const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
-// WHY: scratch leases can cross arbitrary host callbacks even though they
-// cannot cross an await. Capture every byte-access intrinsic before those
-// callbacks can replace a prototype method and turn a detached copy back into
-// a live kernel-memory alias.
-const IntrinsicUint8Array = Uint8Array;
-const IntrinsicDataView = DataView;
-const IntrinsicBigInt = BigInt;
-const IntrinsicNumber = Number;
-const intrinsicApply = Reflect.apply;
-const intrinsicMathFloor = Math.floor;
-const intrinsicNumberIsInteger = Number.isInteger;
-const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const intrinsicUint8ArraySet = IntrinsicUint8Array.prototype.set;
-const intrinsicUint8ArrayFill = IntrinsicUint8Array.prototype.fill;
-const intrinsicObjectCreate = Object.create;
-const intrinsicObjectDefineProperty = Object.defineProperty;
-const intrinsicObjectFreeze = Object.freeze;
-const intrinsicObjectGetOwnPropertyDescriptor =
-  Object.getOwnPropertyDescriptor;
-const intrinsicWeakMapGet = WeakMap.prototype.get;
-const intrinsicWeakMapSet = WeakMap.prototype.set;
-const intrinsicWeakMapDelete = WeakMap.prototype.delete;
-// WHY: bind the captured receiver calls once. Range checks still read the
-// genuine current buffer and length, without a temporary apply-argument array
-// for every scalar access. Later prototype replacement cannot change them.
-const intrinsicMemoryBuffer = Function.prototype.call.bind(
-  intrinsicObjectGetOwnPropertyDescriptor(
-    WebAssembly.Memory.prototype,
-    "buffer",
-  )!.get!,
-) as (memory: WebAssembly.Memory) => ArrayBufferLike;
-const intrinsicArrayBufferByteLength =
-  Function.prototype.call.bind(
-    intrinsicObjectGetOwnPropertyDescriptor(
-      ArrayBuffer.prototype,
-      "byteLength",
-    )!.get!,
-  ) as (buffer: ArrayBufferLike) => number;
-const intrinsicSharedArrayBufferByteLength =
-  typeof SharedArrayBuffer === "undefined"
-    ? null
-    : Function.prototype.call.bind(
-      intrinsicObjectGetOwnPropertyDescriptor(
-        SharedArrayBuffer.prototype,
-        "byteLength",
-      )!.get!,
-    ) as (buffer: ArrayBufferLike) => number;
-type IntrinsicBufferByteLengthGetter = (
-  buffer: ArrayBufferLike,
-) => number;
-const intrinsicBufferByteLengthGetters = new WeakMap<
-  object,
-  IntrinsicBufferByteLengthGetter
->();
-const intrinsicBufferByteLengthGetterGet = intrinsicWeakMapGet.bind(
-  intrinsicBufferByteLengthGetters,
-) as (buffer: object) => IntrinsicBufferByteLengthGetter | undefined;
-const intrinsicBufferByteLengthGetterSet = intrinsicWeakMapSet.bind(
-  intrinsicBufferByteLengthGetters,
-) as (buffer: object, getter: IntrinsicBufferByteLengthGetter) => unknown;
-const intrinsicDataViewPrototype = IntrinsicDataView.prototype;
-const intrinsicDataViewByteLength = intrinsicObjectGetOwnPropertyDescriptor(
-  intrinsicDataViewPrototype,
-  "byteLength",
-)!.get!;
-const intrinsicDataViewGetBigInt64 = intrinsicDataViewPrototype.getBigInt64;
-const intrinsicDataViewGetBigUint64 = intrinsicDataViewPrototype.getBigUint64;
-const intrinsicDataViewGetFloat32 = intrinsicDataViewPrototype.getFloat32;
-const intrinsicDataViewGetFloat64 = intrinsicDataViewPrototype.getFloat64;
-const intrinsicDataViewGetInt8 = intrinsicDataViewPrototype.getInt8;
-const intrinsicDataViewGetInt16 = intrinsicDataViewPrototype.getInt16;
-const intrinsicDataViewGetInt32 = intrinsicDataViewPrototype.getInt32;
-const intrinsicDataViewGetUint8 = intrinsicDataViewPrototype.getUint8;
-const intrinsicDataViewGetUint16 = intrinsicDataViewPrototype.getUint16;
-const intrinsicDataViewGetUint32 = intrinsicDataViewPrototype.getUint32;
-const intrinsicDataViewSetBigInt64 = intrinsicDataViewPrototype.setBigInt64;
-const intrinsicDataViewSetBigUint64 = intrinsicDataViewPrototype.setBigUint64;
-const intrinsicDataViewSetFloat32 = intrinsicDataViewPrototype.setFloat32;
-const intrinsicDataViewSetFloat64 = intrinsicDataViewPrototype.setFloat64;
-const intrinsicDataViewSetInt8 = intrinsicDataViewPrototype.setInt8;
-const intrinsicDataViewSetInt16 = intrinsicDataViewPrototype.setInt16;
-const intrinsicDataViewSetInt32 = intrinsicDataViewPrototype.setInt32;
-const intrinsicDataViewSetUint8 = intrinsicDataViewPrototype.setUint8;
-const intrinsicDataViewSetUint16 = intrinsicDataViewPrototype.setUint16;
-const intrinsicDataViewSetUint32 = intrinsicDataViewPrototype.setUint32;
-const typedArrayPrototype = Object.getPrototypeOf(
-  IntrinsicUint8Array.prototype,
-);
-const typedArrayBuffer = intrinsicObjectGetOwnPropertyDescriptor(
-  typedArrayPrototype,
-  "buffer",
-)!.get!;
-const typedArrayByteOffset = intrinsicObjectGetOwnPropertyDescriptor(
-  typedArrayPrototype,
-  "byteOffset",
-)!.get!;
-const typedArrayByteLength = intrinsicObjectGetOwnPropertyDescriptor(
-  typedArrayPrototype,
-  "byteLength",
-)!.get!;
-
 /**
  * Kernel exports whose execution may borrow one active scratch lease.
  *
@@ -144,7 +43,7 @@ const typedArrayByteLength = intrinsicObjectGetOwnPropertyDescriptor(
  * position update below.
  */
 /** @internal Exported only for the Rust/host semantic-role drift contract. */
-export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
+export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_clipboard_guest_read",
   "kernel_clipboard_stage",
   "kernel_dequeue_signal",
@@ -281,21 +180,21 @@ type KernelScratchExportSnapshot = Readonly<
   Partial<Record<KernelScratchExportName, KernelScratchExportBinding>>
 >;
 
-const REQUIRED_POINTER_0_5 = intrinsicObjectFreeze([0, 5] as const);
-const REQUIRED_POINTER_0_5_7 = intrinsicObjectFreeze([0, 5, 7] as const);
-const REQUIRED_POINTER_0 = intrinsicObjectFreeze([0] as const);
-const REQUIRED_POINTER_1 = intrinsicObjectFreeze([1] as const);
-const REQUIRED_POINTER_2 = intrinsicObjectFreeze([2] as const);
-const REQUIRED_POINTER_3 = intrinsicObjectFreeze([3] as const);
-const REQUIRED_POINTER_5 = intrinsicObjectFreeze([5] as const);
-const REQUIRED_POINTER_3_5 = intrinsicObjectFreeze([3, 5] as const);
-const REQUIRED_POINTER_0_2 = intrinsicObjectFreeze([0, 2] as const);
-const REQUIRED_POINTER_0_3 = intrinsicObjectFreeze([0, 3] as const);
-const REQUIRED_POINTER_0_4 = intrinsicObjectFreeze([0, 4] as const);
-const REQUIRED_POINTER_4 = intrinsicObjectFreeze([4] as const);
-const REQUIRED_POINTER_7 = intrinsicObjectFreeze([7] as const);
-const REQUIRED_POINTER_11 = intrinsicObjectFreeze([11] as const);
-const NULLABLE_POINTER_1_3_5 = intrinsicObjectFreeze([1, 3, 5] as const);
+const REQUIRED_POINTER_0_5 = Object.freeze([0, 5] as const);
+const REQUIRED_POINTER_0_5_7 = Object.freeze([0, 5, 7] as const);
+const REQUIRED_POINTER_0 = Object.freeze([0] as const);
+const REQUIRED_POINTER_1 = Object.freeze([1] as const);
+const REQUIRED_POINTER_2 = Object.freeze([2] as const);
+const REQUIRED_POINTER_3 = Object.freeze([3] as const);
+const REQUIRED_POINTER_5 = Object.freeze([5] as const);
+const REQUIRED_POINTER_3_5 = Object.freeze([3, 5] as const);
+const REQUIRED_POINTER_0_2 = Object.freeze([0, 2] as const);
+const REQUIRED_POINTER_0_3 = Object.freeze([0, 3] as const);
+const REQUIRED_POINTER_0_4 = Object.freeze([0, 4] as const);
+const REQUIRED_POINTER_4 = Object.freeze([4] as const);
+const REQUIRED_POINTER_7 = Object.freeze([7] as const);
+const REQUIRED_POINTER_11 = Object.freeze([11] as const);
+const NULLABLE_POINTER_1_3_5 = Object.freeze([1, 3, 5] as const);
 
 /** @internal Exported only for the Rust/host semantic-role drift contract. */
 export function kernelScratchRequiredPointerArguments(
@@ -604,21 +503,21 @@ function snapshotKernelScratchExports(
       );
     }
   }
-  const snapshot = intrinsicObjectCreate(null) as Partial<
+  const snapshot = Object.create(null) as Partial<
     Record<KernelScratchExportName, KernelScratchExportBinding>
   >;
   for (let index = 0; index < KERNEL_SCRATCH_EXPORT_NAMES.length; index++) {
     const name = KERNEL_SCRATCH_EXPORT_NAMES[index];
     const binding = validatedKernelEntryCallable(instance, name);
     if (binding !== undefined) {
-      snapshot[name] = intrinsicObjectFreeze({
+      snapshot[name] = Object.freeze({
         call: binding.call as KernelScratchExportFunction,
         argumentCount: binding.argumentCount,
         instance,
       });
     }
   }
-  return intrinsicObjectFreeze(snapshot);
+  return Object.freeze(snapshot);
 }
 
 export class KernelScratchError extends Error {
@@ -631,112 +530,17 @@ export class KernelScratchError extends Error {
   }
 }
 
-function intrinsicWasmMemoryBuffer(
-  memory: WebAssembly.Memory,
-  field: string,
-): ArrayBufferLike {
-  try {
-    // WHY: `Memory.prototype.buffer` is mutable JavaScript state. Invoke the
-    // captured intrinsic getter both to prove that `memory` is genuine and to
-    // prevent a callback from substituting a larger fake buffer for the
-    // current-memory bound.
-    return intrinsicMemoryBuffer(memory);
-  } catch {
-    throw new KernelScratchError(
-      `${field} does not use a genuine WebAssembly.Memory`,
-    );
-  }
-}
-
-function intrinsicBufferByteLength(
-  buffer: ArrayBufferLike,
-  field: string,
-): number {
-  const cachedGetter = intrinsicBufferByteLengthGetterGet(buffer);
-  if (cachedGetter !== undefined) {
-    // WHY: cache only the proven intrinsic, never its result. Growable memory
-    // still needs a live length read, while a shared buffer must not throw
-    // through the ArrayBuffer getter on every scratch-range check.
-    return cachedGetter(buffer);
-  }
-  try {
-    const byteLength = intrinsicArrayBufferByteLength(buffer);
-    intrinsicBufferByteLengthGetterSet(buffer, intrinsicArrayBufferByteLength);
-    return byteLength;
-  } catch {
-    if (intrinsicSharedArrayBufferByteLength !== null) {
-      try {
-        const byteLength = intrinsicSharedArrayBufferByteLength(buffer);
-        intrinsicBufferByteLengthGetterSet(
-          buffer,
-          intrinsicSharedArrayBufferByteLength,
-        );
-        return byteLength;
-      } catch {
-        // Fall through to the one checked error below.
-      }
-    }
-    throw new KernelScratchError(
-      `${field} WebAssembly.Memory has an invalid buffer`,
-    );
-  }
-}
-
 export interface CheckedMemoryRange {
   pointer: number;
   length: number;
   end: number;
 }
 
-function intrinsicUint8ArraySpan(
-  value: Uint8Array,
-  field: string,
-): {
-  buffer: ArrayBufferLike;
-  byteOffset: number;
-  byteLength: number;
-} {
-  try {
-    return {
-      buffer: intrinsicApply(
-        typedArrayBuffer,
-        value,
-        [],
-      ) as ArrayBufferLike,
-      byteOffset: intrinsicApply(
-        typedArrayByteOffset,
-        value,
-        [],
-      ) as number,
-      byteLength: intrinsicApply(
-        typedArrayByteLength,
-        value,
-        [],
-      ) as number,
-    };
-  } catch {
-    throw new KernelScratchError(`${field} is not a genuine Uint8Array`);
-  }
-}
-
-/**
- * Return a base-class view over the exact intrinsic bytes of a Uint8Array.
- *
- * WHY: a subclass can override `byteLength`, `length`, or `subarray` while
- * native TypedArray#set still consumes its real internal span. Producers at a
- * host boundary must therefore be normalized before their size is trusted or
- * their bytes are copied into an owned kernel allocation.
- */
-export function intrinsicUint8ArrayView(
-  value: Uint8Array,
-  field: string,
-): Uint8Array {
-  const span = intrinsicUint8ArraySpan(value, field);
-  return new IntrinsicUint8Array(
-    span.buffer,
-    span.byteOffset,
-    span.byteLength,
-  );
+/** The bytes of `value` as a plain Uint8Array. A subclass such as Node's Buffer
+ * changes what methods like `slice` do. */
+export function plainUint8Array(value: Uint8Array, field: string): Uint8Array {
+  if (!ArrayBuffer.isView(value)) throw new KernelScratchError(`${field} is not a Uint8Array`);
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
 }
 
 export interface KernelScratchDataView {
@@ -804,7 +608,7 @@ export interface KernelScratchDataView {
  * that buffer and forces a checked refresh before the next access.
  */
 const activeKernelScratchDataViewConstructorKey =
-  intrinsicObjectFreeze(intrinsicObjectCreate(null) as object);
+  Object.freeze(Object.create(null) as object);
 
 class ActiveKernelScratchDataView implements KernelScratchDataView {
   #activeMemoryBuffer: () => ArrayBufferLike;
@@ -845,7 +649,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
     const initial = refreshView();
     this.#cachedBuffer = initial.buffer;
     this.#cachedView = initial.view;
-    intrinsicObjectFreeze(this);
+    Object.freeze(this);
   }
 
   #currentView(): DataView {
@@ -875,91 +679,47 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
   }
 
   get byteLength(): number {
-    return intrinsicApply(
-      intrinsicDataViewByteLength,
-      this.#currentView(),
-      [],
-    ) as number;
+    return this.#currentView().byteLength as number;
   }
 
   getBigInt64(byteOffset: number, littleEndian?: boolean): bigint {
-    return intrinsicApply(
-      intrinsicDataViewGetBigInt64,
-      this.#readableView(byteOffset, 8),
-      [byteOffset, littleEndian],
-    ) as bigint;
+    return this.#readableView(byteOffset, 8).getBigInt64(byteOffset, littleEndian) as bigint;
   }
 
   getBigUint64(byteOffset: number, littleEndian?: boolean): bigint {
-    return intrinsicApply(
-      intrinsicDataViewGetBigUint64,
-      this.#readableView(byteOffset, 8),
-      [byteOffset, littleEndian],
-    ) as bigint;
+    return this.#readableView(byteOffset, 8).getBigUint64(byteOffset, littleEndian) as bigint;
   }
 
   getFloat32(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetFloat32,
-      this.#readableView(byteOffset, 4),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 4).getFloat32(byteOffset, littleEndian) as number;
   }
 
   getFloat64(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetFloat64,
-      this.#readableView(byteOffset, 8),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 8).getFloat64(byteOffset, littleEndian) as number;
   }
 
   getInt8(byteOffset: number): number {
-    return intrinsicApply(
-      intrinsicDataViewGetInt8,
-      this.#readableView(byteOffset, 1),
-      [byteOffset],
-    ) as number;
+    return this.#readableView(byteOffset, 1).getInt8(byteOffset) as number;
   }
 
   getInt16(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetInt16,
-      this.#readableView(byteOffset, 2),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 2).getInt16(byteOffset, littleEndian) as number;
   }
 
   getInt32(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetInt32,
-      this.#readableView(byteOffset, 4),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 4).getInt32(byteOffset, littleEndian) as number;
   }
 
   getUint8(byteOffset: number): number {
-    return intrinsicApply(
-      intrinsicDataViewGetUint8,
-      this.#readableView(byteOffset, 1),
-      [byteOffset],
-    ) as number;
+    return this.#readableView(byteOffset, 1).getUint8(byteOffset) as number;
   }
 
   getUint16(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetUint16,
-      this.#readableView(byteOffset, 2),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 2).getUint16(byteOffset, littleEndian) as number;
   }
 
   getUint32(byteOffset: number, littleEndian?: boolean): number {
-    return intrinsicApply(
-      intrinsicDataViewGetUint32,
-      this.#readableView(byteOffset, 4),
-      [byteOffset, littleEndian],
-    ) as number;
+    return this.#readableView(byteOffset, 4).getUint32(byteOffset, littleEndian) as number;
   }
 
   setBigInt64(
@@ -972,11 +732,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView bigint value must be a primitive bigint",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetBigInt64,
-      this.#writableView(byteOffset, 8),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 8).setBigInt64(byteOffset, value, littleEndian);
   }
 
   setBigUint64(
@@ -989,11 +745,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView bigint value must be a primitive bigint",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetBigUint64,
-      this.#writableView(byteOffset, 8),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 8).setBigUint64(byteOffset, value, littleEndian);
   }
 
   setFloat32(
@@ -1006,11 +758,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetFloat32,
-      this.#writableView(byteOffset, 4),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 4).setFloat32(byteOffset, value, littleEndian);
   }
 
   setFloat64(
@@ -1023,11 +771,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetFloat64,
-      this.#writableView(byteOffset, 8),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 8).setFloat64(byteOffset, value, littleEndian);
   }
 
   setInt8(byteOffset: number, value: number): void {
@@ -1036,11 +780,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetInt8,
-      this.#writableView(byteOffset, 1),
-      [byteOffset, value],
-    );
+    this.#writableView(byteOffset, 1).setInt8(byteOffset, value);
   }
 
   setInt16(
@@ -1053,11 +793,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetInt16,
-      this.#writableView(byteOffset, 2),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 2).setInt16(byteOffset, value, littleEndian);
   }
 
   setInt32(
@@ -1070,11 +806,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetInt32,
-      this.#writableView(byteOffset, 4),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 4).setInt32(byteOffset, value, littleEndian);
   }
 
   setUint8(byteOffset: number, value: number): void {
@@ -1083,11 +815,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetUint8,
-      this.#writableView(byteOffset, 1),
-      [byteOffset, value],
-    );
+    this.#writableView(byteOffset, 1).setUint8(byteOffset, value);
   }
 
   setUint16(
@@ -1100,11 +828,7 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetUint16,
-      this.#writableView(byteOffset, 2),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 2).setUint16(byteOffset, value, littleEndian);
   }
 
   setUint32(
@@ -1117,16 +841,10 @@ class ActiveKernelScratchDataView implements KernelScratchDataView {
         "kernel scratch DataView number value must be a primitive number",
       );
     }
-    intrinsicApply(
-      intrinsicDataViewSetUint32,
-      this.#writableView(byteOffset, 4),
-      [byteOffset, value, littleEndian],
-    );
+    this.#writableView(byteOffset, 4).setUint32(byteOffset, value, littleEndian);
   }
 }
 
-intrinsicObjectFreeze(ActiveKernelScratchDataView.prototype);
-intrinsicObjectFreeze(ActiveKernelScratchDataView);
 
 function exactNonNegativeInteger(
   value: number | bigint,
@@ -1134,14 +852,14 @@ function exactNonNegativeInteger(
   suffix = "",
 ): number {
   if (typeof value === "bigint") {
-    if (value < 0n || value > IntrinsicBigInt(HOST_MAX_SAFE_INTEGER)) {
+    if (value < 0n || value > BigInt(HOST_MAX_SAFE_INTEGER)) {
       throw new KernelScratchError(
         `${field}${suffix} is not losslessly representable as a host memory index`,
       );
     }
-    return IntrinsicNumber(value);
+    return Number(value);
   }
-  if (!intrinsicNumberIsSafeInteger(value) || value < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     throw new KernelScratchError(
       `${field}${suffix} must be a non-negative safe integer`,
     );
@@ -1181,7 +899,7 @@ export function checkedKernelExportPointer(
   field: string,
 ): number {
   if (pointerWidth === 4 && typeof value === "number" && value < 0) {
-    if (!intrinsicNumberIsInteger(value) || value < -0x8000_0000) {
+    if (!Number.isInteger(value) || value < -0x8000_0000) {
       throw new KernelScratchError(
         `${field} is not a valid wasm32 export result`,
       );
@@ -1228,7 +946,7 @@ export function checkedWasmAddressRange(
     ? 0x1_0000_0000
     : HOST_MAX_SAFE_INTEGER;
   if (
-    !intrinsicNumberIsSafeInteger(end)
+    !Number.isSafeInteger(end)
     || end < pointer
     || end > exclusiveLimit
   ) {
@@ -1245,11 +963,11 @@ function checkedRangeEnd(
   limit: number,
   field: string,
 ): number {
-  if (!intrinsicNumberIsSafeInteger(limit) || limit < 0) {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
     throw new KernelScratchError(`${field} has an invalid range limit`);
   }
   const end = pointer + length;
-  if (!intrinsicNumberIsSafeInteger(end) || end < pointer || end > limit) {
+  if (!Number.isSafeInteger(end) || end < pointer || end > limit) {
     throw new KernelScratchError(`${field} is outside its owned range`);
   }
   return end;
@@ -1288,13 +1006,7 @@ export function checkedMemoryRange(
   if (!allowAddressZero && pointer === 0 && length !== 0) {
     throw new KernelScratchError(`${field} uses a null pointer`);
   }
-  const buffer = intrinsicWasmMemoryBuffer(memory, field);
-  return checkedRange(
-    pointer,
-    length,
-    intrinsicBufferByteLength(buffer, field),
-    field,
-  );
+  return checkedRange(pointer, length, memory.buffer.byteLength, field);
 }
 
 /**
@@ -1424,18 +1136,14 @@ export interface KernelScratchLease {
  * the same buffer identity, and repeat it when growth replaces the buffer.
  */
 const activeKernelScratchLeaseConstructorKey =
-  intrinsicObjectFreeze(intrinsicObjectCreate(null) as object);
+  Object.freeze(Object.create(null) as object);
 const activeKernelScratchLeaseInvalidators =
   new WeakMap<object, () => void>();
 
 function invalidateActiveKernelScratchLease(
   lease: ActiveKernelScratchLease,
 ): void {
-  const invalidate = intrinsicApply(
-    intrinsicWeakMapGet,
-    activeKernelScratchLeaseInvalidators,
-    [lease],
-  ) as (() => void) | undefined;
+  const invalidate = activeKernelScratchLeaseInvalidators.get(lease) as (() => void) | undefined;
   if (invalidate === undefined) {
     throw new KernelScratchError("kernel scratch lease has no revocation state");
   }
@@ -1446,11 +1154,7 @@ function invalidateActiveKernelScratchLease(
     // flag has been cleared instead of leaving thousands of dead lease/closure
     // cycles in the weak table for the collector to discover. Escaped views
     // still consult that permanently revoked lease state on every access.
-    intrinsicApply(
-      intrinsicWeakMapDelete,
-      activeKernelScratchLeaseInvalidators,
-      [lease],
-    );
+    activeKernelScratchLeaseInvalidators.delete(lease);
   }
 }
 
@@ -1493,12 +1197,8 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     this.#currentMemoryBuffer = currentMemoryBuffer;
     this.#pointerWidth = pointerWidth;
     this.#kernelExports = kernelExports;
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      activeKernelScratchLeaseInvalidators,
-      [this, () => this.#invalidate()],
-    );
-    intrinsicObjectFreeze(this);
+    activeKernelScratchLeaseInvalidators.set(this, () => this.#invalidate());
+    Object.freeze(this);
   }
 
   #invalidate(): void {
@@ -1511,16 +1211,12 @@ class ActiveKernelScratchLease implements KernelScratchLease {
           index++
         ) {
           const range = this.#writeOnlyAddressRanges![index];
-          const encodedAddress = new IntrinsicUint8Array(
+          const encodedAddress = new Uint8Array(
             buffer,
             range.start,
             range.end - range.start,
           );
-          intrinsicApply(
-            intrinsicUint8ArrayFill,
-            encodedAddress,
-            [0],
-          );
+          encodedAddress.fill(0);
         }
       }
     } finally {
@@ -1537,11 +1233,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       let pointerRecord = this.#exportPointers;
       this.#exportPointers = null;
       while (pointerRecord !== null) {
-        intrinsicApply(
-          intrinsicWeakMapDelete,
-          kernelScratchExportPointers,
-          [pointerRecord.token],
-        );
+        kernelScratchExportPointers.delete(pointerRecord.token);
         pointerRecord = pointerRecord.previous;
       }
     }
@@ -1638,7 +1330,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     let low = 0;
     let high = this.#writeOnlyAddressRangeCount;
     while (low < high) {
-      const middle = low + intrinsicMathFloor((high - low) / 2);
+      const middle = low + Math.floor((high - low) / 2);
       if (this.#writeOnlyAddressRanges![middle].start < range.pointer) {
         low = middle + 1;
       } else {
@@ -1675,7 +1367,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     // WHY: scalar outputs and signal/wakeup transfers encode no addresses.
     // Allocate their private interval index only if an address is written.
     const ranges = this.#writeOnlyAddressRanges ??=
-      intrinsicObjectCreate(null) as Record<number, {
+      Object.create(null) as Record<number, {
         start: number;
         end: number;
       }>;
@@ -1704,8 +1396,8 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       " offset",
     );
     const range = this.#ownedRange(checkedOffset, length);
-    const pointer = intrinsicObjectFreeze(
-      intrinsicObjectCreate(null) as object,
+    const pointer = Object.freeze(
+      Object.create(null) as object,
     ) as KernelScratchExportPointer;
     const record: KernelScratchExportPointerRecord = {
       lease: this,
@@ -1715,14 +1407,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       previous: this.#exportPointers,
     };
     this.#exportPointers = record;
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      kernelScratchExportPointers,
-      [
-        pointer,
-        record,
-      ],
-    );
+    kernelScratchExportPointers.set(pointer, record);
     return pointer;
   }
 
@@ -1818,16 +1503,8 @@ class ActiveKernelScratchLease implements KernelScratchLease {
         }
       }
 
-      const convertedArgs = intrinsicObjectCreate(null) as {
-        length: number;
-        [index: number]: number | bigint;
-      };
-      // WHY: these records never escape; Reflect.apply passes their primitive
-      // values, not the records themselves. A null prototype excludes inherited
-      // setters while direct writes avoid a descriptor object per argument.
-      convertedArgs.length = argumentCount;
-      const borrowedRanges = intrinsicObjectCreate(null) as
-        Record<number, CheckedMemoryRange>;
+      const convertedArgs: (number | bigint)[] = [];
+      const borrowedRanges: (CheckedMemoryRange | undefined)[] = [];
       for (let index = 0; index < argumentCount; index++) {
         const argument = args[index];
         let pointerKind: "required" | "nullable" | null = null;
@@ -1860,11 +1537,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
             typeof argument === "object"
             && argument !== null
           )
-            ? intrinsicApply(
-              intrinsicWeakMapGet,
-              kernelScratchExportPointers,
-              [argument],
-            ) as KernelScratchExportPointerRecord | undefined
+            ? kernelScratchExportPointers.get(argument) as KernelScratchExportPointerRecord | undefined
             : undefined;
           if (record !== undefined) {
             if (record.lease !== this) {
@@ -1908,7 +1581,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
             borrowedRanges[index] = range;
             convertedArgument = this.#pointerWidth === 4
               ? range.pointer
-              : IntrinsicBigInt(range.pointer);
+              : BigInt(range.pointer);
           } else {
             const nullPointer = this.#pointerWidth === 4 ? 0 : 0n;
             if (pointerKind !== "nullable" || argument !== nullPointer) {
@@ -1971,11 +1644,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       // exact registered façade wrapper. The latter re-enters through its
       // private gate without exposing that gate or a raw invocation closure
       // to the scratch layer.
-      const invoke = () => intrinsicApply(
-        kernelExport.call,
-        undefined,
-        convertedArgs,
-      );
+      const invoke = () => (kernelExport.call as (...args: unknown[]) => unknown)(...convertedArgs);
       const result = scope === undefined
         ? invoke()
         : invokeKernelEntryScopedOperation(
@@ -2031,23 +1700,15 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     // pointer. Record the exact bytes before writing so every overlapping read
     // or later mutation is rejected for this lease.
     this.#recordWriteOnlyAddressRange(destination);
-    const destinationView = new IntrinsicDataView(
+    const destinationView = new DataView(
       this.#currentMemoryBuffer(),
       destination.pointer,
       destination.length,
     );
     if (encoding === "u32-le") {
-      intrinsicApply(
-        intrinsicDataViewSetUint32,
-        destinationView,
-        [0, source.pointer, true],
-      );
+      destinationView.setUint32(0, source.pointer, true);
     } else {
-      intrinsicApply(
-        intrinsicDataViewSetBigUint64,
-        destinationView,
-        [0, IntrinsicBigInt(source.pointer), true],
-      );
+      destinationView.setBigUint64(0, BigInt(source.pointer), true);
     }
   }
 
@@ -2057,7 +1718,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       const buffer = this.#currentMemoryBuffer();
       return {
         buffer,
-        view: new IntrinsicDataView(
+        view: new DataView(
           buffer,
           range.pointer,
           range.length,
@@ -2096,49 +1757,38 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     sourceOffset = 0,
     length?: number,
   ): void {
-    const sourceSpan = intrinsicUint8ArraySpan(
-      source,
-      `${this.#label} source`,
-    );
     const checkedSourceOffset = exactNonNegativeInteger(
       sourceOffset,
       `${this.#label} source offset`,
     );
     const checkedLength = exactNonNegativeInteger(
-      length ?? sourceSpan.byteLength - checkedSourceOffset,
+      length ?? source.byteLength - checkedSourceOffset,
       `${this.#label} copy length`,
     );
     checkedRange(
       checkedSourceOffset,
       checkedLength,
-      sourceSpan.byteLength,
+      source.byteLength,
       `${this.#label} source`,
     );
     const destination = this.#writableRange(
       destinationOffset,
       checkedLength,
     );
-    // WHY: calling a subclass-overridable `source.subarray()` could return
-    // more bytes than the range just proved. Construct an exact base-class
-    // view from the typed array's intrinsic slots instead.
-    const exactSource = new IntrinsicUint8Array(
-      sourceSpan.buffer,
-      sourceSpan.byteOffset + checkedSourceOffset,
+    const exactSource = new Uint8Array(
+      source.buffer,
+      source.byteOffset + checkedSourceOffset,
       checkedLength,
     );
     // WHY: make the native receiver itself cover only the owned allocation
     // range. The capacity proof is therefore structural even if this helper is
     // later refactored and an absolute full-memory offset is accidentally lost.
-    const exactDestination = new IntrinsicUint8Array(
+    const exactDestination = new Uint8Array(
       this.#currentMemoryBuffer(),
       destination.pointer,
       destination.length,
     );
-    intrinsicApply(
-      intrinsicUint8ArraySet,
-      exactDestination,
-      [exactSource],
-    );
+    exactDestination.set(exactSource);
   }
 
   copyTo(
@@ -2147,59 +1797,40 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     destinationOffset = 0,
     length?: number,
   ): void {
-    const destinationSpan = intrinsicUint8ArraySpan(
-      destination,
-      `${this.#label} destination`,
-    );
     const checkedDestinationOffset = exactNonNegativeInteger(
       destinationOffset,
       `${this.#label} destination offset`,
     );
     const checkedLength = exactNonNegativeInteger(
-      length ?? destinationSpan.byteLength - checkedDestinationOffset,
+      length ?? destination.byteLength - checkedDestinationOffset,
       `${this.#label} copy length`,
     );
     checkedRange(
       checkedDestinationOffset,
       checkedLength,
-      destinationSpan.byteLength,
+      destination.byteLength,
       `${this.#label} destination`,
     );
     const source = this.#readableRange(sourceOffset, checkedLength);
-    const kernelSource = new IntrinsicUint8Array(
+    const kernelSource = new Uint8Array(
       this.#currentMemoryBuffer(),
       source.pointer,
       source.length,
     );
-    const detached = new IntrinsicUint8Array(source.length);
-    intrinsicApply(
-      intrinsicUint8ArraySet,
-      detached,
-      [kernelSource],
-    );
-    // WHY: invoke the captured intrinsic rather than a subclass/live
-    // prototype method. A caller-owned destination must not reenter while the
-    // lease is active or retain a live kernel view.
-    intrinsicApply(
-      intrinsicUint8ArraySet,
-      destination,
-      [detached, checkedDestinationOffset],
-    );
+    const detached = new Uint8Array(source.length);
+    detached.set(kernelSource);
+    destination.set(detached, checkedDestinationOffset);
   }
 
   copyOut(sourceOffset: number, length: number): Uint8Array {
     const source = this.#readableRange(sourceOffset, length);
-    const kernelSource = new IntrinsicUint8Array(
+    const kernelSource = new Uint8Array(
       this.#currentMemoryBuffer(),
       source.pointer,
       source.length,
     );
-    const detached = new IntrinsicUint8Array(source.length);
-    intrinsicApply(
-      intrinsicUint8ArraySet,
-      detached,
-      [kernelSource],
-    );
+    const detached = new Uint8Array(source.length);
+    detached.set(kernelSource);
     return detached;
   }
 
@@ -2210,21 +1841,15 @@ class ActiveKernelScratchLease implements KernelScratchLease {
       );
     }
     const destination = this.#writableRange(offset, length);
-    const exactDestination = new IntrinsicUint8Array(
+    const exactDestination = new Uint8Array(
       this.#currentMemoryBuffer(),
       destination.pointer,
       destination.length,
     );
-    intrinsicApply(
-      intrinsicUint8ArrayFill,
-      exactDestination,
-      [value],
-    );
+    exactDestination.fill(value);
   }
 }
 
-intrinsicObjectFreeze(ActiveKernelScratchLease.prototype);
-intrinsicObjectFreeze(ActiveKernelScratchLease);
 
 export interface KernelScratchRegion {
   readonly capacity: number;
@@ -2248,7 +1873,7 @@ const ownedKernelScratchRegionOwnerships =
  * passing the kernel allocator to allocateKernelScratchRegion.
  */
 const ownedKernelScratchRegionConstructorKey =
-  intrinsicObjectFreeze(intrinsicObjectCreate(null) as object);
+  Object.freeze(Object.create(null) as object);
 
 class OwnedKernelScratchRegion implements KernelScratchRegion {
   declare readonly capacity: number;
@@ -2288,13 +1913,13 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
     // WHY: callers need the numeric capacity for planning, but an ordinary
     // TypeScript readonly field is writable at runtime. Publish a frozen own
     // value while all authority-bearing state remains in true private slots.
-    intrinsicObjectDefineProperty(this, "capacity", {
+    Object.defineProperty(this, "capacity", {
       value: capacity,
       enumerable: true,
       writable: false,
       configurable: false,
     });
-    intrinsicObjectFreeze(this);
+    Object.freeze(this);
   }
 
   static allocate(
@@ -2357,18 +1982,11 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
       "reusable",
       kernelExports,
     );
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      ownedKernelScratchRegionOwnerships,
-      [
-        region,
-        intrinsicObjectFreeze({
+    ownedKernelScratchRegionOwnerships.set(region, Object.freeze({
           memory,
           pointerWidth,
           instance: kernelInstance ?? null,
-        }),
-      ],
-    );
+        }));
     return region;
   }
 
@@ -2443,18 +2061,11 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
       "single-use",
       kernelExports,
     );
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      ownedKernelScratchRegionOwnerships,
-      [
-        region,
-        intrinsicObjectFreeze({
+    ownedKernelScratchRegionOwnerships.set(region, Object.freeze({
           memory,
           pointerWidth,
           instance: kernelInstance ?? null,
-        }),
-      ],
-    );
+        }));
     return region;
   }
 
@@ -2511,7 +2122,7 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
       this.#pointerWidth,
       this.#label,
     );
-    const token = intrinsicObjectFreeze(intrinsicObjectCreate(null) as object);
+    const token = Object.freeze(Object.create(null) as object);
     this.#activeLeaseToken = token;
     const lease = new ActiveKernelScratchLease(
       activeKernelScratchLeaseConstructorKey,
@@ -2520,7 +2131,7 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
         this.#ownedRangeForLease(token, offset, length),
       () => {
         this.#assertActiveLease(token);
-        return intrinsicWasmMemoryBuffer(this.#memory, this.#label);
+        return this.#memory.buffer;
       },
       this.#pointerWidth,
       this.#kernelExports,
@@ -2575,8 +2186,6 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
   }
 }
 
-intrinsicObjectFreeze(OwnedKernelScratchRegion.prototype);
-intrinsicObjectFreeze(OwnedKernelScratchRegion);
 
 export function allocateKernelScratchRegion(
   memory: WebAssembly.Memory,
@@ -2641,11 +2250,7 @@ export function validateKernelScratchRegionOwnership(
   readonly memory: WebAssembly.Memory;
   readonly pointerWidth: WasmPointerWidth;
 } {
-  const ownership = intrinsicApply(
-    intrinsicWeakMapGet,
-    ownedKernelScratchRegionOwnerships,
-    [region as object],
-  ) as OwnedKernelScratchRegionOwnership | undefined;
+  const ownership = ownedKernelScratchRegionOwnerships.get(region);
   if (ownership === undefined) {
     throw new KernelScratchError(
       `${label} is not an allocator-created kernel scratch region`,
@@ -2663,10 +2268,7 @@ export function validateKernelScratchRegionOwnership(
       `${label} belongs to a different kernel generation`,
     );
   }
-  // Re-prove the current engine Memory receiver before returning it to the
-  // owning worker. A replaced structural value cannot satisfy this getter.
-  intrinsicWasmMemoryBuffer(ownership.memory, `${label} memory`);
-  return intrinsicObjectFreeze({
+  return Object.freeze({
     region,
     memory: ownership.memory,
     pointerWidth: ownership.pointerWidth,

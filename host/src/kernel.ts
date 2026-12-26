@@ -78,7 +78,7 @@ import {
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
-  intrinsicUint8ArrayView,
+  plainUint8Array,
   KernelScratchError,
   type KernelScratchRegion,
 } from "./kernel-scratch";
@@ -130,11 +130,7 @@ const wasmPosixKernelRuntimeAccess =
 export function getWasmPosixKernelRuntimeAccess(
   kernel: WasmPosixKernel,
 ): WasmPosixKernelRuntimeAccess {
-  const access = intrinsicApply(
-    intrinsicWeakMapGet,
-    wasmPosixKernelRuntimeAccess,
-    [kernel],
-  ) as WasmPosixKernelRuntimeAccess | undefined;
+  const access = wasmPosixKernelRuntimeAccess.get(kernel) as WasmPosixKernelRuntimeAccess | undefined;
   if (access === undefined) {
     throw new Error("unknown WasmPosixKernel runtime");
   }
@@ -148,80 +144,6 @@ const MAX_U64 = (1n << 64n) - 1n;
  * integer.
  */
 const PROGRAM_IMAGE_HANDLE_BASE = 2 ** 48;
-const intrinsicApply = Reflect.apply;
-const intrinsicBigInt = BigInt;
-const intrinsicNumber = Number;
-const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const intrinsicWeakMapGet = WeakMap.prototype.get;
-const intrinsicWeakMapSet = WeakMap.prototype.set;
-const intrinsicArrayBufferIsView = ArrayBuffer.isView;
-const intrinsicArrayBufferByteLength = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "byteLength",
-)!.get!;
-const intrinsicSharedArrayBufferByteLength =
-  typeof SharedArrayBuffer === "undefined"
-    ? null
-    : Object.getOwnPropertyDescriptor(
-      SharedArrayBuffer.prototype,
-      "byteLength",
-    )!.get!;
-const intrinsicDataViewBuffer = Object.getOwnPropertyDescriptor(
-  DataView.prototype,
-  "buffer",
-)!.get!;
-const intrinsicDataViewByteOffset = Object.getOwnPropertyDescriptor(
-  DataView.prototype,
-  "byteOffset",
-)!.get!;
-const intrinsicDataViewByteLength = Object.getOwnPropertyDescriptor(
-  DataView.prototype,
-  "byteLength",
-)!.get!;
-const intrinsicTypedArrayPrototype = Object.getPrototypeOf(
-  Uint8Array.prototype,
-);
-const intrinsicTypedArrayBuffer = Object.getOwnPropertyDescriptor(
-  intrinsicTypedArrayPrototype,
-  "buffer",
-)!.get!;
-const intrinsicTypedArrayByteOffset = Object.getOwnPropertyDescriptor(
-  intrinsicTypedArrayPrototype,
-  "byteOffset",
-)!.get!;
-const intrinsicTypedArrayByteLength = Object.getOwnPropertyDescriptor(
-  intrinsicTypedArrayPrototype,
-  "byteLength",
-)!.get!;
-const IntrinsicUint8Array = Uint8Array;
-const IntrinsicWasmInstance = WebAssembly.Instance;
-const intrinsicUint8ArrayFill = Uint8Array.prototype.fill;
-const IntrinsicInt32Array = Int32Array;
-const IntrinsicDataView = DataView;
-const IntrinsicWasmMemory = WebAssembly.Memory;
-const intrinsicUint8ArraySet = Uint8Array.prototype.set;
-const intrinsicUint8ArraySlice = Uint8Array.prototype.slice;
-const intrinsicUint8ArraySubarray = Uint8Array.prototype.subarray;
-const intrinsicDataViewSetBigInt64 = DataView.prototype.setBigInt64;
-const intrinsicDataViewSetBigUint64 = DataView.prototype.setBigUint64;
-const intrinsicDataViewSetInt32 = DataView.prototype.setInt32;
-const intrinsicDataViewSetUint32 = DataView.prototype.setUint32;
-const intrinsicAtomicsStore = Atomics.store;
-const intrinsicAtomicsNotify = Atomics.notify;
-const intrinsicReflectConstruct = Reflect.construct;
-const intrinsicObjectCreate = Object.create;
-const intrinsicObjectDefineProperty = Object.defineProperty;
-const intrinsicObjectFreeze = Object.freeze;
-const intrinsicWasmCompile = WebAssembly.compile;
-const intrinsicWasmInstantiate = WebAssembly.instantiate;
-const intrinsicWasmMemoryBuffer = Object.getOwnPropertyDescriptor(
-  WebAssembly.Memory.prototype,
-  "buffer",
-)!.get!;
-const intrinsicWasmInstanceExports = Object.getOwnPropertyDescriptor(
-  WebAssembly.Instance.prototype,
-  "exports",
-)!.get!;
 
 const wasmPosixKernelTestCapability = {};
 
@@ -312,7 +234,7 @@ const rustLentKernelDestinationRecords =
 export function createWasmPosixKernelTestHarness(
   options: WasmPosixKernelTestHarnessOptions,
 ): WasmPosixKernelTestHarness {
-  return intrinsicReflectConstruct(
+  return Reflect.construct(
     WasmPosixKernel,
     [
       options.config ?? ({} as KernelConfig),
@@ -324,87 +246,13 @@ export function createWasmPosixKernelTestHarness(
   ) as WasmPosixKernelTestHarness;
 }
 
-function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBufferLike {
-  return intrinsicApply(
-    intrinsicWasmMemoryBuffer,
-    memory,
-    [],
-  ) as ArrayBufferLike;
-}
-
-function bufferByteLength(buffer: ArrayBufferLike): number {
-  try {
-    return intrinsicApply(
-      intrinsicArrayBufferByteLength,
-      buffer,
-      [],
-    ) as number;
-  } catch {
-    if (intrinsicSharedArrayBufferByteLength !== null) {
-      return intrinsicApply(
-        intrinsicSharedArrayBufferByteLength,
-        buffer,
-        [],
-      ) as number;
-    }
-    throw new TypeError("memory buffer is not a genuine attached buffer");
-  }
-}
-
-function typedArrayBuffer(view: Uint8Array): ArrayBufferLike {
-  return intrinsicApply(
-    intrinsicTypedArrayBuffer,
-    view,
-    [],
-  ) as ArrayBufferLike;
-}
-
-
-function typedArrayByteLength(view: Uint8Array): number {
-  return intrinsicApply(
-    intrinsicTypedArrayByteLength,
-    view,
-    [],
-  ) as number;
-}
-
-function sliceUint8Array(
-  view: Uint8Array,
-  start?: number,
-  end?: number,
-): Uint8Array {
-  return intrinsicApply(
-    intrinsicUint8ArraySlice,
-    view,
-    end === undefined
-      ? start === undefined ? [] : [start]
-      : [start ?? 0, end],
-  ) as Uint8Array;
-}
-
-function subarrayUint8Array(
-  view: Uint8Array,
-  start: number,
-  end?: number,
-): Uint8Array {
-  return intrinsicApply(
-    intrinsicUint8ArraySubarray,
-    view,
-    end === undefined ? [start] : [start, end],
-  ) as Uint8Array;
-}
-
 function dataViewSetBigInt64(
   view: DataView,
   byteOffset: number,
   value: bigint,
   littleEndian = false,
 ): void {
-  intrinsicApply(
-    intrinsicDataViewSetBigInt64,
-    view,
-    [byteOffset, value, littleEndian],
-  );
+  view.setBigInt64(byteOffset, value, littleEndian);
 }
 
 function dataViewSetBigUint64(
@@ -413,11 +261,7 @@ function dataViewSetBigUint64(
   value: bigint,
   littleEndian = false,
 ): void {
-  intrinsicApply(
-    intrinsicDataViewSetBigUint64,
-    view,
-    [byteOffset, value, littleEndian],
-  );
+  view.setBigUint64(byteOffset, value, littleEndian);
 }
 
 function dataViewSetInt32(
@@ -426,11 +270,7 @@ function dataViewSetInt32(
   value: number,
   littleEndian = false,
 ): void {
-  intrinsicApply(
-    intrinsicDataViewSetInt32,
-    view,
-    [byteOffset, value, littleEndian],
-  );
+  view.setInt32(byteOffset, value, littleEndian);
 }
 
 function dataViewSetUint32(
@@ -439,29 +279,19 @@ function dataViewSetUint32(
   value: number,
   littleEndian = false,
 ): void {
-  intrinsicApply(
-    intrinsicDataViewSetUint32,
-    view,
-    [byteOffset, value, littleEndian],
-  );
+  view.setUint32(byteOffset, value, littleEndian);
 }
 
 function signedI64FromWords(offsetLo: number, offsetHi: number): bigint {
-  return (intrinsicBigInt(offsetHi | 0) << 32n)
-    | intrinsicBigInt(offsetLo >>> 0);
+  return (BigInt(offsetHi | 0) << 32n)
+    | BigInt(offsetLo >>> 0);
 }
 
 /** Reconstruct an unsigned 64-bit value from two 32-bit words (both treated as
  * unsigned). Used for rootfs `blob_id`/`offset`, which are never negative. */
 function u64FromWords(lo: number, hi: number): bigint {
-  return (intrinsicBigInt(hi >>> 0) << 32n)
-    | intrinsicBigInt(lo >>> 0);
-}
-
-interface IntrinsicBufferSourceSpan {
-  buffer: ArrayBufferLike;
-  byteOffset: number;
-  byteLength: number;
+  return (BigInt(hi >>> 0) << 32n)
+    | BigInt(lo >>> 0);
 }
 
 function exactU64(value: number | bigint, field: string): bigint {
@@ -477,88 +307,11 @@ function exactU64(value: number | bigint, field: string): bigint {
   throw error;
 }
 
-function intrinsicBufferSourceSpan(
-  source: BufferSource,
-): IntrinsicBufferSourceSpan {
-  try {
-    if (!intrinsicArrayBufferIsView(source)) {
-      return {
-        buffer: source,
-        byteOffset: 0,
-        byteLength: intrinsicApply(
-          intrinsicArrayBufferByteLength,
-          source,
-          [],
-        ) as number,
-      };
-    }
-
-    try {
-      return {
-        buffer: intrinsicApply(
-          intrinsicDataViewBuffer,
-          source,
-          [],
-        ) as ArrayBufferLike,
-        byteOffset: intrinsicApply(
-          intrinsicDataViewByteOffset,
-          source,
-          [],
-        ) as number,
-        byteLength: intrinsicApply(
-          intrinsicDataViewByteLength,
-          source,
-          [],
-        ) as number,
-      };
-    } catch {
-      return {
-        buffer: intrinsicApply(
-          intrinsicTypedArrayBuffer,
-          source,
-          [],
-        ) as ArrayBufferLike,
-        byteOffset: intrinsicApply(
-          intrinsicTypedArrayByteOffset,
-          source,
-          [],
-        ) as number,
-        byteLength: intrinsicApply(
-          intrinsicTypedArrayByteLength,
-          source,
-          [],
-        ) as number,
-      };
-    }
-  } catch {
-    throw new TypeError(
-      "kernel WebAssembly bytes must be an attached, genuine BufferSource",
-    );
-  }
-}
-
 function bufferSourceToArrayBuffer(source: BufferSource): ArrayBuffer {
-  const span = intrinsicBufferSourceSpan(source);
-  let exactView: Uint8Array;
-  try {
-    exactView = new IntrinsicUint8Array(
-      span.buffer,
-      span.byteOffset,
-      span.byteLength,
-    );
-  } catch {
-    throw new TypeError(
-      "kernel WebAssembly bytes must be an attached, genuine BufferSource",
-    );
-  }
-
-  const snapshot = new IntrinsicUint8Array(span.byteLength);
-  intrinsicApply(intrinsicUint8ArraySet, snapshot, [exactView]);
-  return intrinsicApply(
-    intrinsicTypedArrayBuffer,
-    snapshot,
-    [],
-  ) as ArrayBuffer;
+  const view = ArrayBuffer.isView(source)
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
+  return Uint8Array.from(view).buffer;
 }
 
 /**
@@ -799,7 +552,7 @@ export class WasmPosixKernel {
   #directImports: ImportSignature[] | null = null;
   #directHostInterest: (() => boolean) | null = null;
   #memory: WebAssembly.Memory | null = null;
-  #memoryGeneration: object = intrinsicObjectFreeze({});
+  #memoryGeneration: object = Object.freeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
 
   /** Why taking the kernel lock trapped, naming the holder that died. */
@@ -997,7 +750,7 @@ export class WasmPosixKernel {
   registerProgramImage(bytes: Uint8Array): bigint {
     const handle = this.#nextProgramImageHandle++;
     this.#programImages.set(handle, bytes);
-    return intrinsicBigInt(handle);
+    return BigInt(handle);
   }
 
   discardUnclaimedProgramImage(handle: bigint): void {
@@ -1098,12 +851,7 @@ export class WasmPosixKernel {
         this.#initializationState = "initialized";
       }
     }
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      wasmPosixKernelRuntimeAccess,
-      [
-        this,
-        {
+    wasmPosixKernelRuntimeAccess.set(this, {
           gate: this.#kernelEntryGate,
           instance: () => this.#instance,
           memory: () => this.#memory,
@@ -1118,11 +866,9 @@ export class WasmPosixKernel {
           setDirectLockHolderName: (name: (owner: number) => string | undefined) => {
             this.#directLockHolderName = name;
           },
-        },
-      ],
-    );
+        });
     if (arguments[3] === wasmPosixKernelTestCapability) {
-      intrinsicObjectDefineProperty(this, "testAuthority", {
+      Object.defineProperty(this, "testAuthority", {
         configurable: false,
         enumerable: false,
         writable: false,
@@ -1142,14 +888,14 @@ export class WasmPosixKernel {
    * produced with the module-secret constructor capability.
    */
   #createTestAuthority(): WasmPosixKernelTestAuthority {
-    const authority = intrinsicObjectCreate(
+    const authority = Object.create(
       null,
     ) as WasmPosixKernelTestAuthority;
     const defineMethod = (
       name: keyof WasmPosixKernelTestAuthority,
       value: Function,
     ): void => {
-      intrinsicObjectDefineProperty(authority, name, {
+      Object.defineProperty(authority, name, {
         configurable: false,
         enumerable: true,
         writable: false,
@@ -1233,7 +979,7 @@ export class WasmPosixKernel {
       "hostClose",
       (handle: bigint) => this.#hostClose(handle),
     );
-    return intrinsicObjectFreeze(authority);
+    return Object.freeze(authority);
   }
 
   getKernelPtrWidth(): 4 | 8 {
@@ -1357,13 +1103,13 @@ export class WasmPosixKernel {
       );
     }
     const memory = pointerWidth === 8
-      ? new IntrinsicWasmMemory({
-          initial: intrinsicBigInt(initialPages),
-          maximum: intrinsicBigInt(maximumPages),
+      ? new WebAssembly.Memory({
+          initial: BigInt(initialPages),
+          maximum: BigInt(maximumPages),
           shared: true,
           address: "i64",
         } as unknown as WebAssembly.MemoryDescriptor)
-      : new IntrinsicWasmMemory({
+      : new WebAssembly.Memory({
           // The linker's minimum; the ceiling remains the host budget.
           initial: initialPages,
           maximum: maximumPages,
@@ -1423,16 +1169,12 @@ export class WasmPosixKernel {
         await this.#compileKernelModule(wasmBytes);
       this.#kernelPtrWidth = pointerWidth;
       const memory = this.#createKernelMemory(pointerWidth, initialPages);
-      this.#memoryGeneration = intrinsicObjectFreeze({});
+      this.#memoryGeneration = Object.freeze({});
       this.#memory = memory;
       const importObject = this.#buildImportObject(memory);
       const rawInstance =
         this.#testEngine === undefined
-          ? await intrinsicApply(
-              intrinsicWasmInstantiate,
-              WebAssembly,
-              [module, importObject],
-            ) as WebAssembly.Instance
+          ? await WebAssembly.instantiate(module, importObject) as WebAssembly.Instance
           : await this.#testEngine.instantiate(module, importObject);
       this.#instance = createKernelEntryGatedInstance(
         rawInstance,
@@ -1525,8 +1267,8 @@ export class WasmPosixKernel {
     const encoder = new TextEncoder();
     const records = roots.map((r) => encoder.encode(r.prefix));
     const total = records.reduce((n, bytes) => n + 8 + bytes.length + 1, 0);
-    const payload = new IntrinsicUint8Array(total);
-    const view = new IntrinsicDataView(typedArrayBuffer(payload));
+    const payload = new Uint8Array(total);
+    const view = new DataView(payload.buffer);
     let offset = 0;
     for (let i = 0; i < roots.length; i++) {
       dataViewSetBigInt64(view, offset, BigInt(roots[i]!.handle), true);
@@ -1581,11 +1323,7 @@ export class WasmPosixKernel {
     if (limits === null) throw new Error("kernel Wasm imports no memory");
     const pointerWidth = (limits.flags & 0x04) !== 0 ? 8 : 4;
     const module = this.#testEngine === undefined
-      ? await intrinsicApply(
-          intrinsicWasmCompile,
-          WebAssembly,
-          [wasmSnapshot],
-        ) as WebAssembly.Module
+      ? await WebAssembly.compile(wasmSnapshot) as WebAssembly.Module
       : await this.#testEngine.compile(wasmSnapshot);
     return { module, pointerWidth, initialPages: limits.minimum };
   }
@@ -1594,7 +1332,7 @@ export class WasmPosixKernel {
     // A failed first attempt has created no usable kernel generation. Clear
     // the partially published import state so callers may retry cleanly.
     this.#instance = null;
-    this.#memoryGeneration = intrinsicObjectFreeze({});
+    this.#memoryGeneration = Object.freeze({});
     this.#memory = null;
     this.#kernelPtrWidth = 4;
     this.#initializationState = "uninitialized";
@@ -1740,7 +1478,7 @@ export class WasmPosixKernel {
           try {
             if (!Number.isInteger(len) || len < 0 || len > 65536) return -22;
             const destination = this.#rustLentKernelDestination(ptr, len, 'host_group_memory_read destination');
-            const bytes = new IntrinsicUint8Array(destination.capacity);
+            const bytes = new Uint8Array(destination.capacity);
             this.#groupMemoryResources.read(BigInt.asUintN(64, resource), address >>> 0, bytes);
             this.#writeKernelBytes(destination, bytes); return 0;
           } catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -14; }
@@ -1760,7 +1498,7 @@ export class WasmPosixKernel {
           if (resolution === undefined) return -38; // ENOSYS
           try {
             const size = (sizeHi >>> 0) * 2 ** 32 + (sizeLo >>> 0);
-            if (!intrinsicNumberIsSafeInteger(size)) return -75; // EOVERFLOW
+            if (!Number.isSafeInteger(size)) return -75; // EOVERFLOW
             return resolution.resolve(request >>> 0, this.#readComponentFromMemory(uriPtr, uriLen), size, reload !== 0);
           } catch {
             return -5; // EIO: the resolution violated its contract.
@@ -2155,10 +1893,10 @@ export class WasmPosixKernel {
             if (!source) return -38; // ENOSYS
             const time = source(pid >>> 0, tid >>> 0);
             if (!time) return -3; // ESRCH
-            const userBytes = new IntrinsicUint8Array(8);
-            const systemBytes = new IntrinsicUint8Array(8);
-            dataViewSetBigUint64(new IntrinsicDataView(typedArrayBuffer(userBytes)), 0, time.userNs, true);
-            dataViewSetBigUint64(new IntrinsicDataView(typedArrayBuffer(systemBytes)), 0, time.systemNs, true);
+            const userBytes = new Uint8Array(8);
+            const systemBytes = new Uint8Array(8);
+            dataViewSetBigUint64(new DataView(userBytes.buffer), 0, time.userNs, true);
+            dataViewSetBigUint64(new DataView(systemBytes.buffer), 0, time.systemNs, true);
             this.#writeKernelBytes(user, userBytes);
             this.#writeKernelBytes(system, systemBytes);
             return 0;
@@ -2199,8 +1937,8 @@ export class WasmPosixKernel {
             // Rust owns syscall progress across these private windows.
             // Publish only after this fill succeeds: a failed provider must
             // never write uninitialized or partial bytes into kernel memory.
-            const random = new IntrinsicUint8Array(Math.min(destination.capacity, 65_536));
-            intrinsicApply(provider.getRandomValues, provider, [random]);
+            const random = new Uint8Array(Math.min(destination.capacity, 65_536));
+            provider.getRandomValues(random);
             this.#writeKernelBytes(destination, random);
             return random.length;
           } catch (error) {
@@ -2227,7 +1965,7 @@ export class WasmPosixKernel {
               8,
               "host_network_interface destination",
             );
-            const config = new IntrinsicUint8Array(8);
+            const config = new Uint8Array(8);
             config.set(address, 0);
             config.set(netmask, 4);
             this.#writeKernelBytes(destination, config);
@@ -2436,7 +2174,7 @@ export class WasmPosixKernel {
           try {
             const addressSpace = this.#resolveProcessAddressSpace(pid);
             if (!addressSpace) return -14;
-            if (addressSpace instanceof IntrinsicWasmMemory) {
+            if (addressSpace instanceof WebAssembly.Memory) {
               procMem = addressSpace;
             } else {
               this.callbacks.onProcessMemoryChanged?.(pid);
@@ -2483,11 +2221,7 @@ export class WasmPosixKernel {
               "host_proc_write_bytes process destination",
               true,
             );
-            intrinsicApply(
-              intrinsicUint8ArraySet,
-              new IntrinsicUint8Array(wasmMemoryBuffer(procMem)),
-              [src, destination.pointer],
-            );
+            new Uint8Array(procMem.buffer).set(src, destination.pointer);
             return 0;
           } catch {
             return -14;
@@ -2503,15 +2237,15 @@ export class WasmPosixKernel {
             // The actual Rust grouped completion owner must retain and select
             // this publication. The direct transfer import is ordinary-only.
             if (addressSpace instanceof GroupProcessAddressSpace) return -3;
-            if (addressSpace instanceof IntrinsicWasmMemory) {
+            if (addressSpace instanceof WebAssembly.Memory) {
               procMem = addressSpace;
             } else {
               this.callbacks.onProcessMemoryChanged?.(pid);
               const base = processAddressFromWasm(channel, CH_ERRNO + 4, addressSpace.byteLength);
-              const bytes = new IntrinsicUint8Array(CH_ERRNO + 4 - CH_RETURN);
-              const result = new IntrinsicDataView(bytes.buffer);
-              intrinsicApply(intrinsicDataViewSetBigInt64, result, [0, ret, true]);
-              intrinsicApply(intrinsicDataViewSetUint32, result, [CH_ERRNO - CH_RETURN, errno, true]);
+              const bytes = new Uint8Array(CH_ERRNO + 4 - CH_RETURN);
+              const result = new DataView(bytes.buffer);
+              result.setBigInt64(0, ret, true);
+              result.setUint32(CH_ERRNO - CH_RETURN, errno, true);
               // A nonzero return leaves FLAG_PUBLISHED clear: Rust queues
               // this exact result for the normal host completion owner.
               // Never block a live kernel entry on a participant's queue.
@@ -2530,12 +2264,12 @@ export class WasmPosixKernel {
           this.callbacks.onProcessMemoryChanged?.(pid);
           try {
             const base = checkedWasmImportMemoryRange(procMem, channel, CH_ERRNO + 4, 8, "host_publish_wait_completion channel", true).pointer;
-            const buffer = wasmMemoryBuffer(procMem), view = new IntrinsicDataView(buffer);
-            intrinsicApply(intrinsicDataViewSetBigInt64, view, [base + CH_RETURN, ret, true]);
-            intrinsicApply(intrinsicDataViewSetUint32, view, [base + CH_ERRNO, errno, true]);
-            const status = new IntrinsicInt32Array(buffer, base + CH_STATUS, 1);
-            intrinsicApply(intrinsicAtomicsStore, Atomics, [status, 0, CHANNEL_STATUS_COMPLETE]);
-            return intrinsicApply(intrinsicAtomicsNotify, Atomics, [status, 0, 1]) >= 0 ? 0 : -14;
+            const buffer = procMem.buffer, view = new DataView(buffer);
+            view.setBigInt64(base + CH_RETURN, ret, true);
+            view.setUint32(base + CH_ERRNO, errno, true);
+            const status = new Int32Array(buffer, base + CH_STATUS, 1);
+            Atomics.store(status, 0, CHANNEL_STATUS_COMPLETE);
+            return Atomics.notify(status, 0, 1) >= 0 ? 0 : -14;
           } catch {
             return -14;
           }
@@ -2566,7 +2300,7 @@ export class WasmPosixKernel {
           this.#changeProcessMemory(pid, "host_proc_copy_memory", (memory) => {
             const source = checkedWasmImportMemoryRange(memory, from, Number(len), 8, "host_proc_copy_memory source", true);
             const target = checkedWasmImportMemoryRange(memory, to, Number(len), 8, "host_proc_copy_memory target", true);
-            new IntrinsicUint8Array(wasmMemoryBuffer(memory))
+            new Uint8Array(memory.buffer)
               .copyWithin(target.pointer, source.pointer, source.pointer + source.length);
           }),
         // -1 (never provably quiescent) unless the embedder tracks epochs.
@@ -2577,7 +2311,7 @@ export class WasmPosixKernel {
           try {
             const memory = this.#resolveProcessAddressSpace(pid);
             if (!memory) return -14;
-            if (memory instanceof IntrinsicWasmMemory) {
+            if (memory instanceof WebAssembly.Memory) {
               checkedWasmImportMemoryRange(memory, addr, len, 8,
                 "host_proc_validate_range process destination", true);
             } else {
@@ -2603,7 +2337,7 @@ export class WasmPosixKernel {
             );
             const procMem = this.#resolveProcessAddressSpace(pid);
             if (!procMem) return -14;
-            if (!(procMem instanceof IntrinsicWasmMemory)) {
+            if (!(procMem instanceof WebAssembly.Memory)) {
               const pointer = processAddressFromWasm(addr, len, procMem.byteLength);
               const source = procMem.readBytes(pointer, len);
               this.#writeKernelBytes(destination, source);
@@ -2627,8 +2361,8 @@ export class WasmPosixKernel {
               "host_proc_read_bytes process source",
               true,
             );
-            const processView = new IntrinsicUint8Array(
-              wasmMemoryBuffer(procMem),
+            const processView = new Uint8Array(
+              procMem.buffer,
               source.pointer,
               source.length,
             );
@@ -2653,7 +2387,7 @@ export class WasmPosixKernel {
   getMemoryPageCount(): number | null {
     return this.#memory === null
       ? null
-      : bufferByteLength(wasmMemoryBuffer(this.#memory)) / 65536;
+      : this.#memory.buffer.byteLength / 65536;
   }
 
   // ---- Host import implementations ----
@@ -2662,7 +2396,7 @@ export class WasmPosixKernel {
     if (!this.#memory) {
       throw new Error("Kernel not initialized");
     }
-    return new IntrinsicUint8Array(wasmMemoryBuffer(this.#memory));
+    return new Uint8Array(this.#memory.buffer);
   }
 
   /** Copy `len` bytes from kernel memory at `ptr` into a non-shared
@@ -2681,11 +2415,7 @@ export class WasmPosixKernel {
       this.#kernelPtrWidth,
       "kernel import source",
     );
-    return sliceUint8Array(
-      this.#getMemoryBuffer(),
-      range.pointer,
-      range.end,
-    );
+    return this.#getMemoryBuffer().slice(range.pointer, range.end);
   }
 
   /** Resolve once per import: a missing or retired explicit image must never
@@ -2693,7 +2423,7 @@ export class WasmPosixKernel {
   #resolveProcessAddressSpace(pid: number): ProcessAddressSpace | WebAssembly.Memory | undefined {
     const explicit = this.callbacks.getProcessAddressSpace;
     return explicit
-      ? intrinsicApply(explicit, this.callbacks, [pid]) as ProcessAddressSpace | WebAssembly.Memory | undefined
+      ? explicit.call(this.callbacks, pid) as ProcessAddressSpace | WebAssembly.Memory | undefined
       : this.callbacks.getProcessMemory?.(pid);
   }
 
@@ -2702,7 +2432,7 @@ export class WasmPosixKernel {
     try {
       this.callbacks.onProcessMemoryChanged?.(pid);
       const memory = this.#resolveProcessAddressSpace(pid);
-      if (!(memory instanceof IntrinsicWasmMemory)) return -14;
+      if (!(memory instanceof WebAssembly.Memory)) return -14;
       change(memory);
       return 0;
     } catch (error) {
@@ -2732,7 +2462,7 @@ export class WasmPosixKernel {
       );
       const processMemory = this.#resolveProcessAddressSpace(pid);
       if (!processMemory) return -14;
-      if (!(processMemory instanceof IntrinsicWasmMemory)) {
+      if (!(processMemory instanceof WebAssembly.Memory)) {
         processAddressFromWasm(addr, length, processMemory.byteLength);
         if (memory !== this.#memory || generation !== this.#memoryGeneration) return -14;
         // Native comparator code interprets pointers as physical offsets. Ask
@@ -2762,13 +2492,11 @@ export class WasmPosixKernel {
       // WHY: only fixed read-only code borrows these two existing memories.
       // Keep the Instance and export synchronous and uncached: no JS reference
       // escapes this Rust borrow. Native reclamation needs separate evidence.
-      const instance = new IntrinsicWasmInstance(module, {
+      const instance = new WebAssembly.Instance(module, {
         env: { kernel: memory, process: processMemory },
       });
-      const exports = intrinsicApply(intrinsicWasmInstanceExports, instance, []) as WebAssembly.Exports;
-      const result = intrinsicApply(exports.compare as Function, undefined, [
-        intrinsicBigInt(liveSnapshot.pointer), intrinsicBigInt(process.pointer), process.length,
-      ]);
+      const exports = instance.exports as WebAssembly.Exports;
+      const result = (exports.compare as Function)(BigInt(liveSnapshot.pointer), BigInt(process.pointer), process.length);
       return result === 0 || result === 1 ? result : -5;
     } catch {
       return -14;
@@ -2796,15 +2524,10 @@ export class WasmPosixKernel {
       this.#kernelPtrWidth,
       label,
     );
-    const destination = intrinsicObjectFreeze({
+    const destination = Object.freeze({
       capacity: range.length,
     }) as RustLentKernelDestination;
-    intrinsicApply(
-      intrinsicWeakMapSet,
-      rustLentKernelDestinationRecords,
-      [
-        destination,
-        {
+    rustLentKernelDestinationRecords.set(destination, {
           owner: this,
           generation: this.#memoryGeneration,
           memory: this.#memory,
@@ -2812,9 +2535,7 @@ export class WasmPosixKernel {
           capacity: range.length,
           label,
           consumed: false,
-        },
-      ],
-    );
+        });
     return destination;
   }
 
@@ -2829,11 +2550,7 @@ export class WasmPosixKernel {
     destination: RustLentKernelDestination,
     bytes: Uint8Array,
   ): void {
-    const record = intrinsicApply(
-      intrinsicWeakMapGet,
-      rustLentKernelDestinationRecords,
-      [destination],
-    ) as RustLentKernelDestinationRecord | undefined;
+    const record = rustLentKernelDestinationRecords.get(destination) as RustLentKernelDestinationRecord | undefined;
     if (
       record === undefined
       || record.owner !== this
@@ -2851,32 +2568,28 @@ export class WasmPosixKernel {
       this.#kernelPtrWidth,
       record.label,
     );
-    const exactBytes = intrinsicUint8ArrayView(
+    const exactBytes = plainUint8Array(
       bytes,
       `${record.label} output`,
     );
-    const exactLength = typedArrayByteLength(exactBytes);
+    const exactLength = exactBytes.byteLength;
     if (exactLength > range.length) {
       throw new Error(
         `${record.label} output ${exactLength} exceeds capacity ${range.length}`,
       );
     }
-    // WHY: one destination represents one Rust borrow. Consuming before the
-    // intrinsic copy prevents nested/retried host code from partially replacing
+    // WHY: one destination represents one Rust borrow. Consuming it before the
+    // copy prevents nested/retried host code from partially replacing
     // bytes that a completed import may already expose to the kernel.
     record.consumed = true;
-    intrinsicApply(
-      intrinsicUint8ArraySet,
-      this.#getMemoryBuffer(),
-      [exactBytes, range.pointer],
-    );
+    this.#getMemoryBuffer().set(exactBytes, range.pointer);
   }
 
   /**
    * host_close(handle: i64) -> i32
    */
   #hostClose(handle: bigint): number {
-    const h = intrinsicNumber(handle);
+    const h = Number(handle);
 
     // The kernel released the last description of a program image.
     if (this.#programImages.delete(h)) return 0;
@@ -2961,7 +2674,7 @@ export class WasmPosixKernel {
     const capacity = destination.capacity;
     let staged: Uint8Array;
     try {
-      staged = new IntrinsicUint8Array(capacity);
+      staged = new Uint8Array(capacity);
     } catch {
       return -12; // ENOMEM
     }
@@ -2976,7 +2689,7 @@ export class WasmPosixKernel {
     }
     if (result > 0) {
       try {
-        this.#writeKernelBytes(destination, subarrayUint8Array(staged, 0, result));
+        this.#writeKernelBytes(destination, staged.subarray(0, result));
       } catch {
         return -14; // EFAULT
       }
@@ -3002,7 +2715,7 @@ export class WasmPosixKernel {
       }
       if (!Number.isSafeInteger(count) || count < 0 || count > destination.capacity) return -5;
       if (count > 0) {
-        try { this.#writeKernelBytes(destination, subarrayUint8Array(staged, 0, count)); }
+        try { this.#writeKernelBytes(destination, staged.subarray(0, count)); }
         catch { return -14; } // EFAULT
       }
       return count;
@@ -3037,15 +2750,15 @@ export class WasmPosixKernel {
       try {
         if (capacity <= 64 * 1024) {
           let scratch = this.#storageReadStaging;
-          if (scratch === null || intrinsicApply(intrinsicTypedArrayByteLength, scratch, []) !== 64 * 1024) {
-            scratch = new IntrinsicUint8Array(64 * 1024);
+          if (scratch === null || scratch.byteLength !== 64 * 1024) {
+            scratch = new Uint8Array(64 * 1024);
             this.#storageReadStaging = scratch;
           }
-          intrinsicApply(intrinsicUint8ArrayFill, scratch, [0]);
-          const backing = intrinsicApply(intrinsicTypedArrayBuffer, scratch, []) as ArrayBufferLike;
-          bytes = new IntrinsicUint8Array(backing, 0, capacity);
+          scratch.fill(0);
+          const backing = scratch.buffer as ArrayBufferLike;
+          bytes = new Uint8Array(backing, 0, capacity);
         } else {
-          bytes = new IntrinsicUint8Array(capacity);
+          bytes = new Uint8Array(capacity);
         }
       } catch (error) {
         this.#reportStorageReadFailure(`${stage} staging allocation`, offset, capacity, error);
@@ -3084,7 +2797,7 @@ export class WasmPosixKernel {
   #readOverlayIntoDestination(stage: string, storage: PersistentOverlayStorage, offset: bigint, destination: RustLentKernelDestination): number {
     return this.#withStorageReadStaging(stage, offset, destination.capacity, bytes => {
       storage.readExactAt(offset, bytes);
-      if (intrinsicApply(intrinsicTypedArrayByteLength, bytes, []) !== destination.capacity) {
+      if (bytes.byteLength !== destination.capacity) {
         throw new KernelScratchError("persistent storage detached its read destination", 5);
       }
       this.#writeKernelBytes(destination, bytes);
@@ -3119,7 +2832,7 @@ export class WasmPosixKernel {
       try {
         this.#writeKernelBytes(
           destination,
-          new IntrinsicUint8Array(intrinsicApply(intrinsicTypedArrayBuffer, staged, []) as ArrayBufferLike, 0, result),
+          new Uint8Array(staged.buffer as ArrayBufferLike, 0, result),
         );
       } catch {
         return -14; // EFAULT
@@ -3154,7 +2867,7 @@ export class WasmPosixKernel {
     // the generation-bound pointer-plus-capacity token.
     let staged: Uint8Array;
     try {
-      staged = new IntrinsicUint8Array(destinationCapacity);
+      staged = new Uint8Array(destinationCapacity);
     } catch {
       // WHY: one-operation transfers can legitimately exceed the ordinary
       // channel size. Expected host allocation failure is ENOMEM, not a
@@ -3174,7 +2887,7 @@ export class WasmPosixKernel {
         try {
           this.#writeKernelBytes(
             destination,
-            subarrayUint8Array(staged, 0, result),
+            staged.subarray(0, result),
           );
         } catch {
           return -14;
@@ -3187,8 +2900,8 @@ export class WasmPosixKernel {
     if (image !== undefined) {
       // The kernel owns a regular file's cursor and reads it positioned.
       if (offset === null) return -29; // ESPIPE
-      const at = intrinsicNumber(offset);
-      if (!intrinsicNumberIsSafeInteger(at) || at < 0) return -22; // EINVAL
+      const at = Number(offset);
+      if (!Number.isSafeInteger(at) || at < 0) return -22; // EINVAL
       const n = Math.max(0, Math.min(destinationCapacity, image.byteLength - at));
       if (n > 0) staged.set(image.subarray(at, at + n));
       return publish(n);
@@ -3297,7 +3010,7 @@ export class WasmPosixKernel {
     }
 
     try {
-      const dataLength = typedArrayByteLength(data);
+      const dataLength = data.byteLength;
       const written = offset === "append"
         ? this.#files.append(h, data, dataLength)
         : this.#files.write(h, data, offset, dataLength);
@@ -3353,8 +3066,8 @@ export class WasmPosixKernel {
   ): void {
     // Build the complete structure in host-owned memory, then publish it only
     // after the pointer and Rust-declared fixed capacity have both passed.
-    const bytes = new IntrinsicUint8Array(WASM_STAT_SIZE);
-    const dv = new IntrinsicDataView(typedArrayBuffer(bytes));
+    const bytes = new Uint8Array(WASM_STAT_SIZE);
+    const dv = new DataView(bytes.buffer);
     encodeWasmStat(dv, stat);
     this.#writeKernelBytes(destination, bytes);
   }
@@ -3364,8 +3077,8 @@ export class WasmPosixKernel {
     destination: RustLentKernelDestination,
     statfs: StatfsResult,
   ): void {
-    const bytes = new IntrinsicUint8Array(WASM_STATFS_SIZE);
-    const dv = new IntrinsicDataView(typedArrayBuffer(bytes));
+    const bytes = new Uint8Array(WASM_STATFS_SIZE);
+    const dv = new DataView(bytes.buffer);
 
     const u32 = (value: number): number => {
       if (!Number.isFinite(value)) return 0;
@@ -3464,14 +3177,14 @@ export class WasmPosixKernel {
       const names = this.#readComponentFromMemory(namesPtr, namesLen).split("/");
       const walk = this.#files.lstatComponents(Number(dir), names.slice(0, statsCap));
       const count = Math.min(walk.stats.length, statsCap);
-      const stats = new IntrinsicUint8Array(count * WASM_STAT_SIZE);
-      const statsView = new IntrinsicDataView(typedArrayBuffer(stats));
+      const stats = new Uint8Array(count * WASM_STAT_SIZE);
+      const statsView = new DataView(stats.buffer);
       for (let i = 0; i < count; i++) {
         encodeWasmStat(statsView, walk.stats[i]!, i * WASM_STAT_SIZE);
       }
       this.#writeKernelBytes(statsDestination, stats);
-      const outcome = new IntrinsicUint8Array(HOST_COMPONENT_WALK_OUTCOME_SIZE);
-      const outcomeView = new IntrinsicDataView(typedArrayBuffer(outcome));
+      const outcome = new Uint8Array(HOST_COMPONENT_WALK_OUTCOME_SIZE);
+      const outcomeView = new DataView(outcome.buffer);
       dataViewSetBigInt64(outcomeView, 0, BigInt(walk.anchor), true);
       dataViewSetInt32(
         outcomeView,
@@ -3598,7 +3311,7 @@ export class WasmPosixKernel {
       const target = this.#files.readlinkat(Number(dir), name);
       const encoded = new TextEncoder().encode(target);
       const n = Math.min(encoded.length, destination.capacity);
-      this.#writeKernelBytes(destination, subarrayUint8Array(encoded, 0, n));
+      this.#writeKernelBytes(destination, encoded.subarray(0, n));
       return n;
     } catch (e) {
       return negErrno(e);
@@ -3678,9 +3391,9 @@ export class WasmPosixKernel {
   ): number {
     try {
       const value = this.#files.fpathconf(Number(handle), name);
-      const bytes = new IntrinsicUint8Array(8);
+      const bytes = new Uint8Array(8);
       dataViewSetBigInt64(
-        new IntrinsicDataView(typedArrayBuffer(bytes)),
+        new DataView(bytes.buffer),
         0,
         BigInt(value ?? -1),
         true,
@@ -3724,8 +3437,8 @@ export class WasmPosixKernel {
         return NEG_ERRNO_BY_NAME.ERANGE;
       }
       const n = encoded.length;
-      const dirent = new IntrinsicUint8Array(WASM_DIRENT_SIZE);
-      const view = new IntrinsicDataView(typedArrayBuffer(dirent));
+      const dirent = new Uint8Array(WASM_DIRENT_SIZE);
+      const view = new DataView(dirent.buffer);
       dataViewSetBigUint64(
         view,
         WASM_DIRENT_INO_OFFSET,
@@ -3740,7 +3453,7 @@ export class WasmPosixKernel {
       );
       this.#writeKernelBytes(
         nameDestination,
-        subarrayUint8Array(encoded, 0, n),
+        encoded.subarray(0, n),
       );
 
       this.pendingDirectoryEntries.delete(h);
@@ -3765,16 +3478,16 @@ export class WasmPosixKernel {
   ): number {
     try {
       const result = this.io.clockGettime(clockId);
-      const seconds = new IntrinsicUint8Array(8);
-      const nanoseconds = new IntrinsicUint8Array(8);
+      const seconds = new Uint8Array(8);
+      const nanoseconds = new Uint8Array(8);
       dataViewSetBigInt64(
-        new IntrinsicDataView(typedArrayBuffer(seconds)),
+        new DataView(seconds.buffer),
         0,
         BigInt(result.sec),
         true,
       );
       dataViewSetBigInt64(
-        new IntrinsicDataView(typedArrayBuffer(nanoseconds)),
+        new DataView(nanoseconds.buffer),
         0,
         BigInt(result.nsec),
         true,
@@ -3893,8 +3606,8 @@ export class WasmPosixKernel {
    * Send data on a connected socket. Returns bytes sent.
    */
   send(fd: number, data: Uint8Array, flags: number = 0): number {
-    const exactData = intrinsicUint8ArrayView(data, "socket send input");
-    const exactLength = typedArrayByteLength(exactData);
+    const exactData = plainUint8Array(data, "socket send input");
+    const exactLength = exactData.byteLength;
     return this.#requireApiScratch().withLease((scratch) => {
       scratch.copyFrom(exactData);
       const result = scratch.invokeKernelExport("kernel_send", [
@@ -4081,7 +3794,7 @@ export class WasmPosixKernel {
    * action: 0=TCSANOW, 1=TCSADRAIN, 2=TCSAFLUSH
    */
   tcsetattr(fd: number, action: number, attrs: Uint8Array): void {
-    const exactAttrs = intrinsicUint8ArrayView(
+    const exactAttrs = plainUint8Array(
       attrs,
       "terminal attributes input",
     );
@@ -4090,8 +3803,8 @@ export class WasmPosixKernel {
       const result = scratch.invokeKernelExport("kernel_tcsetattr", [
         fd,
         action,
-        scratch.exportPointer(0, typedArrayByteLength(exactAttrs)),
-        typedArrayByteLength(exactAttrs),
+        scratch.exportPointer(0, exactAttrs.byteLength),
+        exactAttrs.byteLength,
       ]);
       if (result < 0) throw new Error(`tcsetattr failed: errno ${-result}`);
     });
@@ -4130,9 +3843,9 @@ export class WasmPosixKernel {
           throw new Error("pointer ioctl requires a byte buffer");
         }
         bufLen = expectedSize;
-        if (arg && typedArrayByteLength(arg) !== bufLen) {
+        if (arg && arg.byteLength !== bufLen) {
           throw new Error(
-            `ioctl buffer is ${typedArrayByteLength(arg)} bytes; expected ${bufLen}`,
+            `ioctl buffer is ${arg.byteLength} bytes; expected ${bufLen}`,
           );
         }
         if (!arg && contract.direction !== "out") {
@@ -4163,7 +3876,7 @@ export class WasmPosixKernel {
           4,
         );
       if (result < 0) throw new Error(`ioctl failed: errno ${-result}`);
-      return bufLen === 0 ? new IntrinsicUint8Array(0) : scratch.copyOut(0, bufLen);
+      return bufLen === 0 ? new Uint8Array(0) : scratch.copyOut(0, bufLen);
     });
   }
 
@@ -4206,7 +3919,7 @@ export class WasmPosixKernel {
       const readField = (offset: number): string => {
         let end = offset;
         while (end < offset + 65 && bytes[end] !== 0) end++;
-        return decoder.decode(subarrayUint8Array(bytes, offset, end));
+        return decoder.decode(bytes.subarray(offset, end));
       };
       return {
         sysname: readField(0),
@@ -4293,8 +4006,8 @@ export class WasmPosixKernel {
     this.#requireApiScratch().withLease((scratch) => {
       scratch.copyFrom(encodedPath);
       const result = scratch.invokeKernelExport("kernel_truncate", [
-        scratch.exportPointer(0, typedArrayByteLength(encodedPath)),
-        typedArrayByteLength(encodedPath),
+        scratch.exportPointer(0, encodedPath.byteLength),
+        encodedPath.byteLength,
         BigInt(length),
       ]);
       if (result < 0) throw new Error(`truncate failed: errno ${-result}`);
@@ -4605,7 +4318,7 @@ export class WasmPosixKernel {
     }
     try {
       const sent = this.io.network.send(handle, data, flags);
-      const dataLength = typedArrayByteLength(data);
+      const dataLength = data.byteLength;
       return Number.isSafeInteger(sent)
         && sent >= 0
         && sent <= dataLength
@@ -4637,14 +4350,14 @@ export class WasmPosixKernel {
       );
       let data: Uint8Array;
       try {
-        data = intrinsicUint8ArrayView(
+        data = plainUint8Array(
           produced,
           "network receive output",
         );
       } catch {
         return -5; // EIO: the backend violated its byte-source contract.
       }
-      const dataLength = typedArrayByteLength(data);
+      const dataLength = data.byteLength;
       if (dataLength > destination.capacity) {
         return -5; // EIO: backend violated the supplied capacity
       }
@@ -4731,7 +4444,7 @@ export class WasmPosixKernel {
     }
     try {
       let srcAddr: Uint8Array<ArrayBufferLike> =
-        new IntrinsicUint8Array([srcA, srcB, srcC, srcD]);
+        new Uint8Array([srcA, srcB, srcC, srcD]);
       if (
         srcAddr[0] === 0 &&
         srcAddr[1] === 0 &&
@@ -4739,12 +4452,12 @@ export class WasmPosixKernel {
         srcAddr[3] === 0 &&
         this.io.network.localAddress
       ) {
-        srcAddr = sliceUint8Array(this.io.network.localAddress);
+        srcAddr = this.io.network.localAddress.slice();
       }
       const result = this.io.network.sendDatagram({
         srcAddr,
         srcPort,
-        dstAddr: new IntrinsicUint8Array([dstA, dstB, dstC, dstD]),
+        dstAddr: new Uint8Array([dstA, dstB, dstC, dstD]),
         dstPort,
         data,
       });
@@ -4771,14 +4484,14 @@ export class WasmPosixKernel {
       const backendAddr = this.io.network.getaddrinfo(name);
       let addr: Uint8Array;
       try {
-        addr = intrinsicUint8ArrayView(
+        addr = plainUint8Array(
           backendAddr,
           "getaddrinfo backend output",
         );
       } catch {
         return -5; // EIO: the backend violated its byte-source contract.
       }
-      const addressLength = typedArrayByteLength(addr);
+      const addressLength = addr.byteLength;
       if (addressLength > destination.capacity) return -22; // -EINVAL
       this.#writeKernelBytes(destination, addr);
       return addressLength;

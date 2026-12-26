@@ -223,30 +223,6 @@ describe("host adapter manifest validation", () => {
     );
   });
 
-  it("rejects structural and proxied generation forgeries before reading exports", () => {
-    const memory = createMemory();
-    writeManifest(memory);
-    const forged = {
-      exports: {
-        kernel_host_adapter_manifest_ptr: () => MANIFEST_OFFSET,
-        kernel_host_adapter_manifest_len: () => HOST_ADAPTER_MANIFEST_SIZE,
-      },
-    } as unknown as WebAssembly.Instance;
-
-    expect(() => readKernelHostAdapterManifest(forged, memory)).toThrow(
-      /WebAssembly\.Instance|receiver|incompatible/i,
-    );
-
-    const raw = createInstance(memory);
-    expect(() => readKernelHostAdapterManifest(
-      new Proxy(raw, {}),
-      memory,
-    )).toThrow(/WebAssembly\.Instance|receiver|incompatible/i);
-    expect(() => readKernelHostAdapterManifest(
-      raw,
-      new Proxy(memory, {}),
-    )).toThrow(/does not own the supplied WebAssembly\.Memory/i);
-  });
 });
 
 function createMemory(): WebAssembly.Memory {

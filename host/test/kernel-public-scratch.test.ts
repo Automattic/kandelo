@@ -195,31 +195,6 @@ describe("Rust-lent process snapshot comparisons", () => {
     expect(new Uint8Array(processMemory.buffer, 65532, 4)).toEqual(bytes);
   });
 
-  it("ignores forged buffer properties and replaced view constructors", () => {
-    const processMemory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
-    recordComparisonMemoryShape(processMemory, 4, false, 2);
-    const { kernel, memory } = kernelHarness({}, 4, {}, { getProcessMemory: () => processMemory });
-    const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => number> };
-    const current = new Uint8Array(processMemory.buffer, 0, 257), baseline = new Uint8Array(memory.buffer, 4096, 257);
-    current.fill(91); baseline.fill(91);
-    Object.defineProperty(memory, "buffer", { configurable: true, get: () => { throw new Error("forged kernel buffer"); } });
-    Object.defineProperty(processMemory, "buffer", { configurable: true, get: () => { throw new Error("forged process buffer"); } });
-    const originalModule = WebAssembly.Module, originalInstance = WebAssembly.Instance;
-    WebAssembly.Module = function () { throw new Error("replaced module constructor"); } as any;
-    WebAssembly.Instance = function () { throw new Error("replaced instance constructor"); } as any;
-    vi.stubGlobal("Uint8Array", function () { throw new Error("replaced byte constructor"); });
-    vi.stubGlobal("Uint32Array", function () { throw new Error("replaced word constructor"); });
-    try {
-      expect(imports.env.host_proc_compare_bytes(7, 0n, 4096, 257)).toBe(0);
-      current[256] = 73;
-      expect(imports.env.host_proc_compare_bytes(7, 0n, 4096, 257)).toBe(1);
-    } finally {
-      vi.unstubAllGlobals();
-      WebAssembly.Module = originalModule; WebAssembly.Instance = originalInstance;
-      delete (memory as any).buffer; delete (processMemory as any).buffer;
-    }
-    expect(baseline[256]).toBe(91); expect(current[256]).toBe(73);
-  });
 });
 
 describe("WasmPosixKernel public API scratch ownership", () => {
@@ -322,48 +297,6 @@ describe("WasmPosixKernel public API scratch ownership", () => {
         .toEqual(new Uint8Array(16).fill(0x5a));
     },
   );
-
-  it("never lends stale scratch bytes when public inputs spoof their length", () => {
-    const scratchPointer = 4096;
-    const source = hostileBytes(1, 4);
-    Uint8Array.prototype.set.call(source, [0x5a]);
-    let memory!: WebAssembly.Memory;
-    const inspectExactInput = vi.fn((
-      _first: number,
-      _second: number,
-      pointer: number,
-      length: number,
-    ) => {
-      expect(pointer).toBe(scratchPointer);
-      expect(length).toBe(1);
-      expect(new Uint8Array(memory.buffer, pointer, length))
-        .toEqual(new Uint8Array([0x5a]));
-      return 1;
-    });
-    const harness = kernelHarness({
-      kernel_alloc_scratch: () => scratchPointer,
-      kernel_send: (
-        fd: number,
-        pointer: number,
-        length: number,
-        flags: number,
-      ) => inspectExactInput(fd, flags, pointer, length),
-      kernel_tcsetattr: inspectExactInput,
-    });
-    memory = harness.memory;
-    new Uint8Array(memory.buffer).fill(
-      0xa5,
-      scratchPointer,
-      scratchPointer + 8,
-    );
-
-    expect(harness.kernel.send(7, source)).toBe(1);
-    harness.kernel.tcsetattr(7, 0, source);
-
-    expect(inspectExactInput).toHaveBeenCalledTimes(2);
-    expect(new Uint8Array(memory.buffer, scratchPointer, 4))
-      .toEqual(new Uint8Array([0x5a, 0xa5, 0xa5, 0xa5]));
-  });
 
   it("rejects an allocator range outside current kernel memory", () => {
     const send = vi.fn();
@@ -989,31 +922,6 @@ describe("Rust-owned host import ranges", () => {
     expect(imports.env.host_net_recv(1, 4096, 4, 0)).toBe(-5);
     expect(new Uint8Array(memory.buffer, 4096, 16))
       .toEqual(new Uint8Array(16).fill(0xa5));
-  });
-
-  it("uses a producer's intrinsic byte span instead of overridable length properties", () => {
-    const output = hostileBytes(20);
-    output.fill(0x6b);
-    const { kernel, memory } = kernelHarness({});
-    Object.assign(kernel, {
-      io: {
-        network: {
-          recv: () => output,
-        },
-      },
-    });
-    const imports = kernel.testAuthority.buildImportObject(memory) as {
-      env: Record<string, (...args: any[]) => any>;
-    };
-    new Uint8Array(memory.buffer).fill(0xa5, 4096, 4120);
-
-    expect(imports.env.host_net_recv(1, 4096, 4, 0)).toBe(-5);
-    expect(new Uint8Array(memory.buffer, 4096, 24))
-      .toEqual(new Uint8Array(24).fill(0xa5));
-    expect(() => kernel.testAuthority.writeKernelBytes(4096, 4, output))
-      .toThrow(/20 exceeds capacity 4/i);
-    expect(new Uint8Array(memory.buffer, 4096, 24))
-      .toEqual(new Uint8Array(24).fill(0xa5));
   });
 
   it("rejects a non-typed-array address producer without touching kernel memory", () => {

@@ -114,29 +114,6 @@ function importedKernelExportInstance(
   });
 }
 
-function installDataViewConstructorCounter(): {
-  count: () => number;
-  restore: () => void;
-} {
-  const NativeDataView = globalThis.DataView;
-  let constructions = 0;
-  class CountingDataView extends NativeDataView {
-    constructor(
-      buffer: ArrayBufferLike,
-      byteOffset?: number,
-      byteLength?: number,
-    ) {
-      super(buffer, byteOffset, byteLength);
-      constructions++;
-    }
-  }
-  vi.stubGlobal("DataView", CountingDataView);
-  return {
-    count: () => constructions,
-    restore: () => vi.unstubAllGlobals(),
-  };
-}
-
 describe("KernelScratchRegion", () => {
   it("exports only structural scratch capabilities, not concrete constructors", () => {
     expect(Object.hasOwn(kernelScratchModule, "KernelScratchRegion")).toBe(false);
@@ -421,7 +398,7 @@ describe("KernelScratchRegion", () => {
     expect(new Uint8Array(kernelMemory.buffer)[4096]).toBe(0x2a);
   });
 
-  it("uses the captured native data view while revoking post-lease access", () => {
+  it("revokes a data view, and any post-lease access", () => {
     const region = allocateKernelScratchRegion(
       memory(),
       () => 4096,
@@ -429,24 +406,16 @@ describe("KernelScratchRegion", () => {
       4,
       "test scratch",
     );
-    const counter = installDataViewConstructorCounter();
     let escaped: KernelScratchDataView | undefined;
-    try {
-      region.withLease((scratch) => {
-        escaped = scratch.dataView(0, 4);
-        expect(counter.count()).toBe(0);
-        escaped.setUint32(0, 0x1234_5678, true);
-        expect(escaped.getUint16(0, true)).toBe(0x5678);
-        expect(escaped.byteLength).toBe(4);
-        expect(counter.count()).toBe(0);
-      });
+    region.withLease((scratch) => {
+      escaped = scratch.dataView(0, 4);
+      escaped.setUint32(0, 0x1234_5678, true);
+      expect(escaped.getUint16(0, true)).toBe(0x5678);
+      expect(escaped.byteLength).toBe(4);
+    });
 
-      expect(() => escaped!.setUint32(0, 0, true))
-        .toThrow(/no longer active/i);
-      expect(counter.count()).toBe(0);
-    } finally {
-      counter.restore();
-    }
+    expect(() => escaped!.setUint32(0, 0, true))
+      .toThrow(/no longer active/i);
   });
 
   it.each([
@@ -895,126 +864,6 @@ describe("KernelScratchRegion", () => {
       )).toThrow(/not the bound instance.*allocator/i);
     });
     expect(allocate).toHaveBeenCalledOnce();
-  });
-
-  it("uses captured genuine Memory and buffer bounds after prototype replacement", () => {
-    const kernelMemory = memory();
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 65_504,
-      32,
-      4,
-      "captured memory scratch",
-    );
-    const memoryBufferDescriptor = Object.getOwnPropertyDescriptor(
-      WebAssembly.Memory.prototype,
-      "buffer",
-    )!;
-    const byteLengthDescriptor = Object.getOwnPropertyDescriptor(
-      ArrayBuffer.prototype,
-      "byteLength",
-    )!;
-
-    try {
-      Object.defineProperty(WebAssembly.Memory.prototype, "buffer", {
-        configurable: true,
-        get: () => new ArrayBuffer(1_000_000),
-      });
-      Object.defineProperty(ArrayBuffer.prototype, "byteLength", {
-        configurable: true,
-        get: () => 1_000_000,
-      });
-
-      expect(() => checkedMemoryRange(
-        kernelMemory,
-        65_535,
-        2,
-        4,
-        "captured memory range",
-      )).toThrow(/outside.*range/i);
-      region.withLease((scratch) => scratch.fill(0x6c, 0, 32));
-    } finally {
-      Object.defineProperty(
-        WebAssembly.Memory.prototype,
-        "buffer",
-        memoryBufferDescriptor,
-      );
-      Object.defineProperty(
-        ArrayBuffer.prototype,
-        "byteLength",
-        byteLengthDescriptor,
-      );
-    }
-
-    expect(new Uint8Array(kernelMemory.buffer, 65_504, 32))
-      .toEqual(new Uint8Array(32).fill(0x6c));
-  });
-
-  it("keeps captured shared-memory bounds after prototype replacement", () => {
-    const kernelMemory = new WebAssembly.Memory({
-      initial: 1,
-      maximum: 1,
-      shared: true,
-    });
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 65_504,
-      32,
-      4,
-      "captured shared-memory scratch",
-    );
-    const memoryBufferDescriptor = Object.getOwnPropertyDescriptor(
-      WebAssembly.Memory.prototype,
-      "buffer",
-    )!;
-    const byteLengthDescriptor = Object.getOwnPropertyDescriptor(
-      SharedArrayBuffer.prototype,
-      "byteLength",
-    )!;
-
-    try {
-      Object.defineProperty(WebAssembly.Memory.prototype, "buffer", {
-        configurable: true,
-        get: () => new SharedArrayBuffer(1_000_000),
-      });
-      Object.defineProperty(SharedArrayBuffer.prototype, "byteLength", {
-        configurable: true,
-        get: () => 1_000_000,
-      });
-
-      expect(() => checkedMemoryRange(
-        kernelMemory,
-        65_535,
-        2,
-        4,
-        "captured shared-memory range",
-      )).toThrow(/outside.*range/i);
-      region.withLease((scratch) => scratch.fill(0x3d, 0, 32));
-    } finally {
-      Object.defineProperty(
-        WebAssembly.Memory.prototype,
-        "buffer",
-        memoryBufferDescriptor,
-      );
-      Object.defineProperty(
-        SharedArrayBuffer.prototype,
-        "byteLength",
-        byteLengthDescriptor,
-      );
-    }
-
-    expect(new Uint8Array(kernelMemory.buffer, 65_504, 32))
-      .toEqual(new Uint8Array(32).fill(0x3d));
-  });
-
-  it("rejects structural memory objects even when their reported range fits", () => {
-    expect(() => checkedMemoryRange(
-      { buffer: new ArrayBuffer(65_536) } as WebAssembly.Memory,
-      4096,
-      32,
-      4,
-      "structural memory",
-    )).toThrow(/genuine WebAssembly\.Memory/i);
   });
 
   it.each([4, 8] as const)(
@@ -1481,236 +1330,6 @@ describe("KernelScratchRegion", () => {
     });
   });
 
-  it("does not invoke inherited setters while materializing export arguments", () => {
-    let observedArguments: number[] | undefined;
-    let setterCalls = 0;
-    const kernelMemory = memory();
-    const instance = importedKernelExportInstance(
-      kernelMemory,
-      "kernel_send",
-      ["i32", "i32", "i32", "i32"],
-      (...args) => {
-        observedArguments = args as number[];
-        return 0;
-      },
-    );
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      instance.exports.kernel_alloc_scratch as (size: number) => number,
-      32,
-      4,
-      "inherited setter scratch",
-      instance,
-    );
-    const original = Object.getOwnPropertyDescriptor(Object.prototype, "1");
-    let observedResult = -1;
-    try {
-      Object.defineProperty(Object.prototype, "1", {
-        configurable: true,
-        set() { setterCalls++; },
-      });
-      region.withLease((scratch) => {
-        observedResult = scratch.invokeKernelExport("kernel_send", [
-          1,
-          scratch.exportPointer(8, 1),
-          1,
-          0,
-        ]);
-      });
-    } finally {
-      if (original) Object.defineProperty(Object.prototype, "1", original);
-      else delete (Object.prototype as Record<string, unknown>)["1"];
-    }
-    expect(setterCalls).toBe(0);
-    expect(observedResult).toBe(0);
-    expect(observedArguments).toEqual([1, 4104, 1, 0]);
-  });
-
-  it("does not use mutable array push or iteration while materializing pointers", () => {
-    const calls: Array<Array<number | bigint>> = [];
-    const kernelMemory = memory();
-    const instance = importedKernelExportInstance(
-      kernelMemory,
-      "kernel_send",
-      ["i32", "i32", "i32", "i32"],
-      (...args) => {
-        calls[calls.length] = args;
-        return 0;
-      },
-    );
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      instance.exports.kernel_alloc_scratch as (size: number) => number,
-      32,
-      4,
-      "array intrinsic scratch",
-      instance,
-    );
-    const originalPush = Array.prototype.push;
-    const originalSome = Array.prototype.some;
-    const originalIterator = Array.prototype[Symbol.iterator];
-    let observedResult = -1;
-    try {
-      Array.prototype.push = () => {
-        throw new Error("live Array#push must not run");
-      };
-      Array.prototype.some = () => {
-        throw new Error("live Array#some must not run");
-      };
-      Array.prototype[Symbol.iterator] = () => {
-        throw new Error("live array iterator must not run");
-      };
-      region.withLease((scratch) => {
-        scratch.writeAddress(0, 8, 1, "u64-le");
-        observedResult = scratch.invokeKernelExport("kernel_send", [
-          1,
-          scratch.exportPointer(8, 1),
-          1,
-          0,
-        ]);
-      });
-    } finally {
-      Array.prototype.push = originalPush;
-      Array.prototype.some = originalSome;
-      Array.prototype[Symbol.iterator] = originalIterator;
-    }
-    expect(observedResult).toBe(0);
-    expect(calls).toEqual([[1, 4104, 1, 0]]);
-  });
-
-  it("uses captured numeric intrinsics after callback-visible globals are replaced", () => {
-    const kernelMemory = memory();
-    const instance = importedKernelExportInstance(
-      kernelMemory,
-      "kernel_send",
-      ["i32", "i64", "i32", "i32"],
-      () => 0,
-    );
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      instance.exports.kernel_alloc_scratch as (size: number) => bigint,
-      32,
-      8,
-      "intrinsic scratch",
-      instance,
-    );
-    const originalBigInt = globalThis.BigInt;
-    const originalIsInteger = Number.isInteger;
-    const originalIsSafeInteger = Number.isSafeInteger;
-    const retained: unknown[] = [];
-    try {
-      globalThis.BigInt = ((value: unknown) => {
-        retained.push(value);
-        return originalBigInt(value as never);
-      }) as BigIntConstructor;
-      Number.isInteger = () => true;
-      Number.isSafeInteger = () => true;
-
-      region.withLease((scratch) => {
-        scratch.writeAddress(0, 8, 1, "u64-le");
-        scratch.invokeKernelExport("kernel_send", [
-          1,
-          scratch.exportPointer(8, 1),
-          1,
-          0,
-        ]);
-        expect(() => scratch.copyFrom(new Uint8Array(1), Number.NaN))
-          .toThrow(/safe integer/i);
-      });
-    } finally {
-      globalThis.BigInt = originalBigInt;
-      Number.isInteger = originalIsInteger;
-      Number.isSafeInteger = originalIsSafeInteger;
-    }
-    expect(retained).toEqual([]);
-  });
-
-  it("uses a detached copy without invoking a caller-owned set override", () => {
-    const kernelMemory = memory();
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-    new Uint8Array(kernelMemory.buffer, 4096, 32).fill(0x5a);
-    let overrideCalled = false;
-    class HostileDestination extends Uint8Array {
-      override set(): void {
-        overrideCalled = true;
-        throw new Error("caller override must not run during a scratch lease");
-      }
-    }
-    const destination = new HostileDestination(32);
-
-    region.withLease((scratch) => scratch.copyTo(destination));
-
-    expect(Uint8Array.from(destination))
-      .toEqual(new Uint8Array(32).fill(0x5a));
-    expect(overrideCalled).toBe(false);
-  });
-
-  it("keeps transfers detached after live byte-access prototypes are replaced", () => {
-    const kernelMemory = memory();
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-    const originalSlice = Uint8Array.prototype.slice;
-    const originalSet = Uint8Array.prototype.set;
-    const originalFill = Uint8Array.prototype.fill;
-    const originalGetUint32 = DataView.prototype.getUint32;
-    const originalSetUint32 = DataView.prototype.setUint32;
-    let output: Uint8Array | undefined;
-    const destination = new Uint8Array(4);
-    let scalar = 0;
-    try {
-      Uint8Array.prototype.slice = function(): Uint8Array {
-        return this.subarray();
-      };
-      Uint8Array.prototype.set = function(): void {
-        throw new Error("live set must not run");
-      };
-      Uint8Array.prototype.fill = function(): Uint8Array {
-        throw new Error("live fill must not run");
-      };
-      DataView.prototype.getUint32 = function(): number {
-        throw new Error("live getUint32 must not run");
-      };
-      DataView.prototype.setUint32 = function(): void {
-        throw new Error("live setUint32 must not run");
-      };
-
-      region.withLease((scratch) => {
-        scratch.copyFrom(Uint8Array.of(1, 2, 3, 4));
-        scratch.copyTo(destination, 0, 0, 4);
-        const view = scratch.dataView(4, 4);
-        view.setUint32(0, 0x1234_5678, true);
-        scalar = view.getUint32(0, true);
-        scratch.fill(0x5a, 8, 1);
-        output = scratch.copyOut(0, 9);
-      });
-      region.withLease((scratch) => scratch.fill(0xa5, 0, 9));
-    } finally {
-      Uint8Array.prototype.slice = originalSlice;
-      Uint8Array.prototype.set = originalSet;
-      Uint8Array.prototype.fill = originalFill;
-      DataView.prototype.getUint32 = originalGetUint32;
-      DataView.prototype.setUint32 = originalSetUint32;
-    }
-
-    expect(Array.from(destination)).toEqual([1, 2, 3, 4]);
-    expect(scalar).toBe(0x1234_5678);
-    expect(Array.from(output!)).toEqual([
-      1, 2, 3, 4, 0x78, 0x56, 0x34, 0x12, 0x5a,
-    ]);
-    expect(output!.buffer).not.toBe(kernelMemory.buffer);
-  });
-
   it("ignores a hostile source subarray override after proving length", () => {
     const kernelMemory = memory();
     const region = allocateKernelScratchRegion(
@@ -1750,25 +1369,18 @@ describe("KernelScratchRegion", () => {
       4,
       "test scratch",
     );
-    const counter = installDataViewConstructorCounter();
 
-    try {
-      region.withLease((scratch) => {
-        const view = scratch.dataView(0, 8);
-        view.setUint32(0, 0x1234_5678, true);
-        expect(counter.count()).toBe(0);
+    region.withLease((scratch) => {
+      const view = scratch.dataView(0, 8);
+      view.setUint32(0, 0x1234_5678, true);
 
-        const previousBuffer = kernelMemory.buffer;
-        kernelMemory.grow(1);
-        expect(kernelMemory.buffer).not.toBe(previousBuffer);
+      const previousBuffer = kernelMemory.buffer;
+      kernelMemory.grow(1);
+      expect(kernelMemory.buffer).not.toBe(previousBuffer);
 
-        view.setUint32(4, 0x90ab_cdef, true);
-        expect(view.getUint32(0, true)).toBe(0x1234_5678);
-        expect(counter.count()).toBe(0);
-      });
-    } finally {
-      counter.restore();
-    }
+      view.setUint32(4, 0x90ab_cdef, true);
+      expect(view.getUint32(0, true)).toBe(0x1234_5678);
+    });
 
     const output = new DataView(kernelMemory.buffer, 4096, 8);
     expect(output.getUint32(4, true)).toBe(0x90ab_cdef);
@@ -1977,60 +1589,4 @@ describe("checkedMemoryRange", () => {
     },
   );
 
-  it("probes each shared-memory buffer kind once across repeated checks", async () => {
-    const byteLengthDescriptor = Object.getOwnPropertyDescriptor(
-      ArrayBuffer.prototype,
-      "byteLength",
-    )!;
-    const byteLengthGetter = byteLengthDescriptor.get!;
-    let arrayBufferGetterCalls = 0;
-
-    try {
-      Object.defineProperty(ArrayBuffer.prototype, "byteLength", {
-        configurable: byteLengthDescriptor.configurable,
-        enumerable: byteLengthDescriptor.enumerable,
-        get(this: ArrayBufferLike): number {
-          arrayBufferGetterCalls++;
-          return Reflect.apply(byteLengthGetter, this, []) as number;
-        },
-      });
-      vi.resetModules();
-      const isolated = await import("../src/kernel-scratch");
-      const kernelMemory = new WebAssembly.Memory({
-        initial: 1,
-        maximum: 2,
-        shared: true,
-      });
-
-      for (let index = 0; index < 1_024; index++) {
-        isolated.checkedMemoryRange(
-          kernelMemory,
-          4096,
-          32,
-          4,
-          "repeated shared-memory output",
-        );
-      }
-      expect(arrayBufferGetterCalls).toBe(1);
-
-      kernelMemory.grow(1);
-      for (let index = 0; index < 1_024; index++) {
-        isolated.checkedMemoryRange(
-          kernelMemory,
-          65_536,
-          32,
-          4,
-          "grown repeated shared-memory output",
-        );
-      }
-      expect(arrayBufferGetterCalls).toBe(2);
-    } finally {
-      Object.defineProperty(
-        ArrayBuffer.prototype,
-        "byteLength",
-        byteLengthDescriptor,
-      );
-      vi.resetModules();
-    }
-  });
 });

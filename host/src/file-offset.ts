@@ -1,15 +1,9 @@
 import type { HostFileOffset } from "./types";
 
-// WHY: PlatformIO implementations are host callbacks. Capture the numeric
-// operations used to validate their results before any callback can replace a
-// writable global and make an inexact offset appear safe.
-const intrinsicBigInt = BigInt;
-const intrinsicNumber = Number;
-const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
 const MIN_I64 = -(1n << 63n);
 const MAX_I64 = (1n << 63n) - 1n;
-const MIN_SAFE_INTEGER = intrinsicBigInt(Number.MIN_SAFE_INTEGER);
-const MAX_SAFE_INTEGER = intrinsicBigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_INTEGER = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 
 function offsetError(
   code: "EINVAL" | "EOVERFLOW",
@@ -22,13 +16,13 @@ function offsetError(
 
 function exactI64(value: HostFileOffset): bigint {
   if (typeof value === "number") {
-    if (!intrinsicNumberIsSafeInteger(value)) {
+    if (!Number.isSafeInteger(value)) {
       throw offsetError(
         "EOVERFLOW",
         "file offset is not exactly representable",
       );
     }
-    return intrinsicBigInt(value);
+    return BigInt(value);
   }
   if (value < MIN_I64 || value > MAX_I64) {
     throw offsetError("EOVERFLOW", "file offset is outside signed i64");
@@ -83,7 +77,7 @@ function hostFileOffsetToSafeNumber(
       "backend cannot represent the file offset exactly",
     );
   }
-  return intrinsicNumber(exact);
+  return Number(exact);
 }
 
 /** Narrow a non-negative positioned-I/O offset for a number-only backend. */

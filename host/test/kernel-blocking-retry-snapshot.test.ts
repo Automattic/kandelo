@@ -620,7 +620,7 @@ describe("blocking retry snapshot contract", () => {
       "processView.setUint32(CH_REQUEST_FLAGS, 0, true)",
     );
     const freeze = hostCapture.indexOf(
-      "const request = kernelEntryIntrinsicObjectFreeze",
+      "const request = Object.freeze",
     );
     expect(read).toBeGreaterThanOrEqual(0);
     expect(clear).toBeGreaterThan(read);

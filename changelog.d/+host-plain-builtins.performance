@@ -1,0 +1,1 @@
+**System calls that the kernel's Worker serves take a little less time in browsers.** Its code for them calls JavaScript's built-in functions directly. With direct system calls turned off, a small call takes about 3% less time in Chromium, 12% in Firefox and 20% in WebKit. Most calls run in the program's own Worker and do not change.

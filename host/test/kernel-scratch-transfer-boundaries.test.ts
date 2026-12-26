@@ -1106,115 +1106,11 @@ describe("kernel scratch transfer capacity regressions", () => {
     expectScratchTailUntouched(harness);
   });
 
-  it("does not lend stale PTY scratch bytes when input spoofs its length", () => {
-    const harness = makeScratchHarness();
-    const input = hostileBytes(1, 4);
-    Uint8Array.prototype.set.call(input, [0x31]);
-    harness.kernelBytes.fill(
-      0xa5,
-      harness.scratchOffset,
-      harness.scratchOffset + 8,
-    );
-    const ptyWrite = vi.fn(
-      (_ptyIdx: number, pointer: number, length: number) => {
-        expect(pointer).toBe(harness.scratchOffset);
-        expect(length).toBe(1);
-        expect(harness.kernelBytes.slice(pointer, pointer + length)).toEqual(
-          new Uint8Array([0x31]),
-        );
-        return length;
-      },
-    );
-    harness.kernelExports.kernel_pty_master_write = ptyWrite;
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      scheduleWakeBlockedRetries: () => {},
-    });
-
-    harness.worker.ptyMasterWrite(3, input);
-
-    expect(ptyWrite).toHaveBeenCalledOnce();
-    expect(
-      harness.kernelBytes.slice(
-        harness.scratchOffset,
-        harness.scratchOffset + 4,
-      ),
-    ).toEqual(new Uint8Array([0x31, 0xa5, 0xa5, 0xa5]));
-    expectScratchTailUntouched(harness);
-  });
-
   // This used to cover the System V segment path too, through
   // `writeSysvShmRange`. The host no longer stages segment bytes at all: the
   // SysV byte mirror is Rust-owned and the kernel reads and writes its own
   // `IpcTable` segments directly, so there is no host scratch staging left on
   // that path to defend. The pipe path keeps the identical defence.
-  it("uses intrinsic source spans for pipe chunk staging", () => {
-    const harness = makeScratchHarness();
-    const input = hostileBytes(1, 4);
-    Uint8Array.prototype.set.call(input, [0x42]);
-    harness.kernelBytes.fill(
-      0xa5,
-      harness.scratchOffset,
-      harness.scratchOffset + 8,
-    );
-    const writePipe = vi.fn(
-      (_pid: number, _pipe: number, pointer: number, length: number) => {
-        expect(length).toBe(1);
-        expect(harness.kernelBytes[pointer]).toBe(0x42);
-        return length;
-      },
-    );
-    harness.kernelExports.kernel_pipe_write = writePipe;
-
-    expect((harness.worker as any).writePipeChunked(41, 9, input)).toBe(1);
-
-    expect(writePipe).toHaveBeenCalledOnce();
-    expectScratchTailUntouched(harness);
-  });
-
-  it("does not lend stale UDP scratch bytes when a router spoofs length", () => {
-    const harness = makeScratchHarness();
-    const input = hostileBytes(1, 4);
-    Uint8Array.prototype.set.call(input, [0x55]);
-    harness.kernelBytes.fill(
-      0xa5,
-      harness.scratchOffset,
-      harness.scratchOffset + 8,
-    );
-    const inject = vi.fn((...args: number[]) => {
-      const pointer = args[11];
-      const length = args[12];
-      expect(pointer).toBe(harness.scratchOffset);
-      expect(length).toBe(1);
-      expect(harness.kernelBytes.slice(pointer, pointer + length)).toEqual(
-        new Uint8Array([0x55]),
-      );
-      return 0;
-    });
-    harness.worker.processes = new Map([[41, {}]]);
-    harness.kernelExports.kernel_inject_datagram = inject;
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      scheduleWakeBlockedRetries: vi.fn(),
-    });
-
-    expect(
-      (harness.worker as any).injectUdpDatagram(41, {
-        srcAddr: new Uint8Array([10, 0, 0, 1]),
-        srcPort: 1000,
-        dstAddr: new Uint8Array([10, 0, 0, 2]),
-        dstPort: 2000,
-        data: input,
-      }),
-    ).toBe(0);
-
-    expect(inject).toHaveBeenCalledOnce();
-    expect(
-      harness.kernelBytes.slice(
-        harness.scratchOffset,
-        harness.scratchOffset + 4,
-      ),
-    ).toEqual(new Uint8Array([0x55, 0xa5, 0xa5, 0xa5]));
-    expectScratchTailUntouched(harness);
-  });
 
   it("accepts exact TCP scratch capacity and rejects capacity plus one", () => {
     const harness = makeScratchHarness();
