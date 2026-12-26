@@ -7,6 +7,13 @@ set(CMAKE_AR ${KANDELO_SDK_ARCH}posix-ar)
 set(CMAKE_RANLIB ${KANDELO_SDK_ARCH}posix-ranlib)
 set(CMAKE_NM ${KANDELO_SDK_ARCH}posix-nm)
 set(CMAKE_STRIP ${KANDELO_SDK_ARCH}posix-strip)
+# Archives of a target with INTERPROCEDURAL_OPTIMIZATION are made with these.
+# CMake looks for llvm-ar beside the compiler, and check_ipo_supported() said
+# no when it wasn't there.
+foreach(lang C CXX)
+  find_program(CMAKE_${lang}_COMPILER_AR ${KANDELO_SDK_ARCH}posix-ar)
+  find_program(CMAKE_${lang}_COMPILER_RANLIB ${KANDELO_SDK_ARCH}posix-ranlib)
+endforeach()
 
 # WHY: a static archive can contain unresolved references, so CMake's
 # function and library checks must link an executable through the SDK.
