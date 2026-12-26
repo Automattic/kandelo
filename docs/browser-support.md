@@ -175,6 +175,13 @@ Service Worker ──MessagePort──> Kernel Worker       │
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
 | Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
 
+Production worker bundles are minified and hold only ASCII characters. Every
+guest process and thread loads the worker entry, and V8 stores a script with
+any character outside Latin-1 at two bytes a character, so one dash in an error
+message costs each of them the size of the script again. Vite applies terser to
+workers, but Rolldown prints them again unless the worker output also sets
+`minify: false`.
+
 Worker bundles must keep their entry modules terminal: inline dynamic imports,
 remove unused generated entry exports, and reject a chunk that imports a
 stripped entry. Playwright WebKit 26.6 re-evaluates a module Worker entry when
