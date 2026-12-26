@@ -120,16 +120,11 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
   const fixtureUid = 1000;
   const fixtureGid = 1000;
   const hostPath = opts.version ? undefined : realpathSync(prefix);
-  const casesRoot = process.env.KANDELO_NGINX_TEST_CASES;
-  const ownsCase = hostPath !== undefined && casesRoot !== undefined
-    && dirname(hostPath) === realpathSync(casesRoot);
   const host = new NodeKernelHost({
     rootfsImage,
-    // Perl supplies fixture inputs before launching nginx and reads the
-    // outputs. Only guest processes write the case's live log files.
     extraMounts: hostPath === undefined ? [] : [{
       mountPoint: prefix, hostPath,
-      uid: fixtureUid, gid: fixtureGid, exclusiveNativeWriters: ownsCase,
+      uid: fixtureUid, gid: fixtureGid,
     }],
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),

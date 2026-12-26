@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { HostFileSystem } from "../src/vfs/host-fs";
 
 const O_WRONLY = 0o1;
-const O_CREAT = 0o100;
+const CREATE = 0o100 | 0o200; // O_CREAT | O_EXCL, as the kernel creates
 const PERMISSIONS = 0o7777;
 
 const nativePermissions = (path: string) => statSync(path).mode & PERMISSIONS;
@@ -27,8 +27,8 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
     writeFileSync(join(dir, "existing"), "x", { mode: 0o600 });
     const fsys = new HostFileSystem(dir, "/usr/local", { nativePermissions: true });
 
-    fsys.close(fsys.open("/tool", O_WRONLY | O_CREAT, 0o755));
-    fsys.close(fsys.open("/data", O_WRONLY | O_CREAT, 0o644));
+    fsys.close(fsys.open("/tool", O_WRONLY | CREATE, 0o755));
+    fsys.close(fsys.open("/data", O_WRONLY | CREATE, 0o644));
     fsys.mkdir("/lib", 0o755);
     fsys.chmod("/existing", 0o755);
     const handle = fsys.open("/data", O_WRONLY, 0);
@@ -46,8 +46,8 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
     const dir = root();
     const fsys = new HostFileSystem(dir, "/usr/local", { nativePermissions: true });
 
-    fsys.close(fsys.open("/readonly", O_WRONLY | O_CREAT, 0o444));
-    fsys.close(fsys.open("/setuid", O_WRONLY | O_CREAT, 0o4755));
+    fsys.close(fsys.open("/readonly", O_WRONLY | CREATE, 0o444));
+    fsys.close(fsys.open("/setuid", O_WRONLY | CREATE, 0o4755));
     fsys.mkdir("/closed", 0o000);
 
     expect(nativePermissions(join(dir, "readonly"))).toBe(0o644);
@@ -62,7 +62,7 @@ describe.skipIf(process.platform === "win32")("HostFileSystem nativePermissions"
     writeFileSync(join(dir, "existing"), "x", { mode: 0o600 });
     const fsys = new HostFileSystem(dir, "/usr/local");
 
-    fsys.close(fsys.open("/tool", O_WRONLY | O_CREAT, 0o755));
+    fsys.close(fsys.open("/tool", O_WRONLY | CREATE, 0o755));
     fsys.chmod("/existing", 0o755);
 
     expect(nativePermissions(join(dir, "tool"))).toBe(0o600);

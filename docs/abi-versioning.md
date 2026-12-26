@@ -4803,3 +4803,14 @@ host passes completions on as they come. `kernel_kgpu_complete` with no records
 applies those that waited.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 103
+
+The kernel owns the position of every host file. `host_seek` and
+`host_append_position` are gone. `host_append(handle, pointer, length)` writes
+at the end of the file as the host's own `O_APPEND` does and returns how much
+it wrote. `host_openat` gets `O_CREAT` only together with `O_EXCL`, and never
+`O_TRUNC`; `O_APPEND` tells the host to expect appends, and `host_pwrite`
+still writes where it is told.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -1,5 +1,4 @@
 import type {
-  AppendOutcome,
   ComponentWalk,
   HostFileOffset,
   NetworkIO,
@@ -336,7 +335,7 @@ export class VirtualPlatformIO implements PlatformIO {
   read(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number {
     const info = this.getFileHandle(handle);
@@ -346,30 +345,16 @@ export class VirtualPlatformIO implements PlatformIO {
   write(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number {
     const info = this.getFileHandle(handle);
     return info.backend.write(info.localHandle, buffer, offset, length);
   }
 
-  append(
-    handle: number,
-    buffer: Uint8Array,
-    length: number,
-    limit: HostFileOffset | null,
-  ): AppendOutcome {
+  append(handle: number, buffer: Uint8Array, length: number): number {
     const info = this.getFileHandle(handle);
-    return info.backend.append(info.localHandle, buffer, length, limit);
-  }
-
-  seek(
-    handle: number,
-    offset: HostFileOffset,
-    whence: number,
-  ): HostFileOffset {
-    const info = this.getFileHandle(handle);
-    return info.backend.seek(info.localHandle, offset, whence);
+    return info.backend.append(info.localHandle, buffer, length);
   }
 
   // Handle-taking operations that a *directory* handle must also answer.
@@ -377,7 +362,7 @@ export class VirtualPlatformIO implements PlatformIO {
   // A directory handle is an anchor — a backend plus a path — with no backend
   // local handle behind it until something iterates it. So these resolve the
   // directory case through the backend's path form. Everything else
-  // (`read`/`write`/`append`/`seek`/`ftruncate`) is meaningless on a directory
+  // (`read`/`write`/`append`/`ftruncate`) is meaningless on a directory
   // and keeps failing `EBADF` through `getFileHandle`, which is the truthful
   // answer for a handle that has no byte stream.
 
@@ -867,7 +852,7 @@ export async function readPreparedPlatformFile(
       const count = io.read(
         handle,
         data.subarray(offset),
-        null,
+        offset,
         data.byteLength - offset,
       );
       if (count <= 0) break;

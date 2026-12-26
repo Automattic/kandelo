@@ -62,7 +62,10 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFMT};
+use wasm_posix_shared::flags::{
+    O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_TRUNC, O_WRONLY,
+};
+use wasm_posix_shared::mode::{S_IFDIR, S_IFMT, S_IFREG};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
@@ -202,9 +205,98 @@ fn with_parent2<T>(
 
 /// `open(2)` on a foreign mount.
 pub fn open(host: &mut dyn HostIO, path: &[u8], flags: u32, mode: u32) -> Result<i64, Errno> {
-    with_parent(host, path, |host, dir, name| {
-        host.host_openat(dir, name, flags, mode)
-    })
+    open_or_create(host, path, flags, mode, flags & O_CREAT != 0).map(|(handle, _)| handle)
+}
+
+/// How often one open may find that the name appeared or went away between
+/// its two attempts.
+const OPEN_RACES: usize = 16;
+
+/// `open(2)` on a foreign mount, and whether it created the file. `missing`
+/// says whether the caller expects the name to be absent.
+///
+/// WHY: only `O_EXCL` tells which open made a file, and the new file's mode
+/// and owner must not land on one somebody else just made. So a create is an
+/// exclusive one, and an open of what exists never creates. The host does not
+/// truncate by itself: the kernel owns the mode bits that go with a change of
+/// contents. `O_APPEND` only tells the host to expect [`HostIO::host_append`];
+/// `host_pwrite` still writes where it is told.
+pub fn open_or_create(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+    missing: bool,
+) -> Result<(i64, bool), Errno> {
+    with_parent(host, path, |host, dir, name| open_in(host, dir, name, flags, mode, missing))
+}
+
+fn open_in(
+    host: &mut dyn HostIO,
+    dir: i64,
+    name: &[u8],
+    flags: u32,
+    mode: u32,
+    missing: bool,
+) -> Result<(i64, bool), Errno> {
+    let existing = flags & !(O_CREAT | O_EXCL | O_TRUNC);
+    let mut create = flags & O_CREAT != 0 && (missing || flags & O_EXCL != 0);
+    let mut raced = Errno::ENOENT;
+    for _ in 0..OPEN_RACES {
+        let attempt = if create {
+            host.host_openat(dir, name, existing | O_CREAT | O_EXCL, mode)
+        } else {
+            host.host_openat(dir, name, existing, 0)
+        };
+        match attempt {
+            Err(Errno::EEXIST) if create && flags & O_EXCL == 0 => {
+                raced = Errno::EEXIST;
+                create = false;
+            }
+            Err(Errno::ENOENT) if !create && flags & O_CREAT != 0 => {
+                raced = Errno::ENOENT;
+                create = true;
+            }
+            Err(error) => return Err(error),
+            Ok(handle) => {
+                if !create && flags & O_TRUNC != 0 {
+                    if let Err(error) = truncate_opened(host, dir, name, handle, flags) {
+                        let _ = host.host_close(handle);
+                        return Err(error);
+                    }
+                }
+                return Ok((handle, create));
+            }
+        }
+    }
+    Err(raced)
+}
+
+/// Empty the regular file just opened as `handle`. One opened for reading
+/// needs a second handle that may write, for the same file.
+fn truncate_opened(
+    host: &mut dyn HostIO,
+    dir: i64,
+    name: &[u8],
+    handle: i64,
+    flags: u32,
+) -> Result<(), Errno> {
+    let stat = host.host_fstat(handle)?;
+    if stat.st_mode & S_IFMT != S_IFREG {
+        return Ok(());
+    }
+    if flags & O_ACCMODE != O_RDONLY {
+        return host.host_ftruncate(handle, 0);
+    }
+    let writable = host.host_openat(dir, name, O_WRONLY | O_NOFOLLOW, 0)?;
+    let result = host.host_fstat(writable).and_then(|other| {
+        if (other.st_dev, other.st_ino) != (stat.st_dev, stat.st_ino) {
+            return Err(Errno::EIO);
+        }
+        host.host_ftruncate(writable, 0)
+    });
+    let _ = host.host_close(writable);
+    result
 }
 
 /// `open(2)` with `O_DIRECTORY`, for directory iteration.
@@ -806,3 +898,6 @@ pub fn with_containing_dir<T>(
     dir.release(host);
     result
 }
+
+#[cfg(test)]
+mod tests;

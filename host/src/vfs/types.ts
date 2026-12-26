@@ -1,5 +1,4 @@
 import type {
-  AppendOutcome,
   HostFileOffset,
   PathconfValue,
   StatResult,
@@ -39,30 +38,17 @@ export interface FileSystemBackend {
   read(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number;
   write(
     handle: number,
     buffer: Uint8Array,
-    offset: HostFileOffset | null,
+    offset: HostFileOffset,
     length: number,
   ): number;
-  /**
-   * Atomically resolve EOF, apply an optional exclusive file-size ceiling,
-   * and append within one backing-owned operation.
-   */
-  append(
-    handle: number,
-    buffer: Uint8Array,
-    length: number,
-    limit: HostFileOffset | null,
-  ): AppendOutcome;
-  seek(
-    handle: number,
-    offset: HostFileOffset,
-    whence: number,
-  ): HostFileOffset;
+  /** Write at the end of the file as the host's own `O_APPEND` does. */
+  append(handle: number, buffer: Uint8Array, length: number): number;
   fstat(handle: number): StatResult;
   fpathconf(handle: number, name: number): PathconfValue;
   ftruncate(handle: number, length: number): void;

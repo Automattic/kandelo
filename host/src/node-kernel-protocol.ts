@@ -222,7 +222,6 @@ export interface InitMessage {
     mountPoint: string;
     hostPath: string;
     readonly?: boolean;
-    exclusiveNativeWriters?: boolean;
     nativePermissions?: boolean;
     uid?: number;
     gid?: number;

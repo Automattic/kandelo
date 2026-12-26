@@ -23,10 +23,7 @@ import {
   sep,
 } from "node:path";
 import type { MountConfig } from "./types";
-import {
-  createSessionOwnedHostFileSystem,
-  HostFileSystem,
-} from "./host-fs";
+import { HostFileSystem } from "./host-fs";
 import {
   filterMountSpecForKernelTmpfs,
   validateSpec,
@@ -88,9 +85,7 @@ async function resolveValidatedForNode(
       continue;
     } else {
       const hostDir = join(sessionDir, m.path);
-      const backend = sessionOwned
-        ? createSessionOwnedHostFileSystem(hostDir)
-        : new HostFileSystem(hostDir);
+      const backend = new HostFileSystem(hostDir);
       if (m.mode !== undefined) backend.chmod("/", m.mode);
       if (m.uid !== undefined || m.gid !== undefined) {
         backend.chown("/", m.uid ?? 0, m.gid ?? 0);

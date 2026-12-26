@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { HostFileSystem } from "../src/vfs/host-fs";
 
 const O_WRONLY = 0o1;
-const O_CREAT = 0o100;
+const CREATE = 0o100 | 0o200; // O_CREAT | O_EXCL, as the kernel creates
 
 /** A nanosecond timestamp in milliseconds, as the backend reports it. */
 const milliseconds = (ns: bigint) =>
@@ -34,8 +34,8 @@ describe.skipIf(process.platform === "win32")("HostFileSystem change times", () 
   it("stamps a guest chmod, fchmod and chown with the host file system's clock", () => {
     const dir = root();
     const fsys = new HostFileSystem(dir, "/tmp");
-    fsys.close(fsys.open("/file", O_WRONLY | O_CREAT, 0o644));
-    fsys.close(fsys.open("/later", O_WRONLY | O_CREAT, 0o644));
+    fsys.close(fsys.open("/file", O_WRONLY | CREATE, 0o644));
+    fsys.close(fsys.open("/later", O_WRONLY | CREATE, 0o644));
     const nativeMode = Number(nativeStat(join(dir, "file")).mode) & 0o7777;
 
     fsys.chmod("/file", 0o400);
@@ -61,7 +61,7 @@ describe.skipIf(process.platform === "win32")("HostFileSystem change times", () 
     const dir = root();
     const fsys = new HostFileSystem(dir, "/tmp");
 
-    fsys.close(fsys.open("/file", O_WRONLY | O_CREAT, 0o500));
+    fsys.close(fsys.open("/file", O_WRONLY | CREATE, 0o500));
     fsys.mkdir("/dir", 0o700);
 
     for (const name of ["file", "dir"]) {

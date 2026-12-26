@@ -280,9 +280,6 @@ mod tests {
         fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_seek(&mut self, _: i64, _: i64, _: u32) -> Result<i64, wasm_posix_shared::Errno> {
-            unimplemented!()
-        }
         fn host_fstat(&mut self, _: i64) -> Result<wasm_posix_shared::WasmStat, wasm_posix_shared::Errno> {
             unimplemented!()
         }

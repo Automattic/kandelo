@@ -45,9 +45,6 @@ impl HostIO for PairHost {
     fn host_write(&mut self, _handle: i64, _bytes: &[u8]) -> Result<usize, Errno> {
         panic!("host write")
     }
-    fn host_seek(&mut self, _handle: i64, _offset: i64, _whence: u32) -> Result<i64, Errno> {
-        panic!("host seek")
-    }
     fn host_pread(&mut self, handle: i64, bytes: &mut [u8], offset: i64) -> Result<usize, Errno> {
         assert!(!self.closed.contains(&handle));
         let data = self.data(handle);
