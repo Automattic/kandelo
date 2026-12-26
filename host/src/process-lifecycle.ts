@@ -509,7 +509,7 @@ function rootfsErrno(error: unknown): number | undefined {
 export function readRootfsFileWithRetry(
   kernel: CentralizedKernelWorker,
   path: string,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   return readKernelFileWithRetry(kernel, path, () => kernel.rootfsReadFile(path));
 }
 
@@ -517,7 +517,7 @@ export function readRootfsFileWithRetry(
 export function readNamespaceFileWithRetry(
   kernel: CentralizedKernelWorker,
   path: string,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   return readKernelFileWithRetry(kernel, path, () => kernel.rootfsInspectFile(path));
 }
 
@@ -526,15 +526,15 @@ export function readNamespaceFileRangeWithRetry(
   path: string,
   offset: number,
   length: number,
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   return readKernelFileWithRetry(kernel, path, () => kernel.rootfsInspectFileRange(path, offset, length));
 }
 
 async function readKernelFileWithRetry(
   kernel: CentralizedKernelWorker,
   path: string,
-  read: () => Uint8Array,
-): Promise<Uint8Array | null> {
+  read: () => Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array<ArrayBuffer> | null> {
   let idleWaitedMs = 0;
   for (;;) {
     try {
