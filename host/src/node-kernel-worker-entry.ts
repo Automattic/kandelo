@@ -1,4 +1,5 @@
 import { Session as InspectorSession } from "node:inspector";
+import { releaseBytes } from "./program-bytes";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
@@ -1073,6 +1074,8 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
+  // The start message, which outlives this, would keep the compiled file.
+  releaseBytes(msg.kernelWasmBytes);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total. Node grows a backing on demand,
   // so it reports no platform fact.

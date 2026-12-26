@@ -7381,7 +7381,7 @@ export class CentralizedKernelWorker {
           kernelWasmBytes.byteOffset,
           kernelWasmBytes.byteOffset + kernelWasmBytes.byteLength,
         )
-      : kernelWasmBytes.slice(0);
+      : kernelWasmBytes;
     // WHY a copy: every launch posts the digest to its Worker, and posting a
     // view copies the whole buffer behind it, here the kernel's file.
     this.kernelAbiContractDigest = readWasmCustomSectionPayload(
