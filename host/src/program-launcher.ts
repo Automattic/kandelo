@@ -187,10 +187,8 @@ type Child<Image> = Prepared<Image> & { readonly externrefs: ForkExternrefGenera
 /** What happens around the start of a Worker. */
 interface StartHooks {
   starting?: () => void;
-  started?: () => void;
-  /** The engine refused the Worker. Called before `canceled`. */
+  /** The engine refused the Worker. */
   refused?: (error: unknown) => void;
-  canceled?: () => void;
   /** What a refusal means for the process. Returns false to have the kernel
    * end it. */
   failed: (error: unknown) => boolean;
@@ -381,41 +379,33 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     });
   }
 
-  /**
-   * Let the Worker run once the kernel says that the process may: a stopped
-   * process waits for its continue. `dead` when the process ended first.
-   */
+  /** Let the Worker run, unless the process ended first. */
   async #run(
-    pid: number,
-    { image, worker, hostImports }: Prepared<Image>,
-    { starting, started, refused, canceled, failed }: StartHooks,
+    pid: number, { image, worker, hostImports }: Prepared<Image>, { starting, refused, failed }: StartHooks,
   ): Promise<"running" | "dead"> {
-    const disposition = await retryKernelEntryResult(() => this.#kernel.startProcessWorkerWhenRunnable(
-      pid,
-      image.memory,
-      () => {
-        try {
-          starting?.();
-          if (!worker.start()) throw new Error(`The Worker for pid ${pid} was cancelled`);
-          started?.();
-        } catch (error) {
-          refused?.(error);
-          throw error;
-        }
-      },
-      () => {
-        canceled?.();
-        hostImports.close();
-        void worker.terminate();
-      },
-      failed,
-    ));
-    if (disposition === "stale") throw new Error(`Pid ${pid} changed generation before its Worker started`);
-    if (disposition === "dead") {
+    const kernel = this.#kernel;
+    const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, image.memory));
+    const cancel = () => {
       hostImports.close();
-      return "dead";
+      void worker.terminate();
+    };
+    if (state !== "running") {
+      cancel();
+      if (state === "dead") return "dead";
+      throw new Error(`Pid ${pid} changed generation before its Worker started`);
     }
-    return "running";
+    try {
+      starting?.();
+      if (worker.start()) return "running";
+    } catch (error) {
+      refused?.(error);
+      cancel();
+      if (!failed(error)) kernel.processCouldNotStart(pid);
+      return "running";
+    }
+    // Its process ended in between, and sealed it.
+    cancel();
+    return "dead";
   }
 
   /** A child ended before its Worker started. Its parent still waits for it. */
@@ -1139,7 +1129,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         // than return a child that never ran.
         refused: (error) => replay.cancel(new ForkReplayWorkerStartupError(
           `Fork child ${pid} Worker could not start: ${formatHostErrorDiagnostic(error)}`, { cause: error })),
-        canceled: () => replay.cancel(new Error(`Fork child ${pid} launch was cancelled before replay readiness`)),
         failed: () => true,
       });
       if (outcome === "dead") {
@@ -1226,7 +1215,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
           replay.cancel(error);
           lifecycle.traceVforkMechanism("worker_start_failed", `parent=${parentPid} child=${pid}`);
         },
-        canceled: () => replay.cancel(new Error(`Vfork child ${pid} launch was cancelled`)),
         failed: () => true,
       });
       if (outcome === "dead") {

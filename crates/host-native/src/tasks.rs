@@ -30,6 +30,17 @@ pub struct Parked {
     pub generation: u64,
     /// The channel's data area, when the answer includes it.
     pub data: Option<Vec<u8>>,
+    /// Set if the thread waits only for its process to go on.
+    pub held: Option<Held>,
+}
+
+/// Where a thread of a stopped process waits.
+#[derive(Clone, Copy)]
+pub enum Held {
+    /// Its request has not been served.
+    Request,
+    /// The answer is in its channel, but it does not know.
+    Answer,
 }
 
 /// Where a thread starts.

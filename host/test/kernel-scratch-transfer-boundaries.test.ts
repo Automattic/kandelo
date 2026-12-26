@@ -374,7 +374,6 @@ function makeScratchHarness(
       // contract.
       handleBlockingRetry(...args.slice(0, 3));
     },
-    deferChannelWhileStopped: () => false,
     getReadinessDeadline: () => 0,
     isRegisteredChannel: () => true,
     handleSharedMappingsAfterFileSyscall: () => {},

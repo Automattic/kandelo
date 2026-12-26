@@ -262,8 +262,8 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const end = (): Promise<void> => {
       launched.readiness.retire();
       if (!launched.termination) {
-        // Seal before any await: a delayed SIGCONT must never start this
-        // Worker after its absence let its memory be used again.
+        // Seal before any await: nothing may start this Worker after its
+        // absence let its memory be used again.
         launched.workerAbsence.seal();
         launched.termination = host.endWorker(worker).then(reclaim);
       }
@@ -271,33 +271,17 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     };
     this.#listen(pid, image, launched, isCurrentImage, end);
 
-    let start: ReturnType<CentralizedKernelWorker["startProcessWorkerWhenRunnable"]>;
     try {
-      start = await retryKernelEntryResult(() =>
-        kernel.startProcessWorkerWhenRunnable(
-          pid,
-          memory,
-          () => { worker.start(); },
-          () => {
-            forkHostImports.close();
-            void end();
-          },
-          () => {
-            kernel.finalizeThreadExit(pid, tid, slot.channelOffset);
-            const failedClone = kernel.failDeferredCloneLaunch(pid, tid, 12);
-            void end();
-            return failedClone;
-          },
-        ),
-      );
+      const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, memory));
+      if (state === "stale") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
+      if (state === "dead" || !worker.start()) {
+        forkHostImports.close();
+        void end();
+      }
     } catch (error) {
       kernel.finalizeThreadExit(pid, tid, slot.channelOffset);
       void end();
       throw error;
-    }
-    if (start === "stale") {
-      void end();
-      throw new Error(`Process ${pid} changed generation before thread Worker launch`);
     }
     // A constructed Worker may not run yet. The clone returns when it can, or
     // fails when it ends first; no time limit stands in for either.

@@ -1,7 +1,9 @@
 /* Forks from a deep stack, from a child and from a thread, and vforks to exit
- * and to exec itself from its image, where the kernel finds it as /program. */
+ * and to exec itself from its image, where the kernel finds it as /program.
+ * Also stops a child and lets it go on. */
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +54,61 @@ static void *fork_in_thread(void *argument)
     return 0;
 }
 
+static void nothing(int signal)
+{
+    (void)signal;
+}
+
+/* Whether SIGCHLD came for `pid` because of `code`. */
+static int told(pid_t pid, int code)
+{
+    siginfo_t info;
+    sigset_t child;
+    sigemptyset(&child);
+    sigaddset(&child, SIGCHLD);
+    return sigtimedwait(&child, &info, &(struct timespec){0}) == SIGCHLD && info.si_pid == pid && info.si_code == code;
+}
+
+/* A stopped child waits, also with what it was given meanwhile. */
+static int stopped_child(void)
+{
+    int status, signal;
+    sigset_t given;
+    sigemptyset(&given);
+    sigaddset(&given, SIGUSR1);
+    sigaddset(&given, SIGCHLD);
+    shared[0] = 0;
+    /* Without a handler, SIGCHLD is thrown away even while it is blocked. */
+    if (sigaction(SIGCHLD, &(struct sigaction){.sa_handler = nothing}, 0) || sigprocmask(SIG_BLOCK, &given, 0))
+        return 0;
+    sigdelset(&given, SIGCHLD);
+    told(0, 0); /* forgets what came for other children */
+    pid_t pid = fork();
+    if (pid == 0) {
+        raise(SIGSTOP);
+        shared[0] = 1;
+        if (sigwait(&given, &signal) || signal != SIGUSR1)
+            _exit(25);
+        shared[0] = 2;
+        _exit(10);
+    }
+    if (waitpid(pid, &status, WUNTRACED) != pid || !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP || shared[0])
+        return 0;
+    if (!told(pid, CLD_STOPPED))
+        return 0;
+    if (kill(pid, SIGCONT) || waitpid(pid, &status, WCONTINUED) != pid || !WIFCONTINUED(status))
+        return 0;
+    if (!told(pid, CLD_CONTINUED))
+        return 0;
+    while (shared[0] != 1)
+        usleep(1000);
+    if (kill(pid, SIGSTOP) || waitpid(pid, &status, WUNTRACED) != pid || !WIFSTOPPED(status))
+        return 0;
+    if (kill(pid, SIGUSR1) || usleep(50000) || shared[0] != 1)
+        return 0;
+    return kill(pid, SIGCONT) == 0 && ended_with(pid) == 10 && shared[0] == 2;
+}
+
 static int fail(const char *what)
 {
     fprintf(stderr, "%s: %s\n", what, strerror(errno));
@@ -99,6 +156,8 @@ int main(int argc, char **argv)
     }
     if (written != ENOENT || ended_with(pid) != 9)
         return fail("a vfork child that execs");
+    if (!stopped_child())
+        return fail("a child that is stopped and goes on");
     if (waitpid(-1, 0, 0) != -1 || errno != ECHILD)
         return fail("a child is left");
     puts("FORK_PASS");

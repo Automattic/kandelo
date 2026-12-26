@@ -4659,3 +4659,23 @@ These are gone: `kernel_fork_process`, `kernel_fork_launch_errno`,
 `kernel_reserve_host_region_at`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 92
+
+The kernel keeps the threads of a stopped process waiting. The host asks
+`kernel_hold_if_stopped(pid, tid)` before it serves a request, and before it
+gives a thread the answer to one. 0 lets the thread go on. Otherwise the result
+is the generation of a wait, which `kernel_drain_wait_completions` ends with the
+new flag `FLAG_CONTINUED` (8) when the process goes on. The host then serves the
+request, or gives the answer it kept. Until then,
+`kernel_drain_wait_completions` keeps back what the process waited for.
+
+While a process is stopped, `kernel_settle_wakeup_events` adds `SETTLED_STOPPED`
+to its count, so a host can ask only then. Hosts no longer track which processes
+are stopped.
+
+The kernel sends the parent SIGCHLD for a stop and a continue, with the child
+and `CLD_STOPPED` or `CLD_CONTINUED` in its `siginfo_t`. `kernel_has_sa_nocldstop`
+is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -323,6 +323,24 @@ pub fn announce_exit(table: &mut ProcessTable, child: u32) -> ExitNotice {
     if discards { ExitNotice::AutoReap } else { ExitNotice::Done }
 }
 
+/// Tell the parent that its child was stopped or goes on: generate SIGCHLD,
+/// unless the parent does not want it for that (`SA_NOCLDSTOP`). Its waits
+/// report the change either way. Returns false if it is too early, because the
+/// parent does not know the child yet.
+pub fn announce_stop(table: &mut ProcessTable, notice: crate::wait_park::StopNotice) -> bool {
+    let Some(child) = table.get(notice.pid) else { return true };
+    if child.spawn_publication_pending {
+        return false;
+    }
+    let (parent, uid) = (child.ppid, child.real_uid());
+    if let Some(parent) = table.get_mut(parent) {
+        if parent.signals.get_action(SIGCHLD).flags & wasm_posix_shared::signal::SA_NOCLDSTOP == 0 {
+            parent.raise_signal_with_metadata(SIGCHLD, notice.status as u32 as u64, notice.code, notice.pid, uid);
+        }
+    }
+    true
+}
+
 fn data_model(task: GuestTask) -> Result<ProcessDataModel, Errno> {
     ProcessDataModel::from_width(i64::from(task.pointer_width))
 }
@@ -503,6 +521,31 @@ mod tests {
         assert_eq!(info.si_code, wasm_posix_shared::wait::CLD_EXITED);
         assert_eq!(info.si_value_bits, 7, "si_status rides in the value slot");
         assert!(table.get(child).is_some(), "a caught SIGCHLD keeps the zombie");
+    }
+
+    #[test]
+    fn a_stop_and_a_continue_send_the_parent_sigchld_unless_it_does_not_want_it() {
+        use wasm_posix_shared::signal::{SA_NOCLDSTOP, SIGCONT, SIGSTOP};
+        use wasm_posix_shared::wait::{CLD_CONTINUED, CLD_STOPPED};
+        for flags in [0, SA_NOCLDSTOP] {
+            let (mut table, parent, child) = family();
+            catch_sigchld(table.get_mut(parent).unwrap(), flags, crate::signal::SignalHandler::Handler(9));
+            crate::wait_park::take_stop_notices();
+            let proc = table.get_mut(child).unwrap();
+            assert!(proc.record_stop(SIGSTOP) && !proc.record_stop(SIGSTOP));
+            assert!(proc.record_continue() && !proc.record_continue());
+            let notices = crate::wait_park::take_stop_notices();
+            assert_eq!(notices.len(), 2);
+            table.get_mut(child).unwrap().spawn_publication_pending = true;
+            assert!(!announce_stop(&mut table, notices[0]), "the parent does not know the child yet");
+            table.get_mut(child).unwrap().spawn_publication_pending = false;
+            for (notice, code, signal) in [(notices[0], CLD_STOPPED, SIGSTOP), (notices[1], CLD_CONTINUED, SIGCONT)] {
+                assert!(announce_stop(&mut table, notice));
+                let info = table.get_mut(parent).unwrap().consume_signal_for(parent, SIGCHLD);
+                let sent = info.map(|info| (info.sender_pid, info.si_code, info.si_value_bits));
+                assert_eq!(sent, (flags == 0).then_some((child, code, u64::from(signal))));
+            }
+        }
     }
 
     fn admit_grouped_child(

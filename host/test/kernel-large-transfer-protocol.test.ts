@@ -212,6 +212,7 @@ function makeTransferHarness(
     // case replaces this export.
     kernel_is_fd_nonblock: () => 0,
     kernel_get_socket_timeout_ms: () => -1n,
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
     // The kernel records each syscall for its trace and history
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.

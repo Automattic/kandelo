@@ -25,7 +25,7 @@ const programModule = new WebAssembly.Module(programBytes.slice());
 const syscallSubmit = await kernelSyscallSubmitModules();
 
 /** Whether the kernel lets a prepared Worker run. */
-export type StartAnswer = "started" | "dead" | "stale" | "deferred";
+export type StartAnswer = "running" | "dead" | "stale";
 
 /**
  * The real program runtime with a kernel that decides about memory and about
@@ -44,9 +44,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const exits: [number, number][] = [];
   const workers: { init: CentralizedWorkerInitMessage; handle: WorkerHandle }[] = [];
   /** What the kernel answers. */
-  const answers = { start: "started" as StartAnswer, lives: true, exitSignal: 0, handoff: false, commit: 0 };
+  const answers = { start: "running" as StartAnswer, lives: true, exitSignal: 0, handoff: false, commit: 0 };
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
-  let run!: () => void, cancel!: () => void;
   let startAsked = Promise.withResolvers<void>();
   const program: PreparedProgram = {
     diagnosticPath: "/bin/child", argv: ["child"], envp: [], layout,
@@ -132,19 +131,10 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     createStatLeaseBinding: () => undefined,
     // Direct syscalls are off in these launches.
     directAttachment: () => undefined,
-    startProcessWorkerWhenRunnable(pid, _memory, start, stop, failed) {
-      log.push(`start? ${pid}`);
-      run = start;
-      cancel = stop;
-      startAsked.resolve();
-      if (answers.start === "dead" || answers.start === "stale") stop();
-      else if (answers.start === "started") {
-        try { start(); } catch (error) {
-          stop();
-          if (!failed?.(error)) log.push(`kernel ends ${pid}`);
-        }
-      }
-      return answers.start;
+    workerMayStart(pid) {
+      // The launch acts on the answer before the next macrotask.
+      setTimeout(startAsked.resolve);
+      return note(`start? ${pid}`, answers.start);
     },
   } satisfies Partial<CentralizedKernelWorker>);
   const runtime: ProgramRuntime = new ProgramRuntime({
@@ -225,10 +215,9 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     get child(): LaunchedImage | undefined { return runtime.images.get(CHILD); },
     /** The last Worker as a mock. */
     get mock(): MockWorkerHandle { return workers.at(-1)!.handle as MockWorkerHandle; },
-    /** Resolves when a launch asks the kernel to run its Worker. */
+    /** Resolves when a launch has asked whether its Worker may run, and has
+     * acted on the answer. */
     get startAsked() { return startAsked.promise; },
-    run: () => run(),
-    cancel: () => cancel(),
     spawn: () => launch(CHILD, PARENT),
     fork: () => fork(PROCESS_FORK_MODE_FORK),
     vfork: () => fork(PROCESS_FORK_MODE_VFORK),

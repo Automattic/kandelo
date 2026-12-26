@@ -1840,6 +1840,11 @@ impl Process {
             self.pid,
             wasm_posix_shared::wait::WAKE_PROCESS_STOPPED,
         );
+        crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
+            pid: self.pid,
+            code: wasm_posix_shared::wait::CLD_STOPPED,
+            status: signum as i32,
+        });
         true
     }
 
@@ -1865,6 +1870,11 @@ impl Process {
             self.pid,
             wasm_posix_shared::wait::WAKE_PROCESS_CONTINUED,
         );
+        crate::wait_park::note_child_stopped(crate::wait_park::StopNotice {
+            pid: self.pid,
+            code: wasm_posix_shared::wait::CLD_CONTINUED,
+            status: wasm_posix_shared::signal::SIGCONT as i32,
+        });
         true
     }
 

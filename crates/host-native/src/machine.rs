@@ -27,7 +27,7 @@ use wasmtime::{
 };
 
 use crate::programs::Programs;
-use crate::tasks::{Event, Launch, Parked, Start, Tasks};
+use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::{
     forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_raw_request, u32_at, u64_at,
@@ -462,16 +462,29 @@ impl Machine {
                 return Ok(());
             }
             let completion = read(&self.memory, self.scratch.into(), wait::RECORD_BYTES)?;
-            ensure!(u32_at(&completion, wait::FLAGS_OFFSET) == 0, "unsupported wait completion");
+            let flags = u32_at(&completion, wait::FLAGS_OFFSET);
+            ensure!(flags & !wait::FLAG_CONTINUED == 0, "unsupported wait completion");
             let (pid, tid) =
                 (u32_at(&completion, wait::PID_OFFSET), u32_at(&completion, wait::TID_OFFSET));
             let request = self.tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
+            if flags & wait::FLAG_CONTINUED != 0 {
+                match request.held.context("a thread went on that was not held")? {
+                    Held::Request => self.serve_call(tid)?,
+                    Held::Answer => self.let_go_after_wait(pid, tid)?,
+                }
+                continue;
+            }
             let returned = i32::from_le_bytes(completion[wait::VALUE_OFFSET..][..4].try_into()?);
             let (memory, channel) = self.tasks.channel(tid)?;
             answer(&memory, channel, returned, request.data.as_deref())?;
-            self.cpu(pid, tid).guest_started = Some(Instant::now());
-            self.tasks.answer(tid)?;
+            self.let_go_after_wait(pid, tid)?;
         }
+    }
+
+    /// Let the thread go on with what others wrote to shared memory meanwhile.
+    fn let_go_after_wait(&mut self, pid: u32, tid: u32) -> Result<()> {
+        self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::COMPLETION))?;
+        self.let_go(pid, tid)
     }
 
     fn cpu(&mut self, pid: u32, tid: u32) -> &mut TaskCpu {
@@ -481,12 +494,33 @@ impl Machine {
     fn park(&mut self, pid: u32, tid: u32, generation: u64, data: Option<Vec<u8>>) -> Result<()> {
         self.parked += 1;
         self.cpu(pid, tid).leave_kernel(Instant::now());
-        self.tasks.park(tid, Parked { generation, data })
+        self.tasks.park(tid, Parked { generation, data, held: None })
+    }
+
+    /// Whether the thread may not go on now, because its process is stopped.
+    fn hold(&mut self, pid: u32, tid: u32, at: Held) -> Result<bool> {
+        let generation = self.call::<_, i64>("kernel_hold_if_stopped", (pid, tid))? as u64;
+        if generation != 0 {
+            self.tasks.park(tid, Parked { generation, data: None, held: Some(at) })?;
+        }
+        Ok(generation != 0)
+    }
+
+    /// Let the thread see the answer that is in its channel.
+    fn let_go(&mut self, pid: u32, tid: u32) -> Result<()> {
+        if self.hold(pid, tid, Held::Answer)? {
+            return Ok(());
+        }
+        self.cpu(pid, tid).guest_started = Some(Instant::now());
+        self.tasks.answer(tid)
     }
 
     fn serve_call(&mut self, tid: u32) -> Result<()> {
         let pid = self.tasks.process(tid)?;
         if self.programs[&pid].over {
+            return Ok(());
+        }
+        if self.hold(pid, tid, Held::Request)? {
             return Ok(());
         }
         let (guest, channel) = self.tasks.channel(tid)?;
@@ -532,8 +566,7 @@ impl Machine {
         }
         self.cpu(pid, tid).leave_kernel(Instant::now());
         if self.call::<_, i32>("kernel_get_process_exit_status", pid)? < 0 {
-            self.cpu(pid, tid).guest_started = Some(Instant::now());
-            self.tasks.answer(tid)?;
+            self.let_go(pid, tid)?;
         }
         Ok(())
     }

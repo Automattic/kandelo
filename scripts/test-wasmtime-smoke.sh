@@ -82,4 +82,4 @@ if [ "$(cat "$work/stdout")" != FORK_PASS ]; then
     cat "$work/stdout" >&2
     exit 1
 fi
-echo "Wasmtime guest forked, vforked and went on in every child"
+echo "Wasmtime guest forked, vforked, and stopped a child and let it go on"

@@ -566,6 +566,7 @@ export const WAKEUP_EVENT_FIELDS = {
 export const WAKEUP_EVENT_RESERVED_INDICES = {
   fenceReady: 4294967295,
 } as const;
+export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
 
 export const WAIT_COMPLETION_RECORD_BYTES = 24 as const;
 export const KERNEL_WAIT_PARKED_ERRNO = 65536 as const;
@@ -581,6 +582,7 @@ export const WAIT_COMPLETION_FLAGS = {
   suppressRestart: 1,
   cancelled: 2,
   published: 4,
+  continued: 8,
 } as const;
 
 export const POLL_EVENTS = {
@@ -866,7 +868,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 91 as const;
+export const HOST_ADAPTER_VERSION = 92 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -953,7 +955,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_handle_channel",
   "kernel_handle_channel_record",
   "kernel_handle_guest_io",
-  "kernel_has_sa_nocldstop",
+  "kernel_hold_if_stopped",
   "kernel_host_adapter_manifest_len",
   "kernel_host_adapter_manifest_ptr",
   "kernel_host_program_layout",

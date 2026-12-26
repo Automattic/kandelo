@@ -42,6 +42,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_get_process_state",
   "kernel_give_back_thread_slot",
   "kernel_handle_channel",
+  "kernel_hold_if_stopped",
   "kernel_inject_mouse_event",
   "kernel_input_event",
   "kernel_set_current_tid",
@@ -118,6 +119,7 @@ function makeHarness(
     kernel_handle_channel: () => 0,
     kernel_inject_mouse_event: () => 0,
     kernel_input_event: () => 0,
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
     // The kernel records each syscall for its trace and history
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
