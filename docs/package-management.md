@@ -336,10 +336,9 @@ The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 record lazy addresses, sizes, digests, and original-program companions in a
 build-local fragment. It passes the base manifest and that fragment to
 `xtask vfs-image build`. Both commands run in the resolver's own executable.
-A direct `scripts/build-rootfs.sh` run uses the same two commands, but asks
-the repository's binary resolver which file serves each output
-(`scripts/resolve-rootfs-package-sources.mjs`) and passes those paths to
-`prepare-rootfs --sources`. The package list is always a manifest fragment;
+A direct `scripts/build-rootfs.sh` run uses the same two commands, but lets
+`prepare-rootfs` ask the binary resolver which file serves each output, or
+read one tree named by `ROOTFS_BINARIES_DIR`. The package list is always a manifest fragment;
 the earlier TOML package configuration is no longer read. The shell recipe
 uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
 and preserve its kernel ABI. The same command accepts the package selection
@@ -1985,8 +1984,8 @@ missing executables cannot bypass that binding through literal-path fallback.
 `xtask vfs-image prepare-rootfs` also consumes these dependency bindings, either
 through the inherited variable or explicit `--original-inputs` argument
 (`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Without either, a direct
-rootfs build asks the binary resolver for each output's original and passes
-what it finds in the same format; Rust checks every binding against the
+rootfs build asks the binary resolver for each output's original. Rust checks
+every binding against the
 program's own reference. Both eager and lazy programs retain readonly lazy
 originals; unrelated data files remain ordinary data. Standalone selected
 SourceOnly trees consult their recorded declarations even if a program's

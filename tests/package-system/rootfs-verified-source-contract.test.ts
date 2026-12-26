@@ -239,11 +239,10 @@ describe("source-rootfs verified archive contract", () => {
       'ROOTFS_BINARIES_DIR="$work_real/rootfs-binaries"',
     );
     expect(wrapper).toContain("ROOTFS_STAGE_RESOLVER_BINARIES=1");
-    expect(wrapper).toContain("ROOTFS_SEALED_BUILD=1");
     expect(builder).toContain("vfs-image prepare-rootfs");
     expect(builder).toContain('--stage "$ROOTFS_BINARIES_DIR"');
-    expect(builder).toContain("node_modules/tsx/dist/cli.mjs");
-    expect(buildToml).toContain('"package-lock.json"');
+    // The builder is Rust: it needs no locked JavaScript dependency.
+    expect(builder).not.toMatch(/\bnode\b|\bnpm\b/);
     // Revision 12 invalidates images created before default rootfs builds
     // selected the published, ABI-stamped program tree.
     const revision = Number(/^revision\s*=\s*(\d+)$/m.exec(buildToml)?.[1]);

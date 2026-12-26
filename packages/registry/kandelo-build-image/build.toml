@@ -4,13 +4,10 @@ inputs = [
   "images/vfs/manifests/shell",
   "cargo:xtask",
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
-  "host/src/binary-resolver.ts",
   # The canonical rootfs builder, run here in eager mode: the same inputs
   # packages/registry/rootfs/build.toml declares.
   "scripts/build-rootfs.sh",
-  "scripts/resolve-rootfs-package-sources.mjs",
-  "package.json",
-  "package-lock.json",
+  "scripts/prepare-xtask.sh",
   "rootfs.kandelo-manifest",
   "images/rootfs",
   "cargo:runtime-core",

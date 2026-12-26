@@ -115,27 +115,12 @@ export function binaryProgramCacheRoot(): string {
   return join(root, "programs");
 }
 
-export interface ProgramOriginal {
-  path: string;
-  packageName: string;
-  relPath: string;
-  sourceArtifact: string;
-  cacheKey: string;
-  mode: number;
-  size: number;
-  sha256: string;
-}
-
 /** `Request` and `Answer` in tools/xtask/src/resolve_artifacts.rs. */
-type Request =
-  | { resolve: string }
-  | { lazyUrl: string }
-  | { original: { path: string; package: string; executable: string } };
+type Request = { resolve: string } | { lazyUrl: string };
 interface Answer {
   path?: string;
   sha256?: string;
   size?: number;
-  original?: ProgramOriginal | null;
   missing?: string;
   error?: string;
 }
@@ -229,17 +214,6 @@ export function resolveLazyAssetPaths(urls: readonly string[]): Map<string, Lazy
     const path = answers[index]!;
     return [url, path instanceof Error ? { error: path } : { path }];
   }));
-}
-
-/** The program a resolved one was instrumented from, or null when its package keeps none. */
-export function resolveProgramOriginalWasmArtifact(
-  relPath: string,
-  packageName: string,
-  executable: string,
-): ProgramOriginal | null {
-  const [answer] = ask([{ original: { path: relPath, package: packageName, executable } }]);
-  if (answer!.original === undefined) throw new Error(answer!.error);
-  return answer!.original;
 }
 
 /** The tree the source-only policy serves from, or null under the default policy. */

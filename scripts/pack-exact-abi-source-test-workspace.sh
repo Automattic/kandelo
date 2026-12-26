@@ -184,9 +184,7 @@ prepare_source_test_rootfs() {
     (
         cd "$source_root"
         bash scripts/dev-shell.sh bash -euo pipefail -c '
-            npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
-            ROOTFS_SEALED_BUILD=1 \
-              ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
+            ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
               ROOTFS_PACKAGES_CONFIG="$2" \
               ROOTFS_PACKAGE_MANIFEST="$3" \
               ROOTFS_OUT="$1" \

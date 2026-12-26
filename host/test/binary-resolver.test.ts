@@ -17,7 +17,6 @@ import {
   resolveBinary,
   resolveIndependentBinaries,
   resolveLazyAssetPaths,
-  resolveProgramOriginalWasmArtifact,
   snapshotSourceOnlyBinary,
   tryResolveBinaries,
   tryResolveBinary,
@@ -82,12 +81,6 @@ describe("answers", () => {
     expect(answers.get("binaries/data.bin")).toEqual({ path: data });
     expect(answers.get("binaries/broken.wasm")).toMatchObject({ error: expect.any(Error) });
     expect(answers.get("assets/x")).toEqual({ path: join(repo, "assets/x") });
-  });
-
-  it("finds no original for a file outside every package", () => {
-    const data = write(join(localBinariesDir(), "data.bin"), "data");
-    expect(resolveProgramOriginalWasmArtifact("data.bin", "package", data)).toBeNull();
-    expect(() => resolveProgramOriginalWasmArtifact("data.bin", "package", `${data}.none`)).toThrow(/No such file/);
   });
 
   it("reports an xtask that fails", () => {

@@ -75,7 +75,7 @@ if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ] &&
     exit 2
 fi
 
-# The fragment and its handoff files are read by `xtask vfs-image
+# The fragment and the original-inputs file are read by `xtask vfs-image
 # prepare-rootfs`, which takes only exact canonical paths. Resolve a relative
 # path against the checkout, as the default is, and canonicalize its
 # directory, which may sit behind a symlink such as macOS's /tmp.
@@ -111,69 +111,28 @@ fi
 if [ -n "${ROOTFS_ORIGINAL_INPUTS:-}" ]; then
     prepare_args+=(--original-inputs "$ROOTFS_ORIGINAL_INPUTS")
 fi
-# With neither of these, every output comes from the repository's binary
-# resolver -- the resolver the hosts serve lazy outputs from. Staged resolver
-# binaries are the package system's sealed input (see packages/registry/rootfs).
-resolver_mode=1
+# Where the package outputs come from: a private stage filled from the package
+# build's dependencies (packages/registry/rootfs), one named tree, or else the
+# binary resolver, which the hosts also serve lazy outputs from.
+resolver_mode=0
 if [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
     [ -n "${ROOTFS_BINARIES_DIR:-}" ] || {
         echo "build-rootfs: ROOTFS_BINARIES_DIR is required for resolver staging" >&2
         exit 2
     }
-    resolver_mode=0
+    prepare_args+=(--stage "$ROOTFS_BINARIES_DIR")
 elif [ -n "${ROOTFS_BINARIES_DIR:-}" ]; then
-    resolver_mode=0
+    prepare_args+=(--binaries-dir "$ROOTFS_BINARIES_DIR")
+else
+    resolver_mode=1
 fi
 
-# The image tools. Package builds pass their prepared xtask; direct builds
-# compile it once here and run the binary for every step below.
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-    XTASK="$WASM_POSIX_XTASK_BIN"
-else
-    HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-    [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
-    cargo build --quiet -p xtask --target "$HOST_TARGET"
-    XTASK="$REPO_ROOT/target/$HOST_TARGET/debug/xtask"
-fi
+XTASK="$(bash "$REPO_ROOT/scripts/prepare-xtask.sh")"
 
 generate_package_fragment() {
-    if [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
-        "$XTASK" vfs-image prepare-rootfs "$ROOTFS_PACKAGES" "$PKG_MANIFEST" \
-            --stage "$ROOTFS_BINARIES_DIR" ${prepare_args[@]+"${prepare_args[@]}"}
-        echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs (staged dependency outputs)"
-        return
-    fi
-    local sources="$PKG_MANIFEST.sources.json"
-    local originals="$PKG_MANIFEST.original-inputs.json"
-    local resolve_args=(--xtask "$XTASK" --packages "$ROOTFS_PACKAGES" --out "$sources")
-    if [ -n "${ROOTFS_BINARIES_DIR:-}" ]; then
-        resolve_args+=(--binaries-dir "$ROOTFS_BINARIES_DIR")
-    fi
-    local original_args=()
-    if [ -z "${ROOTFS_ORIGINAL_INPUTS:-}" ] && [ -z "${WASM_POSIX_DEP_ORIGINAL_INPUTS:-}" ]; then
-        resolve_args+=(--original-inputs-out "$originals")
-        original_args=(--original-inputs "$originals")
-    fi
-    mkdir -p "$(dirname "$PKG_MANIFEST")"
-    resolver_node scripts/resolve-rootfs-package-sources.mjs "${resolve_args[@]}"
     "$XTASK" vfs-image prepare-rootfs "$ROOTFS_PACKAGES" "$PKG_MANIFEST" \
-        --sources "$sources" ${original_args[@]+"${original_args[@]}"} \
         ${prepare_args[@]+"${prepare_args[@]}"}
-    echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs (resolved package outputs)"
-}
-
-# WHY: the resolver script imports TypeScript through tsx's loader API. Package
-# builds use the repository's already-installed lockfile version, so an
-# undeclared network fetch can never become build authority.
-resolver_node() {
-    if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
-        local tsx_tmp status=0
-        tsx_tmp="$(mktemp -d /tmp/kandelo-rootfs.XXXXXX)"
-        TMPDIR="$tsx_tmp" node "$@" || status=$?
-        rm -rf -- "$tsx_tmp"
-        return "$status"
-    fi
-    node "$@"
+    echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs"
 }
 
 # The exact input set for host/wasm/rootfs.kandelo-disk.
@@ -213,9 +172,7 @@ rootfs_input_hash() {
         crates/runtime-core/src \
         crates/shared/src \
         crates/artifact-resolver \
-        host/src/binary-resolver.ts \
         scripts/build-rootfs.sh \
-        scripts/resolve-rootfs-package-sources.mjs \
         scripts/build-step-input-hash.sh \
         crates/program-abi/src/lib.rs \
         "literal:ABI_VERSION=$ABI_VERSION"
@@ -239,55 +196,20 @@ if [ "$resolver_mode" = 1 ] &&
     fi
 fi
 
-# Resolver-owned package builds must be read-only with respect to the source
-# checkout. Their CI callers install the repository's locked JavaScript
-# dependencies before invoking the package resolver.
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
-    for tool in \
-        node_modules/tsx/dist/cli.mjs \
-        node_modules/fflate \
-        node_modules/fzstd; do
-        [ -e "$tool" ] || {
-            echo "build-rootfs: sealed build requires locked root dependency $tool" >&2
-            exit 2
-        }
-    done
-else
-    # Direct developer builds install the host dependencies the resolver
-    # imports.
-    if [ ! -d host/node_modules ]; then
-        echo "==> Installing host/ dependencies..."
-        (cd host && npm ci --no-audit --no-fund --prefer-offline --silent)
-    fi
-fi
-
 mkdir -p "$(dirname "$OUT")"
 
 # Provisioning, not lookup: this materializes the `binaries/` tier (a checkout
 # that fetched release archives has nothing else). Which copy of a package the
-# image then records is the resolver's decision alone, made by the resolver script
+# image then records is the resolver's decision alone, made by prepare-rootfs
 # below; a local build's tier outranks `binaries/` there, exactly as it does
 # when the hosts serve the bytes.
 if [ "${ROOTFS_SKIP_PACKAGE_RESOLVE:-0}" != "1" ]; then
-    for tool in cargo rustc; do
-        command -v "$tool" >/dev/null 2>&1 || {
-            echo "build-rootfs: $tool not found on PATH" >&2
-            exit 2
-        }
-    done
-    HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-    [ -n "$HOST_TARGET" ] || {
-        echo "build-rootfs: rustc -vV did not report host triple" >&2
-        exit 2
-    }
-
     echo "==> Resolving rootfs packages from $ROOTFS_PACKAGES..."
     rootfs_package_names="$("$XTASK" vfs-image prepare-rootfs "$ROOTFS_PACKAGES" --print-packages)"
     while IFS= read -r pkg; do
         [ -n "$pkg" ] || continue
         echo "  resolve $pkg (wasm32)"
-        cargo run --release -p xtask --target "$HOST_TARGET" --quiet -- \
-            build-deps --arch wasm32 --binaries-dir "$REPO_ROOT/binaries" \
+        "$XTASK" build-deps --arch wasm32 --binaries-dir "$REPO_ROOT/binaries" \
             resolve "$pkg" >/dev/null
     done <<<"$rootfs_package_names"
 else

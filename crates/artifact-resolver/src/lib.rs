@@ -109,8 +109,7 @@ pub struct ArtifactReceipt {
 }
 
 /// The program a package was instrumented from, kept beside the result.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginalProgram {
     pub path: PathBuf,
     pub package_name: String,

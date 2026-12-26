@@ -75,7 +75,6 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
         ROOTFS_BINARIES_DIR="$work_real/rootfs-binaries" \
         ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
         ROOTFS_STAGE_RESOLVER_BINARIES=1 \
-        ROOTFS_SEALED_BUILD=1 \
         bash "$REPO_ROOT/scripts/build-rootfs.sh"
 else
     bash "$REPO_ROOT/scripts/build-rootfs.sh"
