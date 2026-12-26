@@ -45,16 +45,12 @@ produce. `build.toml` describes how this Kandelo project currently builds,
 caches, and publishes that recipe. `build.toml.script_path` usually mirrors
 `package.toml`'s `[build].script_path`, but may override it for this project.
 
-Archive URLs belong in the per-release `index.toml` ledger, not in package
-manifests. Never hand-edit `index.toml`; publish or recover it through the
-supported scripts.
-
 Build scripts must honor the resolver contract. They install only into
 `WASM_POSIX_DEP_OUT_DIR`, verify downloaded source hashes, consume direct deps
 through `WASM_POSIX_DEP_<NAME>_DIR`, declare every dep they use, and produce
 the outputs declared in package metadata. Nested resolvers must honor the
 resolver-supplied `WASM_POSIX_BINARY_CACHE_ROOT`; it identifies the same cache
-that owns those direct dependencies, including an archive-stage override. A
+that owns those direct dependencies. A
 build script that relies on ambient host tools, global SDK links, undeclared
 transitive deps, or files outside its contract is not cache-safe.
 
@@ -406,24 +402,6 @@ Package revisions are cache invalidation, not progress markers. Bump
 patches, build flags, SDK/sysroot/glue inputs, VFS image builder inputs, or
 instrumentation changes. Do not bump revisions for docs-only changes or to
 force stale local state to disappear.
-
-Binary materialization is not package rebuilding. Fetching, verifying,
-overlaying, or symlinking existing archives should be tested as materialization
-behavior. Rebuild package archives only when package archive inputs changed.
-
-Current `main` is the only authority that may admit package archives into
-production or mutate a published index or release. Recheck its exact lowercase
-commit SHA immediately before each mutation. Archives are rebuilt after their
-source changes land and record that exact `main` SHA.
-
-In an exact-main rebuild, the selected archive's transitive buildable
-dependencies must come from the same producer closure: partition it into
-topological levels, consume only same-run artifacts across dependency edges,
-and fail rather than falling back to an older cache-equivalent archive.
-Resolve those overlays
-through an empty job-local cache so prior runner state cannot satisfy an edge.
-Ordinary resolver/cache reuse outside this production path retains its existing
-semantics.
 
 Multi-output paths are resolver-owned. Do not hardcode
 `binaries/programs/<arch>/...`; ask

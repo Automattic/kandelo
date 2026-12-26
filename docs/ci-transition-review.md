@@ -77,14 +77,7 @@ is created as part of this phase.
 
 | Existing workflow | Current role | Adaptation decision |
 |---|---|---|
-| `staging-build.yml` | Per-PR scope classification, package builds and tests | Replace with a fixed develop candidate; retain suite runners and evidence accounting, remove per-PR release staging and path-filter bypasses from the daily gate. |
-| `prepare-merge.yml` | Label-triggered synthetic merge, package candidate sealing, PR-head merge status | Retire the ready-to-ship/merge-gate entry path; daily tests must refer to the captured develop SHA, not synthetic individual PR merges. |
-| `activate-merge-candidate.yml` | PR-close and scheduled canonical artifact activation | Retire PR-close activation. Stable publication must follow successful promotion of the same tested SHA. |
-| `recover-rejected-merge-candidate.yml` | Manual recovery of old package candidates | Leave disabled; replace only if daily candidates need equivalent recovery, with no test bypass. |
-| `staging-cleanup.yml` | PR-close and scheduled release cleanup | Separate legacy cleanup from future run-based evidence retention. Never delete an in-flight daily candidate. |
-| `force-rebuild.yml` | Exact-main build and durable release publication, with optional test bypass | Keep disabled. Reuse source-build knowledge only; the daily promotion gate must not inherit the skip-tests option or publish during validation. |
-| `preserve-pr-package-generation.yml`, `promote-package-generation.yml` | Preserved and published sets of package archives | Removed. Nothing in Kandelo uses the sets, and the workflows called an `xtask` command that no longer exists. |
-| `reusable-package-source-publish.yml` | Callable source-package release publisher with write permission | Keep disabled until callers and authority are reviewed. It is publication, not validation. |
+| `staging-build.yml`, `prepare-merge.yml`, `force-rebuild.yml`, `activate-merge-candidate.yml`, `recover-rejected-merge-candidate.yml`, `staging-cleanup.yml`, `reusable-package-source-publish.yml`, `preserve-pr-package-generation.yml`, `promote-package-generation.yml` | Built packages for each PR, published them as release archives, tested against those archives and managed the releases | Removed. Packages are built from source and nothing downloads the archives. Most of the workflows called `xtask` commands and scripts that no longer exist. |
 | `browser-demos-ci.yml` | Path-filtered PR/main docs build, host typecheck, browser unit/memory checks and three-engine smoke | Retain these checks in daily coverage; remove path filters from the full daily gate. No deployment is performed here. |
 | `spacefast-services-ci.yml` | Path-filtered PR/main proxy tests and real PHP/MariaDB service contracts | Retain as daily service-contract checks, including real database tests; do not silently replace them with unit-only mocks. |
 | `determinism-check.yml` | Scheduled two-build reproducibility check | Keep as a separate expensive validation lane until capacity and required-gate status are deliberately settled; do not discard its failures as passes. |
@@ -103,18 +96,16 @@ included in a validated promotion/bootstrap to the default branch. See
 
 ## Daily coverage to carry forward
 
-Use `scripts/dev-shell.sh` and the source build path. The old release-based
-workspace transport is not a prerequisite for locally source-built tests.
+Use `scripts/dev-shell.sh` and the source build path.
 Provision pinned submodules, both SDKs, supported packages, canonical images
 and fixture programs before selecting suites. Preserve quiet Playwright
 fixtures and complete suite-health evidence.
 
 The old gate already partitions workspace Rust, xtask, Vitest (two shards
 plus resource-isolated cases), libc (functional/regression and math), POSIX,
-and Sortix (include, basic and runtime); prepare-merge also includes browser
-coverage. `scripts/ci-run-test-suite.sh` preserves those partitions and checks
-the live Vitest inventory. Reuse it rather than reproducing the old release
-and approval orchestration.
+and Sortix (include, basic and runtime), and also ran browser coverage.
+`scripts/ci-run-test-suite.sh` preserves those partitions and checks the live
+Vitest inventory. Reuse it.
 
 Do not substitute `./run.sh test all` for an audited full inventory: its
 current cargo case hardcodes a macOS target, its `all` selection uses the
@@ -132,6 +123,10 @@ The replacement must explicitly account for:
 - SDK tests, runtime-workaround repros, package-owned acceptance tests, slow
   browser cases, determinism and clean Rust acceptance: explicitly document
   their required daily or separate cadence before claiming a full gate.
+- Checks that only the removed gate ran: `scripts/test-package-build-roots.sh`,
+  `scripts/test-agent-skills.sh`, `evals/build-waiting/test_agent_job.py`,
+  `scripts/check-sdk-link-contract.py` with its test, and
+  `scripts/check-program-env-imports.sh` after the test programs are built.
 
 Expected failures and supported/excluded package sets retain their existing
 owners. Missing artifacts, missing suites, zero collected tests, timeouts,
