@@ -4,6 +4,7 @@
       "program_legacy_requests"
     ],
     "kernel_host": [
+      "device_notice_wire",
       "direct_readiness_address_slots",
       "dri_cleanup_status",
       "entropy_read_wire",
@@ -1391,6 +1392,18 @@
     "kandelo.wpk_fork.unwind_transport",
     "wasm-posix-abi"
   ],
+  "device_notice_wire": {
+    "kinds": {
+      "clipboardGuestText": 2,
+      "clipboardOffer": 1
+    },
+    "offsets": {
+      "id": 4,
+      "kind": 0,
+      "status": 8
+    },
+    "record_size": 12
+  },
   "direct_readiness_address_slots": [
     [
       241,
@@ -2600,7 +2613,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 96,
+      "required_host_adapter_version": 97,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2661,11 +2674,6 @@
       }
     ],
     "optional_kernel_exports": [
-      "kernel_clipboard_ack",
-      "kernel_clipboard_guest_generation",
-      "kernel_clipboard_guest_read",
-      "kernel_clipboard_offer",
-      "kernel_clipboard_stage",
       "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_exec_control",
@@ -2833,6 +2841,10 @@
       "kernel_background_step",
       "kernel_blocking_retry_release",
       "kernel_blocking_retry_token",
+      "kernel_clipboard_await_guest_text",
+      "kernel_clipboard_guest_read",
+      "kernel_clipboard_offer",
+      "kernel_clipboard_stage",
       "kernel_commit_process_exit",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
@@ -2942,6 +2954,7 @@
       "kernel_syscall_submit_module64_ptr",
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
+      "kernel_take_device_notices",
       "kernel_take_process_timer_cleanup",
       "kernel_tcp_connection_id",
       "kernel_thread_create",
@@ -2966,7 +2979,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 96,
+    "version": 97,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4343,13 +4356,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_clipboard_ack",
+      "name": "kernel_clipboard_await_guest_text",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clipboard_guest_generation",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4359,7 +4367,7 @@
     {
       "kind": "func",
       "name": "kernel_clipboard_offer",
-      "signature": "() -> (i32)"
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6045,6 +6053,11 @@
       "kind": "func",
       "name": "kernel_sysconf",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_take_device_notices",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -15269,6 +15282,7 @@
     ],
     "record_size": 5,
     "reserved_indices": {
+      "deviceNotice": 4294967294,
       "fenceReady": 4294967295
     },
     "settled_stopped": 1073741824,

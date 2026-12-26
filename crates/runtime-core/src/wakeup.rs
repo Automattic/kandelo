@@ -263,6 +263,14 @@ pub fn push_device_readable() {
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 
+/// [`crate::device_notice`] has something for the host. A notice queued while
+/// the host collects wait completions (a deadline that passed) has no later
+/// drain to wait for, so it asks for one as a timer expiry does.
+pub fn push_device_notice() {
+    append_coalesced(wakeup_event_wire::IDX_DEVICE_NOTICE, WAKE_READABLE);
+    set_timer_expiry_unreported(true);
+}
+
 #[cfg(test)]
 std::thread_local! {
     static TEST_TIMER_EXPIRY_UNREPORTED: core::cell::Cell<bool> =
@@ -430,7 +438,7 @@ fn drain_events(events: &mut Vec<WakeupEvent>, out: &mut [u8], max_events: u32) 
     events.drain(..count);
     if !events
         .iter()
-        .any(|e| e.idx == wakeup_event_wire::IDX_FENCE_READY && e.wake_type == WAKE_READABLE)
+        .any(|e| e.idx >= wakeup_event_wire::IDX_DEVICE_NOTICE && e.wake_type == WAKE_READABLE)
     {
         set_timer_expiry_unreported(false);
     }
