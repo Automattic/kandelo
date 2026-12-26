@@ -21,7 +21,7 @@ async function build(t: { after: (fn: () => Promise<unknown>) => void },
   // handling. Substitute the expensive build steps at their process boundaries.
   for (const file of [
     "run.sh", "sdk/activate.sh", "scripts/browser-memory64-example-fixtures.sh",
-    "scripts/wasm-artifact-guards.sh",
+    "scripts/wasm-artifact-guards.sh", "scripts/program-build-inputs.sh", "scripts/build-step-input-hash.sh",
   ]) {
     await copyFile(new URL(file, repository), join(root, file));
   }
@@ -57,10 +57,7 @@ fs.writeFileSync(path.join(out, 'deployment.json'), JSON.stringify({
 }));
 `, { mode: 0o755 });
   const env = { ...process.env, ...variables, PATH: `${join(root, "bin")}:${process.env.PATH}` };
-  for (const name of [
-    "VITE_CORS_PROXY_URL", "VITE_KANDELO_SIGNALLING_URL", "WASM_POSIX_ALREADY_MATERIALIZED",
-    "WASM_POSIX_USE_PR_STAGING", "WASM_POSIX_CI_BROWSER_SOURCE_AUTHORITY",
-  ]) {
+  for (const name of ["VITE_CORS_PROXY_URL", "VITE_KANDELO_SIGNALLING_URL"]) {
     if (!(name in variables)) delete env[name];
   }
   await execute("bash", ["run.sh", "build-browser", "--base", "/candidate/", "--out", "output", ...args],
