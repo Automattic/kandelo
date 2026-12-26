@@ -187,6 +187,14 @@ describe("a program that the kernel found", () => {
     }
   });
 
+  it("gives its private copy back once the shared image exists", async () => {
+    const options = preparation(programKernel(preparedExecFixture));
+    const compileModule = vi.fn(options.compileModule);
+    const program = await prepareProgram({ ...options, compileModule }, 31, false);
+    expect((compileModule.mock.calls[0]![0] as ArrayBuffer).detached).toBe(true);
+    expect(new Uint8Array(program.targetBytes)).toEqual(preparedExecFixture);
+  });
+
   it("is not copied again while its shared image is still in use", async () => {
     const identity = { kernel: {} as WebAssembly.Instance, version: 5n };
     const image = shareProgramImage(preparedExecFixture.slice().buffer);

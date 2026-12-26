@@ -40,7 +40,7 @@
 
 import type { SharedLibraryStats } from "./shared-libraries";
 import { registerWasmModuleReflection } from "./wasm-module-reflection";
-import { isSharedProgramBytes, privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { isSharedProgramBytes, privateProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
 export type WasmModuleVariant = "program" | "thread";
@@ -318,8 +318,10 @@ export class WasmModuleCache {
       const patched = patchForThread(source);
       if (patched !== source) {
         this.#stats.threadCompiles += 1;
-        return this.#compileBytes(patched);
+        if (source !== programBytes) releaseBytes(source);
+        return this.#compileBytes(patched).finally(() => releaseBytes(patched));
       }
+      if (source !== programBytes) releaseBytes(source);
       return this.#getOrCompile(
         "program",
         identity,
@@ -486,9 +488,14 @@ export class WasmModuleCache {
     this.#stats.compiles += 1;
     this.#stats.compiledBytes += bytes.byteLength;
     try {
-      const module = await this.#compile(
-        await this.#rewrite?.(bytes) ?? privateProgramBytes(bytes),
-      );
+      const source = await this.#rewrite?.(bytes) ?? privateProgramBytes(bytes);
+      let module: WebAssembly.Module;
+      try {
+        module = await this.#compile(source);
+      } finally {
+        // `source` is the caller's own buffer when that one is private.
+        if (source !== bytes) releaseBytes(source);
+      }
       // WHY: [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Safari's
       // JavaScriptCore compiles fork artifacts, which import an anyref
       // table, but throws from WebAssembly.Module.imports() on them.

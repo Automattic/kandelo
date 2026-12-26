@@ -206,6 +206,33 @@ describe("WasmModuleCache", () => {
     expect(cache.stats()).toMatchObject({ threadCompiles: 0, hits: 1 });
   });
 
+  it("gives back the private copies it compiles from, and only those", async () => {
+    const compiled: ArrayBuffer[] = [];
+    const cache = new WasmModuleCache({
+      compile: (bytes) => { compiled.push(bytes); return WebAssembly.compile(bytes); },
+    });
+    const image = cache.sharedProgramImage(moduleBytes("program"));
+    let patchSource!: ArrayBuffer;
+
+    await cache.programModule(image);
+    await cache.threadModule(image, (source) => {
+      patchSource = source;
+      return moduleBytes("thread");
+    });
+
+    expect(compiled).toHaveLength(2);
+    expect([...compiled, patchSource].map((bytes) => bytes.detached)).toEqual([true, true, true]);
+
+    // The caller still owns a private buffer it passed in, and a failed
+    // compilation gives back its copy too.
+    const own = moduleBytes("own");
+    await cache.programModule(own);
+    expect(own.detached).toBe(false);
+    const invalid = new SharedArrayBuffer(8);
+    await expect(cache.programModule(invalid)).rejects.toBeInstanceOf(WebAssembly.CompileError);
+    expect(compiled.at(-1)!.detached).toBe(true);
+  });
+
   it("bounds retention by bytes, keeps the most recently launched, and skips oversized modules", async () => {
     const small = moduleBytes("s");
     const cache = new WasmModuleCache({
