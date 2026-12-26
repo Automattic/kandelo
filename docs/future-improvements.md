@@ -2327,17 +2327,6 @@ reference, still fails with `EXDEV` and can resume on its own thread.
 **Files:** `sdk/kandelo/continuation/`, `crates/fork-instrument/`,
 `host/test/local-continuation.test.ts`
 
-### Provide the missing complex-multiply and `__int128` conversion builtins
-
-`libc/glue/compiler_rt.c` does not define `__floattitf` (`__int128` to
-`long double`) or the complex-multiply helpers `__muldc3`, `__mulsc3` and
-`__multc3`. Clang emits calls to them, and libc.a's `cpow`, `cpowf` and
-`cpowl` need the multiply helpers. An executable that uses any of them
-fails to link with an undefined symbol, so a configure probe for `cpow`
-reports it as missing.
-
-**Files:** `libc/glue/compiler_rt.c`
-
 ## Testing
 
 ### Restore the Doom network-invitation smoke test
