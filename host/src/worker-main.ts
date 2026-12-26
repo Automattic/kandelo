@@ -286,7 +286,7 @@ import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-work
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
-import { processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
+import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
   type ProcessMemorySource, type ProcessDataView } from "./process-memory-views";
 import {
   ForkImportedGlobalCapture,
@@ -2506,24 +2506,11 @@ export function buildDlopenImports(
     else view.setBigUint64(offset, BigInt(value), true);
   };
   const readGuestExportName = (address: number, name: string): string => {
-    const limit = Math.min(address + 4096, processMemoryByteLength(memory));
-    let offset = address;
-    while (offset < limit) {
-      // A grouped address space can have unmapped pages after the string.
-      const end = memory instanceof WebAssembly.Memory
-        ? limit
-        : Math.min(limit, (Math.floor(offset / 65536) + 1) * 65536);
-      const bytes = readProcessBytes(memory, offset, end - offset);
-      const nul = bytes.indexOf(0);
-      if (nul >= 0) {
-        const length = offset - address + nul;
-        if (!length) break;
-        return decoder.decode(offset === address
-          ? bytes.subarray(0, nul)
-          : readProcessBytes(memory, address, length));
-      }
-      offset = end;
-    }
+    // WHY in place: a GTK program binds about 7,000 names in each thread.
+    // Copying as much as a name may hold, for each, left 30 MB of garbage.
+    const guest = captureProcessRead(memory);
+    const length = guest.findZero(address, Math.min(4096, guest.byteLength - address));
+    if (length > 0) return decoder.decode(guest.readBytes(address, length));
     throw new Error(`guest mapping import ${name} has no provider export name`);
   };
   // The archive identity includes a guest generation. A later load may
@@ -2972,10 +2959,12 @@ export function buildDlopenImports(
         };
         const globals = new Map<string, { address: number; relative: boolean }>();
         const providers = new Set<string>();
+        const providerNames = new Map<number, string>();
         names.forEach(({ module, name, kind }, index) => {
           const address = readGuestWord(view, index * 3);
           const provider = readGuestWord(view, index * 3 + 2);
-          const providerName = provider ? guestMappingName(provider) : undefined;
+          let providerName = provider ? providerNames.get(provider) : undefined;
+          if (provider && !providerName) providerNames.set(provider, providerName = guestMappingName(provider));
           const relative = providerName === moduleName;
           let exports = inst?.exports;
           if (providerName && !relative) {
