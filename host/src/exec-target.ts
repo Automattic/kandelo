@@ -8,7 +8,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import type { ProgramBytes } from "./program-bytes";
+import { isSharedProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
@@ -412,13 +412,17 @@ export async function launchPreparedExecTarget(
     }
 
     await options.prepareLibraries?.(targetModule, programBytes, grouped);
+    const sharedBytes = options.shareProgramImage(programBytes);
+    // Every reader uses the shared image from here on, the commit's size
+    // check included: a released buffer reads as empty.
+    if (!isSharedProgramBytes(programBytes)) releaseBytes(programBytes);
 
     const request: PreparedExecLaunchRequest = {
       pid,
       diagnosticPath: launch.name,
       argv: launch.argv,
       envp: launch.envp,
-      targetBytes: options.shareProgramImage(programBytes),
+      targetBytes: sharedBytes,
       targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
       ...(layout ? { layout } : {}),
@@ -440,7 +444,7 @@ export async function launchPreparedExecTarget(
       try {
         commitResult = options.commitTarget(
           target,
-          programBytes.byteLength,
+          sharedBytes.byteLength,
           () => {
             // The production wrapper calls this immediately before the raw
             // commit/cancel export. A throw before that edge leaves the token

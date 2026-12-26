@@ -2180,11 +2180,15 @@ describe("prepared exec backend ownership", () => {
     const { options } = setup(events);
     // An extra empty custom section distinguishes the replacement from the source.
     const image = new Uint8Array([...preparedExecFixture, 0, 1, 0]);
-    const compileModule = vi.fn(options.compileModule);
+    const bound = image.slice();
+    const compileModule = vi.fn<typeof options.compileModule>((bytes, identity) => {
+      expect(new Uint8Array(bytes)).toEqual(image);
+      return options.compileModule(bytes, identity);
+    });
     const commitTarget = vi.fn(options.commitTarget);
     const result = await launchPreparedExecTarget({
       ...options,
-      prepareImage: async () => image,
+      prepareImage: async () => bound,
       shareProgramImage,
       compileModule,
       commitTarget,
@@ -2196,7 +2200,9 @@ describe("prepared exec backend ownership", () => {
     // The kernel judged the source, and then the image bound in its place.
     expect(options.kernel.execRequestResolve).toHaveBeenCalledTimes(2);
     // This kernel double attests no content identity for the bound image.
-    expect(compileModule).toHaveBeenCalledExactlyOnceWith(image.buffer, undefined);
+    expect(compileModule).toHaveBeenCalledExactlyOnceWith(bound.buffer, undefined);
+    // The launch gives its private copy back once the shared image exists.
+    expect(bound.buffer.detached).toBe(true);
     expect(commitTarget).toHaveBeenCalledExactlyOnceWith(31, image.byteLength, expect.any(Function));
   });
 

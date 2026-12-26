@@ -2754,6 +2754,13 @@ after instantiation. ABI mismatches are rejected before instantiation.
 The Worker uses these facts for that invocation's owned bytes.
 See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).
 
+**Copies.** Engines refuse to compile from shared memory, so each compilation
+of a shared program image reads a private copy. The cache detaches that copy,
+and the copy the thread patch reads, as soon as the compilation ends. Exec does
+the same with the bytes it read once the shared image holds them, and so does
+the compilation of a shared library. Left to the garbage collector, about
+100 MB of these copies existed at once while a desktop started.
+
 **Lifetime.** The cache's own index holds each module through a `WeakRef`.
 Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in

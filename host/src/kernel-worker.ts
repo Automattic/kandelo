@@ -6606,15 +6606,15 @@ export class CentralizedKernelWorker {
    * `KernelScratchError` (POSIX errno) on failure, or `KernelReentrantEntryError`
    * if a kernel entry is already active (the RPC caller retries).
    */
-  rootfsReadFile(path: string): Uint8Array {
+  rootfsReadFile(path: string): Uint8Array<ArrayBuffer> {
     return this.#rootfsReadFileExport(path, 0, Number.POSITIVE_INFINITY, MAX_REPORTABLE_TRANSFER_BYTES, ERRNO.EFBIG);
   }
 
-  rootfsInspectFile(path: string): Uint8Array {
+  rootfsInspectFile(path: string): Uint8Array<ArrayBuffer> {
     return this.#rootfsReadFileExport(path);
   }
 
-  rootfsInspectFileRange(path: string, offset: number, length: number): Uint8Array {
+  rootfsInspectFileRange(path: string, offset: number, length: number): Uint8Array<ArrayBuffer> {
     assertVfsFileRange(offset, length);
     return this.#rootfsReadFileExport(path, offset, length, length);
   }
@@ -6625,7 +6625,7 @@ export class CentralizedKernelWorker {
     maxBytes = Number.POSITIVE_INFINITY,
     resultLimit = selectVfsFileReadBytes(this.config.maxVfsFileReadBytes, this.config.kernelMaxPages),
     overflowErrno: number = ENOMEM,
-  ): Uint8Array {
+  ): Uint8Array<ArrayBuffer> {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (path.length > POSIX_PATH_MAX_BYTES) {
       throw new KernelScratchError("rootfs read path too long", ENAMETOOLONG);

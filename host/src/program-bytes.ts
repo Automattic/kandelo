@@ -28,6 +28,18 @@ export function privateProgramBytes(bytes: ProgramBytes): ArrayBuffer {
   return isSharedProgramBytes(bytes) ? new Uint8Array(bytes).slice().buffer : bytes;
 }
 
+/**
+ * Give back the memory of a buffer nothing reads again.
+ *
+ * WHY: an engine frees a dropped `ArrayBuffer` only when it collects garbage,
+ * and a buffer adds little to the heap it watches. A heap snapshot of a
+ * starting desktop held about 100 MB of private program copies. A transfer to
+ * length 0 detaches the buffer, which frees its memory at once.
+ */
+export function releaseBytes(bytes: ArrayBuffer): void {
+  bytes.transfer(0);
+}
+
 /** Decode text from a view that may lie in a shared image: browsers'
  * `TextDecoder.decode` refuses shared views, so those are copied first. */
 export function decodeProgramText(decoder: TextDecoder, view: Uint8Array): string {

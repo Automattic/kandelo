@@ -24,7 +24,7 @@
 import { decodeDynamicLibraries } from "./dylink";
 import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
-import type { ProgramBytes } from "./program-bytes";
+import { releaseBytes, type ProgramBytes } from "./program-bytes";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { programLoaderVersion } from "./program-extensions";
 import { WasmModuleCache } from "./wasm-module-cache";
@@ -41,7 +41,8 @@ export interface SharedLibraryStats {
 export interface LibraryFiles {
   /** The kernel's version of a file everyone may read, or 0. */
   version(path: string): Promise<number>;
-  read(path: string): Promise<Uint8Array | null>;
+  /** A copy of the file, in a buffer of its own that the caller may release. */
+  read(path: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** Let the kernel admit the installed translation of the library with this
    * SHA-256 for memory groups. Answers the translation's own SHA-256. */
   admitTranslation(digest: Uint8Array): Promise<Uint8Array | undefined>;
@@ -146,9 +147,11 @@ export class SharedLibraries {
       const code = grouped ? await this.#translation(bytes) : bytes;
       this.#compiles += 1;
       const [module, digest] = await Promise.all([
-        grouped ? WebAssembly.compile(code as Uint8Array<ArrayBuffer>) : this.#compile(code), sha256(code),
+        grouped ? WebAssembly.compile(code) : this.#compile(code), sha256(code),
       ]);
-      const image = createLibraryImage(read, module, code as Uint8Array<ArrayBuffer>, digest);
+      const image = createLibraryImage(read, module, code, digest);
+      releaseBytes(bytes.buffer);
+      if (code !== bytes) releaseBytes(code.buffer);
       this.#hold(image, images);
       return image;
     })();
@@ -163,13 +166,13 @@ export class SharedLibraries {
 
   /** Compile a library for ordinary processes. Code for memory groups has
    * safe points of its own. */
-  async #compile(library: Uint8Array): Promise<WebAssembly.Module> {
+  async #compile(library: Uint8Array<ArrayBuffer>): Promise<WebAssembly.Module> {
     const checked = await this.rewrite?.(library.slice().buffer);
-    return WebAssembly.compile(checked ?? library as Uint8Array<ArrayBuffer>);
+    return WebAssembly.compile(checked ?? library);
   }
 
   /** The bytes a memory group runs instead of `library`. */
-  async #translation(library: Uint8Array): Promise<Uint8Array> {
+  async #translation(library: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
     const digest = await sha256(library);
     const admitted = await this.files.admitTranslation(digest);
     const bytes = admitted && await this.files.read(
