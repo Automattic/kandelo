@@ -1053,6 +1053,10 @@ Configure, Meson and CMake probe by linking, so they find `mprotect` absent
 unless the library is added to their link; `config.site` leaves the check to
 them.
 
+A shared library that calls `mprotect()` can link `-lkandelo-mprotect` itself,
+and then the programs that use it need nothing. Hide the library's `mprotect`
+from them with a version script, so that they still have to ask for their own.
+
 A static library that calls `mprotect()` fails the link of every program that
 pulls in the calling archive member, including programs that never reach the
 call. Prefer a build option that compiles the protection-dependent feature out

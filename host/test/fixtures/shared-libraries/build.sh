@@ -52,7 +52,7 @@ for name in one two three; do
     value=$((value + 1))
     $STATIC_CC -O2 -fPIC -shared "$SRC/option.c" -DLIBRARY=$name -DVALUE=$value -Wl,-soname,"lib$name.so.1" \
         $([ $name = two ] && echo -Wl,-z,nodelete) -Wl,--no-undefined \
-        -Wl,--version-script "$SRC/option.map" -o "$OUT/link/lib$name.so"
+        -Wl,--version-script "$SRC/option.map" -lkandelo-mprotect -o "$OUT/link/lib$name.so"
     instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
 done
 program "$OUT/program-options" $STATIC_CC -O2 "$SRC/program-options.c" -L"$OUT/link" \

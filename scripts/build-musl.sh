@@ -545,10 +545,11 @@ rm -f "$SYSROOT/lib/ucontext_unsupported.o"
 # requests that would remove access with ENOTSUP; see the source. Two
 # members: the policy-driven implementation, and the truthful mprotect()
 # over it. A link that declares the mprotect fiction gets a generated
-# mprotect() from the SDK driver instead of the second member.
+# mprotect() from the SDK driver instead of the second member. -fPIC lets a
+# shared library that calls mprotect() link it too.
 echo "==> Building opt-in mprotect..."
 for member in kandelo_mprotect_policy kandelo_mprotect; do
-    "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
+    "$CC" --target=$TARGET -O2 -fPIC $RED_ZONE_FLAGS \
         -matomics -mbulk-memory \
         -I"$SYSROOT/include" \
         -c "$REPO_ROOT/libc/glue/$member.c" \
