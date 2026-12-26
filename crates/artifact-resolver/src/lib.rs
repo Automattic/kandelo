@@ -23,12 +23,12 @@ mod policy;
 pub mod receipt;
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use index::{ForkInstrumentation, MemberKind, ProgramPackageIndex, ProgramPackageProjection, is_sha256};
+use index::{ForkInstrumentation, MemberKind, ProgramPackageProjectionMember, is_sha256};
 use paths::{ARCHES, LazyAsset, is_original_companion, program_parts};
 pub use paths::{is_portable, original_companion, with_default_arch};
 use receipt::{FileIdentity, LoadedReceipt, MEMBER_LIMIT, ORIGINAL_FORBIDDEN_MODE, StandaloneModule, read_stable, within};
@@ -71,25 +71,39 @@ pub struct Environment {
     pub standalone_modules: Vec<StandaloneModule>,
 }
 
-/// The package registries, first to last, each with its current index.
-///
-/// The first index covers the packages of every registry in that order. The
-/// later ones only tell which names a package in a later registry used.
-#[derive(Clone, Debug, Default)]
-pub struct ProgramRegistry {
-    pub roots: Vec<(PathBuf, ProgramPackageIndex)>,
+/// What a package manifest declares.
+#[derive(Clone, Debug)]
+pub struct DeclaredPackage {
+    pub arches: Vec<String>,
+    pub members: Vec<ProgramPackageProjectionMember>,
 }
 
-impl ProgramRegistry {
-    fn package(&self, name: &str) -> Option<&ProgramPackageProjection> {
-        self.roots.first()?.1.packages.get(name)
+/// One package registry, with the program packages it and the registries
+/// after it supply.
+#[derive(Clone, Debug)]
+pub struct RegistryRoot {
+    pub path: PathBuf,
+    pub packages: BTreeMap<String, DeclaredPackage>,
+}
+
+/// The package registries, first to last. The first one's packages are the
+/// ones in use; the later ones only tell which names a replaced package had.
+pub struct ProgramRegistry<'a> {
+    pub roots: Vec<RegistryRoot>,
+    /// The cache key of a package's current build, by name and architecture.
+    pub cache_key: Box<dyn Fn(&str, &str) -> Result<String, String> + 'a>,
+}
+
+impl ProgramRegistry<'_> {
+    fn package(&self, name: &str) -> Option<&DeclaredPackage> {
+        self.roots.first()?.packages.get(name)
     }
 
     /// The registry that supplies `name`.
     fn manifest(&self, name: &str) -> Option<PathBuf> {
         self.roots
             .iter()
-            .map(|(root, _)| root.join(name).join("package.toml"))
+            .map(|root| root.path.join(name).join("package.toml"))
             .find(|manifest| manifest.is_file())
     }
 }
@@ -148,7 +162,6 @@ struct Member {
 struct Closure {
     package: String,
     arch: String,
-    cache_key: String,
     members: Vec<Member>,
 }
 
@@ -156,8 +169,8 @@ type ClosurePaths = Result<Option<Vec<PathBuf>>, String>;
 
 pub struct Resolver<'a> {
     environment: Environment,
-    load_registry: Box<dyn Fn() -> Result<ProgramRegistry, String> + 'a>,
-    registry: OnceCell<Result<ProgramRegistry, String>>,
+    load_registry: Box<dyn Fn() -> Result<ProgramRegistry<'a>, String> + 'a>,
+    registry: OnceCell<Result<ProgramRegistry<'a>, String>>,
     receipt: OnceCell<Result<LoadedReceipt, String>>,
     checked_nodes: RefCell<HashMap<usize, Result<(), String>>>,
     chosen: RefCell<HashMap<(String, String), ClosurePaths>>,
@@ -165,10 +178,10 @@ pub struct Resolver<'a> {
 
 impl<'a> Resolver<'a> {
     /// `load_registry` runs at most once, on the first question about a
-    /// program: bringing the index up to date takes seconds.
+    /// program: it reads every package manifest.
     pub fn new(
         environment: Environment,
-        load_registry: impl Fn() -> Result<ProgramRegistry, String> + 'a,
+        load_registry: impl Fn() -> Result<ProgramRegistry<'a>, String> + 'a,
     ) -> Self {
         Self {
             environment,
@@ -235,22 +248,29 @@ impl<'a> Resolver<'a> {
         })
     }
 
-    /// Every program package and architecture of the index in use.
+    /// Every program package in use, with its architectures.
     pub fn packages(&self) -> Result<Vec<(String, String)>, String> {
-        let of = |(name, package): (&String, &ProgramPackageProjection)| {
+        let of = |(name, arches): (&String, &Vec<String>)| {
             let name = name.clone();
-            package.arches.clone().into_iter().map(move |arch| (name.clone(), arch))
+            arches.clone().into_iter().map(move |arch| (name.clone(), arch))
         };
-        Ok(self.index()?.packages.iter().flat_map(of).collect())
+        if self.environment.source_only_root.is_some() {
+            let packages = &self.receipt()?.projection().packages;
+            return Ok(packages.iter().map(|(name, package)| (name, &package.arches)).flat_map(of).collect());
+        }
+        let first = self.registry()?.roots.first().ok_or("No package registry exists")?;
+        Ok(first.packages.iter().map(|(name, package)| (name, &package.arches)).flat_map(of).collect())
     }
 
     /// Resolve all files of a package, with its retained originals.
     pub fn resolve_package(&self, name: &str, arch: &str) -> Result<Vec<PathBuf>, ResolveError> {
-        let Some(package) = self.index()?.packages.get(name) else {
-            return Err(ResolveError::Missing(format!("{name} is not in the program index")));
+        let members = if self.environment.source_only_root.is_some() {
+            self.receipt()?.projection().packages.get(name).map(|package| &package.members)
+        } else {
+            self.registry()?.package(name).map(|package| &package.members)
         };
         let mut resolved = Vec::new();
-        for member in &package.members {
+        for member in members.ok_or_else(|| ResolveError::Missing(format!("No package is named {name}")))? {
             let rel_path = format!("programs/{arch}/{}", member.mirror_path);
             let path = self.resolve(&rel_path)?.path;
             if member.original_wasm.is_some() {
@@ -261,15 +281,7 @@ impl<'a> Resolver<'a> {
         Ok(resolved)
     }
 
-    fn index(&self) -> Result<&ProgramPackageIndex, String> {
-        if self.environment.source_only_root.is_some() {
-            return Ok(self.receipt()?.projection());
-        }
-        let first = self.registry()?.roots.first();
-        first.map(|(_, index)| index).ok_or_else(|| "No package registry exists".into())
-    }
-
-    fn registry(&self) -> Result<&ProgramRegistry, String> {
+    fn registry(&self) -> Result<&ProgramRegistry<'a>, String> {
         self.registry.get_or_init(|| (self.load_registry)()).as_ref().map_err(Clone::clone)
     }
 
@@ -356,13 +368,14 @@ impl<'a> Resolver<'a> {
             format!("Invalid package manifest {}: {detail}", manifest.display())
         };
         let projection = registry.package(package).expect("the owner is in the index");
-        let cache_key = projection.cache_keys.get(arch).ok_or_else(|| {
-            invalid(format!("package {package:?} does not declare resolver artifacts for {arch}"))
-        })?;
+        if !projection.arches.iter().any(|own| own == arch) {
+            return Err(invalid(format!(
+                "package {package:?} does not declare resolver artifacts for {arch}"
+            )));
+        }
         let closure = Closure {
             package: package.to_string(),
             arch: arch.to_string(),
-            cache_key: cache_key.clone(),
             members: projection
                 .members
                 .iter()
@@ -386,14 +399,13 @@ impl<'a> Resolver<'a> {
     /// one behind, and serving it would skip that package's checks.
     fn flat_owner<'r>(
         &self,
-        registry: &'r ProgramRegistry,
+        registry: &'r ProgramRegistry<'a>,
         adjusted: &str,
         arch: &str,
         name: &str,
     ) -> Result<Option<&'r str>, String> {
-        let outputs = |index: &'r ProgramPackageIndex| {
-            index
-                .packages
+        let outputs = |root: &'r RegistryRoot| {
+            root.packages
                 .iter()
                 .filter(|(_, package)| package.arches.iter().any(|own| own == arch))
                 .flat_map(|(owner, package)| {
@@ -408,7 +420,7 @@ impl<'a> Resolver<'a> {
                 .collect::<Vec<_>>()
         };
         let mut roots = registry.roots.iter();
-        let Some((_, first)) = roots.next() else { return Ok(None) };
+        let Some(first) = roots.next() else { return Ok(None) };
         let current = outputs(first);
         if let Some((owner, _, _)) = current.iter().find(|(_, single, _)| *single) {
             return Ok(Some(owner));
@@ -421,14 +433,14 @@ impl<'a> Resolver<'a> {
                 moved.join(" or ")
             ));
         }
-        for (root, index) in roots {
-            for (owner, _, _) in outputs(index) {
-                // An index also lists packages of the registries after it.
-                if root.join(owner).join("package.toml").is_file() {
+        for root in roots {
+            for (owner, _, _) in outputs(root) {
+                // An entry also lists packages of the registries after it.
+                if root.path.join(owner).join("package.toml").is_file() {
                     return Err(format!(
                         "Legacy flat resolver path {adjusted:?} is claimed by package {owner:?} in {}, \
                          which an earlier registry replaces with one that has no such file",
-                        root.display()
+                        root.path.display()
                     ));
                 }
             }
@@ -538,7 +550,11 @@ impl<'a> Resolver<'a> {
         Ok(closure.members.iter().map(|member| receipt.root().join(&member.rel_path)).collect())
     }
 
-    /// Check that `generation` is the build the index names.
+    fn cache_key(&self, closure: &Closure) -> Result<String, String> {
+        (self.registry()?.cache_key)(&closure.package, &closure.arch)
+    }
+
+    /// Check that `generation` is the package's current build.
     fn check_generation(&self, tier: &Tier, generation: &Path, closure: &Closure) -> Result<(), String> {
         let parent = generation.parent().unwrap_or(Path::new(""));
         let is_parent = |path: &Path| fs::canonicalize(path).is_ok_and(|path| path == parent);
@@ -549,7 +565,7 @@ impl<'a> Resolver<'a> {
                     .join(LOCAL_GENERATIONS)
                     .join(&closure.arch)
                     .join(&closure.package)
-                    .join(&closure.cache_key);
+                    .join(self.cache_key(closure)?);
                 if !is_parent(&expected) {
                     return Err("local mirror targets are not one direct immutable local generation".into());
                 }
@@ -559,7 +575,7 @@ impl<'a> Resolver<'a> {
                 let cache = &self.environment.cache_root;
                 let name = generation.file_name().and_then(|name| name.to_str()).unwrap_or("");
                 if !(is_parent(&cache.join("programs")) || is_parent(&cache.join("libs")))
-                    || !names_generation(name, closure)
+                    || !names_generation(name, closure, &self.cache_key(closure)?)
                 {
                     return Err("fetched mirror targets are not one canonical program-cache generation".into());
                 }
@@ -647,8 +663,9 @@ impl<'a> Resolver<'a> {
         }
         let path = root.join(original);
         let identity = read_original(&path)?;
-        let rel_path = original_companion(package, &closure.arch, &closure.cache_key, original);
-        Ok(Some(original_program(path, package, rel_path, original, &closure.cache_key, identity)))
+        let cache_key = self.cache_key(&closure)?;
+        let rel_path = original_companion(package, &closure.arch, &cache_key, original);
+        Ok(Some(original_program(path, package, rel_path, original, &cache_key, identity)))
     }
 
     fn original_from_receipt(
@@ -721,15 +738,15 @@ impl Closure {
 
 /// `<package>-<version>-rev<N>-<arch>-abi<N>-<cache key>`, as xtask names a
 /// build in the shared cache.
-fn names_generation(name: &str, closure: &Closure) -> bool {
+fn names_generation(name: &str, closure: &Closure, cache_key: &str) -> bool {
     let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let parsed = || {
-        let (rest, abi) = name.strip_suffix(&closure.cache_key)?.strip_suffix('-')?.rsplit_once("-abi")?;
+        let (rest, abi) = name.strip_suffix(cache_key)?.strip_suffix('-')?.rsplit_once("-abi")?;
         let (named, revision) = rest.strip_suffix(&closure.arch)?.strip_suffix('-')?.rsplit_once("-rev")?;
         let version = named.strip_prefix(&closure.package)?;
         Some(number(abi) && number(revision) && version.starts_with('-'))
     };
-    is_sha256(&closure.cache_key) && ARCHES.contains(&closure.arch.as_str()) && parsed() == Some(true)
+    is_sha256(cache_key) && ARCHES.contains(&closure.arch.as_str()) && parsed() == Some(true)
 }
 
 /// The directory `target` was built into, when it ends in `source_artifact`.

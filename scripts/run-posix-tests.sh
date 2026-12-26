@@ -275,7 +275,6 @@ run_test() {
         KANDELO_RUNNER_VFS="$runner_mode" \
         KANDELO_RUNNER_PERSISTENCE_PATH="$journal_path" \
         KANDELO_RUNNER_BUILTINS=explicit \
-        WASM_POSIX_XTASK_BIN="$PROGRAM_INDEX_CHECKER" \
         TIMEOUT="$((TEST_TIMEOUT * 1000))" \
         timeout "$((TEST_TIMEOUT + 5))" node --experimental-wasm-exnref \
             --import tsx/esm examples/run-example.ts "${wasm}" \
@@ -427,11 +426,9 @@ for iface in "${INTERFACES[@]}"; do
 done
 conformance_preflight posix node || exit 1
 abi_contract_stamp_prepare || exit 1
-PROGRAM_INDEX_CHECKER="$KANDELO_ABI_STAMP_XTASK"
-export PROGRAM_INDEX_CHECKER
-# shellcheck source=scripts/conformance-program-index.sh
-source "$REPO_ROOT/scripts/conformance-program-index.sh"
-conformance_program_index_prepare || exit 1
+# Every case starts its own Node process. Give them all this xtask, so none
+# builds its own.
+export WASM_POSIX_XTASK_BIN="$KANDELO_ABI_STAMP_XTASK"
 conformance_check_node_rootfs || exit 1
 CASE_SETUP_FILE="$(mktemp)"
 trap 'rm -f "$CASE_SETUP_FILE"' EXIT

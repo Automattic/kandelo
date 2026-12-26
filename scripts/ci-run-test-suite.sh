@@ -92,7 +92,7 @@ esac
 
 # WHY: every conformance case starts a fresh Node resolver under a short
 # timeout. Prepare one exact worktree-local checker before parallel cases
-# begin; each process still executes the source-freshness check, but none
+# begin, so that none
 # starts a competing Cargo build or waits on Cargo's target-directory lock.
 case "$suite" in
     vitest|browser|libc|posix|sortix)

@@ -2305,7 +2305,7 @@ fn generate_vfs_product_catalog(repo: &Path) -> Result<(), String> {
 /// is derived from. `ensure_*` writes only when the projection has drifted, so
 /// an already-current index is left untouched.
 fn generate_program_package_index(repo: &Path) -> Result<(), String> {
-    crate::build_deps::ensure_program_package_indexes_in_context(&fixed_registry(repo)).map(|_| ())
+    crate::build_deps::ensure_program_package_indexes_in_context(&fixed_registry(repo))
 }
 
 /// Whether the on-disk source-only program projection authority already records

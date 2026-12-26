@@ -81,9 +81,7 @@ runner. `resolveRootfsArtifact()` tries the `programs/rootfs.kandelo-disk`
 package request first and falls back to `rootfs.kandelo-disk`, so an older
 `host/wasm/rootfs.kandelo-disk` is used only when no package rootfs resolves.
 Refresh it with `scripts/dev-shell.sh bash scripts/build-rootfs.sh` before
-the broad host run. Outside SourceOnly, that package request runs the
-program-index freshness check on every call, which takes seconds in a
-source checkout. For a lazy artifact size mismatch, check the selected image and
+the broad host run. For a lazy artifact size mismatch, check the selected image and
 executable identities and repair stale inputs. Do not relax size checks
 or substitute unrelated executable bytes.
 

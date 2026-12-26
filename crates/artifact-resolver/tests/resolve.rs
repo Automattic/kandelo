@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use artifact_resolver::index::*;
 use artifact_resolver::receipt::*;
-use artifact_resolver::{Environment, ProgramRegistry, ResolveError, Resolver};
+use artifact_resolver::{
+    DeclaredPackage, Environment, ProgramRegistry, RegistryRoot, ResolveError, Resolver,
+};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::ABI_VERSION;
 use wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
@@ -116,7 +118,7 @@ struct Checkout {
     _temp: tempfile::TempDir,
     repo: PathBuf,
     cache: PathBuf,
-    registry: ProgramRegistry,
+    registries: Vec<(RegistryRoot, char)>,
 }
 
 fn write(path: &Path, bytes: &[u8], mode: u32) -> PathBuf {
@@ -141,7 +143,7 @@ impl Checkout {
         let root = fs::canonicalize(temp.path()).unwrap();
         let (repo, cache) = (root.join("repo"), root.join("cache"));
         fs::create_dir_all(&repo).unwrap();
-        let mut checkout = Self { _temp: temp, repo, cache, registry: ProgramRegistry::default() };
+        let mut checkout = Self { _temp: temp, repo, cache, registries: Vec::new() };
         checkout.add_registry("main", &[("tool", tool()), ("cmd", cmd())], &["library"], KEY);
         checkout
     }
@@ -159,11 +161,18 @@ impl Checkout {
         for package in packages.iter().map(|(name, _)| name).chain(libraries) {
             write(&root.join(package).join("package.toml"), b"", 0o644);
         }
-        self.registry.roots.push((root, index(packages, key)));
+        let packages = packages
+            .iter()
+            .map(|(name, members)| {
+                let package = DeclaredPackage { arches: vec!["wasm32".into()], members: members.clone() };
+                (name.to_string(), package)
+            })
+            .collect();
+        self.registries.push((RegistryRoot { path: root, packages }, key));
     }
 
     fn set_packages(&mut self, packages: &[(&str, Vec<ProgramPackageProjectionMember>)]) {
-        self.registry.roots.clear();
+        self.registries.clear();
         self.add_registry("main", packages, &[], KEY);
     }
 
@@ -180,7 +189,12 @@ impl Checkout {
     }
 
     fn resolver(&self) -> Resolver<'_> {
-        Resolver::new(self.environment(false), || Ok(self.registry.clone()))
+        Resolver::new(self.environment(false), || {
+            Ok(ProgramRegistry {
+                roots: self.registries.iter().map(|(root, _)| root.clone()).collect(),
+                cache_key: Box::new(|_, _| Ok(digest(self.registries[0].1))),
+            })
+        })
     }
 
     /// The source-only policy never needs the registries.
@@ -565,11 +579,29 @@ fn a_link_left_by_a_renamed_output_is_refused() {
 #[test]
 fn an_earlier_registry_replaces_a_package_and_its_names() {
     let mut checkout = Checkout::new();
-    checkout.registry.roots.clear();
+    checkout.registries.clear();
     checkout.add_registry("first", &[("tool", tool())], &["cmd"], KEY);
     checkout.add_registry("second", &[("cmd", cmd())], &[], KEY);
     write(&checkout.local().join("programs/wasm32/cmd.wasm"), &program(), 0o644);
     failed(checkout.resolve("programs/cmd.wasm"), "an earlier registry replaces");
+}
+
+#[test]
+fn a_cache_key_is_computed_only_to_check_a_build() {
+    let checkout = Checkout::new();
+    let keyless = || {
+        Ok(ProgramRegistry {
+            roots: checkout.registries.iter().map(|(root, _)| root.clone()).collect(),
+            cache_key: Box::new(|name, _| Err(format!("asked for the key of {name}"))),
+        })
+    };
+    let resolver = Resolver::new(checkout.environment(false), keyless);
+    missing(resolver.resolve(TOOL[0]));
+    checkout.write_cmd_receipt();
+    resolver.resolve("programs/cmd.wasm").unwrap();
+    checkout.install_downloaded("tool", &tool());
+    let resolver = Resolver::new(checkout.environment(false), keyless);
+    failed(resolver.resolve(TOOL[0]), "asked for the key of tool");
 }
 
 #[test]

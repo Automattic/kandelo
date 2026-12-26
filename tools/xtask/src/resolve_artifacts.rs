@@ -12,12 +12,13 @@
 //!
 //! One run is one batch and one view of the trees, and nothing outlives it.
 //! That is a choice, not a limit of the design. Starting this program takes
-//! 6-8 ms, and what a program lookup costs is bringing the program index up to
-//! date (over a second), so a process that stays resident would save little and
-//! need starting, stopping, noticing changed files, and a channel that
-//! synchronous callers can block on. Reconsider it when the index check is
-//! cheap enough for the start to show, or for a caller with many lookups it
-//! cannot send together. Callers only see `host/src/binary-resolver.ts`.
+//! 6-8 ms, and a program lookup costs far more than that: it reads every
+//! package manifest and may hash a package's build inputs. A process that
+//! stays resident would save little and need starting, stopping, noticing
+//! changed files, and a channel that synchronous callers can block on.
+//! Reconsider it when lookups are cheap enough for the start to show, or for a
+//! caller with many lookups it cannot send together. Callers only see
+//! `host/src/binary-resolver.ts`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -126,8 +127,8 @@ fn resolver_with(source_only_root: Option<PathBuf>) -> Result<Resolver<'static>,
         standalone_modules: crate::local_build::standalone_modules(),
     };
     Ok(Resolver::new(environment, move || {
-        build_deps::ensure_program_package_indexes_in_context(&Registry::from_env(&registry_root))
-            .map_err(|error| format!("Failed to generate the program package index: {error}"))
+        build_deps::program_registry(Registry::from_env(&registry_root))
+            .map_err(|error| format!("Failed to read the package registry: {error}"))
     }))
 }
 

@@ -106,7 +106,7 @@ export const LAZY_TRANSFER_IDLE_TIMEOUT_MS = 30_000;
  * WHY separate from the idle timeout: preparation is local work that moves no
  * bytes, so "no progress" says nothing about whether it is healthy. On Node it
  * resolves every repository-served asset in the image in one batch, which can
- * regenerate the program index and compile its checker. That has outlasted
+ * compile the resolver first. That has outlasted
  * {@link LAZY_TRANSFER_IDLE_TIMEOUT_MS} on large images. This deadline exists
  * only so a wedged preparation fails as ETIMEDOUT instead of hanging a read.
  */

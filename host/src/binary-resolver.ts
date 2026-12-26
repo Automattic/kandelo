@@ -6,7 +6,7 @@
  * process per call. `tools/xtask/src/resolve_artifacts.rs` says why there is no
  * resident process and when to reconsider that; one could go behind these
  * functions without changing a caller. Until then, ask for several files in
- * one call: each call that names a program checks the program index again.
+ * one call: each call that names a program reads every package manifest again.
  *
  * WHY TypeScript: the Node host, its tests and Vite call it synchronously from
  * JavaScript, and the installed npm package has no xtask. That package holds a
