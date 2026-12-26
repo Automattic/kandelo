@@ -1613,14 +1613,22 @@ pub fn lay_out_host_program(
 }
 
 /// Read all of a program that the host supplied as bytes.
-fn attached_program(proc: &Process, host: &mut dyn HostIO) -> Result<crate::IoBuffer<u8>, Errno> {
+///
+/// WHY not an `IoBuffer`: that budget limits data the kernel keeps for files,
+/// pipes and sockets, and charges two bytes for each. This copy is gone when
+/// the caller has read it, like the bytes of an exec target
+/// ([`PreparedExecTarget`]), so a program that can be exec'd can also be
+/// started by the host.
+fn attached_program(proc: &Process, host: &mut dyn HostIO) -> Result<Vec<u8>, Errno> {
     let exe = proc.exe.ok_or(Errno::ENOENT)?;
     let handle = proc.ofd_table.get(exe.0).ok_or(Errno::EBADF)?.host_handle;
     let size = usize::try_from(target_fstat(host, handle)?.st_size).map_err(|_| Errno::EFBIG)?;
     if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
         return Err(Errno::EFBIG);
     }
-    let mut program = crate::IoBuffer::try_filled(size, 0)?;
+    let mut program = Vec::new();
+    program.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
+    program.resize(size, 0);
     let mut read = 0;
     while read < size {
         let end = size.min(read + 32 * 1024);

@@ -1,7 +1,7 @@
 // host/test/multi-worker.test.ts
 //
 // Tests CentralizedKernelWorker process management and fork flow.
-import { registerTestProcess } from "./support/test-process";
+import { layOutProgram, registerTestProcess } from "./support/test-process";
 import { describe, it, expect, vi } from "vitest";
 import {
   readFileSync,
@@ -26,6 +26,7 @@ import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ProcessMemoryRefusedError } from "../src/process-memories";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
+import { selectRootfsIoBytes } from "../src/runtime-memory-profile";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -1493,5 +1494,34 @@ describe("CentralizedKernelWorker Process Management", () => {
     expect(() => attachProcess(kw, 100, proc)).toThrow(
       "Kernel not initialized",
     );
+  });
+});
+
+describe("a machine without a root filesystem", () => {
+  it("has the same I/O budget as one with it, and starts large programs", async () => {
+    const io = new NodePlatformIO();
+    const worker = new CentralizedKernelWorker(
+      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
+      io,
+      {},
+    );
+    await worker.init(loadKernelWasm());
+    const { limit } = worker.rootfsIoMemory();
+    expect(limit).toBe(selectRootfsIoBytes());
+
+    // `(module (import "env" "memory" (memory 18 1024 shared)))` and an
+    // unnamed custom section. The budget charges two bytes for each byte
+    // kept, and starting a program must keep none.
+    const program = new Uint8Array(limit / 2 + 64);
+    program.set([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x02, 0x11, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79,
+      0x02, 0x03, 0x12, 0x80, 0x08, 0x00]);
+    const start = 28;
+    const size = program.length - start - 5;
+    for (let index = 0; index < 5; index++) {
+      program[start + index] = ((size >>> (7 * index)) & 0x7f) | (index < 4 ? 0x80 : 0);
+    }
+    const pid = worker.createProcess(CAPTURED_STDIO);
+    expect(layOutProgram(worker, pid, program).maximumPages).toBe(1024);
   });
 });
