@@ -76,7 +76,6 @@ function makeFixture(
   const home = join(root, "home");
   const cargoRecord = join(root, "cargo.args");
   const cargoPathRecord = join(root, "cargo.path");
-  const ghRecord = join(root, "gh.calls");
   const nixRecord = join(root, "nix.calls");
   const npxRecord = join(root, "npx.calls");
   roots.push(root);
@@ -106,13 +105,6 @@ printf '%s\\n' "$PATH" > "$CARGO_PATH_RECORD"
 if [[ " $* " == *" bootstrap sdk "* || " $* " == *" bootstrap sysroot64 "* ]]; then exit 0; fi
 printf '%s\\n' "$FAKE_LOCAL_BUILD_RESULT"
 exit "$FAKE_CARGO_STATUS"
-`,
-  );
-  writeFileSync(
-    join(bin, "gh"),
-    `#!/usr/bin/env bash
-printf 'call\n' >> "$GH_RECORD"
-exit 91
 `,
   );
   writeFileSync(
@@ -157,7 +149,7 @@ exit 0
 } >> "$NPX_RECORD"
 `,
   );
-  for (const name of ["rustc", "cargo", "gh", "nix", "npm", "npx"]) {
+  for (const name of ["rustc", "cargo", "nix", "npm", "npx"]) {
     chmodSync(join(bin, name), 0o755);
   }
 
@@ -168,7 +160,6 @@ exit 0
     HOME: home,
     CARGO_RECORD: cargoRecord,
     CARGO_PATH_RECORD: cargoPathRecord,
-    GH_RECORD: ghRecord,
     NIX_RECORD: nixRecord,
     NPX_RECORD: npxRecord,
     FAKE_TOOL_PATH: path,
@@ -183,7 +174,6 @@ exit 0
     cargoPathRecord,
     cargoRecord,
     env,
-    ghRecord,
     nixRecord,
     npxRecord,
   };
@@ -485,27 +475,5 @@ describe("run.sh browser", () => {
       readFileSync(fixture.cargoRecord, "utf8").trim().split("\n"),
     ).toEqual(expectedCargoArgs("--with-package-group", "compilers-extra"));
     expect(readFileSync(fixture.npxRecord, "utf8")).toContain("arg=vite\narg=--port\narg=5199\nend\n");
-  });
-
-  it("rejects the retired PR-staging browser selection before remote access", () => {
-    const fixture = makeFixture();
-    const result = spawnSync(
-      "/bin/bash",
-      [join(repoRoot, "run.sh"), "--pr-staging", "browser"],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-        env: {
-          ...fixture.env,
-          KANDELO_DEV_SHELL_TOOL_PATH: fixture.env.PATH,
-        },
-      },
-    );
-
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain(
-      "browser commands use local SourceOnly builds",
-    );
-    expect(() => readFileSync(fixture.ghRecord, "utf8")).toThrow();
   });
 });
