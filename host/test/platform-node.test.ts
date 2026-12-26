@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { OPEN_FLAGS } from "../src/generated/abi";
 import { NodePlatformIO, windowsDriveMounts } from "../src/vfs/host-fs";
+import { hostFileKey } from "../src/types";
 import { ST_NOSUID } from "../src/vfs/types";
 
 describe("windowsDriveMounts", () => {
@@ -35,16 +36,12 @@ describe("NodePlatformIO", () => {
       writeFileSync(other, "two");
 
       const io = new NodePlatformIO();
-      const identity = (path: string) => {
-        const { dev, ino } = io.stat(path);
-        return io.fileIdentity(path, BigInt(dev), BigInt(ino));
-      };
+      const identity = (path: string) => hostFileKey(io.stat(path));
       expect(identity(alias)).toBe(identity(original));
       expect(identity(other)).not.toBe(identity(original));
 
       const handle = io.open(original, OPEN_FLAGS.O_RDWR, 0);
-      const { dev, ino } = io.fstat(handle);
-      const opened = () => io.fileHandleIdentity(handle, BigInt(dev), BigInt(ino));
+      const opened = () => hostFileKey(io.fstat(handle));
       const before = opened();
       expect(before).toBe(identity(original));
       io.unlink(original);

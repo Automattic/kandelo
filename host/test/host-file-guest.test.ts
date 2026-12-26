@@ -1,6 +1,6 @@
 /**
- * The position of a host file, seen by a C program: append, seek, truncate
- * and create on a mounted host directory.
+ * What the kernel keeps for a host file, seen by a C program on a mounted host
+ * directory: its position, how it is created and truncated, and its metadata.
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -32,9 +32,70 @@ const SOURCE = String.raw`
 #include <sys/stat.h>
 #include <unistd.h>
 
+static void show(const char *label, const struct stat *st) {
+    printf("%s %o %u:%u\n", label, (unsigned)st->st_mode & 07777, st->st_uid, st->st_gid);
+}
+
+static int metadata(void) {
+    struct stat st, other;
+    char byte = 'x';
+    int fd = open("/work/meta", O_RDWR | O_CREAT, 0640);
+    fstat(fd, &st);
+    show("created", &st);
+    link("/work/meta", "/work/alias");
+    chmod("/work/alias", 06755);
+    fstat(fd, &st);
+    show("through a hard link", &st);
+    write(fd, &byte, 1);
+    stat("/work/meta", &st);
+    show("written", &st);
+    fchmod(fd, 04711);
+    chown("/work/meta", 1000, -1);
+    stat("/work/alias", &st);
+    show("chowned", &st);
+
+    struct timespec times[2] = { { -5, 123456789 }, { 1000000000, 1 } };
+    utimensat(AT_FDCWD, "/work/meta", times, 0);
+    chmod("/work/meta", 0600);
+    fstat(fd, &st);
+    printf("times %lld.%09ld %lld.%09ld\n", (long long)st.st_atim.tv_sec, st.st_atim.tv_nsec,
+        (long long)st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
+    pwrite(fd, "xyz", 3, 1);
+    fstat(fd, &st);
+    printf("written since %d\n", st.st_mtim.tv_sec > 1000000000 && st.st_ctim.tv_sec >= st.st_mtim.tv_sec);
+
+    symlink("meta", "/work/symlink");
+    lchown("/work/symlink", 7, 8);
+    lstat("/work/symlink", &st);
+    stat("/work/symlink", &other);
+    printf("symlink %u:%u target %u:%u\n", st.st_uid, st.st_gid, other.st_uid, other.st_gid);
+
+    mkdir("/work/dir", 0751);
+    chown("/work/dir", 5, 6);
+    rename("/work/dir", "/work/moved");
+    stat("/work/moved", &st);
+    show("renamed directory", &st);
+    stat("/work", &other);
+    printf("one device %d\n", st.st_dev == other.st_dev && st.st_dev != 0);
+
+    unlink("/work/meta");
+    stat("/work/alias", &st);
+    show("one name left", &st);
+    rename("/work/alias", "/work/alias");
+    stat("/work/alias", &st);
+    show("renamed to itself", &st);
+    unlink("/work/alias");
+    close(fd);
+    close(open("/work/meta", O_WRONLY | O_CREAT, 0644));
+    stat("/work/meta", &st);
+    show("made again", &st);
+    return 0;
+}
+
 static int position(int fd) { return (int)lseek(fd, 0, SEEK_CUR); }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "metadata") == 0) return metadata();
     if (argc > 1) {
         int log = open("/work/shared", O_WRONLY | O_APPEND);
         for (int i = 0; i < 2000; i++) {
@@ -119,7 +180,7 @@ async function run(args: string[] = [], during: (work: string) => Promise<void> 
 
 afterAll(() => rmSync(buildDir, { recursive: true, force: true }));
 
-describe.skipIf(!ready)("the position of a host file", () => {
+describe.skipIf(!ready)("a host file", () => {
   const works: string[] = [];
   afterEach(() => {
     for (const work of works.splice(0)) rmSync(work, { recursive: true, force: true });
@@ -130,7 +191,7 @@ describe.skipIf(!ready)("the position of a host file", () => {
     execFileSync(cc, ["-O2", source, "-o", programPath], { stdio: "pipe" });
   }, 120_000);
 
-  it("belongs to the kernel", async () => {
+  it("has its position in the kernel", async () => {
     const { lines, read, mode, work } = await run();
     works.push(work);
     expect(lines).toEqual([
@@ -148,6 +209,26 @@ describe.skipIf(!ready)("the position of a host file", () => {
     expect(read("log")).toBe("SEed+onefo");
     // The guest's mode never reaches the host's file.
     expect(mode("new")).toBe(0o600);
+  }, 60_000);
+
+  it("shares its mode, owner and times between every name and handle, and keeps them from the host", async () => {
+    const { lines, mode, work } = await run(["metadata"]);
+    works.push(work);
+    expect(lines).toEqual([
+      "created 640 0:0",
+      "through a hard link 6755 0:0",
+      "written 755 0:0",
+      "chowned 711 1000:0",
+      "times -5.123456789 1000000000.000000001",
+      "written since 1",
+      "symlink 7:8 target 1000:0",
+      "renamed directory 751 5:6",
+      "one device 1",
+      "one name left 600 1000:0",
+      "renamed to itself 600 1000:0",
+      "made again 644 0:0",
+    ]);
+    expect(mode("meta")).toBe(0o600);
   }, 60_000);
 
   it("lets a guest and a host program append to one file at the same time", async () => {

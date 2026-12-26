@@ -3394,7 +3394,9 @@ pub mod abi {
     ///     more, not 37.
     /// 103: the kernel owns the position of every host file; `host_append` is the
     ///     host's own append and reports only how much it wrote.
-    pub const HOST_ADAPTER_VERSION: u32 = 103;
+    /// 104: the kernel keeps the mode, owner and times guests give host files
+    ///     (`kernel_set_mount_root_attributes`).
+    pub const HOST_ADAPTER_VERSION: u32 = 104;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

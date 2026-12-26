@@ -411,10 +411,7 @@ mod tests {
         fn host_fsync(&mut self, _: i64) -> Result<(), Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
-        }
-        fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), Errno> {
+        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> {
             Err(Errno::ENOSYS)
         }
         fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> {

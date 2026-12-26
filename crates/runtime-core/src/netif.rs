@@ -299,10 +299,7 @@ mod tests {
         fn host_fsync(&mut self, _: i64) -> Result<(), wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<(), wasm_posix_shared::Errno> {
-            unimplemented!()
-        }
-        fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, wasm_posix_shared::Errno> {
             unimplemented!()
         }
         fn host_set_alarm(&mut self, _: u32) -> Result<(), wasm_posix_shared::Errno> {

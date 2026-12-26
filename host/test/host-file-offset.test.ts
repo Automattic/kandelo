@@ -115,7 +115,6 @@ describe("HostFileSystem positions", () => {
     renameSync(nativePath, renamed);
     writeFileSync(nativePath, "replacement");
     io.fchmod(handle, 0o640);
-    expect(io.fstat(handle).mode & 0o777).toBe(0o640);
     expect(io.write(handle, new Uint8Array([0x58]), 2, 1)).toBe(1);
     expect(readFileSync(renamed, "utf8")).toBe("abXdef");
     expect(readFileSync(nativePath, "utf8")).toBe("replacement");

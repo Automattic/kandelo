@@ -51,8 +51,7 @@ impl HostIO for ScriptedHost {
     fn host_readdir(&mut self, _: i64, _: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno> { unimplemented!() }
     fn host_clock_gettime(&mut self, _: u32) -> Result<(i64, i64), Errno> { unimplemented!() }
     fn host_fsync(&mut self, _: i64) -> Result<(), Errno> { unimplemented!() }
-    fn host_fchmod(&mut self, _: i64, _: u32) -> Result<(), Errno> { unimplemented!() }
-    fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), Errno> { unimplemented!() }
+    fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> { unimplemented!() }
     fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> { unimplemented!() }
     fn host_set_posix_timer(&mut self, _: i32, _: i32, _: i64, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn bind_framebuffer(&mut self, _: i32, _: usize, _: usize, _: u32, _: u32, _: u32, _: u32) { unimplemented!() }
