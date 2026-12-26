@@ -10,8 +10,8 @@ use crate::exec::{
 };
 use crate::flags::{
     DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents,
-    THREAD_SLOT_USE_HOST_DEFAULT, calltypes_plugin_flags, compile_flags, compiles_cxx,
-    cxx_compile_flags, default_visibility_flags, expand_response_files, filter_args,
+    THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT, calltypes_plugin_flags, compile_flags,
+    compiles_cxx, cxx_compile_flags, default_visibility_flags, expand_response_files, filter_args,
     function_table_base, host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
     needs_linking, parse_args, read_text_file, requested_stack_size, requests_cfi,
     shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
@@ -1031,6 +1031,13 @@ fn build_clang_args_internal(
             args.extend(glue.leading);
             if parsed.link_dl {
                 args.push("-Wl,--kandelo-fork-for-plugins".into());
+            }
+            // -pthread says that the program uses threads. It may do so only
+            // through the libraries it loads.
+            if parsed.thread_slots != Some(THREAD_SLOT_NONE)
+                && user_args.iter().any(|arg| arg == "-pthread" || arg == "-lpthread")
+            {
+                args.push("-Wl,--kandelo-threads-for-plugins".into());
             }
             if !glue.fictions.is_empty() {
                 args.push("-Wl,--start-lib".into());

@@ -436,10 +436,9 @@ main: error while loading shared libraries: symbol not found: greet
 
 **Differences from other systems:**
 
-- libc is part of each program, not a library. The link includes the libc
-  functions the libraries need and fails if one does not exist. A library
-  updated later to need another libc function stops the program at start until
-  the program is linked again.
+- libc is part of each program. The link includes the libc functions the
+  libraries need and fails if one does not exist. A library updated later to
+  need another libc function takes it from [libc.so](#libcso).
 - The link must name every library of the process, also those that only
   another library uses, because it takes the libc functions they need from
   them. So a library's pkg-config file lists the libraries it uses in
@@ -610,23 +609,48 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   (the syscall channel, the `fork` entry, compiler builtins) is compiled
   hidden, so `--export-dynamic` neither selects it nor keeps `fork`, and
   with it the kernel's fork import, in a program that never calls `fork`.
-  The loader's four public functions are default, so a plugin can call
-  `dlopen` too. `-Wl,--export-all` is different: it keeps every symbol of
-  every linked object, the glue's `fork` included, so the program must
-  then be fork-instrumented. In a program, the symbols it selects are
-  index rows like `-rdynamic`'s, not Wasm exports.
+  `-Wl,--export-all` is different: it keeps every symbol of every linked
+  object, the glue's `fork` included, so the program must then be
+  fork-instrumented. In a program, the symbols it selects are index rows
+  like `-rdynamic`'s, not Wasm exports.
 
 A program that can load modules offers them the libc functions and variables
 it contains, also without `-rdynamic`: on macOS, Linux and the BSDs libc is a
-shared library, which a plugin can use whatever the program exports. It
-contains only what it uses, though. A plugin that calls a libc function the
-program never uses fails to load, because Kandelo's libc is static; link and
-export it
-with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
-likewise needs a program that links `fork` and is fork-instrumented. For
-executables that open named modules, pass `-ldl` to retain that support
-explicitly. A lookup-only executable can still use `-ldl` without
-retaining it.
+shared library, which a plugin can use whatever the program exports. They
+include `dlopen`, `dlsym`, `dlclose` and `dlerror`, so a plugin can load
+modules of its own. A libc function that the program does not contain comes
+from [libc.so](#libcso). Calling `fork` from a plugin needs a program that
+links `fork` and is fork-instrumented. For executables that open named modules, pass `-ldl` to
+retain that support explicitly. A lookup-only executable can still use `-ldl`
+without retaining it.
+
+##### libc.so
+
+A Kandelo program contains the libc functions it uses, and no others. A
+library that it loads may need more. The loader takes those from
+`/usr/lib/libc.musl-wasm32.so.1`, which holds all of libc and is loaded the
+first time a library needs it. The program needs no special flags, and a
+program whose libraries need nothing more never loads it. `dlsym()` with
+`RTLD_DEFAULT` finds its functions too.
+
+Program and libc.so work as one libc, with one `errno`, one environment, one
+set of open streams and one allocator. The linker ensures this: a libc source
+file with variables is wholly in the program or wholly in libc.so. This adds
+about 5 KB, compressed, to a program that can load libraries.
+
+- A library that starts threads needs a program that does, or that is linked
+  with `-pthread` or `-ldl`. Otherwise `dlopen()` fails with an error that
+  names `pthread_create`.
+- `daemon()`, `forkpty()` and `wordexp()` need a program that contains them,
+  because they call `fork`. So do asynchronous I/O (`aio_read()`), timers
+  (`timer_create()`) and `mq_notify()`, which start threads inside libc.
+- libc.so works with programs built with the same version of libc's internal
+  headers. With others, `dlopen()` fails with "the program was built with
+  another libc", and the program must be linked again.
+- There is no libc.so for wasm64 yet. There, link the missing function into
+  the program with `-Wl,-u,<symbol>`.
+
+`packages/registry/libc-shared` builds it from the same sources as `libc.a`.
 
 A plugin's imports normally come from `env`. Some headers name another
 Wasm import module: Node's declare every N-API function in `napi`, so an
@@ -662,14 +686,22 @@ so that it can load instrumented plugins. If it can also start threads,
 the instrumenter adds table barriers: each pthread Worker has its own
 function table, and the barriers bring a Worker's table up to date before
 it calls through a pointer into a plugin another thread loaded. A
-single-threaded program gets no barriers and keeps its indirect calls at
-full speed. Without `fork` no function is made resumable, and that
-program loads instrumented and uninstrumented plugins alike. It refuses a plugin that imports `fork`: link the
-executable with `-ldl` if its plugins may fork. Package installs
-instrument such an executable automatically. If you build one outside
-the package system, run the instrumenter on it: the hosts refuse every
-`dlopen` in an uninstrumented program that can start threads, because
-its threads could not call into the loaded module.
+barrier costs an indirect call about a quarter of a nanosecond, which
+makes a `qsort()` of integers about 13% slower. A single-threaded program
+gets no barriers and keeps its indirect calls at full speed.
+
+A program can start threads for its plugins although it starts none
+itself: linking with `-pthread` or `-ldl` keeps thread support in a
+program that calls `dlopen`. `--kandelo-thread-slots=0` cancels that for
+`-pthread`.
+
+Without `fork` no function is made resumable, and the program loads
+instrumented and uninstrumented plugins alike. It refuses a plugin that
+imports `fork`: link the executable with `-ldl` if its plugins may fork.
+Package installs instrument such an executable automatically. If you build
+one outside the package system, run the instrumenter on it: the hosts
+refuse every `dlopen` in an uninstrumented program that can start threads,
+because its threads could not call into the loaded module.
 
 Build systems often add `-ldl` as soon as they find `dlopen`, so `-ldl`
 alone keeps `fork` for plugins. If the program's plugins never fork,
@@ -1232,7 +1264,8 @@ live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
 When linking an executable (not compile-only), the SDK adds:
 - `libc/glue/channel_syscall.c` — syscall dispatcher
 - `libc/glue/compiler_rt.c` — compiler builtins: binary128 `long double`
-  arithmetic, 128-bit integer division, binary16 (`__fp16`) conversions, and
+  arithmetic, complex multiply and divide, 128-bit integer division,
+  conversions of `__int128` and of binary16 (`__fp16`), `__builtin_powi`, and
   the libatomic calls for atomic objects wider than 8 bytes or not naturally
   aligned, which use address-hashed locks shared by a process's threads
 - `libc/glue/cxxrt_entry.cpp` — the C++ runtime's entries (see "C++

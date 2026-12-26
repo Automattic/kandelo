@@ -4,6 +4,10 @@
 # login
 /bin/login f 4755 0 0 artifact=programs/wasm32/login/login.wasm package=login
 
+# libc-shared
+# The loader opens it when a library needs a libc function the program lacks.
+/usr/lib/libc.musl-wasm32.so.1 f 0755 0 0 artifact=programs/wasm32/libc-shared.so package=libc-shared lazy_url=binaries/programs/wasm32/libc-shared.so
+
 # sudo-lite
 /usr/bin/sudo-lite f 4755 0 0 artifact=programs/wasm32/sudo-lite.wasm package=sudo-lite lazy_url=binaries/programs/wasm32/sudo-lite.wasm
 

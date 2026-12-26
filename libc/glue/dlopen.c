@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -67,6 +69,8 @@ struct guest_module {
     int keep;
     /* Loaded for a name without a slash. The name finds it again. */
     int named;
+    /* libc.so, which supplies the libc functions the program lacks. */
+    int libc;
     struct guest_module *next;
 };
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
@@ -348,6 +352,106 @@ static void set_unresolved(const char *path, const char *import_module, const ch
     __kandelo_loader_set_error("unresolved side module binding: ", qualified);
 }
 
+/* The rest of libc. Kandelo links libc into the program, which contains only
+ * the parts it uses itself. A module can need others: on Linux and the BSDs
+ * libc is a shared library, and a module can call any function of it. Here
+ * libc.so has all of libc, and is loaded the first time a module needs a
+ * function that the program lacks.
+ *
+ * The process still has one copy of libc's state. In a program that can load
+ * modules, the linker keeps each libc file that has state whole and lists its
+ * symbols, so either the program supplies every function that uses a piece of
+ * state or libc.so does. */
+static const char libc_path[] = "/usr/lib/libc.musl-wasm"
+#ifdef __wasm64__
+    "64"
+#else
+    "32"
+#endif
+    ".so.1";
+static struct guest_module *libc_module;
+
+/* 1 when libc.so has the symbol, 0 when it does not or is not installed, and
+ * -1 with an error set when it cannot be loaded. */
+static int find_in_libc(const char *name, uintptr_t *address, uint32_t *kind,
+                        const char **definition, struct guest_module **provider)
+{
+    if (!libc_module) {
+        if (access(libc_path, F_OK)) return 0;
+        struct guest_module *module = load_side(libc_path, 0);
+        if (!module) return -1;
+        module->keep = 1;
+    }
+    int found = find_module_symbol(libc_module, 0, name, address, kind, definition);
+    if (found == 1) *provider = libc_module;
+    return found;
+}
+
+/* What libc.so needs that is in every program but not in libc.a. */
+long __syscall0(long);
+long __syscall1(long, long);
+long __syscall2(long, long, long);
+long __syscall3(long, long, long, long);
+long __syscall4(long, long, long, long, long);
+long __syscall5(long, long, long, long, long, long);
+long __syscall6(long, long, long, long, long, long, long);
+unsigned long __wasm_posix_caught_handler_depth(void);
+void __wasm_posix_longjmp_cleanup(unsigned long);
+int __kandelo_psync_enable(void);
+long __kandelo_psync_call(unsigned, const void *, unsigned, clockid_t, const void *, int);
+static uintptr_t __kandelo_thread_pointer(void) { return (uintptr_t)pthread_self(); }
+extern char __stack_low[], __stack_high[];
+static const struct { const char *name; void (*function)(void); } private_functions[] = {
+#define ROW(name) {#name, (void (*)(void))name}
+    ROW(__syscall0), ROW(__syscall1), ROW(__syscall2), ROW(__syscall3), ROW(__syscall4),
+    ROW(__syscall5), ROW(__syscall6),
+    {"__kandelo_caught_handler_depth", (void (*)(void))__wasm_posix_caught_handler_depth},
+    {"__kandelo_longjmp_cleanup", (void (*)(void))__wasm_posix_longjmp_cleanup},
+    ROW(__kandelo_thread_pointer), ROW(__kandelo_psync_enable),
+    ROW(__kandelo_psync_call),
+#undef ROW
+};
+
+/* musl calls some parts of libc through weak stand-ins that do nothing, so
+ * that a program without the part does not contain it: exit flushes stdin only
+ * in a program that uses stdin. In a program that can load modules, a module
+ * may bring the part in later. References to a symbol that only the real part
+ * defines link the parts that a module can bring in. Threads are not among
+ * them: the linker keeps them in a program linked with -pthread or -ldl. The
+ * loader itself is here too, because libc.so does not have it. */
+void __stack_chk_fail(void);
+void __stdio_exit_needed(void);
+void __vm_lock(void);
+struct __locale_map;
+const struct __locale_map *__get_locale(int, const char *);
+__attribute__((used)) static void *const linked_parts[] = {
+    dlopen, dlsym, dlclose, dlerror,
+    at_quick_exit, ftrylockfile, pthread_key_create, setenv, sigaction,
+    __stack_chk_fail, __stdio_exit_needed, __get_locale, __vm_lock,
+    (void *)&stdin, (void *)&stdout, (void *)&stderr,
+};
+
+static int find_for_libc(const char *name, uintptr_t *address, uint32_t *kind,
+                         const char **definition)
+{
+    int found = __kandelo_loader_find_libc_symbol(name, address, kind, definition);
+    if (found) return found;
+    for (size_t i = 0; i < sizeof(private_functions) / sizeof(private_functions[0]); ++i) {
+        if (strcmp(private_functions[i].name, name)) continue;
+        *address = (uintptr_t)private_functions[i].function;
+        *kind = 1;
+        *definition = private_functions[i].name;
+        return 1;
+    }
+    char *end = !strcmp(name, "__stack_low") ? __stack_low :
+                !strcmp(name, "__stack_high") ? __stack_high : 0;
+    if (!end) return 0;
+    *address = (uintptr_t)end;
+    *kind = 2;
+    *definition = name;
+    return 1;
+}
+
 /* Each Inspect row is the binding kind, the import module and the name.
  * `env` and GOT rows search the executable, then RTLD_GLOBAL modules, then
  * the module's own scope. A row from another module searches the same
@@ -374,8 +478,9 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
         }
         int found = import_module ? __kandelo_loader_executable_provides(import_module) : 1;
         if (found == 1)
-            found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
-        if (found == 0)
+            found = module->libc ? find_for_libc(name, &address, &kind, &definition) :
+                __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
+        if (found == 0 && !module->libc)
             found = find_side_global_symbol(import_module, name, &address, &kind, &definition,
                                             &provider);
         /* The local scope starts at the side module itself. wasm-ld can
@@ -388,10 +493,18 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
         if (found == 0)
             found = find_in_scope(module->dependencies, module->dependency_count, import_module,
                                   name, &address, &kind, &definition, &provider);
+        if (found == 0 && !import_module && !module->libc) {
+            found = find_in_libc(name, &address, &kind, &definition, &provider);
+            if (found < 0 && !weak) return 0;
+            if (found < 0) found = 0;
+        }
         if (found == 0 && weak) continue;
         if (found != 1 || kind != (binding_kind == KANDELO_LOADER_BIND_DATA ? 2u : 1u) ||
             (kind == 1 && !address && provider != module)) {
-            set_unresolved(module->path, import_module, name);
+            /* scripts/build-musl.sh names each libc by its internal headers. */
+            if (module->libc && !strncmp(name, "__kandelo_libc_", 15))
+                __kandelo_loader_set_error("the program was built with another libc than ", libc_path);
+            else set_unresolved(module->path, import_module, name);
             return 0;
         }
         module->bindings[i] = (struct guest_binding){address, definition, provider};
@@ -595,6 +708,7 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     module->path_length = strlen(module->path);
     append_module(module);
     linked = 1;
+    if (path == libc_path) module->libc = 1;
 
     file.size = status.st_size;
     int size = inspect_library(&file);
@@ -684,7 +798,8 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     /* All start-up libraries share one scope. In it already, this library's
      * definition also serves a later library that has its own copy of the
      * same C++ type information or inline variable. */
-    if (starting) module->global = 1;
+    if (starting && !module->libc) module->global = 1;
+    if (module->libc) libc_module = module;
     unlink_module(module);
     append_module(module);
     return module;
@@ -1024,6 +1139,14 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
     int found;
     if (global_scope) {
         found = find_side_global_symbol(0, name, &address, &kind, 0, &provider);
+        if (found == 0) {
+            found = find_in_libc(name, &address, &kind, 0, &provider);
+            if (found < 0) {
+                /* The error says why libc.so could not be loaded. */
+                unlock_modules();
+                return 0;
+            }
+        }
     } else {
         struct guest_module *module = resolve_handle(handle);
         if (!module) {

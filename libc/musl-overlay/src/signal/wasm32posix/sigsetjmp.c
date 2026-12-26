@@ -15,6 +15,11 @@
 #include <signal.h>
 #include <string.h>
 
+#ifdef __PIC__
+/* libc.so. The program has these (libc/glue/dlopen.c). */
+#define __wasm_posix_caught_handler_depth __kandelo_caught_handler_depth
+#define __wasm_posix_longjmp_cleanup __kandelo_longjmp_cleanup
+#endif
 extern unsigned long __wasm_posix_caught_handler_depth(void);
 extern void __wasm_posix_longjmp_cleanup(unsigned long);
 

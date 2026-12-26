@@ -33,6 +33,7 @@ int main(void)
     printf("one function: %d %d, %d %d\n", address == twice, address == plain_double_address(),
            address(4), plain_double(5));
     printf("another library: %d\n", plain_user());
+    printf("jump: %d\n", plain_jump(9));
 
     pthread_t thread;
     void *result;

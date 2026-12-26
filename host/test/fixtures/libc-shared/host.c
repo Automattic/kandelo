@@ -1,0 +1,41 @@
+/* A program that contains little of libc: it writes with write() only. It
+ * loads the library argv[1] and calls its run(). */
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef THREADS
+#include <pthread.h>
+static void *nothing(void *argument) { return argument; }
+#endif
+
+static int say(const char *text)
+{
+    write(2, text, strlen(text));
+    write(2, "\n", 1);
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+#ifdef THREADS
+    pthread_t thread;
+    if (pthread_create(&thread, 0, nothing, 0) || pthread_join(thread, 0)) return say("no threads");
+#endif
+    void *library = dlopen(argv[1], RTLD_NOW);
+    if (!library) return say(dlerror());
+    int (*run)(void) = (int (*)(void))dlsym(library, "run");
+    if (!run) return say(dlerror());
+    if (run() != 42) return say("wrong result");
+    /* The library changed libc's state through libc.so. */
+    if (errno != ENOENT) return say("errno is not shared");
+    const char *value = getenv("SET_BY_LIBRARY");
+    if (!value || strcmp(value, "yes")) return say("the environment is not shared");
+    /* A function that neither the program nor the library refers to. */
+    long (*distance)(long) = (long (*)(long))dlsym(RTLD_DEFAULT, "labs");
+    if (!distance || distance(-5) != 5) return say("dlsym does not find libc's labs()");
+    if (dlsym(RTLD_DEFAULT, "no_such_function")) return say("found a function that does not exist");
+    say(dlerror());
+    return 0;
+}
