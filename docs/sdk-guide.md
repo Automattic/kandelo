@@ -1232,7 +1232,8 @@ live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
 When linking an executable (not compile-only), the SDK adds:
 - `libc/glue/channel_syscall.c` — syscall dispatcher
 - `libc/glue/compiler_rt.c` — compiler builtins: binary128 `long double`
-  arithmetic, 128-bit integer division, binary16 (`__fp16`) conversions, and
+  arithmetic, complex multiply and divide, 128-bit integer division,
+  conversions of `__int128` and of binary16 (`__fp16`), `__builtin_powi`, and
   the libatomic calls for atomic objects wider than 8 bytes or not naturally
   aligned, which use address-hashed locks shared by a process's threads
 - `libc/glue/cxxrt_entry.cpp` — the C++ runtime's entries (see "C++

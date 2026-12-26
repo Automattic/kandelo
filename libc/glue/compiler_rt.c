@@ -1413,6 +1413,215 @@ KANDELO_ATOMIC_FETCH_16(or, old | value)
 KANDELO_ATOMIC_FETCH_16(xor, old ^ value)
 KANDELO_ATOMIC_FETCH_16(nand, ~(old & value))
 
+/* ===== C99 complex multiply and divide =====
+ *
+ * Clang lowers `*` and `/` on _Complex operands to these builtins, which
+ * follow C99 Annex G: a result whose parts are both NaN is corrected when an
+ * operand is infinite, a product overflows or the divisor is zero. The bodies
+ * work on the parts, because a _Complex `*` here would call itself. Adapted
+ * from LLVM compiler-rt (lib/builtins/{mul,div}{s,d,t}c3.c), Apache-2.0 WITH
+ * LLVM-exception.
+ */
+
+/* The exponent of a finite x other than 0, as logb() gives it, and
+ * x * 2^n rounded once, as scalbn() gives it (musl's method). */
+static int exponent_f(float x) {
+    union { float f; uint32_t u; } b = { x };
+    uint32_t fraction = b.u << 9, exponent = b.u >> 23 & 0xff;
+    return exponent ? (int)exponent - 127 : -127 - __builtin_clz(fraction);
+}
+static int exponent_d(double x) {
+    union { double f; uint64_t u; } b = { x };
+    uint64_t fraction = b.u << 12, exponent = b.u >> 52 & 0x7ff;
+    return exponent ? (int)exponent - 1023 : -1023 - __builtin_clzll(fraction);
+}
+static int exponent_t(fp128 x) {
+    fp128_bits b = { x };
+    uint64_t high = b.u[1] << 16, exponent = b.u[1] >> 48 & 0x7fff;
+    if (exponent) return (int)exponent - 16383;
+    return -16383 - (high ? __builtin_clzll(high) : 48 + __builtin_clzll(b.u[0]));
+}
+static float power_f(int n) {
+    union { uint32_t u; float f; } b = { (uint32_t)(n + 127) << 23 };
+    return b.f;
+}
+static double power_d(int n) {
+    union { uint64_t u; double f; } b = { (uint64_t)(n + 1023) << 52 };
+    return b.f;
+}
+static fp128 power_t(int n) {
+    fp128_bits b;
+    b.u[0] = 0;
+    b.u[1] = (uint64_t)(n + 16383) << 48;
+    return b.f;
+}
+#define SCALE(type, suffix, max, digits)                                       \
+    static type scale_##suffix(type x, int n) {                                \
+        const int step = max - 1 - digits;                                     \
+        for (int i = 0; i < 2 && n > max; i++) { x *= power_##suffix(max); n -= max; } \
+        for (int i = 0; i < 2 && n < 1 - max; i++) {                           \
+            /* Leave the rounding to the last multiplication. */              \
+            x *= power_##suffix(1 - max) * power_##suffix(digits);             \
+            n += step;                                                         \
+        }                                                                      \
+        if (n > max) n = max;                                                  \
+        if (n < 1 - max) n = 1 - max;                                          \
+        return x * power_##suffix(n);                                          \
+    }
+SCALE(float, f, 127, 24)
+SCALE(double, d, 1023, 53)
+SCALE(fp128, t, 16383, 113)
+#undef SCALE
+
+#define UNIT_IF_INF(x, c) __builtin_copysign##c(__builtin_isinf(x) ? 1 : 0, x)
+#define ZERO_IF_NAN(x, c) if (__builtin_isnan(x)) x = __builtin_copysign##c(0, x)
+#define COMPLEX(type, suffix, c, mode)                                         \
+    type _Complex __mul##mode##3(type a, type b, type x, type y) {             \
+        type ax = a * x, by = b * y, ay = a * y, bx = b * x;                   \
+        type real = ax - by, imag = ay + bx;                                   \
+        if (__builtin_isnan(real) && __builtin_isnan(imag)) {                  \
+            int redo = 0;                                                      \
+            if (__builtin_isinf(a) || __builtin_isinf(b)) {                    \
+                a = UNIT_IF_INF(a, c); b = UNIT_IF_INF(b, c);                  \
+                ZERO_IF_NAN(x, c); ZERO_IF_NAN(y, c);                          \
+                redo = 1;                                                      \
+            }                                                                  \
+            if (__builtin_isinf(x) || __builtin_isinf(y)) {                    \
+                x = UNIT_IF_INF(x, c); y = UNIT_IF_INF(y, c);                  \
+                ZERO_IF_NAN(a, c); ZERO_IF_NAN(b, c);                          \
+                redo = 1;                                                      \
+            }                                                                  \
+            if (!redo && (__builtin_isinf(ax) || __builtin_isinf(by) ||        \
+                          __builtin_isinf(ay) || __builtin_isinf(bx))) {       \
+                ZERO_IF_NAN(a, c); ZERO_IF_NAN(b, c);                          \
+                ZERO_IF_NAN(x, c); ZERO_IF_NAN(y, c);                          \
+                redo = 1;                                                      \
+            }                                                                  \
+            if (redo) {                                                        \
+                real = (type)__builtin_inff() * (a * x - b * y);               \
+                imag = (type)__builtin_inff() * (a * y + b * x);               \
+            }                                                                  \
+        }                                                                      \
+        return __builtin_complex(real, imag);                                  \
+    }                                                                          \
+    type _Complex __div##mode##3(type a, type b, type x, type y) {             \
+        /* Scale the divisor to near 1, so that its square is exact enough. */ \
+        type size = __builtin_fabs##c(x), other = __builtin_fabs##c(y);        \
+        if (__builtin_isnan(size) || other > size) size = other;               \
+        int by = 0;                                                            \
+        if (__builtin_isfinite(size) && size != 0) {                           \
+            by = -exponent_##suffix(size);                                     \
+            x = scale_##suffix(x, by); y = scale_##suffix(y, by);              \
+        }                                                                      \
+        type square = x * x + y * y;                                           \
+        type real = scale_##suffix((a * x + b * y) / square, by);              \
+        type imag = scale_##suffix((b * x - a * y) / square, by);              \
+        if (__builtin_isnan(real) && __builtin_isnan(imag)) {                  \
+            if (square == 0 && (!__builtin_isnan(a) || !__builtin_isnan(b))) { \
+                type infinity = __builtin_copysign##c((type)__builtin_inff(), x); \
+                real = infinity * a; imag = infinity * b;                      \
+            } else if ((__builtin_isinf(a) || __builtin_isinf(b)) &&           \
+                       __builtin_isfinite(x) && __builtin_isfinite(y)) {       \
+                a = UNIT_IF_INF(a, c); b = UNIT_IF_INF(b, c);                  \
+                real = (type)__builtin_inff() * (a * x + b * y);               \
+                imag = (type)__builtin_inff() * (b * x - a * y);               \
+            } else if (__builtin_isinf(size) && __builtin_isfinite(a) &&       \
+                       __builtin_isfinite(b)) {                                \
+                x = UNIT_IF_INF(x, c); y = UNIT_IF_INF(y, c);                  \
+                real = 0 * (a * x + b * y); imag = 0 * (b * x - a * y);        \
+            }                                                                  \
+        }                                                                      \
+        return __builtin_complex(real, imag);                                  \
+    }
+COMPLEX(float, f, f, sc)
+COMPLEX(double, d, , dc)
+COMPLEX(long double, t, l, tc)
+#undef COMPLEX
+#undef UNIT_IF_INF
+#undef ZERO_IF_NAN
+
+/* ===== __int128 to and from floating point, checked multiply and powi =====
+ *
+ * The same results as LLVM compiler-rt's: conversion to floating point rounds
+ * to nearest, ties to even; conversion to an integer truncates, and a value
+ * out of range gives the nearest integer the type has. `digits` counts the
+ * leading 1 that the format does not store.
+ */
+#define INT128_CONVERSIONS(type, bits, digits, bias, s)                        \
+    static type float_u128_##s(unsigned __int128 a, int negative) {            \
+        union { bits u; type f; } r;                                           \
+        if (!a) return 0;                                                      \
+        uint64_t high = (uint64_t)(a >> 64);                                   \
+        int exponent = high ? 127 - __builtin_clzll(high) : 63 - __builtin_clzll((uint64_t)a); \
+        int extra = exponent + 1 - (digits);                                   \
+        if (extra > 0) {                                                       \
+            unsigned __int128 rest = a << (128 - extra), half = (unsigned __int128)1 << 127; \
+            a >>= extra;                                                       \
+            a += rest > half || (rest == half && (a & 1));                     \
+        } else {                                                               \
+            a <<= -extra;                                                      \
+        }                                                                      \
+        /* Adding the leading 1, or a carry past it, raises the exponent. */   \
+        r.u = ((bits)(exponent + (bias) - 1) << ((digits) - 1)) + (bits)a;     \
+        return negative ? -r.f : r.f;                                          \
+    }                                                                          \
+    type __floatunti##s(unsigned __int128 a) { return float_u128_##s(a, 0); }  \
+    type __floatti##s(__int128 a) {                                            \
+        return float_u128_##s(a < 0 ? -(unsigned __int128)a : (unsigned __int128)a, a < 0); \
+    }                                                                          \
+    /* The magnitude of a, or all ones when it needs more than 128 bits. */    \
+    static unsigned __int128 fix_##s(type a, int *negative) {                  \
+        union { type f; bits u; } r = { a };                                   \
+        const bits one = (bits)1 << ((digits) - 1);                            \
+        *negative = (int)(r.u >> (sizeof(bits) * 8 - 1));                      \
+        r.u &= ~((bits)1 << (sizeof(bits) * 8 - 1));                           \
+        int exponent = (int)(r.u >> ((digits) - 1)) - (bias);                  \
+        if (exponent < 0) return 0;                                            \
+        if (exponent >= 128) return ~(unsigned __int128)0;                     \
+        unsigned __int128 value = (r.u & (one - 1)) | one;                     \
+        int shift = exponent - ((digits) - 1);                                 \
+        return shift < 0 ? value >> -shift : value << shift;                   \
+    }                                                                          \
+    unsigned __int128 __fixuns##s##ti(type a) {                                \
+        int negative;                                                          \
+        unsigned __int128 value = fix_##s(a, &negative);                       \
+        return negative ? 0 : value;                                           \
+    }                                                                          \
+    __int128 __fix##s##ti(type a) {                                            \
+        int negative;                                                          \
+        unsigned __int128 value = fix_##s(a, &negative), limit = (unsigned __int128)1 << 127; \
+        if (value >= limit) value = limit - !negative;                         \
+        return (__int128)(negative ? -value : value);                          \
+    }
+INT128_CONVERSIONS(float, uint32_t, 24, 127, sf)
+INT128_CONVERSIONS(double, uint64_t, 53, 1023, df)
+INT128_CONVERSIONS(fp128, unsigned __int128, 113, 16383, tf)
+#undef INT128_CONVERSIONS
+
+__int128 __muloti4(__int128 a, __int128 b, int *overflow) {
+    unsigned __int128 x = a < 0 ? -(unsigned __int128)a : (unsigned __int128)a;
+    unsigned __int128 y = b < 0 ? -(unsigned __int128)b : (unsigned __int128)b;
+    unsigned __int128 limit = ((unsigned __int128)1 << 127) - ((a < 0) == (b < 0));
+    *overflow = x && y > limit / x;
+    return (__int128)((unsigned __int128)a * (unsigned __int128)b);
+}
+
+/* __builtin_powi(a, b): a multiplied by itself b times. */
+#define POWI(type, name)                                                       \
+    type name(type a, int b) {                                                 \
+        type result = 1;                                                       \
+        for (int n = b;; a *= a) {                                             \
+            if (n & 1) result *= a;                                            \
+            n /= 2;                                                            \
+            if (!n) break;                                                     \
+        }                                                                      \
+        return b < 0 ? 1 / result : result;                                    \
+    }
+POWI(float, __powisf2)
+POWI(double, __powidf2)
+POWI(fp128, __powitf2)
+#undef POWI
+
 #ifdef __cplusplus
 }
 #endif
