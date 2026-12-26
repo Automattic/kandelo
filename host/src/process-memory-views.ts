@@ -160,8 +160,9 @@ class VirtualCapturedProcessRead implements CapturedProcessRead {
   findZero(address: number, length: number): number {
     range(address, length, this.byteLength);
     if (length === 0) { this.source.readBytes(address, 0); return -1; }
-    for (let at = 0; at < length;) {
-      const size = Math.min(length - at, 65536 - (address + at) % 65536);
+    // Most strings are short, and each look copies the bytes, so start small.
+    for (let at = 0, look = 64; at < length; look *= 2) {
+      const size = Math.min(length - at, look, 65536 - (address + at) % 65536);
       const nul = this.source.readBytes(address + at, size).indexOf(0);
       if (nul >= 0) return at + nul;
       at += size;

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
 import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, fillProcessBytes, borrowOrCopyProcessBytes } from '../src/process-memory-views';
 import { ForkModuleStateArena, ForkModuleStateRecordKind } from '../src/fork-module-state';
@@ -41,6 +41,18 @@ describe('explicit process views and copies', () => {
     expect(() => captured.readBytes(0, 1)).toThrow(ProcessAddressFault);
     expect(() => captured.dataView(0, 1)).toThrow(ProcessAddressFault);
     expect(() => captured.findZero(0, 1)).toThrow(ProcessAddressFault);
+  });
+  it('copies about as much of a virtual C string as it is long', () => {
+    const { group } = fixture(), read = vi.spyOn(group, 'readBytes');
+    group.fillBytes(0, 2 * P, 91);
+    for (const [address, length] of [[8, 25], [100, 63], [100, 64], [P - 10, 3000], [P - 1, 1]]) {
+      group.writeBytes(address! + length!, new Uint8Array([0]));
+      read.mockClear();
+      expect(captureProcessRead(group).findZero(address!, 4096)).toBe(length);
+      expect(read.mock.results.reduce((all, { value }) => all + value.length, 0)).toBeLessThan(2 * length! + 128);
+      group.writeBytes(address! + length!, new Uint8Array([91]));
+    }
+    expect(captureProcessRead(group).findZero(5, 4096)).toBe(-1);
   });
   it('stops virtual C-string reads at NUL without probing the next inaccessible page', () => {
     const { group, words, pte } = fixture(), captured = captureProcessRead(group);
