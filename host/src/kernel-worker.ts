@@ -357,6 +357,7 @@ import {
 } from "./audio/pcm-transport";
 
 import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDatagram } from "./types";
+import type { RealtimeClockBinding } from "./vfs/time";
 
 // WHY: kernel exports can synchronously reach hostile host hooks. Capture the
 // mutable intrinsics used by the split scoped/detached entry protocol before
@@ -31385,7 +31386,11 @@ export class CentralizedKernelWorker {
     return {
       ...preparation, pid, tid, owner,
       lifeLock: `kandelo-worker-life:${this.#directLifeLockScope}:${owner}`,
-      clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
+      clock: {
+        timeOrigin: performance.timeOrigin,
+        realtime: this.getWorkerRealtimeClock(),
+        realtimeMinusMonotonicNs: real - mono,
+      },
     };
   }
 
@@ -35251,7 +35256,13 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
    * supervisor watches it (host/src/worker-life-lock.ts).
    */
   lifeLock: string;
-  clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
+  clock: {
+    timeOrigin: number;
+    /** The shared realtime clock; absent when the host supplies its own time. */
+    realtime?: RealtimeClockBinding;
+    /** Used without `realtime`: realtime minus monotonic when attached. */
+    realtimeMinusMonotonicNs: bigint;
+  };
 }
 
 /** Control-arm spin budget before arming waitAsync (0 = off). */
