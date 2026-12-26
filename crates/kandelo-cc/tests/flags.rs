@@ -358,10 +358,10 @@ fn every_compile_gets_unix_default_visibility() {
 #[test]
 fn sonames_and_run_paths_count_where_they_mean_something() {
     let names = ["-Wl,-soname,liba.so.1", "-Wl,-rpath,/opt/lib", "-Wl,-rpath-link,/build", "a.c"];
-    // A program has a run path and a library a name.
+    // Programs and libraries have run paths, and only a library has a name.
     assert_eq!(filtered(&names), ["-Wl,-rpath,/opt/lib", "a.c"]);
     let with = |first: &[&str]| filtered(&[first, &names].concat());
-    assert_eq!(with(&["-shared"]), ["-shared", "-Wl,-soname,liba.so.1", "a.c"]);
+    assert_eq!(with(&["-shared"]), ["-shared", "-Wl,-soname,liba.so.1", "-Wl,-rpath,/opt/lib", "a.c"]);
     // zlib's own spelling: one argument, and libc named for the library.
     let zlib = ["-shared", "-Wl,-soname,libz.so.1,--version-script,zlib.map,--gc-sections", "a.o", "-lc"];
     assert_eq!(filtered(&zlib), ["-shared", "-Wl,-soname,libz.so.1,--gc-sections", "a.o"]);

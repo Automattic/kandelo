@@ -404,10 +404,10 @@ libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`.
 
-A program takes its run path from `-Wl,-rpath`. It needs no `-fPIC` to use a
-library's variables and the addresses of its functions, except the variables of
-a library built with `-fkandelo-shared-libraries`; the linker then names the
-symbol. As on ELF systems, a program without `-fPIC` holds its own copy of a
+A program or library takes its run path from `-Wl,-rpath`. A program needs no
+`-fPIC` to use a library's variables and the addresses of its functions, except
+the variables of a library built with `-fkandelo-shared-libraries`; the linker
+then names the symbol. As on ELF systems, a program without `-fPIC` holds its own copy of a
 library variable it uses, which the library uses too. If a later version of the
 library makes the variable larger, link the program again.
 
@@ -423,10 +423,12 @@ has hints.
 libraries' constructors with dependencies first, and the program's after
 them. The C++ runtime is ready before any of them. libc looks for a library in
 `LD_LIBRARY_PATH` (not for set-ID programs), the program's run path, `/lib`,
-`/usr/local/lib` and `/usr/lib`. In a run path, `$ORIGIN` means the directory
-that holds the program, as on Linux and the BSDs (not for set-ID programs). It
-first looks for a library's own dependencies beside that library. If a library
-or symbol is missing, the program prints the reason and exits with status 127:
+`/usr/local/lib` and `/usr/lib`. It first looks for a library's own
+dependencies beside that library, and searches that library's run path, then
+the run path of the one that needed it and so on, before the program's. In a
+run path, `$ORIGIN` means the directory that holds the program or library, as
+on Linux and the BSDs (not for set-ID programs). If a library or symbol is
+missing, the program prints the reason and exits with status 127:
 
 ```
 main: error while loading shared libraries: symbol not found: greet
@@ -2243,9 +2245,9 @@ package is in `/usr/lib/meson`, outside Python's own tree, and
 the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
 applies only to system names starting with `wasm`. `library()` builds a shared
-library, which programs of the project are linked against, and `meson install` gives them the `install_rpath` the project asks
-for (a package patch teaches Meson the Wasm format). `shared_module()` builds a
-side module that `dlopen()` loads, and an executable's
+library, which programs of the project are linked against, and `meson install`
+gives both the `install_rpath` the project asks for (a package patch teaches
+Meson the Wasm format). `shared_module()` builds a side module that `dlopen()` loads, and an executable's
 `export_dynamic: true` exports its symbols to it. Kandelo reports one
 online processor, so Ninja runs two jobs and `meson test` one test at a
 time unless told otherwise. `packages/registry/meson/README.md` and

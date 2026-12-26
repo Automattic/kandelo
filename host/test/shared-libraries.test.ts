@@ -95,6 +95,20 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       .toBe(127);
   });
 
+  it.skipIf(!ready)("finds what a library needs through the library's own run path", { timeout: 60_000 }, async () => {
+    const place = (top: string) => ({
+      "/bin/program-c": join(out, "program-c.wasm"),
+      "/opt/top/libtop.so.1": join(out, top),
+      "/opt/lib/libbase.so.1": join(out, "libbase.so.1"),
+    });
+    const run = () => machine.run("/bin/program-c", ["program-c"], ["LD_LIBRARY_PATH=/opt/top"]);
+    await boot(place("run-path/libtop.so.1"));
+    expect((await run()).stdout).toContain("program-c compute=40\n");
+    await machine.destroy();
+    await boot(place("libtop.so.1"));
+    expect((await run()).stdout).toBe("dlopen: library not found in the library search path: libbase.so.1\n");
+  });
+
   it.skipIf(!ready)("gives an ordinary program a library's variables and function addresses", { timeout: 60_000 }, async () => {
     await boot({
       "/bin/program-plain": join(out, "program-plain.wasm"),

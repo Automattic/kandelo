@@ -1152,16 +1152,18 @@ These PHP needs are well-handled by the current kernel:
   arbitrary side modules.
   A `dlopen` name without a slash is searched for as musl's loader does:
   `LD_LIBRARY_PATH` (ignored in a set-user-ID or set-group-ID process),
-  the program's run path, where `$ORIGIN` is the program's directory (not in
-  such a process), then `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file
-  wins, and a directory where it is missing, not a directory or not
-  searchable is skipped (`libc/glue/dlopen.c`). Not read: musl's
-  `/etc/ld-musl-<arch>.path`, and a loading module's rpath (Wasm side
-  modules carry none). Covered by `host/test/dlopen-e2e.test.ts`. Before
-  slice 7 round 5b the name was opened relative to the working directory.
-  A side module's own `DT_NEEDED` dependencies use a different search: the
-  needing module's directory, then `/lib`, `/usr/lib` and `/usr/local/lib`
-  (`load_needed` in the same file).
+  the run paths of the library that needs it, of the one that needed that
+  library and so on, and of the program, then
+  `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file wins, and a directory where it is missing, not a directory or not
+  searchable is skipped (`libc/glue/dlopen.c`). In a run path, `$ORIGIN` is the
+  directory of the file that has it (not in a set-ID process). As in musl, a
+  `dlopen` call uses the program's run path, not that of the library that
+  makes the call. Not read: musl's `/etc/ld-musl-<arch>.path`. Covered by
+  `host/test/dlopen-e2e.test.ts` and `host/test/shared-libraries.test.ts`.
+  Before slice 7 round 5b the name was opened relative to the working
+  directory.
+  A side module's own `DT_NEEDED` dependencies are first looked for in the
+  needing module's directory (`load_needed` in the same file).
   Loader-owned VFS/mapping completions leave caught signals pending, and libc
   performs an ordinary signal-delivery checkpoint after each staged import
   returns and after `dlclose`. RTLD_NEXT lookup is not currently supported.

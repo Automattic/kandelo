@@ -6,7 +6,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SRC/../../../.." && pwd)"
 OUT="$1"
-mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible"
+mkdir -p "$OUT/link" "$OUT/static" "$OUT/incompatible" "$OUT/run-path"
 STATIC_CC=${KANDELO_FIXTURE_ARCH:-wasm32}posix-cc
 # Not named CC: the dev shell exports that, and cargo below would use it.
 LIBRARY_CC="$STATIC_CC -fkandelo-shared-libraries -O2"
@@ -28,6 +28,8 @@ program() { # output, compiler arguments...
 # A later libbase that dropped a function its users still need.
 library base "$OUT/incompatible" -Dbase_sum=base_sum_v2
 library base "$OUT"
+# A libtop with a run path of its own, in two options as build tools give it.
+library top "$OUT/run-path" -L"$OUT/link" -lbase -Wl,-rpath,/none -Wl,-rpath,'/none:$ORIGIN/../lib'
 library top "$OUT" -L"$OUT/link" -lbase
 program "$OUT/program-a" $PROGRAM_CC "$SRC/program-a.c" -L"$OUT/link" -ltop -lbase
 program "$OUT/program-b" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase
