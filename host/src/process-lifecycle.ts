@@ -27,18 +27,12 @@ import type { PersistentImageReadBinding } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
-import { formatHostErrorDiagnostic, type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
+import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
-import type { KernelThreadSlot } from "./thread-slots";
-import {
-  VforkAddressSpaceBusyError,
-  type VforkExactCompletionReason,
-  type VforkLifetimeCoordinator,
-} from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
-import { isCurrentProcessGeneration, type CentralizedKernelWorker } from "./kernel-worker";
-import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
+import type { CentralizedKernelWorker } from "./kernel-worker";
+import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
@@ -55,13 +49,6 @@ export interface ProcessGenerationOwnership {
   memoryLease: ProcessMemoryLease;
 }
 
-/** A slot in the parent's memory, borrowed until exact vfork exec/exit teardown. */
-export interface VforkWorkspaceOwnership {
-  readonly parentPid: number;
-  readonly slot: KernelThreadSlot;
-  released: boolean;
-}
-
 /**
  * The part of each entry's `ProcessInfo` this module actually reads.
  *
@@ -71,7 +58,6 @@ export interface VforkWorkspaceOwnership {
 export interface ProcessLifecycleInfo extends ProcessGenerationOwnership {
   channelOffset: number;
   ptrWidth: 4 | 8;
-  vforkWorkspace?: VforkWorkspaceOwnership;
 }
 
 /** The narrow slice of a host's outbound message union this module posts. */
@@ -91,15 +77,7 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
   /** Whether `traceVforkMechanism` should emit. Read per call, not cached. */
   isVforkMechanismTraceEnabled(): boolean;
 
-  readonly vforkLifetimes: VforkLifetimeCoordinator<Info>;
   readonly vmInterruptTimers: VmInterruptTimerManager<Info>;
-
-  /** Read on every use: a host creates the kernel after this record. */
-  kernel(): Pick<
-    CentralizedKernelWorker, "takeVforkSlot" | "giveBackThreadSlot" | "isExecHandoffActive"
-  >;
-  /** The images that run now, by pid. */
-  readonly processes: ReadonlyMap<number, Info>;
 
   /** Owner registry for the fork host-import protocol, keyed by worker. */
   readonly forkHostImportsByWorker: WeakMap<object, ForkHostImportOwnerWorker>;
@@ -195,71 +173,6 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.vmInterruptTimers.handleRequest(pid, process, msg);
   }
 
-  /** Borrow a slot in the parent's memory for its vfork child. */
-  async function borrowVforkWorkspace(parentPid: number, parent: Info): Promise<VforkWorkspaceOwnership> {
-    let slot: KernelThreadSlot | undefined;
-    try {
-      const state = await retryKernelEntryResultForGeneration(
-        () => isCurrentProcessGeneration(host.processes, parentPid, parent, parent.memory,
-          host.kernel().isExecHandoffActive(parentPid)),
-        () => host.kernel().takeVforkSlot(parentPid),
-      );
-      if (state.status === "stale") throw new Error("the parent runs another program now");
-      slot = state.value;
-      return { parentPid, slot, released: false };
-    } catch (error) {
-      if (slot) host.kernel().giveBackThreadSlot(parentPid, slot.id);
-      throw new VforkAddressSpaceBusyError(
-        `vfork control workspace is unavailable: ${formatHostErrorDiagnostic(error)}`,
-      );
-    }
-  }
-
-  /** Give a borrowed vfork slot back to the parent's image, once. */
-  function returnVforkWorkspace(workspace: VforkWorkspaceOwnership): void {
-    if (workspace.released) return;
-    workspace.released = true;
-    host.kernel().giveBackThreadSlot(workspace.parentPid, workspace.slot.id);
-  }
-
-
-  /**
-   * Close out a vfork child's generation.
-   *
-   * `exact` says whether the caller holds a real quiescence fence for the
-   * child. Without one the address space must stay contained rather than be
-   * handed back, because the borrowed backing is the *parent's*.
-   */
-  function completeVforkGenerationTeardown(
-    info: Info,
-    exact: boolean,
-    reason: VforkExactCompletionReason,
-    cause?: unknown,
-  ): void {
-    const phase = host.vforkLifetimes.phaseForChild(info);
-    if (phase === undefined) return;
-    if (!exact) {
-      host.vforkLifetimes.requireAddressSpaceContainment(
-        info,
-        cause ?? new Error("vfork child teardown lacked an exact quiescence fence"),
-      );
-      return;
-    }
-    traceVforkMechanism(
-      "exact_teardown",
-      `child_channel=${info.channelOffset} reason=${reason}`,
-    );
-    if (info.vforkWorkspace) returnVforkWorkspace(info.vforkWorkspace);
-    if (phase === "starting") {
-      host.vforkLifetimes.completeWithoutBorrow(
-        info,
-        reason === "exit" ? "exit" : "signal",
-      );
-    } else {
-      host.vforkLifetimes.completeAfterExactTeardown(info, reason);
-    }
-  }
-
   function bindForkHostImports(
     worker: object,
     owner: ForkHostImportOwnerWorker,
@@ -285,11 +198,8 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
 
   return {
     bindForkHostImports,
-    completeVforkGenerationTeardown,
     dispatchForkHostImport,
     handleVmInterruptTimer,
-    borrowVforkWorkspace,
-    returnVforkWorkspace,
     reportHostDiagnostic,
     respond,
     respondError,

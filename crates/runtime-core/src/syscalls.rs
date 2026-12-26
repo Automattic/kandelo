@@ -12675,6 +12675,10 @@ fn mmap_region_for_ofd(
             if proc.fb_binding.is_some() {
                 return Err(Errno::EINVAL);
             }
+            // The display would go on reading the memory of its parent.
+            if proc.vfork_child {
+                return Err(Errno::EAGAIN);
+            }
             let fb = crate::framebuffer::geometry();
             if len != fb.smem_len() as usize {
                 return Err(Errno::EINVAL);
@@ -36336,6 +36340,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fork_child_does_not_hold_the_process_locks_of_its_parent() {
+        use wasm_posix_shared::fcntl_cmd::F_SETLK;
+        let mut parent = Process::new(86);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut parent, &mut host, b"/etc/mtab", O_RDONLY, 0).unwrap();
+        let mut locks = AdvisoryLockManager::new();
+        let mut flock = WasmFlock {
+            l_type: F_RDLCK as i16, l_whence: SEEK_SET as i16, _pad1: 0, l_start: 0, l_len: 0, l_pid: 0, _pad2: 0,
+        };
+        sys_fcntl_lock(&mut parent, &mut locks, fd, F_SETLK, &mut flock, &mut host).unwrap();
+
+        let mut fork_state = vec![0u8; 64 * 1024];
+        let written = crate::fork::serialize_fork_state(&parent, &mut fork_state).unwrap();
+        let mut child = Process::new_empty_for_test(87);
+        crate::fork::deserialize_allocated_fork_state(&fork_state[..written], &mut child).unwrap();
+        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child).unwrap();
+
+        // Closing any descriptor of a file drops the locks its process has on
+        // it, and the child has none.
+        sys_close_with_locks(&mut child, &mut locks, &mut host, fd).unwrap();
+        assert_eq!(locks.len(), 1);
+        sys_close_with_locks(&mut parent, &mut locks, &mut host, fd).unwrap();
+        assert!(locks.is_empty());
+    }
+
+    #[test]
     fn synthetic_regular_ofd_lock_survives_fork_until_final_close() {
         let mut parent = Process::new(86);
         let mut host = MockHostIO::new();
@@ -55743,6 +55773,22 @@ impl HostIO for RelSymlinkMock {
         // No host call when validation fails.
         assert!(host.bind_framebuffer_calls.is_empty());
 
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn a_vfork_child_cannot_show_its_parents_memory() {
+        use wasm_posix_shared::flags::O_RDWR;
+        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_WRITE};
+        let _device = crate::framebuffer::lock_device_for_test();
+
+        let mut proc = Process::new(1);
+        proc.vfork_child = true;
+        let mut host = TrackingHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/dev/fb0", O_RDWR, 0).unwrap();
+        let len = 640 * 400 * 4;
+        assert_eq!(sys_mmap(&mut proc, &mut host, 0, len, PROT_WRITE, MAP_SHARED, fd, 0), Err(Errno::EAGAIN));
+        assert!(host.bind_framebuffer_calls.is_empty());
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
 

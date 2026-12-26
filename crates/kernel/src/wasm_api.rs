@@ -3820,28 +3820,6 @@ fn put_thread_slot(slot: &crate::thread_slots::ThreadSlot, out: &mut [u8]) {
     }
 }
 
-/// Hand out a slot of `pid`'s memory for its `vfork` child and write it to
-/// `out`. `-ENOMEM`: no room.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_take_vfork_slot(pid: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
-    const LENGTH: u32 = wasm_posix_shared::thread_slot_contract::RECORD_BYTES;
-    if out_ptr.is_null() || out_len < LENGTH {
-        return -(Errno::EFAULT as i32);
-    }
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    let slot_use = crate::thread_slots::SlotUse::VforkChild;
-    match crate::thread_slots::take_ready(proc, &mut WasmHostIO, slot_use, 0) {
-        Ok(slot) => {
-            put_thread_slot(&slot, unsafe { core::slice::from_raw_parts_mut(out_ptr, LENGTH as usize) });
-            0
-        }
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
 /// thread's Worker (`thread_create`). Writes what the host needs to start
 /// that Worker to `out` (`thread_slot_contract`).
@@ -3896,21 +3874,6 @@ pub extern "C" fn kernel_give_back_thread_slot(pid: u32, slot: u32) -> i32 {
     match proc.thread_slots.give_back(slot) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
-    }
-}
-
-/// Reserve a host-owned dynamic control range at an exact address.
-/// Used by fork-from-pthread children to retain only the calling thread's
-/// copied TLS/fork-save/channel slot. Returns the byte address on success,
-/// or MAP_FAILED if the pid is missing or the range collides with guest
-/// brk/mmap state.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_reserve_host_region_at(pid: u32, addr: usize, len: usize) -> usize {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.reserve_host_region_at(addr, len)
-    } else {
-        wasm_posix_shared::mmap::MAP_FAILED
     }
 }
 
@@ -4145,52 +4108,6 @@ pub extern "C" fn kernel_reap_process(pid: u32) -> i32 {
     reap_process_and_cleanup(pid)
 }
 
-/// Fork a process in the process table on behalf of a validated parent task.
-/// Clones parent's Process state under a kernel-allocated child pid and
-/// preserves the calling task's signal mask in the child.
-///
-/// Both modes inherit the same kernel-owned process state. The distinction is
-/// carried explicitly because the host memory/lifetime transaction differs:
-/// ordinary fork owns a memory clone, while genuine vfork will borrow the
-/// parent's memory and suspend only its calling thread until exec or exit.
-/// Returns the child pid on success, negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_process(parent_pid: u32, caller_tid: u32, mode: u32) -> i32 {
-    let Some(mode) = wasm_posix_shared::fork_contract::Mode::from_u32(mode) else {
-        return -(Errno::EINVAL as i32);
-    };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    // Grouped images must report their paused logical growth through the
-    // dedicated receipt-bound export before their MM can be snapshotted.
-    match table.process_memory_group(parent_pid) {
-        Ok(Some(_)) => {
-            if !table.get(parent_pid).is_some_and(|proc| proc.is_live_explicit_tid(caller_tid)) {
-                return -(Errno::ESRCH as i32);
-            }
-            return -(Errno::EOPNOTSUPP as i32);
-        },
-        Ok(None) => {},
-        Err(error) => return -(error as i32),
-    }
-    match table.fork_process_for_caller_with_mode(parent_pid, caller_tid, mode) {
-        Ok(child_pid) => {
-            // Only memory-group processes map BOs (`refuse_ordinary_dumb`),
-            // and this export refuses a grouped parent above, so
-            // an ordinary child inherits no BO mapping to bind.
-            debug_assert!(table.get(child_pid).is_some_and(|child| child.dri_bindings.is_empty()));
-            child_pid as i32
-        },
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Return the positive guest errno for two host observations about a failed
-/// ordinary fork launch. The host calls this after releasing the child.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_launch_errno(resource_busy: u32, worker_startup_failed: u32) -> i32 {
-    runtime_core::fork::launch_errno(resource_busy != 0, worker_startup_failed != 0) as i32
-}
-
 /// Returns the per-process fork counter (parent side, incremented on
 /// successful fork). Used by the non-forking spawn test suite as a
 /// regression guardrail. Returns `u64::MAX` as a sentinel if the pid
@@ -4202,20 +4119,6 @@ pub extern "C" fn kernel_get_fork_count(pid: u32) -> u64 {
     match table.get(pid) {
         Some(proc) => proc.fork_count(),
         None => u64::MAX,
-    }
-}
-
-/// Clear the fork_child flag for a process.
-/// Called by the host after returning 0 to a fork child's SYS_FORK call.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clear_fork_child(pid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get_mut(pid) {
-        Some(proc) => {
-            proc.fork_child = false;
-            0
-        }
-        None => -(Errno::ESRCH as i32),
     }
 }
 

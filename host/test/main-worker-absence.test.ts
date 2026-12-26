@@ -29,7 +29,6 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
   const admit = h.runtime.observations.admit.bind(h.runtime.observations);
   h.runtime.observations.admit = (pid, info, id) => { generation = info; return admit(pid, info, id); };
   const pending = vfork ? h.vfork() : h.fork();
-  void pending.catch(() => {});
   await h.startAsked;
   const mock = h.workers.at(-1)?.handle;
   if (mode === "started" && mock instanceof MockWorkerHandle) {
@@ -64,7 +63,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       it(`${vfork ? "vfork" : "fork"} attempted factory failure cannot prove absence or ACK`, async () => {
         const r = await mainLaunch(host, width, vfork, "constructor-failure");
         try {
-          if (vfork) await r.pending; else await expect(r.pending).rejects.toThrow("factory entered and failed");
+          expect(await r.pending).toBe(vfork ? "contained" : 11);
           expect(r.createWorker).toHaveBeenCalledOnce();
           expect(r.generation.workerQuiescence.settled).toBe(false);
           expect(r.generation.execRetirement.settled).toBe(false);
@@ -76,7 +75,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
     it("fork stale-before-start seals exact absence, not a message ACK", async () => {
       const r = await mainLaunch(host, width, false, "stale");
       try {
-        await expect(r.pending).rejects.toThrow("changed generation");
+        expect(await r.pending).toBe(12);
         expect(r.createWorker).not.toHaveBeenCalled();
         expect(r.generation.workerQuiescence.settled).toBe(false);
         expect(r.generation.workerAbsence?.proven).toBe(true);
@@ -88,7 +87,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       const r = await mainLaunch(host, width, vfork, "deferred");
       try {
         r.cancel();
-        if (vfork) await r.pending; else await expect(r.pending).rejects.toThrow("cancelled");
+        expect(await r.pending).toBe(12);
         expect(r.createWorker).not.toHaveBeenCalled();
         expect(r.generation.workerAbsence?.proven).toBe(true);
         expect(r.generation.workerQuiescence.settled).toBe(false);
@@ -115,7 +114,7 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         const replacement: any = {memory: new WebAssembly.Memory({initial: 1}), worker: new MockWorkerHandle(),
           workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence()};
         r.processes.set(CHILD, replacement); r.cancel();
-        await expect(r.pending).rejects.toThrow("cancelled");
+        expect(await r.pending).toBe(12);
         expect(r.processes.get(CHILD)).toBe(replacement);
         expect(replacement.workerQuiescence.settled).toBe(false);
         expect(replacement.execRetirement.settled).toBe(false);

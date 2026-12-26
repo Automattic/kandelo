@@ -4636,3 +4636,26 @@ are gone, because the kernel does all of it: `kernel_exec_request_begin`,
 `kernel_exec_commit` and `kernel_initial_exec_commit`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 91
+
+The kernel runs `fork` and `vfork` in the same way.
+`kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes)` returns
+the wait of the caller, which ends with the child's pid. The last two arguments
+are what a `vfork` child needs in its parent's memory, as the parent measured it.
+
+After `CHILD` comes the new effect `FORK` with the mode in `a`.
+`kernel_fork_launch(program, out, len)` writes the details
+(`fork_launch_contract`): where the caller saved its stack, the start routine and
+argument of the thread that forked, if it was not the main one, and the slot a
+`vfork` child works in. The host answers with `PREPARED` once the child's Worker
+stands where its parent forked. `START` lets it go on. After a `vfork`, the host
+reports the new fact `RETURNED` when the child has execed or ended, or `a` 0 if
+nobody can tell whether it still uses the memory. The effect `CONTAIN` then ends
+both processes.
+
+These are gone: `kernel_fork_process`, `kernel_fork_launch_errno`,
+`kernel_clear_fork_child`, `kernel_take_vfork_slot` and
+`kernel_reserve_host_region_at`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

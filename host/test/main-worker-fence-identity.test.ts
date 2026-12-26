@@ -28,7 +28,7 @@ function listenerControl(ptrWidth: 4 | 8) {
       hasEnded: image => ended.has(image),
       async failed(pid, image, _cause, status) { finalizations(pid, status, image.worker); },
     },
-    observations, vforkPhase: () => undefined, traceVfork: unexpected,
+    observations, traceVfork: unexpected,
     handleVmInterruptTimer: (message, pid, image) => timerDispatches(pid, image, message),
     dispatchForkHostImport: unexpected, reportDiagnostic: diagnostics,
   });

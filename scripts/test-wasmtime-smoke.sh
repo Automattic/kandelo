@@ -14,12 +14,14 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
 wasm32posix-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
+wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
+scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -73,3 +75,11 @@ if [ "$(cat "$work/stdout")" != spawned ]; then
     exit 1
 fi
 echo "Wasmtime guest spawned programs and waited for them"
+"$runner" image "$work/spawn.kandelo-disk" "$work/fork.wasm"
+"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/fork.wasm" -- fork > "$work/stdout"
+if [ "$(cat "$work/stdout")" != FORK_PASS ]; then
+    echo "Wasmtime guest could not fork" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest forked, vforked and went on in every child"

@@ -33,7 +33,13 @@ export class ProcessMemoryCreatorGate {
    * Run one admitted creator and release its admission on every terminal path.
    */
   run<T>(operation: string, creator: () => T | PromiseLike<T>): Promise<T> {
-    return this.runUntilCommitted(operation, () => creator());
+    let admission: { release: () => void };
+    try {
+      admission = this.acquire(operation);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return (async () => creator())().finally(admission.release);
   }
 
   assertOpen(operation: string): void {
@@ -67,43 +73,6 @@ export class ProcessMemoryCreatorGate {
         this.releaseCreator();
       },
     };
-  }
-
-  /**
-   * Admit a creator whose semantic completion can outlive its installation.
-   *
-   * `commit()` releases destroy admission once the exact generation and all
-   * of its ownership handles are published in the host process registry. The
-   * returned operation may remain pending afterward. This is required for
-   * vfork: its onFork promise parks the caller until child exec/_exit, but a
-   * terminal host destroy must be able to sweep that already-visible child
-   * instead of waiting for the parked syscall first.
-   *
-   * If the creator fails or completes before commit, its terminal path releases
-   * admission. Calling commit more than once is harmless so a common finally
-   * path cannot double-release the gate.
-   */
-  runUntilCommitted<T>(
-    operation: string,
-    creator: (commit: () => void) => T | PromiseLike<T>,
-  ): Promise<T> {
-    let admission: { release: () => void };
-    try {
-      admission = this.acquire(operation);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    const commit = admission.release;
-    let result: T | PromiseLike<T>;
-    try {
-      result = creator(commit);
-    } catch (error) {
-      commit();
-      return Promise.reject(error);
-    }
-    return Promise.resolve(result).finally(() => {
-      commit();
-    });
   }
 
   /**

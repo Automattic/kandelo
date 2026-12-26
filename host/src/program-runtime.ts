@@ -11,12 +11,11 @@ import { spawnFailureMessage } from "./exec-target";
 import { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import { ForkHostImportOwnerRuntime, type ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import { retireForkReplayWorker } from "./fork-replay-gate";
-import { PROCESS_FORK_MODE_VFORK } from "./generated/abi";
 import type { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
-import type { CentralizedKernelWorker, ForkLaunchRequest, CentralizedKernelCallbacks } from "./kernel-worker";
+import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kernel-worker";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { OwnedJobs } from "./owned-jobs";
@@ -32,7 +31,6 @@ import { ProgramLauncher, type LaunchedImage } from "./program-launcher";
 import { programWorkerEvents } from "./program-worker-events";
 import { RootfsSnapshotGate } from "./rootfs-snapshot-gate";
 import { ThreadWorkers, type ThreadWorker } from "./thread-workers";
-import { VforkAddressSpaceBusyError, VforkLifetimeCoordinator } from "./vfork-lifetime";
 import { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { CentralizedThreadInitMessage, CentralizedWorkerInitMessage } from "./worker-protocol";
 import { prepareProcessWorkerAbsence } from "./worker-quiescence";
@@ -113,7 +111,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly creators = new ProcessMemoryCreatorGate();
   /** Keeps programs from starting while the filesystem is copied. */
   readonly snapshotGate = new RootfsSnapshotGate();
-  readonly vforkLifetimes = new VforkLifetimeCoordinator<Image>();
   readonly timers = new VmInterruptTimerManager<Image>((pid) => this.images.get(pid));
   readonly observations: ProcessGenerationObservations;
   readonly lifecycle: ReturnType<typeof createProcessLifecycle<Image>>;
@@ -129,17 +126,14 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
 
   constructor(platform: ProgramPlatform<Image>) {
     this.#platform = platform;
-    const { images, intentionallyTerminated, vforkLifetimes, timers } = this;
+    const { images, intentionallyTerminated, timers } = this;
     const kernel = () => platform.kernel();
     const observations = this.observations = new ProcessGenerationObservations(
       (event) => platform.post({ type: "process_generation_event", event }));
     const lifecycle = this.lifecycle = createProcessLifecycle<Image>({
       post: (message) => platform.post(message),
       isVforkMechanismTraceEnabled: () => platform.tracing(),
-      vforkLifetimes,
       vmInterruptTimers: timers,
-      kernel,
-      processes: images,
       forkHostImportsByWorker: this.#forkHostImportsByWorker,
     });
     const reportDiagnostic = (diagnostic: HostDiagnostic) => lifecycle.reportHostDiagnostic(diagnostic);
@@ -169,14 +163,11 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         this.#withdraw(pid, image);
         this.terminals.delete(pid);
       },
-      onEnded: (pid, image, { exact, reason, retained }) => {
+      onEnded: (_pid, image, { exact, retained }) => {
         if (retained === undefined && image.externrefGeneration) {
           this.#externrefs.releaseGeneration(image.externrefGeneration);
         }
-        if (reason !== undefined) {
-          lifecycle.completeVforkGenerationTeardown(image, exact, reason, retained?.error
-            ?? new Error(`vfork child ${pid} ended without an exact Worker quiescence fence`));
-        }
+        this.#launcher.memoryReturned(image, exact, retained?.error);
       },
       onDetached: (pid) => this.jobs.detached(pid),
       onShutdownProgress: (completed, total, forced) => platform.post({
@@ -208,7 +199,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     const events = programWorkerEvents<Image>({
       ...shared,
       current: (pid) => images.get(pid),
-      vforkPhase: (image) => vforkLifetimes.phaseForChild(image),
       traceVfork: lifecycle.traceVforkMechanism,
       failureContext: platform.failureContext && ((pid) => platform.failureContext!(pid)),
     });
@@ -220,7 +210,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       grouped: () => platform.grouped(),
       programs: this.programs,
       threads: this.threads,
-      vforkLifetimes,
       externrefs: this.#externrefs,
       forkHostImports: this.#forkHostImports,
       timers,
@@ -411,13 +400,12 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    | "onFork" | "onGroupedFork" | "onGroupedClone" | "onLaunch"
+    | "onGroupedFork" | "onGroupedClone" | "onLaunch"
     | "onChildLaunchRolledBack" | "onClone" | "onThreadExit" | "onExit"
   > {
     const { creators } = this;
     const grouped = () => this.#platform.grouped()!;
     return {
-      onFork: (request) => this.#fork(request),
       onGroupedFork: (request) => creators.run("a grouped fork Worker", () => {
         this.#announceChild(request.parentPid, request.childPid);
         return grouped().fork(request);
@@ -445,29 +433,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   #announceChild(parentPid: number, childPid: number): void {
     this.jobs.inherit(parentPid, childPid);
     this.#platform.post({ type: "proc_event", kind: "spawn", pid: childPid, ppid: parentPid });
-  }
-
-  #fork(request: ForkLaunchRequest): Promise<number[]> {
-    const { parentPid, childPid, mode, parentMemory, continuation, borrowedReplay } = request;
-    const { lifecycle } = this;
-    // Announce the child only once it may be made: a terminal refusal has no
-    // child to publish or to report as exited.
-    const announce = () => {
-      this.#announceChild(parentPid, childPid);
-      lifecycle.traceVforkMechanism("dispatch", `mode=${mode} parent=${parentPid} child=${childPid}`);
-    };
-    if (mode === PROCESS_FORK_MODE_VFORK) {
-      return this.creators.runUntilCommitted("a vfork process Worker", (commit) => {
-        announce();
-        if (!borrowedReplay) throw new VforkAddressSpaceBusyError("vfork launch is missing its admitted replay workspace");
-        return this.#launcher.vfork(parentPid, childPid, parentMemory, continuation, borrowedReplay, commit);
-      });
-    }
-    return this.creators.run("a fork process Worker", () => {
-      announce();
-      if (borrowedReplay) throw new Error("ordinary fork cannot borrow replay workspace");
-      return this.#launcher.fork(parentPid, childPid, mode, parentMemory, continuation);
-    });
   }
 
   /** `pid` execed. The kernel has the new argv by now, so whoever lists

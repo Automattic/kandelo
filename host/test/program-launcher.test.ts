@@ -15,9 +15,8 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     await h.startAsked;
     if (kind === "fork") h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
     await launch;
-    expect(h.log.filter((line) => !line.startsWith("inherit") && !line.startsWith("lives?")))
+    expect(h.log.filter((line) => !/^(inherit|active)/.test(line)))
       .toEqual([`register ${CHILD}`, `start? ${CHILD}`, "worker"]);
-    expect(h.log.indexOf(`lives? ${CHILD}`)).toBeLessThan(h.log.indexOf(`register ${CHILD}`));
     expect(h.messages).toEqual([spawned]);
     expect(h.child!.memory).not.toBe(h.parent.memory);
     expect(h.workers[0].init).toMatchObject({ pid: CHILD, memory: h.child!.memory });
@@ -27,6 +26,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
   it("is not started when it ended while its memory was made, and its end is published", async () => {
     const h = await programRuntimeFixture();
     h.answers.lives = false;
+    if (kind === "fork") h.answers.start = "dead";
     const launch = h[kind]();
     // The kernel reports the exit of a child that no image runs as yet.
     h.callbacks.onExit!(CHILD, 137);
@@ -55,7 +55,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     // Nothing of the first is in the way of another child.
     for (const _ of [1, 2]) {
       h.log.length = 0;
-      if (kind === "fork") await expect(h.fork()).rejects.toThrow("changed generation");
+      if (kind === "fork") expect(await h.fork()).toBe(12);
       // The parent has the pid already, so the kernel ends the process.
       else expect([await h.spawn(), h.log.at(-1)]).toEqual([0, `kernel ends ${CHILD}`]);
       expect(h.memories.live.memories).toBe(1);
@@ -67,8 +67,7 @@ describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
     const h = await programRuntimeFixture();
     const inherit = vi.spyOn(h.runtime.jobs, "inherit");
     void h.runtime.creators.closeAndWait();
-    if (kind === "fork") await expect(h.fork()).rejects.toThrow("is being destroyed");
-    else expect(await h.spawn()).toBe(5);
+    expect(await h[kind]()).toBe(kind === "fork" ? 12 : 5);
     if (kind === "fork") expect(inherit).not.toHaveBeenCalled();
     expect(h.messages).toEqual([]);
     expect(h.workers).toEqual([]);
@@ -79,15 +78,17 @@ describe("fork", () => {
   it("returns to the parent only when the child stands where it forked", async () => {
     const h = await programRuntimeFixture();
     let returned = false;
-    const launch = h.fork().then((channels) => { returned = true; return channels; });
+    const launch = h.fork().then((errno) => { returned = true; return errno; });
     await h.startAsked;
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(returned).toBe(false);
     h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
-    expect(await launch).toEqual([h.child!.channelOffset]);
+    expect(await launch).toBe(0);
+    expect(h.child).toBeDefined();
   });
 
   it("does not copy a memory that the parent no longer runs in", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const h = await programRuntimeFixture();
     vi.spyOn(h.memories, "forkClone").mockImplementation(async (_memory, _width, _pages, check) => {
       // Another thread's exec, while the fork waited for room.
@@ -95,18 +96,20 @@ describe("fork", () => {
       check!();
       throw new Error("copied");
     });
-    await expect(h.fork()).rejects.toThrow("replaced its image while it forked");
+    expect(await h.fork()).toBe(12);
     expect(h.workers).toEqual([]);
   });
 
   it("fails as a whole when the engine refuses the Worker", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     let refuse = false;
     const h = await programRuntimeFixture({ worker: () => {
       if (refuse) throw new Error("out of memory");
       return new MockWorkerHandle();
     } });
     refuse = true;
-    await expect(h.fork()).rejects.toThrow("Worker could not start: out of memory");
+    expect(await h.fork()).toBe(11);
+    expect(log.mock.calls[0][0]).toContain("Worker could not start: out of memory");
     expect(h.log).not.toContain(`kernel ends ${CHILD}`);
     expect(h.child).toBeUndefined();
   });
@@ -117,16 +120,17 @@ describe("fork", () => {
     await h.startAsked;
     h.quiesce(h.child!);
     void h.runtime.programs.exited(CHILD, 137);
-    expect(await launch).toEqual([]);
+    expect(await launch).toBe(0);
     expect(h.exits).toEqual([[CHILD, 137]]);
     expect(h.memories.live.memories).toBe(1);
   });
 
   it("gives the child its own authority over host values, and takes it back", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const release = vi.spyOn(ForkExternrefProcessOwner.prototype, "releaseGeneration");
     const h = await programRuntimeFixture();
     h.answers.start = "stale";
-    await expect(h.fork()).rejects.toThrow();
+    expect(await h.fork()).toBe(12);
     const { generation } = h.forkExternrefs.mock.results[0].value;
     expect(generation).not.toBe(h.parent.externrefGeneration);
     expect(release).toHaveBeenCalledWith(generation);
@@ -158,7 +162,76 @@ describe("a memory that cannot be made", () => {
 });
 
 describe("vfork", () => {
-  it("keeps the parent waiting until the child ended, and gives the slot back", async () => {
+  /** A child that stands where its parent called. */
+  const running = async (options?: Parameters<typeof programRuntimeFixture>[0]) => {
+    const h = await programRuntimeFixture(options);
+    let result: number | "contained" | undefined;
+    const launch = h.vfork().then((value) => { result = value; });
+    await h.startAsked;
+    h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return { h, launch, child: h.child!, result: () => result };
+  };
+
+  it("gives the memory back when the child replaced its program", async () => {
+    const { h, child, launch } = await running();
+    const exec = h.exec(CHILD);
+    h.quiesce(child);
+    expect(await exec).toBe(0);
+    await launch;
+    expect(h.log).toContain("memory back");
+    expect(h.child).not.toBe(child);
+    expect(h.memories.live.memories).toBe(2);
+    expect(h.exits).toEqual([]);
+  });
+
+  it("does not hold up a shutdown while the parent waits", async () => {
+    const { h, child, launch } = await running();
+    await h.runtime.creators.closeAndWait();
+    h.quiesce(child);
+    await h.runtime.programs.exited(CHILD, 0);
+    await launch;
+  });
+
+  it("fails while the child cannot have touched the memory", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    vi.spyOn(h.kernel, "registerProcess" as never).mockImplementation((() => { throw new Error("no room"); }) as never);
+    expect(await h.vfork()).toBe(12);
+    expect(h.log).not.toContain("memory back");
+    expect(h.memories.live).toMatchObject({ memories: 1, users: 1 });
+  });
+
+  it("lets the parent go on when the child failed on the way and proved that it left", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    const launch = h.vfork();
+    await h.startAsked;
+    h.quiesce(h.child!);
+    h.mock.simulateMessage({ type: "error", pid: CHILD, message: "no such frame" });
+    expect(await launch).toBe(0);
+    expect(h.runtime.images.get(PARENT)).toBe(h.parent);
+  });
+
+  it.each(["a Worker that may have come to life", "a child that never said it left"])(
+    "ends parent and child after %s", async (cause) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      let refuse = false;
+      const options = { terminationProvesQuiescence: false, worker: () => {
+        if (refuse) throw new Error("half started");
+        return new MockWorkerHandle();
+      } };
+      const h = cause.startsWith("a Worker") ? await programRuntimeFixture(options) : (await running(options)).h;
+      refuse = true;
+      if (cause.startsWith("a Worker")) expect(await h.vfork()).toBe("contained");
+      else await h.runtime.programs.exited(CHILD, 137);
+      await vi.waitFor(() => expect(h.runtime.images.size).toBe(0));
+      expect(h.log).toContain("memory in doubt");
+      expect(h.exits.map(([pid]) => pid)).toContain(PARENT);
+      expect(log.mock.calls.some(([line]) => String(line).includes("containing shared address space"))).toBe(true);
+    });
+
+  it("keeps the parent waiting until the child ended, and gives the memory back", async () => {
     const h = await programRuntimeFixture();
     let returned = false;
     const launch = h.vfork().then(() => { returned = true; });
@@ -171,7 +244,7 @@ describe("vfork", () => {
     h.quiesce(child);
     await h.runtime.programs.exited(CHILD, 0);
     await launch;
-    expect(h.log).toContain("slot 1 back");
+    expect(h.log).toContain("memory back");
     expect(h.runtime.images.get(PARENT)).toBe(h.parent);
   });
 });

@@ -17,7 +17,8 @@ import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memo
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
-import { decodeThreadLaunch, decodeThreadSlot, threadSlotAt, type KernelThreadLaunch, type KernelThreadSlot, type ThreadSlot } from './thread-slots';
+import { readRecordFields } from "./kernel-record";
+import { decodeThreadLaunch, threadSlotAt, type KernelThreadLaunch, type KernelThreadSlot, type ThreadSlot } from './thread-slots';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
@@ -70,7 +71,6 @@ import type { VfsChangeEvent } from "./vfs/types";
  */
 import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
-import { ProcessMemoryRefusedError } from "./process-memories";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -240,7 +240,6 @@ import {
   HOST_RAW_SYSCALLS,
   OPEN_FLAGS,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
-  PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   POLL_EVENTS,
   KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
   KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
@@ -268,8 +267,8 @@ import {
   PROCESS_LAYOUT_RECORD_BYTES,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
+  FORK_LAUNCH_RECORD_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
-  THREAD_SLOT_RECORD_BYTES,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -338,13 +337,9 @@ import {
   type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
-  FORK_SAVE_BUFFER_SIZE,
   type ProcessMemoryLayout,
   growMemoryToCover,
 } from "./process-memory";
-import { VforkAddressSpaceBusyError } from "./vfork-lifetime";
-import { readForkContinuationAnchor } from "./fork-continuation";
-import { ForkReplayWorkerStartupError } from "./fork-replay-gate";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE, type ForkResumeModuleMessage } from "./worker-protocol";
 import {
   PCM_CONTROL,
@@ -455,17 +450,6 @@ const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 export function shouldDeliverPosixTimerSignal(signo: number): boolean {
   return Number.isInteger(signo) && signo > 0 && signo <= 64;
 }
-
-/**
- * Legacy fork-control span below each syscall channel.
- *
- * ABI 42 linked continuations allocate their frames through mmap; the first
- * pointer-sized word at `channelOffset - FORK_BUF_SIZE` is only the
- * authoritative anchor for that allocation. Keeping the anchor geometry here,
- * instead of asking each onFork consumer to reconstruct it, prevents a stale
- * fixed-buffer address from being mistaken for the linked continuation.
- */
-const FORK_BUF_SIZE = FORK_SAVE_BUFFER_SIZE;
 
 /** Errno values */
 const E2BIG = 7;
@@ -1857,8 +1841,6 @@ interface ProcessRegistration {
   /** Crash diagnostics for the live process, carried across an exec. */
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
-  /** The original pthread reservation if fork resumed this image on its TLS. */
-  inheritedThreadSlot?: ForkThreadSlot;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
   ptrWidth: 4 | 8;
   /**
@@ -2006,7 +1988,6 @@ interface RegisterProcessOptions {
   controlEnd?: number;
   /** The process is a vfork child borrowing another process's Memory. */
   borrowedAddressSpace?: boolean;
-  inheritedThreadSlot?: ForkThreadSlot;
 }
 
 type RegisterProcessStdioKind = "pipe" | "terminal";
@@ -2101,63 +2082,24 @@ export type ProcessWorkerStartDisposition =
   "started" | "deferred" | "dead" | "stale";
 
 /**
- * Context describing a fork() initiated from a non-main thread.
- *
- * - `fnPtr` / `argPtr`: the pthread_create entry point + userdata that
- *   the kernel-worker stored when the thread was registered through
- *   `attachThreadChannel`. The child Worker uses these to enter the thread
- *   function directly (skipping `_start`).
- * - `forkBufAddr`: the dynamically allocated linked-continuation address read
- *   from the caller thread's channel anchor. In the child's memory copy this
- *   allocation holds the frames and globals saved by the parent thread.
- * - `slot`: the dynamic pthread control reservation that
- *   contains the caller's TLS, fork-save buffer, and channel. Fork children
- *   retain this one slot and discard all other parent pthread reservations.
+ * Where the child of a grouped fork goes on: at the stack its parent saved at
+ * `forkBufAddr`, which begins at a thread's start routine or at `_start`.
  */
-export interface ForkFromThreadContext {
-  fnPtr: number;
-  argPtr: number;
-  forkBufAddr: number;
-  slot: ForkThreadSlot;
-}
+type ForkContinuationContext = { readonly forkBufAddr: number } & (
+  | { readonly kind: "main" }
+  | { readonly kind: "thread"; readonly fnPtr: number; readonly argPtr: number }
+);
 
-interface ForkThreadSlot {
-  readonly address: number;
-  readonly byteLength: number;
-}
-
-/**
- * The exact continuation that a fork child must replay.
- *
- * WHY: the linked-frame address is runtime state, not a child-channel layout
- * calculation. Carry it in the kernel-owned fork request so every host and
- * test harness launches the child from the same authoritative anchor.
- */
-export type ForkContinuationContext =
-  | {
-      readonly kind: "main";
-      readonly forkBufAddr: number;
-      readonly slot?: ForkThreadSlot;
-    }
-  | ({
-      readonly kind: "thread";
-    } & Readonly<ForkFromThreadContext>);
-
-export interface ForkBorrowedReplayWorkspace {
-  /** Aligned bytes needed for every active activation's mutable prefix. */
-  readonly prefixBytes: number;
-  /** Page-rounded reference/exception codec scratch high-water. */
-  readonly scratchBytes: number;
-}
-
-export interface ForkLaunchRequest {
-  readonly parentPid: number;
-  readonly childPid: number;
-  readonly mode: ProcessForkMode;
-  readonly parentMemory: WebAssembly.Memory;
-  readonly continuation: ForkContinuationContext;
-  /** Present only for vfork, measured before the kernel child is allocated. */
-  readonly borrowedReplay?: ForkBorrowedReplayWorkspace;
+/** What the kernel says about a `fork` child (`fork_launch_contract`). */
+export interface ForkLaunch {
+  /** Where its parent saved the stack that it goes on with. */
+  readonly continuation: number;
+  /** The start routine of the thread that forked, and its argument, if that
+   * was not the main one. */
+  readonly root?: { readonly function: number; readonly argument: number };
+  /** Where a `vfork` child works in its parent's memory, and what its parent
+   * measured that it needs there. */
+  readonly slot?: { readonly address: number; readonly prefixBytes: number; readonly scratchBytes: number };
 }
 
 /** Disposable-kernel-realm launch only. The child already owns its private
@@ -2233,8 +2175,6 @@ interface PendingThreadChannelAttachment {
   readonly owner: CentralizedKernelWorker;
   readonly pid: number;
   readonly tid: number;
-  readonly fnPtr?: number;
-  readonly argPtr?: number;
   readonly memory: WebAssembly.Memory;
   readonly source: ProcessMemorySource;
   attachedChannelOffset?: number;
@@ -2243,19 +2183,6 @@ interface PendingThreadChannelAttachment {
   readonly creatorChannel: ChannelInfo;
   readonly creatorRequest: FrozenChannelRequest | undefined;
   controlOwner?: { receipt: MemoryGroupTaskReceipt; rootHandle: PreparedGroupReplica; store: GroupMemoryTransport };
-}
-
-/** One Rust fork allocation owns cleanup independently of its caller mailbox. */
-interface ForkRollbackState {
-  readonly registration: ProcessRegistration | undefined;
-  readonly request: FrozenChannelRequest | undefined;
-  readonly memory: WebAssembly.Memory;
-  readonly source: ProcessMemorySource;
-  readonly origArgs: number[];
-  readonly childPid: number;
-  readonly childExecGeneration: bigint;
-  childOwned: boolean;
-  transferred: boolean;
 }
 
 interface CloneRollbackState {
@@ -2325,7 +2252,7 @@ function createThreadChannelAttachment(
   const attachment = Object.freeze({ [threadChannelAttachmentBrand]: true as const, pid, tid, ...start,
   }) as AnyThreadChannelAttachment;
   const pending: PendingThreadChannelAttachment = {
-    owner, pid, tid, ...(launch && { fnPtr: launch.fnPtr, argPtr: launch.argPtr }), memory, source, creatorChannel, creatorRequest,
+    owner, pid, tid, memory, source, creatorChannel, creatorRequest,
   };
   pendingThreadChannelAttachments.set(attachment, pending);
   return { attachment, pending };
@@ -2488,34 +2415,6 @@ export interface CentralizedKernelCallbacks {
    */
   onKernelFatal?: (error: Error) => void;
 
-  /**
-   * Called when a process forks. The kernel has already cloned the Process
-   * in its ProcessTable. The callback should spawn a child Worker with
-   * a copy of the parent's Memory and register it with the kernel.
-   * Resolve only after the child's started or job-control-deferred Worker,
-   * Memory and host owners are published. Success transfers that independent
-   * child lifetime before the parent's result is delivered. Rejection must
-   * first retire any partial host publication; the kernel still owns rollback
-   * of its allocated child Process and pre-publication fd mirrors.
-   * Returns the channel offsets allocated for the child.
-   *
-   * `request.continuation.kind` is `"thread"` when the parent issued the
-   * fork() syscall from a pthread-created thread (i.e. on a channel registered
-   * through a host-side `ThreadChannelAttachment` bound to the kernel's exact
-   * clone result, with tid > 0).
-   * The host must:
-   *   - use the thread's `forkBufAddr` (not the main channel's) for the
-   *     child's rewind so the saved frames + saved __tls_base /
-   *     __stack_pointer match what the parent thread populated, and
-   *   - have the child Worker enter the thread function (`fnPtr`/`argPtr`)
-   *     directly instead of `_start` — _start is not in the thread's
-   *     fork-path call chain and rewinding through it would never reach
-   *     the saved fork() call site.
-   *
-   * Main-thread and pthread forks both carry the authoritative linked
-   * continuation address in `request.continuation.forkBufAddr`.
-   */
-  onFork?: (request: ForkLaunchRequest) => Promise<number[]>;
   /** Explicit grouped backend. No fallback to the native Memory-copy path. */
   onGroupedFork?: (request: GroupedForkLaunchRequest) => Promise<void>;
 
@@ -2524,7 +2423,7 @@ export interface CentralizedKernelCallbacks {
   onLaunch?: () => void;
 
   /**
-   * A failed fork/spawn child has been removed from Rust's process table.
+   * A failed grouped fork child has been removed from Rust's process table.
    * Runs outside the kernel entry. Hosts may finish owned-job bookkeeping
    * once the child's Worker resources have also been detached.
    */
@@ -2763,7 +2662,6 @@ interface MqueueNotificationCapacityProbeTestOptions {
 
 interface ThreadTransportStateTestResult {
   readonly channelTidEntries: number;
-  readonly forkContextEntries: number;
   readonly activeThreadChannels: number;
 }
 
@@ -2793,10 +2691,6 @@ interface CentralizedKernelWorkerTestAuthority {
   dequeueSignalForDeliveryForTest(channel: ChannelInfo): number;
   drainWakeupEventsForTest(): void;
   dispatchRegisteredMainChannelForAdvisoryLockTest(pid: number): void;
-  forkKernelProcessForAdvisoryLockTest(
-    parentPid: number,
-    callerTid: number,
-  ): number;
   probeMqueueNotificationCapacityForTest(
     options: MqueueNotificationCapacityProbeTestOptions,
   ): KernelCapacityProbeResult;
@@ -3408,16 +3302,6 @@ export class CentralizedKernelWorker {
   /** What this host allows a process. */
   processLimits: Readonly<ProcessMemoryLimits>;
   private channelTids = new Map<string, number>();
-  /**
-   * Per-thread-channel fork context: the pthread_create entry point and
-   * userdata that were stored when the channel was registered through
-   * `attachThreadChannel`. `handleFork` reads this when it detects a fork()
-   * arriving on a thread channel so it can route the child's rewind
-   * back through the thread function instead of `_start`. Keyed by
-   * `pid:channelOffset` like `channelTids`; entries are cleared by
-   * `removeChannel` and the thread-exit path.
-   */
-  private threadForkContexts = new Map<string, { fnPtr: number; argPtr: number; slot: ForkThreadSlot }>();
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
   /**
@@ -4589,63 +4473,6 @@ export class CentralizedKernelWorker {
           },
         );
       },
-      forkKernelProcessForAdvisoryLockTest: (
-        parentPid,
-        callerTid,
-      ): number => {
-        if (
-          !Number.isSafeInteger(parentPid)
-          || parentPid <= 0
-          || parentPid > MAX_KERNEL_TASK_ID
-          || !Number.isSafeInteger(callerTid)
-          || callerTid <= 0
-          || callerTid > MAX_KERNEL_TASK_ID
-        ) {
-          throw new TypeError(
-            "advisory-lock fork test task identity is invalid",
-          );
-        }
-        let childPid: number | undefined;
-        // WHY: this fixed-export seam tests Rust lock inheritance without
-        // pretending to launch a host Worker. It returns only a validated task
-        // ID and never lends the export, its namespace, or entry authority.
-        this.#runImmediateKernelEntry(
-          "advisory-lock kernel fork test",
-          (entry) => {
-            const forkProcess = this.#kernelInstanceForEntry(entry).exports
-              .kernel_fork_process as
-              | ((parent: number, caller: number, mode: number) => number)
-              | undefined;
-            if (forkProcess === undefined) {
-              throw new Error(
-                "kernel missing advisory-lock fork test export",
-              );
-            }
-            const result = forkProcess(
-              parentPid,
-              callerTid,
-              PROCESS_FORK_MODE_FORK,
-            );
-            if (
-              !Number.isSafeInteger(result)
-              || result <= 0
-              || result > MAX_KERNEL_TASK_ID
-            ) {
-              throw new Error(
-                "kernel returned an invalid advisory-lock fork child",
-              );
-            }
-            childPid = result;
-            return undefined;
-          },
-        );
-        if (childPid === undefined) {
-          throw new Error(
-            "advisory-lock fork test did not return a child",
-          );
-        }
-        return childPid;
-      },
       probeMqueueNotificationCapacityForTest: (options) => {
         const outcome: {
           inputError?: TypeError;
@@ -4907,15 +4734,11 @@ export class CentralizedKernelWorker {
             }
             const prefix = `${pid}:`;
             let channelTidEntries = 0;
-            let forkContextEntries = 0;
             let activeThreadChannels = 0;
             for (const [key, tid] of this.channelTids) {
               if (key.startsWith(prefix) && tid !== pid) {
                 channelTidEntries++;
               }
-            }
-            for (const key of this.threadForkContexts.keys()) {
-              if (key.startsWith(prefix)) forkContextEntries++;
             }
             for (const channel of this.activeChannels) {
               if (channel.pid !== pid) continue;
@@ -4928,7 +4751,6 @@ export class CentralizedKernelWorker {
             }
             outcome.value = kernelEntryIntrinsicObjectFreeze({
               channelTidEntries,
-              forkContextEntries,
               activeThreadChannels,
             });
             return undefined;
@@ -4970,6 +4792,7 @@ export class CentralizedKernelWorker {
             }
             this.handleFork(
               channelSnapshot.channel,
+              SYS_FORK,
               argsSnapshot.args,
               PROCESS_FORK_MODE_FORK,
               entry,
@@ -10533,7 +10356,6 @@ export class CentralizedKernelWorker {
     const maxAddr = options?.maxAddr;
     const brkLimit = options?.brkLimit;
     const controlBase = options?.controlBase, controlEnd = options?.controlEnd;
-    const inheritedThreadSlot = options?.inheritedThreadSlot;
     const existingRegistration = this.processes.get(pid);
     const replacingExecImage =
       preserveProcessState
@@ -10676,7 +10498,7 @@ export class CentralizedKernelWorker {
           return undefined;
         }
         const registration: ProcessRegistration = {
-          pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
+          pid, memory, source, channels, execGeneration, borrowedAddressSpace,
           ptrWidth,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
@@ -13421,10 +13243,6 @@ export class CentralizedKernelWorker {
       const channelOffset = Number(key.slice(prefix.length));
       this.releaseThreadChannelOwnership(pid, channelOffset);
     }
-    // Clean up any orphaned pre-invariant context left by a failed launch.
-    for (const key of this.threadForkContexts.keys()) {
-      if (key.startsWith(prefix)) this.threadForkContexts.delete(key);
-    }
   }
 
   /** Release the exec guard only after the outer worker generation is installed. */
@@ -13480,7 +13298,7 @@ export class CentralizedKernelWorker {
   /**
    * Consume a host-side clone attachment proof and attach its one channel.
    *
-   * PID, TID, process-memory generation, and pthread fork context all come
+   * PID, TID and process-memory generation all come
    * from the capability's private WeakMap record. The caller chooses only the
    * transport mailbox it allocated; it cannot name a task or copy/reuse an
    * attachment object to create another authority.
@@ -13488,7 +13306,6 @@ export class CentralizedKernelWorker {
   attachThreadChannel(
     attachment: AnyThreadChannelAttachment,
     channelOffset: number,
-    slotByteLength = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT * WASM_PAGE_SIZE,
   ): void {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const pending = pendingThreadChannelAttachments.get(attachment);
@@ -13503,7 +13320,6 @@ export class CentralizedKernelWorker {
         attachmentError = this.#attachThreadChannelWithinKernelEntry(
           attachment,
           channelOffset,
-          slotByteLength,
           entry,
         );
         return undefined;
@@ -13518,7 +13334,6 @@ export class CentralizedKernelWorker {
   #attachThreadChannelWithinKernelEntry(
     attachment: AnyThreadChannelAttachment,
     channelOffset: number,
-    slotByteLength: number,
     entry: KernelWorkerEntryContext,
   ): Error | undefined {
     const pending = pendingThreadChannelAttachments.get(attachment);
@@ -13529,7 +13344,7 @@ export class CentralizedKernelWorker {
     // attempt; a failed attempt cannot be redirected to a different mailbox.
     pendingThreadChannelAttachments.delete(attachment);
 
-    const { pid, tid, fnPtr, argPtr, memory, source } = pending;
+    const { pid, tid, memory, source } = pending;
     if (this.execHandoffPids?.has(pid)) {
       throw new Error(`Process ${pid} is replacing its image`);
     }
@@ -13581,8 +13396,7 @@ export class CentralizedKernelWorker {
       (channel) => channel.channelOffset === channelOffset,
     ) || this.activeChannels.some(
       (channel) => channel.pid === pid && channel.channelOffset === channelOffset,
-    ) || this.channelTids.has(channelKey)
-      || this.threadForkContexts.has(channelKey);
+    ) || this.channelTids.has(channelKey);
     if (channelOffsetAlreadyOwned) {
       throw new Error(
         `Channel offset ${channelOffset} for process ${pid} is already registered`,
@@ -13634,18 +13448,6 @@ export class CentralizedKernelWorker {
       this.#noteGuestMayRun(registration.source);
       this.activeChannels.push(channel);
       this.channelTids.set(channelKey, tid);
-      if (!(source instanceof GroupProcessAddressSpace)) {
-        if (fnPtr === undefined || argPtr === undefined) throw new Error('Ordinary thread attachment lost its native launch record');
-      this.threadForkContexts.set(channelKey, {
-        fnPtr,
-        argPtr,
-        slot: {
-          address: channelOffset - PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE * WASM_PAGE_SIZE,
-          byteLength: slotByteLength,
-        },
-      });
-      }
-
       // In polling mode, the poller picks up new channels automatically.
       if (!this.usePolling) {
         this.listenOnChannel(channel);
@@ -13699,7 +13501,6 @@ export class CentralizedKernelWorker {
   /** Release one exact mailbox/TID ownership record. Idempotent for teardown. */
   private releaseThreadChannelOwnership(pid: number, channelOffset: number): void {
     this.channelTids.delete(`${pid}:${channelOffset}`);
-    this.threadForkContexts.delete(`${pid}:${channelOffset}`);
   }
 
   /**
@@ -14017,17 +13818,6 @@ export class CentralizedKernelWorker {
       this.#rethrowKernelEntryFatal(error);
       return true;
     }
-  }
-
-  /**
-   * Decide whether an asynchronously created fork/spawn child may receive a
-   * host Worker. A child killed before registration remains a real, waitable
-   * kernel zombie; finalize its host-only state without rolling it back.
-   */
-  shouldLaunchPendingChild(pid: number): boolean {
-    if (this.isProcessExecutionActive(pid)) return true;
-    this.finalizePendingChildTermination(pid);
-    return false;
   }
 
   /**
@@ -16019,6 +15809,7 @@ export class CentralizedKernelWorker {
       if (logging) console.error(logEntry);
       this.handleFork(
         channel,
+        syscallNr,
         origArgs,
         syscallNr === SYS_VFORK
           ? PROCESS_FORK_MODE_VFORK
@@ -23303,8 +23094,7 @@ export class CentralizedKernelWorker {
         const wire = this.#decodeKernelGroupWords(reply.payload.subarray(protocol.fork_layout_offset), protocol.fork_layout);
         pending.childChannelOffset = wire.channelOffset;
         pending.continuation = wire.kind === protocol.fork_continuations.thread
-          ? { kind: 'thread', fnPtr: wire.fnPtr, argPtr: wire.argPtr, forkBufAddr: wire.forkBufAddr,
-            slot: { address: wire.slotStart, byteLength: wire.slotLen } }
+          ? { kind: 'thread', fnPtr: wire.fnPtr, argPtr: wire.argPtr, forkBufAddr: wire.forkBufAddr }
           : wire.kind === protocol.fork_continuations.main ? { kind: 'main', forkBufAddr: wire.forkBufAddr }
           : this.#memoryGroupProtocolError('Unknown kernel fork continuation kind');
         this.#launchGroupFork(pending, entry);
@@ -23584,7 +23374,7 @@ export class CentralizedKernelWorker {
             { offset: layout.tlsOffset, byteLength: WASM_PAGE_SIZE }),
           forkSaveOffset: layout.forkSaveOffset, channelOffset: layout.channelOffset };
         thread.bindingOperation = pending.operation;
-        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, allocation.byteLength, entry);
+        const error = this.#attachThreadChannelWithinKernelEntry(attachment, allocation.channelOffset, entry);
         if (error) throw error;
         reply = pending.store.operation(pending.receipt, protocol.commands.threadBound, pending.operation, 0, entry);
         if (!reply || reply.effect !== protocol.effects.threadLaunch || reply.errno !== 0) this.#memoryGroupProtocolError('Kernel did not retain pthread native startup');
@@ -24094,37 +23884,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  #isCurrentForkRequest(channel: ChannelInfo, state: ForkRollbackState): boolean {
-    if (this.#terminalProcessTeardown) return false;
-    const registration = state.registration;
-    if (!registration || !state.request
-      || (state.request.syscallNr !== SYS_FORK && state.request.syscallNr !== SYS_VFORK)
-      || this.processes.get(channel.pid) !== registration
-      || registration.memory !== state.memory || channel.memory !== state.memory
-      || registration.source !== state.source || channel.source !== state.source
-      || this.execHandoffPids?.has(channel.pid) || !this.isRegisteredChannel(channel)
-      || channel.handling !== true || this.activeChannelRequests.get(channel) !== state.request) return false;
-    return this.loadChannelStatus(channel) === CH_PENDING
-      && processDataView(state.source, channel.channelOffset).getUint32(CH_SYSCALL, true) === state.request.syscallNr;
-  }
-
-  #isCurrentForkImageWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.#isCurrentForkRequest(channel, state)
-      || !this.#isProcessExecutionActiveWithinKernelEntry(channel.pid, entry)) return false;
-    const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
-    if (generation instanceof Error) {
-      const error = new Error(`cannot confirm fork caller generation: ${generation.message}`);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-      return false;
-    }
-    return generation === state.registration!.execGeneration;
-  }
-
   /** A completed/replaced caller never revokes cleanup of an allocated child.
    * Each continuation receives fresh lexical authority, not an entry captured
    * while Rust allocated the child. Publication separately checks its ticket. */
@@ -24155,411 +23914,54 @@ export class CentralizedKernelWorker {
     }
   }
 
-  #rollbackForkAllocationWithinKernelEntry(
-    state: ForkRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!state.childOwned) return;
-    const generation = this.#processExecGenerationWithinKernelEntry(state.childPid, entry);
-    if (generation instanceof Error) {
-      if (!(generation instanceof KernelTaskBindingError) || generation.errno !== ESRCH) throw generation;
-    } else if (generation !== state.childExecGeneration) {
-      // A new image may already be observable as this child. Never roll it
-      // back or return an ordinary failed fork while that child survives:
-      // failed callback publication is now an ownership protocol fault.
-      throw new Error(`fork child ${state.childPid} changed image ownership before failed launch cleanup`);
-    }
-    // WHY: callback rejection must finish its own partial host publication
-    // before returning. A live registration here could instead belong to a
-    // replacement; numeric PID equality cannot authorize removing its Memory.
-    if (this.processes.has(state.childPid)) {
-      throw new Error(`fork child ${state.childPid} retains an unconfirmed host Memory registration`);
-    }
-    // Rust task IDs never reuse/wrap within this kernel instance. Together
-    // with the exact image check and absent host registration, that proves
-    // these pre-publication fd mirrors belong to this allocation, even if
-    // another teardown already reaped the Rust child (ESRCH).
-    // Deactivation has no host registration to visit yet, but inheritance
-    // already retained listener backends. Explicitly retire those mirrors;
-    // otherwise a failed fork can keep its parent's last backend alive.
-    this.#cleanupProcessNetworkWithinKernelEntry(state.childPid, entry);
-    this.#removeFromKernelProcessTableWithinKernelEntry(state.childPid, entry);
-    state.childOwned = false;
-    // Rust removal, not callback rejection, proves this owned child is gone.
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onChildLaunchRolledBack?.(state.childPid);
-      return undefined;
-    });
-  }
-
-  #failForkProtocolWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    reason: string,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, reason, entry);
-    } else if (this.#kernelFatalError === null) {
-      // The caller may already be a replacement image. Do not signal its
-      // numeric PID for an old continuation's failure; uncertain ownership
-      // instead uses the existing poisoned-kernel containment boundary.
-      const error = new Error(reason);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-    }
-  }
-
-  #rollbackForkWithinKernelEntry(
-    channel: ChannelInfo,
-    state: ForkRollbackState,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (state.transferred) {
-      this.#failForkProtocolWithinKernelEntry(channel, state,
-        `fork completion failed after host adoption of child ${state.childPid}: ${String(cause)}`, entry);
-      return;
-    }
-    try {
-      this.#rollbackForkAllocationWithinKernelEntry(state, entry);
-    } catch (rollbackError) {
-      this.#rethrowKernelEntryFatal(rollbackError);
-      this.#failForkProtocolWithinKernelEntry(channel, state,
-        `could not roll back fork child ${state.childPid}: ${
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        }`, entry);
-      return;
-    }
-    // Admission closure is an expected terminal refusal only after every
-    // exact child owner was released. A matching error message
-    // is not the private gate brand, and unknown rollback remains fatal.
-    if (!isProcessMemoryCreatorAdmissionClosed(cause)) {
-      entry.deferObserverEffect(() => {
-        console.error(`[kernel-worker] fork worker launch failed: ${String(cause)}`);
-        return undefined;
-      });
-    }
-    if (!this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) return;
-    const launchErrno = entry.instance.exports.kernel_fork_launch_errno as
-      (resourceBusy: number, workerStartupFailed: number) => number;
-    const resourceBusy = (cause instanceof ProcessMemoryRefusedError && cause.errno === ERRNO.EAGAIN)
-      || cause instanceof VforkAddressSpaceBusyError;
-    const errno = launchErrno(Number(resourceBusy), Number(cause instanceof ForkReplayWorkerStartupError));
-    this.#completeForkWithinKernelEntry(channel, state.origArgs, -1, errno, entry);
-  }
-
   /**
-   * Handle SYS_FORK/SYS_VFORK: clone the Process in the kernel's ProcessTable,
-   * then call the onFork callback to spawn the child Worker.
+   * Handle SYS_FORK and SYS_VFORK. The kernel does it, and ends the caller's
+   * wait with the child's pid. What only a host can do comes as the effects of
+   * a program report. A memory group forks through its own operation.
    */
   private handleFork(
-    channel: ChannelInfo,
-    _origArgs: number[],
-    mode: ProcessForkMode,
-    entry: KernelWorkerEntryContext,
+    channel: ChannelInfo, syscallNr: number, origArgs: number[], mode: ProcessForkMode, entry: KernelWorkerEntryContext,
   ): void {
     if (channel.source instanceof GroupProcessAddressSpace) {
       if (mode !== PROCESS_FORK_MODE_FORK || !this.callbacks.onGroupedFork) {
-        this.#completeForkWithinKernelEntry(channel, _origArgs, -1, ERRNO.EOPNOTSUPP, entry); return;
-      }
-      this.#beginGroupFork(channel, _origArgs, entry); return;
-    }
-    if (!this.callbacks.onFork) {
-      // No fork handler — return -ENOSYS
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, 38, entry,
-      );
-      return;
-    }
-
-    let borrowedReplay: ForkBorrowedReplayWorkspace | undefined;
-    if (mode === PROCESS_FORK_MODE_VFORK) {
-      const prefixBytes = _origArgs[0];
-      const scratchBytes = _origArgs[1];
-      if (
-        !Number.isSafeInteger(prefixBytes)
-        || prefixBytes <= 0
-        || prefixBytes > FORK_BUF_SIZE
-        || !Number.isSafeInteger(scratchBytes)
-        || scratchBytes < 0
-        || scratchBytes > WASM_PAGE_SIZE
-      ) {
-        // One host control slot is the bounded vfork workspace. Refuse the
-        // transaction before Rust allocates a child PID or any Worker can see
-        // shared memory; post-launch exhaustion cannot safely return errno.
-        this.#completeForkWithinKernelEntry(
-          channel,
-          _origArgs,
-          -1,
-          EAGAIN,
-          entry,
-        );
+        this.#completeForkWithinKernelEntry(channel, origArgs, -1, ERRNO.EOPNOTSUPP, entry);
         return;
       }
-      borrowedReplay = { prefixBytes, scratchBytes };
-    }
-
-    const parentPid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    // Publish the parent's private views before creating any kernel child.
-    // A backing refresh can fail; keeping this fallible work ahead of
-    // kernel_fork_process avoids leaking a committed child/zombie or reserved
-    // pthread slot when fork must report EIO.
-    this.syncFileSharedMappingsFromProcess(
-      channel,
-      { force: true },
-      entry,
-    );
-    if (
-      this.#processOwnsKernelSharedMappings(parentPid)
-      && !this.#syncKernelSharedMappingsForProcess(parentPid, true, entry)
-    ) {
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, EIO, entry,
-      );
+      this.#beginGroupFork(channel, origArgs, entry);
       return;
     }
+    // The child must see what the caller wrote to a shared file. The kernel
+    // publishes what is its own.
+    this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
+    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_fork as (
+      ...args: [number, number, number, bigint, bigint]
+    ) => bigint;
+    this.#launchBeganWithinKernelEntry(channel, syscallNr, origArgs, launch(
+      channel.pid, this.guestTidForChannel(channel), mode, BigInt(origArgs[0]), BigInt(origArgs[1]),
+    ), entry);
+  }
 
-    // The process worker publishes this anchor before sending SYS_FORK.
-    // Resolve and geometry-check it before creating the Rust child so a
-    // missing, imprecise, or impossible root allocation cannot consume a PID.
-    // The child worker performs the format-aware linked-chain validation after
-    // copying memory because only it owns the program module descriptor.
-    const threadKey = `${parentPid}:${channel.channelOffset}`;
-    const threadCtx = this.threadForkContexts.get(threadKey);
-    const inheritedThreadSlot = this.processes.get(parentPid)?.inheritedThreadSlot;
-    const forkBufAddr = readForkContinuationAnchor(
-      channel.memory,
-      channel.channelOffset - FORK_BUF_SIZE,
-      this.processes.get(parentPid)?.ptrWidth ?? 4,
-    );
-    const continuation: ForkContinuationContext = threadCtx
-      ? {
-          kind: "thread",
-          fnPtr: threadCtx.fnPtr,
-          argPtr: threadCtx.argPtr,
-          forkBufAddr,
-          slot: threadCtx.slot,
-        }
-      : { kind: "main", forkBufAddr, ...(inheritedThreadSlot ? { slot: inheritedThreadSlot } : {}) };
-    const guestPointerWidth = this.getPtrWidth(parentPid);
-    let callerSlotReservation:
-      | { pointer: number; length: number; end: number }
-      | null = null;
-    if (continuation.slot) {
-      try {
-        // WHY: reject impossible guest geometry before Rust allocates the
-        // child PID. The later reservation export receives this same checked
-        // range, so it cannot reinterpret a lossy host number after fork.
-        callerSlotReservation = checkedWasmAddressRange(
-          continuation.slot.address,
-          continuation.slot.byteLength,
-          guestPointerWidth,
-          "fork child pthread control slot",
-        );
-      } catch {
-        this.#completeForkWithinKernelEntry(
-          channel,
-          _origArgs,
-          -1,
-          EFAULT,
-          entry,
-        );
-        return;
-      }
-    }
-
-    // Fork atomically allocates the child PID and inserts its Process in Rust.
-    // The host receives that identity only after the authoritative state exists.
-    const kernelForkProcess = this.#kernelInstanceForEntry(entry).exports.kernel_fork_process as
-      (parentPid: number, callerTid: number, mode: ProcessForkMode) => number;
-    const forkResult = kernelForkProcess(parentPid, callerTid, mode);
-    if (forkResult <= 0) {
-      // Fork failed in kernel (e.g., ESRCH, ENOMEM)
-      const errno = forkResult < 0 ? (-forkResult) >>> 0 : EIO;
-      this.#completeForkWithinKernelEntry(
-        channel, _origArgs, -1, errno, entry,
-      );
-      return;
-    }
-    const childPid = forkResult >>> 0;
-
-    const childExecGeneration = this.#processExecGenerationWithinKernelEntry(childPid, entry);
-    if (childExecGeneration instanceof Error) {
-      // No callback or yield has occurred: this fresh Rust allocation is
-      // still ours, but a missing identity query is a fatal host contract fault.
-      let rollbackDetail = "";
-      try { this.#removeFromKernelProcessTableWithinKernelEntry(childPid, entry); }
-      catch (rollbackError) {
-        this.#rethrowKernelEntryFatal(rollbackError);
-        rollbackDetail = `; initial child rollback failed: ${String(rollbackError)}`;
-      }
-      const error = new Error(`cannot confirm allocated fork child ${childPid}: ${childExecGeneration.message}${rollbackDetail}`);
-      console.error(`[handleSyscall] FATAL ${error.message}`);
-      this.#failKernelInstance(error);
-      return;
-    }
-    const forkState: ForkRollbackState = {
-      registration: this.processes.get(parentPid),
-      request: this.activeChannelRequests.get(channel),
-      memory: channel.memory,
-      source: channel.source,
-      origArgs: [..._origArgs],
-      childPid, childExecGeneration, childOwned: true, transferred: false,
-    };
-    // Fork alone retains this existing request identity through async launch;
-    // no extra state or classification hook runs on unrelated syscalls.
-    channel.handling = true;
-
-    // Clear fork_child flag immediately. With wpk_fork instrumentation, the
-    // child resumes from the fork point and never checks this flag. Without
-    // clearing it, a nested fork() from the child would hit the isForkChild
-    // check above and return 0 instead of creating a grandchild.
-    const clearForkChild = this.#kernelInstanceForEntry(entry).exports.kernel_clear_fork_child as
-      ((pid: number) => number) | undefined;
-    if (clearForkChild) clearForkChild(childPid);
-
-    if (callerSlotReservation) {
-      try {
-        this.#reserveHostRegionAtWithinKernelEntry(
-          childPid,
-          callerSlotReservation,
-          guestPointerWidth,
-          entry,
-        );
-      } catch (err) {
-        this.#rethrowKernelEntryFatal(err);
-        try {
-          this.#removeFromKernelProcessTableWithinKernelEntry(
-            childPid,
-            entry,
-          );
-        } catch (rollbackError) {
-          this.#rethrowKernelEntryFatal(rollbackError);
-          this.#terminateForKernelProtocolFailureWithinKernelEntry(
-            channel,
-            `could not roll back fork child ${childPid}: ${
-              rollbackError instanceof Error
-                ? rollbackError.message
-                : String(rollbackError)
-            }`,
-            entry,
-          );
-          return;
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        entry.deferObserverEffect(() => {
-          console.error(
-            `[kernel-worker] fork child slot reservation failed: ${message}`,
-          );
-          return undefined;
-        });
-        this.#completeForkWithinKernelEntry(
-          channel, _origArgs, -1, 12, entry,
-        );
-        return;
-      }
-    }
-
-    // The kernel child is real before its host Worker launches. Install its
-    // host-only fd mirrors synchronously so a sibling exec cannot remove the
-    // parent's last listener and close the shared backend during onFork's
-    // async worker setup. Rust owns target selection; these mirrors retain the
-    // host backend and stable wake identity across that launch window.
-    try {
-      this.inheritHostFdMirrors(parentPid, childPid, entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.#rollbackForkWithinKernelEntry(
-        channel,
-        forkState,
-        err,
-        entry,
-      );
-      return;
-    }
-
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number[]>;
-      try {
-        launch = this.#resolvePromise(
-          this.callbacks.onFork!({
-            parentPid,
-            childPid,
-            mode,
-            parentMemory: channel.memory,
-            continuation,
-            ...(borrowedReplay ? { borrowedReplay } : {}),
-          }),
-        );
-      } catch (cause) {
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch failure",
-          (rollbackEntry) => {
-            this.#rollbackForkWithinKernelEntry(
-              channel,
-              forkState,
-              cause,
-              rollbackEntry,
-            );
-            return undefined;
-          },
-          forkState,
-        );
-        return undefined;
-      }
-      this.#continuePromise(launch, () => {
-        // Callback success publishes all child Worker/Memory owners. The
-        // child's independent lifetime survives an already-woken caller.
-        forkState.transferred = true;
-        forkState.childOwned = false;
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch completion",
-          (completionEntry) => {
-            try {
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-              if (!this.#isCurrentForkImageWithinKernelEntry(channel, forkState, completionEntry)) {
-                return undefined;
-              }
-              this.#completeForkWithinKernelEntry(
-                channel,
-                forkState.origArgs,
-                childPid,
-                0,
-                completionEntry,
-              );
-            } catch (cause) {
-              this.#rethrowKernelEntryFatal(cause);
-              this.#rollbackForkWithinKernelEntry(channel, forkState, cause, completionEntry);
-            }
-            return undefined;
-          },
-          forkState,
-        );
-      }, (cause) => {
-        this.#runOrDeferAllocatedForkCompletionKernelEntry(
-          childPid,
-          "fork launch rejection",
-          (rollbackEntry) => {
-            this.#rollbackForkWithinKernelEntry(
-              channel,
-              forkState,
-              cause,
-              rollbackEntry,
-            );
-            return undefined;
-          },
-          forkState,
-        );
+  /** What the child of `FORK` launch `program` needs. */
+  forkLaunch(program: number): ForkLaunch {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let record: Uint8Array | undefined;
+    this.#runImmediateKernelEntry("fork launch", (entry) => {
+      record = this.#requireMainScratchRegion().withLease((lease) => {
+        const status = this.#invokeEntryScratchExport(entry, lease, "kernel_fork_launch", [
+          BigInt(program), lease.exportPointer(0, FORK_LAUNCH_RECORD_BYTES), FORK_LAUNCH_RECORD_BYTES,
+        ]);
+        if (status < 0) throw new Error(`The kernel does not know fork launch ${program}: errno ${-status}`);
+        return lease.copyOut(0, FORK_LAUNCH_RECORD_BYTES);
       });
       return undefined;
     });
+    const [continuation, hasRoot, fn, argument, address, , prefixBytes, scratchBytes] =
+      readRecordFields(record!, FORK_LAUNCH_RECORD_BYTES / 8);
+    return {
+      continuation,
+      ...(hasRoot ? { root: { function: fn, argument } } : {}),
+      ...(address ? { slot: { address, prefixBytes, scratchBytes } } : {}),
+    };
   }
 
   /**
@@ -29164,24 +28566,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Take a slot in `pid`'s memory for its `vfork` child. */
-  takeVforkSlot(pid: number): KernelThreadSlot {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let slot: KernelThreadSlot | number | undefined;
-    this.#runImmediateKernelEntry(`vfork slot pid=${pid}`, (entry) => {
-      slot = this.#requireMainScratchRegion().withLease((lease) => {
-        const status = this.#invokeEntryScratchExport(entry, lease, "kernel_take_vfork_slot", [
-          pid, lease.exportPointer(0, THREAD_SLOT_RECORD_BYTES), THREAD_SLOT_RECORD_BYTES,
-        ]);
-        return status < 0 ? -status : decodeThreadSlot(lease.copyOut(0, THREAD_SLOT_RECORD_BYTES));
-      });
-      return undefined;
-    });
-    if (slot === undefined) throw new KernelReentrantEntryError("vfork slot");
-    if (typeof slot === "number") throw new Error(`the kernel has no slot for the child: errno ${slot}`);
-    return slot;
-  }
-
   /** Give back a slot that nothing can write to any more. A program that
    * ended or was replaced took its slots with it. */
   giveBackThreadSlot(pid: number, slot: number): void {
@@ -29199,102 +28583,6 @@ export class CentralizedKernelWorker {
     const giveBack = this.#kernelInstanceForEntry(entry).exports
       .kernel_give_back_thread_slot as (pid: number, slot: number) => number;
     giveBack(pid, slot);
-  }
-
-  reserveHostRegionAt(pid: number, addr: number, len: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const guestPointerWidth = this.getPtrWidth(pid);
-    let request: { pointer: number; length: number; end: number };
-    try {
-      request = checkedWasmAddressRange(
-        addr,
-        len,
-        guestPointerWidth,
-        "fixed host region",
-      );
-      if (request.length === 0) {
-        throw new KernelScratchError("fixed host region is empty");
-      }
-    } catch {
-      // WHY: as above, a malformed caller range is not evidence of a partial
-      // Rust mutation. Keep it outside the generation-fatal export boundary.
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${addr.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("fixed host-region reservation");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `fixed host-region reservation pid=${pid}`,
-      (entry) => {
-        result = this.#reserveHostRegionAtWithinKernelEntry(
-          pid,
-          request,
-          guestPointerWidth,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("fixed host-region reservation");
-    }
-    return result;
-  }
-
-  #reserveHostRegionAtWithinKernelEntry(
-    pid: number,
-    request: { pointer: number; length: number; end: number },
-    guestPointerWidth: 4 | 8,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const reserveHostRegionAtFn = this.#kernelInstanceForEntry(entry).exports.kernel_reserve_host_region_at as
-      ((pid: number, addr: KernelPointer, len: KernelPointer) => KernelPointer) | undefined;
-    if (!reserveHostRegionAtFn) {
-      throw new Error(
-        "Kernel export kernel_reserve_host_region_at is required for fork-from-pthread control slots",
-      );
-    }
-    const kernelPointerWidth = this.#kernelPointerWidth;
-    const reserved = reserveHostRegionAtFn(
-      pid,
-      this.toKernelPtr(request.pointer),
-      this.toKernelPtr(request.length),
-    );
-    let n: number;
-    try {
-      // Export representation and guest address-domain
-      // validity are distinct when kernel and process pointer widths differ.
-      n = checkedKernelExportPointer(
-        reserved,
-        kernelPointerWidth,
-        "fixed host-region address",
-      );
-      checkedWasmAddressRange(
-        n,
-        request.length,
-        guestPointerWidth,
-        "fixed reserved host region",
-      );
-    } catch {
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${request.pointer.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    if (
-      (kernelPointerWidth === 4 && n === 0xffff_ffff)
-      || n !== request.pointer
-    ) {
-      throw new Error(
-        `failed to reserve pthread control memory at 0x${request.pointer.toString(16)} ` +
-          `for pid=${pid}`,
-      );
-    }
-    return n;
   }
 
   /**
@@ -29352,7 +28640,7 @@ export class CentralizedKernelWorker {
 
   /**
    * Per-process fork counter (parent side, incremented inside
-   * `kernel_fork_process` on success). Used by the spawn regression tests
+   * `kernel_launch_fork`). Used by the spawn regression tests
    * to assert that a SYS_SPAWN call did NOT fall back to the fork path.
    *
    * Returns `u64::MAX` (as `bigint`) if the pid does not exist; callers
@@ -31104,8 +30392,9 @@ export class CentralizedKernelWorker {
     if (kind !== start && kind !== drop) return;
     const target = this.#launchTargets.get(program);
     this.#launchTargets.delete(program);
-    if (kind === drop) return;
-    if (c === 1) this.#retireReplacedImageWithinKernelEntry(pid, target!, b === 1, entry);
+    // A `fork` child runs what its parent does.
+    if (kind === drop || target === undefined) return;
+    if (c === 1) this.#retireReplacedImageWithinKernelEntry(pid, target, b === 1, entry);
     // The commit closed some of them.
     const wakes = this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(pid, entry);
     const plan = this.#prepareExecFdMirrorPruneWithinKernelEntry(pid, wakes, entry);

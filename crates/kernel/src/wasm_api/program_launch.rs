@@ -8,6 +8,9 @@ use crate::process_table::SYNTHETIC_INIT_PID;
 use crate::program_control::{Backend, Found, LaunchKernel, Order, Place, ProgramControl};
 use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;
+use runtime_core::fork_start::{self, ForkLaunch};
+use wasm_posix_shared::fork_contract::Mode;
+use wasm_posix_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE};
 use runtime_core::memgroup::{Backend as GroupBackend, LaunchTarget};
 
 /// What a program was asked for with. Its order names it.
@@ -26,6 +29,9 @@ enum Asked {
     /// The exchange agent, which has its process and its request already.
     /// Nobody waits for it.
     Agent { pid: u32, request: u32 },
+    /// By `fork` or `vfork`, which keep room for a `vfork` child's own work
+    /// (`fork_launch_contract`).
+    Fork { mode: Mode, room: [u32; 2], launch: Option<ForkLaunch> },
 }
 
 struct AskedFor(UnsafeCell<BTreeMap<u64, Asked>>);
@@ -90,6 +96,32 @@ impl Launches {
     }
 }
 
+/// Make the child of a `fork` or `vfork`.
+fn fork(order: &Order, mode: Mode, launch: &mut Option<ForkLaunch>) -> Result<(u32, u32), Errno> {
+    // What the caller wrote to a shared mapping is in its own memory yet, and
+    // the child has to see it.
+    match kernel_shared_mapping_sync_process(order.caller_pid, 1) {
+        0 => {}
+        error => return Err(Errno::from_u32(error.unsigned_abs()).unwrap_or(Errno::EIO)),
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let made = fork_start::start(table, &mut WasmHostIO, order.caller_pid, order.caller_tid, mode)?;
+    if let Err(error) = fork_start::reserve(table, &made) {
+        take_back(made.child);
+        lent_slot_is_back(order, &made);
+        return Err(error);
+    }
+    *launch = Some(made);
+    Ok((made.child, 0))
+}
+
+fn lent_slot_is_back(order: &Order, launch: &ForkLaunch) {
+    if let Some(slot) = launch.slot {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        fork_start::returned(table, order.caller_pid, slot);
+    }
+}
+
 /// Remove a process that its launch made. A reap can have been first.
 fn take_back(pid: u32) {
     let removed = remove_process_and_cleanup(pid);
@@ -100,6 +132,9 @@ fn take_back(pid: u32) {
 
 impl LaunchKernel for Launches {
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno> {
+        if let Some(Asked::Fork { mode, launch, .. }) = self.asked().get_mut(&order.id) {
+            return fork(order, *mode, launch);
+        }
         // A program is read from its file as mappings last published it; see
         // `fence_channel_storage`.
         fence_all_mapped_files()?;
@@ -107,7 +142,7 @@ impl LaunchKernel for Launches {
             Some(Asked::Spawn { path, request, .. }) => self.spawn(order, path, request),
             Some(Asked::Exec { request } | Asked::First { request }) => Ok((order.caller_pid, *request)),
             Some(Asked::Agent { pid, request }) => Ok((*pid, *request)),
-            None => Err(Errno::ESRCH),
+            Some(Asked::Fork { .. }) | None => Err(Errno::ESRCH),
         }
     }
 
@@ -124,6 +159,10 @@ impl LaunchKernel for Launches {
                 GroupBackend::Grouped(group) => Backend::Group(group.as_raw()),
             },
         };
+        // Its caller waits for the memory that this child runs on.
+        if matches!(backend, Backend::Group(_)) && table.get(order.pid).is_some_and(|proc| proc.vfork_child) {
+            return Err(Errno::EOPNOTSUPP);
+        }
         Ok(Found { target, backend })
     }
 
@@ -145,18 +184,22 @@ impl LaunchKernel for Launches {
                 lifecycle::run(table, &mut WasmHostIO, request)?;
             }
             Place::Empty => table.commit_initial_target(&mut WasmHostIO, pid, target)?,
+            Place::Fork | Place::Vfork => return Err(Errno::EINVAL),
         }
         Ok(table.get(pid).is_some_and(|proc| proc.secure_exec))
     }
 
     fn answer(&mut self, order: &Order, result: Result<(), Errno>, runs: bool) -> bool {
         let Some(asked) = self.asked().remove(&order.id) else { return false };
+        if let Asked::Fork { launch: Some(launch), .. } = &asked {
+            lent_slot_is_back(order, launch);
+        }
         let waits = crate::wait_park::with(|parks| parks.launch_waiter(order.id)).is_some();
         let result = result.and_then(|()| match asked {
             Asked::Spawn { .. } if !waits => Err(Errno::ECHILD),
             Asked::Spawn { pid_out, .. } => self.publish(order, pid_out),
             Asked::Agent { .. } => self.publish(order, 0),
-            Asked::Exec { .. } | Asked::First { .. } => Ok(()),
+            Asked::Exec { .. } | Asked::First { .. } | Asked::Fork { .. } => Ok(()),
         });
         if let Err(error) = result {
             match asked {
@@ -182,10 +225,23 @@ impl LaunchKernel for Launches {
         }
         // Last, because the caller may run from here on.
         if waits {
-            let value = result.map_or_else(|error| -(error as i32), |()| 0);
+            let made = if matches!(asked, Asked::Fork { .. }) { order.pid as i32 } else { 0 };
+            let value = result.map_or_else(|error| -(error as i32), |()| made);
             crate::wait_park::with(|parks| parks.finish_launch(order.id, value));
         }
         runs || result.is_ok()
+    }
+
+    fn contain(&mut self, order: &Order) -> u32 {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        let lent = match self.asked().remove(&order.id) {
+            Some(Asked::Fork { launch: Some(ForkLaunch { slot: Some(slot), .. }), .. }) => slot.id,
+            _ => return 0,
+        };
+        // An exec by another thread gave the caller's process a memory of its
+        // own, which has other slots.
+        let runs_there = table.get(order.caller_pid).is_some_and(|proc| proc.thread_slots.place(lent).is_some());
+        if runs_there { order.caller_pid } else { 0 }
     }
 }
 
@@ -280,6 +336,61 @@ pub extern "C" fn kernel_launch_exec(
         begin(Place::Caller, pid, caller_tid, Asked::Exec { request })
     })();
     wait_or_errno(begun)
+}
+
+/// Handle SYS_FORK and SYS_VFORK for `caller_tid` of `pid`, which has saved its
+/// stack (`docs/fork-instrumentation.md`). `mode` is one of `fork_contract`. A
+/// `vfork` child builds that stack again in a slot of its parent's memory and
+/// needs `prefix_bytes` for its frame prefixes and `scratch_bytes` there.
+///
+/// Returns as `kernel_launch_spawn` does; the wait ends with the child's pid.
+/// `vfork` ends once the child has execed or ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_launch_fork(
+    pid: u32, caller_tid: u32, mode: u32, prefix_bytes: u64, scratch_bytes: u64,
+) -> i64 {
+    let begun = (|| {
+        let mode = Mode::from_u32(mode).ok_or(Errno::EINVAL)?;
+        let (place, room) = match mode {
+            Mode::Fork => (Place::Fork, [0, 0]),
+            Mode::Vfork => {
+                let within = |bytes: u64, most: u32| u32::try_from(bytes).ok().filter(|&bytes| bytes <= most);
+                let prefix = within(prefix_bytes, FORK_SAVE_BUFFER_SIZE).filter(|&bytes| bytes != 0);
+                let scratch = within(scratch_bytes, WASM_PAGE_SIZE);
+                (Place::Vfork, [prefix.ok_or(Errno::EAGAIN)?, scratch.ok_or(Errno::EAGAIN)?])
+            }
+        };
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        if !table.get(pid).ok_or(Errno::ESRCH)?.is_live_explicit_tid(caller_tid) {
+            return Err(Errno::ESRCH);
+        }
+        begin(place, pid, caller_tid, Asked::Fork { mode, room, launch: None })
+    })();
+    wait_or_errno(begun)
+}
+
+/// Write what the host needs for the `FORK` of `program` to `out`
+/// (`fork_launch_contract`). `-ESRCH` when that launch is over.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u32) -> i32 {
+    const BYTES: usize = wasm_posix_shared::fork_launch_contract::RECORD_BYTES as usize;
+    if out_ptr.is_null() || (out_len as usize) < BYTES {
+        return -(Errno::EFAULT as i32);
+    }
+    let Some(Asked::Fork { room, launch: Some(launch), .. }) = Launches.asked().get(&program) else {
+        return -(Errno::ESRCH as i32);
+    };
+    let (function, argument) = launch.root.map_or((0, 0), |root| (root.function, root.argument));
+    let (address, length) = launch.slot.map_or((0, 0), |slot| (slot.address, slot.length));
+    let fields: [u64; BYTES / 8] = [
+        launch.continuation, launch.root.is_some().into(), function.into(), argument.into(),
+        address as u64, length as u64, room[0].into(), room[1].into(),
+    ];
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, BYTES) };
+    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&field.to_le_bytes());
+    }
+    0
 }
 
 /// Launch the first program of process `pid`, which the host made. It gets the

@@ -155,7 +155,7 @@ impl ProgramControl {
                 }
                 return;
             }
-            fact::CONTENT..=fact::STARTED => {
+            fact::CONTENT..=fact::RETURNED => {
                 if let Some(launch) = self.launches.get_mut(&fact.program) {
                     launch.learn(fact);
                 }
@@ -287,7 +287,7 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::MEMORY_WANTED | fact::MEMORY_MADE => fact.a != 0,
             fact::MEMORY_ENDED => fact.b <= 1,
             fact::MEMORY_REFUSED | fact::MEMORY_UNWANTED | fact::MEMORY_COLLECTED => true,
-            fact::CONTENT => fact.a <= 1,
+            fact::CONTENT | fact::RETURNED => fact.a <= 1,
             fact::IMAGE_TRIED | fact::PREPARED | fact::STARTED => true,
             _ => false,
         };

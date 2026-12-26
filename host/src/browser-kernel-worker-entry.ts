@@ -207,7 +207,7 @@ const runtime = new ProgramRuntime<ProcessInfo>({
 });
 const {
   images: processes, programs, terminals: ptyByPid, creators: processMemoryCreators,
-  snapshotGate: rootfsSnapshotGate, jobs: ownedJobs, vforkLifetimes,
+  snapshotGate: rootfsSnapshotGate, jobs: ownedJobs,
 } = runtime;
 const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
 
@@ -670,20 +670,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     const processInfo = processes.get(pid);
     if (!processInfo) return;
     if (ev === "bind") {
-      if (processInfo.vforkWorkspace && !processInfo.vforkWorkspace.released) {
-        const error = new Error(
-          `vfork child ${pid} attempted to bind a borrowed framebuffer before exec`,
-        );
-        if (vforkLifetimes.isActiveBorrower(processInfo)) {
-          vforkLifetimes.requireAddressSpaceContainment(processInfo, error);
-          reportHostDiagnostic({
-            pid,
-            source: "vfork framebuffer ownership",
-            message: `[vfork] ${error.message}`,
-          });
-        }
-        return;
-      }
       const b = kernelWorker.framebuffers.get(pid);
       if (!b) return;
       const pixels = framebufferMirrors.bind(b, processInfo.generation);

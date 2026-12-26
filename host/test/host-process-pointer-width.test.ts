@@ -213,49 +213,4 @@ describe("handwritten host process-pointer width checks", () => {
       0,
     )).toEqual({ retVal: -1, publicationRetVal: -1, errVal: 75 });
   });
-
-  it("losslessly normalizes signed high-bit wasm32 host reservations", () => {
-    const h = workerHarness(4);
-    const highAddress = 0x8000_5000;
-    const signedExportResult = highAddress | 0;
-    h.kernelExports.kernel_reserve_host_region_at =
-      vi.fn(() => signedExportResult);
-
-    expect(h.worker.reserveHostRegionAt(PID, highAddress, 4096)).toBe(
-      highAddress,
-    );
-  });
-
-  it("uses the kernel width to normalize a wasm32 export for a wasm64 guest", () => {
-    const h = workerHarness(8, 4);
-    const highAddress = 0x8000_5000;
-    const signedExportResult = highAddress | 0;
-    const reserveAt = vi.fn(() => signedExportResult);
-    h.kernelExports.kernel_reserve_host_region_at = reserveAt;
-
-    expect(h.worker.reserveHostRegionAt(PID, highAddress, 4096)).toBe(
-      highAddress,
-    );
-    // The genuine wasm32 boundary presents the same address bits to its
-    // JavaScript import as a signed i32; the host normalizes only the export
-    // result back into the guest's unsigned logical address.
-    expect(reserveAt).toHaveBeenCalledWith(PID, signedExportResult, 4096);
-  });
-
-  it("rejects a fixed reservation outside a wasm32 guest before a wasm64 export", () => {
-    const h = workerHarness(4, 8);
-    const reserveAt = vi.fn(() => 0x1_0000_0000n);
-    h.kernelExports.kernel_reserve_host_region_at = reserveAt;
-
-    expect(() =>
-      h.worker.reserveHostRegionAt(PID, 0x1_0000_0000, 4096)
-    ).toThrow(/failed to reserve pthread control memory/);
-    expect(reserveAt).not.toHaveBeenCalled();
-
-    // Caller-domain rejection happens before the entry scope. It must not
-    // poison the genuine kernel generation or prevent a later valid request.
-    h.kernelExports.kernel_reserve_host_region_at =
-      vi.fn(() => 0x20_000n);
-    expect(h.worker.reserveHostRegionAt(PID, 0x20_000, 4096)).toBe(0x20_000);
-  });
 });

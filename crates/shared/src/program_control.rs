@@ -135,10 +135,14 @@ pub mod fact {
     /// `TRY_IMAGE` was done. `a` is the errno, if it failed. That there is no
     /// such build is no failure.
     pub const IMAGE_TRIED: u32 = 21;
-    /// `PREPARE` was done. `a` is the errno, if it failed.
+    /// `PREPARE` or `FORK` was done. `a` is the errno, if it failed.
     pub const PREPARED: u32 = 22;
     /// `START` for a memory group was done. `a` is the errno, if it failed.
     pub const STARTED: u32 = 23;
+    /// The child of a `vfork` uses its parent's memory no more, because it
+    /// ended or execed: `a` is 1. It is 0 if that cannot be told, and never
+    /// will be.
+    pub const RETURNED: u32 = 24;
 }
 
 /// Effects, kernel to host.
@@ -198,7 +202,8 @@ pub mod effect {
     /// `task`, and make its memory. `c` is the memory group it will run in, or
     /// 0. Answer with `PREPARED`.
     pub const PREPARE: u32 = 21;
-    /// Process `task` runs the program of `PREPARE` now. Start its Worker. `a`
+    /// Process `task` runs the program of `PREPARE` now: start its Worker. After
+    /// `FORK` its Worker exists: let it leave the call it stopped in. `a`
     /// is the memory group, or 0. `b` is 1 if the program runs with more
     /// rights than its caller has (`AT_SECURE`). `c` is 1 if it takes the place
     /// of the program that `task` ran. Answer with `STARTED` for the memory
@@ -208,6 +213,18 @@ pub mod effect {
     /// [`super::drop`], for process `task`. `b` is the errno, if the launch
     /// failed.
     pub const DROP: u32 = 23;
+    /// Process `task`, the child of the `CHILD` before this, goes on in its
+    /// parent's program where its parent waits. `a` is a
+    /// [`crate::fork_contract::Mode`]. Copy the parent's memory, or let the
+    /// child use it, and start a Worker that builds the parent's stack again
+    /// and stops there (`kernel_fork_launch` has the details). Answer with
+    /// `PREPARED`; `START` or `DROP` follows. A `vfork` child may only fail
+    /// while it cannot have touched the memory. After that `RETURNED` ends the
+    /// launch, instead of `PREPARED` or later.
+    pub const FORK: u32 = 24;
+    /// Nobody can tell whether the `vfork` child `task` still uses its
+    /// parent's memory: end it, and process `a` unless that is 0.
+    pub const CONTAIN: u32 = 25;
 }
 
 /// What became of the process whose program did not start.
