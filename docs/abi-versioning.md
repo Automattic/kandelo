@@ -5010,3 +5010,26 @@ kernel held such a child back, has no use any more. It stays in the layout that
 programs of ABI 56 were built for.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 117
+
+A thread that a program in a memory group makes starts and ends like any other.
+The `CLONE` operation of `kernel_group_operation` makes the thread and its slot.
+When it completes with the flag `THREAD_LAUNCH`, its payload is the record that
+`kernel_thread_create` writes for other programs, and its storage record says
+what the thread's Worker needs of the group's memory. The host then starts the
+Worker as it does for any thread.
+
+`kernel_thread_launch_failed(pid, tid)` no longer takes the slot back. The host
+gives every slot back with `kernel_give_back_thread_slot(pid, slot, surely)`,
+where `surely` is 0 if it ended a Worker there without a sign that it had
+stopped. Two answers are new: `-EINTR` asks for the same call again, and
+`-EOWNERDEAD` says that the program cannot go on without the thread, so the
+host ends it.
+
+The commands, effects and flags with which the operation started a thread's
+Worker (`THREAD_*`), `kernel_group_retirement_control`, and the messages that
+prepared a Worker before it got its memory are gone. The first message of a
+thread's Worker has `grouped`, as that of a program's Worker does.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

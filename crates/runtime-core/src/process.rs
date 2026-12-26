@@ -727,26 +727,15 @@ impl Deref for ThreadIdentity {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct GroupedThreadEntry {
-    pub function: u32,
-    pub argument: u32,
-    pub slot_start: u32,
-    pub slot_length: u32,
-}
-
 /// Mutable non-identity state for a retained thread.
 #[derive(Debug, Clone)]
 pub struct ThreadState {
-    /// The allocating caller and grouped replay recipe belong to this task.
-    pub(crate) creator_tid: u32,
-    pub(crate) grouped_entry: Option<GroupedThreadEntry>,
     pub(crate) psync_head: Option<crate::psync::HeldHead>,
     pub ctid_ptr: usize, // CLONE_CHILD_CLEARTID address (futex wake on exit)
     pub stack_ptr: usize,
     pub tls_ptr: usize,
     pub tidptr: usize, // set_tid_address pointer
-    /// The slot the thread runs in (`thread_slots`). A grouped thread has none.
+    /// The slot the thread runs in (`thread_slots`).
     pub slot: Option<u32>,
     /// The start routine, as an index into the program's function table, and
     /// what it was called with. `fork` needs them (`fork_start`).
@@ -792,8 +781,6 @@ impl ThreadInfo {
             identity: ThreadIdentity {
                 tid,
                 state: ThreadState {
-                    creator_tid: 0,
-                    grouped_entry: None,
                     psync_head: None,
                     ctid_ptr,
                     stack_ptr,
@@ -1091,9 +1078,6 @@ pub struct Process {
     /// it (`kernel_set_main_channel_addr`), at every registration of an
     /// address space, including the one after an exec.
     pub main_channel_addr: u64,
-    /// A forked pthread becomes a process leader but still replays its thread
-    /// entry on subsequent forks. Exec clears this old-image recipe.
-    pub(crate) grouped_main_entry: Option<GroupedThreadEntry>,
     /// Successful image replacements advance this generation exactly once.
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
@@ -1585,7 +1569,6 @@ impl Process {
             secure_exec: false,
             pointer_width: 4,
             main_channel_addr: 0,
-            grouped_main_entry: None,
             exec_generation: 0,
             psync_admitted: false,
             psync_main_head: None,

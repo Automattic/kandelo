@@ -218,9 +218,9 @@ impl Storage {
         }
     }
 
-    /// Called after an exact native stop fact, or privately by the actual
-    /// clone owner before it has ever authorized Memory delivery. A stop
-    /// request, timeout or browser terminate() is insufficient evidence.
+    /// The replica's Worker is known to have stopped, or never had this
+    /// memory. A stop request, a timeout or a browser's `terminate()` is no
+    /// proof of it.
     pub(crate) fn note_quiescent(
         &mut self,
         memory: &mut impl PhysicalMemory,
@@ -335,112 +335,5 @@ impl Storage {
         }
         crate::memory_group::note_storage_released();
         self.pins.remove(&token).map(|_| ()).ok_or(Errno::ESRCH)
-    }
-}
-
-impl Storage {
-    pub(crate) fn worker_absence(&self, admission: GroupAdmission) -> Result<bool, Errno> {
-        Ok(self.owned(admission)?.worker_absent)
-    }
-}
-
-impl Storage {
-    pub(crate) fn has_platform_references(&self, admission: GroupAdmission) -> Result<bool, Errno> {
-        Ok(self.owned(admission)?.references != References::Unbound)
-    }
-    pub(crate) fn bind_platform_references(&mut self, admission: GroupAdmission, native_join: bool) -> Result<(), Errno> {
-        let member = self.owned(admission)?;
-        if member.exposure != Exposure::Exposed || member.references != References::Unbound {
-            return Err(Errno::EBUSY);
-        }
-        let member = self.replicas.get_mut(&admission.record().serial).unwrap();
-        member.references = References::Bound;
-        member.native_join = native_join;
-        Ok(())
-    }
-    pub(crate) fn begin_reference_detachment(&mut self, admission: GroupAdmission) -> Result<bool, Errno> {
-        let member = self.owned(admission)?;
-        if member.exposure != Exposure::Stopped { return Err(Errno::EBUSY); }
-        if member.references != References::Unbound && member.containment != Containment::Complete {
-            return Err(Errno::EBUSY);
-        }
-        match member.references {
-            References::Unbound | References::Detached => Ok(false),
-            References::Bound | References::Detaching => {
-                self.replicas.get_mut(&admission.record().serial).unwrap().references = References::Detaching;
-                Ok(true)
-            }
-        }
-    }
-    pub(crate) fn complete_reference_detachment(&mut self, admission: GroupAdmission) -> Result<(), Errno> {
-        let member = self.owned(admission)?;
-        if member.exposure != Exposure::Stopped || member.references != References::Detaching {
-            return Err(Errno::EBUSY);
-        }
-        self.replicas.get_mut(&admission.record().serial).unwrap().references = References::Detached;
-        Ok(())
-    }
-
-    /// A terminal fence ends execution, but not the native Worker object.
-    /// Rust requests containment before it can request reference disposal.
-    pub(crate) fn begin_worker_containment(&mut self, admission: GroupAdmission) -> Result<bool, Errno> {
-        let member = self.owned(admission)?;
-        if member.exposure != Exposure::Stopped { return Err(Errno::EBUSY); }
-        if member.references == References::Unbound || member.containment == Containment::Complete {
-            return Ok(false);
-        }
-        self.replicas.get_mut(&admission.record().serial).unwrap().containment = Containment::Issued;
-        Ok(true)
-    }
-
-    pub(crate) fn complete_worker_containment(&mut self, admission: GroupAdmission, joined: bool) -> Result<(), Errno> {
-        let member = self.owned(admission)?;
-        if member.exposure != Exposure::Stopped || member.containment != Containment::Issued {
-            return Err(Errno::EBUSY);
-        }
-        if joined && !member.native_join { return Err(Errno::EINVAL); }
-        if member.native_join && !member.worker_absent && !joined { return Err(Errno::EBUSY); }
-        self.replicas.get_mut(&admission.record().serial).unwrap().containment = Containment::Complete;
-        Ok(())
-    }
-}
-
-impl Storage {
-    pub(crate) fn pending_platform_references(&self, admission: GroupAdmission)
-        -> Result<Option<wasm_posix_shared::memory_group::ReceiptRecord>, Errno>
-    {
-        let member = self.owned(admission)?;
-        Ok(matches!(member.references, References::Bound | References::Detaching).then(|| admission.record()))
-    }
-}
-
-impl Storage {
-    pub(crate) fn validate_worker_fact(&self, admission: GroupAdmission, fact: u32) -> Result<bool, Errno> {
-        use wasm_posix_shared::retirement_control::command as C;
-        let member = self.owned(admission)?;
-        if member.references == References::Unbound { return Err(Errno::EINVAL); }
-        match fact {
-            C::WORKER_FENCE | C::SEALED_ABSENCE => Ok(true),
-            // Browser terminate/exit is a native observation, not a join.
-            // Decline it without retiring a task or dropping its listeners.
-            C::NATIVE_JOIN => Ok(member.native_join),
-            _ => Err(Errno::EINVAL),
-        }
-    }
-    pub(crate) fn accepted_worker_fact(&self, admission: GroupAdmission) -> Result<bool, Errno> {
-        Ok(self.owned(admission)?.worker_fact != 0)
-    }
-    pub(crate) fn record_worker_fact(&mut self, admission: GroupAdmission, fact: u32) {
-        let member = self.replicas.get_mut(&admission.record().serial).unwrap();
-        member.worker_fact = fact;
-        if fact == wasm_posix_shared::retirement_control::command::SEALED_ABSENCE { member.worker_absent = true; }
-        if member.containment == Containment::Unissued && matches!(fact,
-            wasm_posix_shared::retirement_control::command::NATIVE_JOIN
-                | wasm_posix_shared::retirement_control::command::SEALED_ABSENCE) {
-            // Credit a genuine native fact before requesting a new effect.
-            // Once issued, its acknowledgement remains outstanding even if
-            // the same fact arrives while the native Promise is settling.
-            member.containment = Containment::Complete;
-        }
     }
 }

@@ -53,7 +53,6 @@ pub mod group_place;
 mod group_room;
 #[cfg(test)]
 mod group_test_host;
-pub mod retirement_control;
 pub mod program_control;
 pub mod thread_create;
 pub mod thread_slots;

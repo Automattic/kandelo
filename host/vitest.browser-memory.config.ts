@@ -53,7 +53,6 @@ const include = [
   "test/exec-retirement-marker.test.ts",
   "test/fork-worker-import-exceptions.test.ts",
   "test/fork-replay-gate.test.ts",
-  "test/grouped-worker-objects.test.ts",
   "test/grouped-session-exit-publication.test.ts",
   "test/keep-reachable.test.ts",
   "test/thread-slots.test.ts",

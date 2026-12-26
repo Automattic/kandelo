@@ -112,7 +112,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly threads: ThreadWorkers<Image>;
   readonly jobs: OwnedJobs;
   readonly #launcher: ProgramLauncher<Image>;
-  readonly #groups: GroupedSessionRuntime<Image>;
+  readonly #groups: GroupedSessionRuntime;
   readonly #platform: ProgramPlatform<Image>;
   readonly #externrefs = new ForkExternrefProcessOwner();
   readonly #forkHostImports = new ForkHostImportOwnerRuntime(this.#externrefs);
@@ -135,7 +135,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     this.programs = new ProgramDriver<Image>({
       kernel,
       current: (pid) => images.get(pid),
-      takeThreads: (pid) => images.get(pid)?.space ? this.#groups.takeThreads(pid) : this.threads.take(pid),
+      takeThreads: (pid) => this.threads.take(pid),
       onEnding: (pid, image, done) => {
         timers.clear(pid, image);
         if (image.worker !== undefined && retireForkReplayWorker(image.worker, done)) {
@@ -197,14 +197,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       traceVfork: lifecycle.traceVforkMechanism,
       failureContext: platform.failureContext && ((pid) => platform.failureContext!(pid)),
     });
-    this.#groups = new GroupedSessionRuntime<Image>({
-      kernel,
-      images,
-      programs: this.programs,
-      forkHostImports: this.#forkHostImports,
-      createWorker: (init) => platform.createWorker(init as CentralizedWorkerInitMessage),
-      terminationProvesQuiescence: platform.terminationProvesQuiescence,
-    });
+    this.#groups = new GroupedSessionRuntime(kernel);
     this.#launcher = new ProgramLauncher<Image>({
       kernel,
       images,
@@ -411,14 +404,12 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    | "onGroupedClone" | "onLaunch" | "onClone" | "onThreadExit" | "onExit"
+    "onLaunch" | "onClone" | "onExit"
   > {
     const { creators } = this;
     return {
-      onGroupedClone: (request) => creators.run("a grouped pthread Worker", () => this.#groups.clone(request)),
       onLaunch: () => this.programs.poll(),
       onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
-      onThreadExit: (pid, tid) => this.#groups.threadExit(pid, tid),
       onExit: (pid, status) => this.exited(pid, status),
     };
   }

@@ -247,10 +247,6 @@ impl ProcessTable {
             let _ = self.memory_groups().storage_action(root, Action::ContainImage, 0, 0, host);
             return Ok(false);
         }
-        // A thread that exited before gives back its own part first.
-        if self.retires_group_thread_of(pid, generation) {
-            return Err(Errno::EINTR);
-        }
         self.memory_groups().release_image(root, host).map_err(ask_again)?;
         self.forget_released_group_completions(root, true);
         let group = self.memory_groups().resolve_group(root.group)?;

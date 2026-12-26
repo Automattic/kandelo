@@ -12,12 +12,41 @@ pub(crate) struct Host {
     bytes: Vec<u8>,
     resource: u64,
     maximum: u32,
+    /// The page tables of the programs that ran here, by pid.
+    programs: Vec<(u32, u32)>,
 }
 pub(crate) fn storage_host() -> Host {
     Host {
         bytes: Vec::new(),
         resource: 0,
         maximum: 0,
+        programs: Vec::new(),
+    }
+}
+impl Host {
+    /// Let the kernel reach the memory of process `pid`, whose page table is at
+    /// `root`.
+    pub(crate) fn runs(&mut self, pid: u32, root: u32) {
+        self.programs.push((pid, root));
+    }
+
+    /// Where the bytes of process `pid` from `address` on are, page by page, if
+    /// it may do to all of them what `right` stands for in a table entry.
+    fn translate(&self, pid: i32, address: u64, length: usize, right: u32) -> Option<Vec<(usize, usize)>> {
+        use wasm_posix_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES;
+        let &(_, root) = self.programs.iter().rev().find(|(program, _)| *program == pid as u32)?;
+        let (mut at, end, mut parts) = (address, address + length as u64, Vec::new());
+        while at < end {
+            let entry = root as usize + ROOT_HEADER_BYTES as usize + (at / PAGE) as usize * 4;
+            let entry = u32::from_le_bytes(self.bytes.get(entry..entry + 4)?.try_into().unwrap());
+            if at >= u64::from(u32::MAX) || entry & right == 0 {
+                return None;
+            }
+            let part = (PAGE - at % PAGE).min(end - at);
+            parts.push(((entry & 0xffff_0000) as usize + (at % PAGE) as usize, part as usize));
+            at += part;
+        }
+        Some(parts)
     }
 }
 // Native tests run in parallel threads; each counts its own kicks.
@@ -60,6 +89,30 @@ impl HostIO for Host {
     }
     fn kgpu_kick(&self) {
         KGPU_KICKS.with(|kicks| kicks.set(kicks.get() + 1));
+    }
+    fn proc_validate_range(
+        &mut self, pid: i32, address: u64, length: usize, access: wasm_posix_shared::ProcessMemoryAccess,
+    ) -> i32 {
+        let right = if access == wasm_posix_shared::ProcessMemoryAccess::Write { 2 } else { 1 };
+        if self.translate(pid, address, length, right).is_some() { 0 } else { -(Errno::EFAULT as i32) }
+    }
+    fn proc_read_bytes(&mut self, pid: i32, address: u64, output: &mut [u8]) -> i32 {
+        let Some(parts) = self.translate(pid, address, output.len(), 1) else { return -(Errno::EFAULT as i32) };
+        let mut done = 0;
+        for (at, length) in parts {
+            output[done..done + length].copy_from_slice(&self.bytes[at..at + length]);
+            done += length;
+        }
+        0
+    }
+    fn proc_write_bytes(&mut self, pid: i32, address: u64, input: &[u8]) -> i32 {
+        let Some(parts) = self.translate(pid, address, input.len(), 2) else { return -(Errno::EFAULT as i32) };
+        let mut done = 0;
+        for (at, length) in parts {
+            self.bytes[at..at + length].copy_from_slice(&input[done..done + length]);
+            done += length;
+        }
+        0
     }
     fn group_memory_create(
         &mut self,

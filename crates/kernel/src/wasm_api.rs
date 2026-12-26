@@ -3425,15 +3425,6 @@ pub extern "C" fn kernel_set_max_addr(pid: u32, max_addr: usize) -> i32 {
     }
 }
 
-/// Write a slot as `thread_slot_contract` lays it out.
-fn put_thread_slot(slot: &crate::thread_slots::ThreadSlot, out: &mut [u8]) {
-    let fields = [slot.id as u64, slot.address as u64, slot.length as u64,
-        slot.tls_address as u64, slot.tls_length as u64];
-    for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
-        bytes.copy_from_slice(&field.to_le_bytes());
-    }
-}
-
 /// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
 /// thread's Worker (`thread_create`). Writes what the host needs to start
 /// that Worker to `out` (`thread_slot_contract`).
@@ -3454,38 +3445,32 @@ pub extern "C" fn kernel_thread_create(
         Ok(launch) => launch,
         Err(error) => return -(error as i32),
     };
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::LAUNCH_RECORD_BYTES as usize) };
-    let (slot, start) = out.split_at_mut(contract::RECORD_BYTES as usize);
-    put_thread_slot(&launch.slot, slot);
-    let fields = [launch.tid as u64, launch.function as u64, launch.argument as u64, launch.stack as u64,
-        launch.tls as u64, launch.clear_tid as u64, launch.parent_tid as u64];
-    for (field, bytes) in fields.iter().zip(start.chunks_exact_mut(8)) {
-        bytes.copy_from_slice(&field.to_le_bytes());
-    }
+    launch.encode(unsafe { &mut *out_ptr.cast::<[u8; contract::LAUNCH_RECORD_BYTES as usize]>() });
     0
 }
 
-/// Undo `kernel_thread_create`: no Worker runs the thread. When one was made
-/// for the slot all the same (`slot_in_use`), the host still has to give the
-/// slot back. `-ESRCH`: the thread is gone already, as after an exec.
+/// Undo `kernel_thread_create`, up to the slot, which the host gives back
+/// (`kernel_give_back_thread_slot`). `-ESRCH`: the thread is gone already, as
+/// after an exec.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_thread_launch_failed(pid: u32, tid: u32, slot_in_use: u32) -> i32 {
+pub extern "C" fn kernel_thread_launch_failed(pid: u32, tid: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match crate::thread_create::launch_failed(table, &mut WasmHostIO, pid, tid, slot_in_use != 0) {
+    match crate::thread_create::launch_failed(table, &mut WasmHostIO, pid, tid) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
 
-/// Take back a slot that nothing can write to any more. `-EINVAL` when the
-/// image of `pid` has no such slot, as after an exec.
+/// The host no longer runs anything in this thread slot of `pid`. `surely` is
+/// 0 when it ended a Worker there without a sign that it had stopped. See
+/// `thread_slots::give_back` for what it answers.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_give_back_thread_slot(pid: u32, slot: u32) -> i32 {
+pub extern "C" fn kernel_give_back_thread_slot(pid: u32, slot: u32, surely: u32) -> i32 {
+    use crate::group_place::Gone;
+    let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    match proc.thread_slots.give_back(slot) {
+    let gone = if surely != 0 { Gone::Surely } else { Gone::Perhaps };
+    match crate::thread_slots::give_back(table, &mut WasmHostIO, pid, slot, gone) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -3816,7 +3801,6 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
     let action = match Action::try_from(action) { Ok(action) => action, Err(error) => return -(error as i32) };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage && table.retirement_control_retains(record) { return -(Errno::EAGAIN as i32); }
     let result = if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage {
         table.release_group_storage_image(record, &mut WasmHostIO)
     } else {
@@ -3871,22 +3855,6 @@ pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_retirement_control(receipt_ptr: *const u8, receipt_len: u32,
-    command: u32, argument: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
-    use wasm_posix_shared::{group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
-    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(receipt) => receipt, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.retirement_control(receipt, command, argument, &mut WasmHostIO)
-        .and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
-        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u32,
     command: u32, token: u64, argument: u32, request_ptr: *const u8, request_len: u32,
     out_ptr: *mut u8, capacity: u32,
@@ -3906,15 +3874,6 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
         }
         W::command::POLL if request_len == 0 && argument == 0 => table.poll_group_operation(receipt, token, None, &mut WasmHostIO),
         W::command::CANCEL if request_len == 0 => table.poll_group_operation(receipt, token, Some(argument), &mut WasmHostIO),
-        W::command::THREAD_BOUND | W::command::THREAD_DETACHED if request_len == 0 && argument == 0 =>
-            table.report_group_thread_binding(receipt, token, command == W::command::THREAD_DETACHED, &mut WasmHostIO),
-        W::command::THREAD_BINDING_FAILED | W::command::THREAD_BINDING_NO_MEMORY if request_len == 0 && argument == 0 =>
-            table.report_group_thread_binding_failure(receipt, token, command == W::command::THREAD_BINDING_NO_MEMORY, &mut WasmHostIO),
-        W::command::THREAD_BINDING_ENTER if request_len == 0 => table.enter_group_thread_binding(receipt, token, argument),
-        native if (W::command::THREAD_NATIVE_POLL..=W::command::THREAD_NATIVE_NOT_APPLIED).contains(&native) && request_len == 0 =>
-            table.group_thread_launch_control(receipt, token, native, argument, &mut WasmHostIO),
-        W::command::THREAD_SETUP_FAILED | W::command::THREAD_SETUP_NO_MEMORY | W::command::THREAD_SETUP_UNAVAILABLE if request_len == 0 && argument == 0 =>
-            table.report_group_thread_setup_failure(receipt, token, command, &mut WasmHostIO),
         W::command::ACK if request_len == 0 && argument == 0 => {
             return table.acknowledge_group_operation(receipt, token).map(|()| 0).unwrap_or_else(|error| -(error as i32));
         }
@@ -3926,26 +3885,6 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
         let Ok(reply) = &result else { break; };
         let operation = reply.operation;
         match reply.effect {
-            W::effect::KERNEL_THREAD_EXIT => {
-                let target = match table.group_operation_thread_exit_target(receipt, operation) {
-                    Ok(target) => target, Err(error) => return -(error as i32),
-                };
-                let clear_child_tid = match table.group_operation_thread_exit_clears_child_tid(receipt, operation) {
-                    Ok(clear) => clear, Err(error) => return -(error as i32),
-                };
-                let current = table.get(target.pid).is_some_and(|proc| proc.exec_generation == target.generation);
-                let exited = if current { lifecycle::thread_exit(table, &mut WasmHostIO, target.pid, target.tid, clear_child_tid).map(|_| ()) } else { Ok(()) };
-                match exited {
-                    Ok(()) | Err(Errno::ESRCH) => {
-                        if let Err(error) = table.finish_group_operation_thread_exit(receipt, operation) { return -(error as i32); }
-                        result = table.poll_group_operation(receipt, operation, None, &mut WasmHostIO);
-                    }
-                    Err(Errno::EBUSY) | Err(Errno::EAGAIN) => {
-                        let mut reply = W::Reply::new(receipt, operation, W::effect::YIELD); reply.delay = 10; result = Ok(reply);
-                    }
-                    Err(error) => return -(error as i32),
-                }
-            }
             W::effect::KERNEL_FORK_MAKE | W::effect::KERNEL_FORK_LAUNCH | W::effect::KERNEL_FORK_REMOVE => {
                 let launch = |fork| program_launch::launch_group_fork(receipt.pid, receipt.tid, fork);
                 result = table.drive_group_fork(receipt, operation, &mut WasmHostIO, launch, program_launch::take_back);

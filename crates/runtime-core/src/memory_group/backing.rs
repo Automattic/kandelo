@@ -393,40 +393,6 @@ impl MemoryGroups {
     }
 }
 
-impl MemoryGroups {
-    /// The platform reports one exact native fact. The actual group owner
-    /// chooses whether that fact retires execution and records physical stop.
-    pub(crate) fn report_worker_fact(&mut self, record: wasm_posix_shared::memory_group::ReceiptRecord,
-        fact: u32, host: &mut dyn HostIO) -> Result<bool, Errno>
-    {
-        let (store, admission) = self.storage_owner(record)?;
-        if !store.validate_worker_fact(admission, fact)? { return Ok(false); }
-        if store.accepted_worker_fact(admission)? {
-            // A terminal fence already retired logical execution. Its later
-            // exact native join/absence can still satisfy containment without
-            // consuming that logical admission twice.
-            store.record_worker_fact(admission, fact);
-            return Ok(true);
-        }
-        match self.task(admission)?.phase {
-            Phase::Running | Phase::Stopping => self.begin_retirement(admission)?,
-            Phase::Quarantined => {},
-            Phase::Prepared => return Err(Errno::EBUSY),
-        }
-        self.retire_quiescent(admission)?;
-        // The actual clone owner may already have stopped an execution whose
-        // Memory was never delivered. A later genuine native join still ends
-        // logical admission without inventing a second physical stop.
-        let (store, physical) = self.storage_owner(record)?;
-        if store.status(physical)? & wasm_posix_shared::group_storage::status::STOPPED == 0 {
-            self.storage_action(record, wasm_posix_shared::group_storage::Action::NoteQuiescent, 0, 0, host)?;
-        }
-        let (store, _) = self.storage_owner(record)?;
-        store.record_worker_fact(admission, fact);
-        Ok(true)
-    }
-}
-
 /// Device I/O on a grouped caller's memory (see `storage::device_io`). These
 /// are the only ways a device driver reaches that custody: by the caller's
 /// exact task receipt for translation, and by the group that issued a pin

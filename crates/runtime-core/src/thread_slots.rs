@@ -7,6 +7,9 @@
 //! can no longer write to it. A `vfork` child, which runs in its parent's
 //! memory, gets a slot of the parent too; it does not count as a thread.
 //!
+//! A program in a memory group gets the pages of a slot from its group. It
+//! takes a `group_operation` to make one; this only knows them by their ids.
+//!
 //! The host never touches a slot before the Worker that uses it.
 
 extern crate alloc;
@@ -15,12 +18,15 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wasm_posix_shared::Errno;
+use wasm_posix_shared::{Errno, thread_slot_contract as contract};
+use wasm_posix_shared::memory_group::ReceiptRecord;
 use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
 use wasm_posix_shared::retirement::WORD_OFFSET;
 
+use crate::group_place::Gone;
 use crate::memory::MemoryManager;
 use crate::process::{HostIO, Process};
+use crate::process_table::ProcessTable;
 
 const PAGE: usize = 0x1_0000;
 const CONTROL_LENGTH: usize = PAGES_PER_THREAD_SLOT as usize * PAGE;
@@ -43,6 +49,17 @@ pub struct ThreadSlot {
     pub tls_length: usize,
 }
 
+impl ThreadSlot {
+    /// Write it as `thread_slot_contract` lays it out.
+    pub fn encode(&self, out: &mut [u8]) {
+        let fields = [self.id as u64, self.address as u64, self.length as u64, self.tls_address as u64,
+            self.tls_length as u64];
+        for (field, bytes) in fields.iter().zip(out[..contract::RECORD_BYTES as usize].chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&field.to_le_bytes());
+        }
+    }
+}
+
 /// What the program's own build says about its threads.
 #[derive(Clone, Copy, Debug)]
 struct Limits {
@@ -62,6 +79,8 @@ pub struct ThreadSlots {
     /// `vfork` children where threads need longer ones.
     free: Vec<usize>,
     free_control: Vec<usize>,
+    /// Those of a program in a memory group, by the threads they are for.
+    in_group: BTreeMap<u32, ReceiptRecord>,
 }
 
 /// Hand out a slot of `proc` ([`ThreadSlots::take`]) and make its memory
@@ -84,6 +103,36 @@ pub fn take_ready(
     let written = host.proc_write_bytes(pid, channel + WORD_OFFSET as u64, &channel.to_le_bytes());
     debug_assert_eq!((cleared, written), (0, 0), "the memory was grown over the slot");
     Ok(slot)
+}
+
+/// The host no longer runs anything in `slot` of `pid`; `gone` says how sure
+/// it is. A slot that something may still write to is never used again. `EINTR`
+/// when a memory group is busy: ask again. `EOWNERDEAD` when the rest of the
+/// program cannot go on without this slot's thread: it is lost, too. `ESRCH`
+/// and `EINVAL` say that the program that had the slot is gone.
+pub fn give_back(
+    table: &mut ProcessTable, host: &mut dyn HostIO, pid: u32, slot: u32, gone: Gone,
+) -> Result<(), Errno> {
+    let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
+    match (proc.thread_slots.in_group.get(&slot).copied(), gone) {
+        (None, Gone::Surely) => proc.thread_slots.give_back(slot),
+        (None, Gone::Perhaps) => Ok(()),
+        // A change of the program's memory waits for each of its threads.
+        (Some(_), Gone::Perhaps) => Err(Errno::EOWNERDEAD),
+        (Some(thread), Gone::Surely) => {
+            table.release_group_thread(thread, host).map_err(crate::group_place::ask_again)?;
+            if let Some(proc) = table.get_mut(pid) {
+                proc.thread_slots.in_group.remove(&slot);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A number that no slot had before.
+fn next_id() -> u32 {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
 }
 
 impl ThreadSlots {
@@ -151,10 +200,16 @@ impl ThreadSlots {
             SlotUse::Thread => (address, limits.tls_length),
             SlotUse::VforkChild => (address, PAGE),
         };
-        static LAST: AtomicU32 = AtomicU32::new(0);
-        let id = LAST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let id = next_id();
         self.used.insert(id, (address, slot_use));
         Ok(ThreadSlot { id, address, length, tls_address, tls_length })
+    }
+
+    /// The slot at `address` that the group made for `thread`.
+    pub(crate) fn take_in_group(&mut self, thread: ReceiptRecord, address: usize) -> ThreadSlot {
+        let id = next_id();
+        self.in_group.insert(id, thread);
+        ThreadSlot { id, address, length: CONTROL_LENGTH, tls_address: address, tls_length: PAGE }
     }
 
     /// The address and length of a slot that is in use.

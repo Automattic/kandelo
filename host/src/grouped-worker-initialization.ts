@@ -1,17 +1,12 @@
-import { HOST_ADAPTER_VERSION, MEMORY_GROUP_PROTOCOL } from './generated/abi';
 import * as G from './generated/program-extensions';
 import { GroupedWorkerRuntime } from './grouped-worker-runtime';
 import { MemoryGroupProtocolFault, memoryGroupU32 } from './memory-group-protocol';
-import { decodeStoppedGroupedWorkerIdentity, type GroupReplicaMemoryExpectation, type ProcessMemoryEnvelope } from './process-memory-descriptor';
+import { decodeStoppedGroupedWorkerIdentity, type GroupReplicaMemoryExpectation } from './process-memory-descriptor';
 import type { MemoryGroupTaskReceipt } from './memory-group-protocol';
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from './worker-protocol';
-import type { WasmModuleCache } from './wasm-module-cache';
-import type { WorkerHandle } from './worker-adapter';
 
-const { prepare: PREPARE, ready: READY, launch: LAUNCH, cancel: CANCEL } = MEMORY_GROUP_PROTOCOL.retirement_control.worker_messages;
 type Expectation = Omit<GroupReplicaMemoryExpectation, 'assertLive'>;
 type Init = CentralizedWorkerInitMessage | CentralizedThreadInitMessage;
-export type GroupedWorkerInit = Omit<CentralizedWorkerInitMessage, 'memory'> | Omit<CentralizedThreadInitMessage, 'memory'>;
 
 function fail(message: string): never { throw new MemoryGroupProtocolFault(message); }
 function own(value: unknown, keys?: readonly string[]): Record<string, unknown> {
@@ -45,128 +40,24 @@ function expectation(value: unknown): Expectation {
   }
   return Object.freeze({ ...data, receipt: Object.freeze(receipt) }) as unknown as Expectation;
 }
-function ready(expected: Expectation) {
-  return { type: READY, receipt: expected.receipt, version: G.MEMORY_GROUP_VERSION, hostAdapter: HOST_ADAPTER_VERSION,
-    threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2 } as const;
-}
-/** Start the exact normal Worker entry without exposing any process backing. */
-export function createGroupedWorkerPrepare(expected: Expectation) {
-  return Object.freeze({ type: PREPARE, expected: expectation(expected) });
-}
-
-interface ReadinessObservation {
-  result: Promise<void>;
-  cancel(reason: Error): void;
-}
-
-/** The caller keeps ownership of this handle on timeout/failure. Neither a
- * timeout nor readiness authorizes task cancellation, page reuse or reclamation.
- */
-export function observeGroupedWorkerReady(worker: WorkerHandle, prepare: ReturnType<typeof createGroupedWorkerPrepare>,
-    timeoutMs?: number): ReadinessObservation {
-  const wanted = ready(prepare.expected);
-  let cancel!: (reason: Error) => void;
-  const result = new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const clean = () => { worker.off('message', message); worker.off('error', error); worker.off('exit', exit); };
-    const error = (reason: Error) => { if (settled) return; settled = true; clean(); reject(reason); };
-    const exit = (code: number) => error(new MemoryGroupProtocolFault(`Grouped Worker exited before readiness (${code})`));
-    const message = (value: unknown) => {
-      try {
-        const data = own(value, Object.keys(wanted)), task = own(data.receipt, Object.keys(wanted.receipt));
-        for (const [key, value] of Object.entries(wanted)) {
-          if (key !== 'receipt' && data[key] !== value) fail('Incompatible grouped Worker entry');
-        }
-        for (const [key, value] of Object.entries(wanted.receipt)) {
-          if (task[key] !== value) fail('Grouped Worker readiness names another admission');
-        }
-        if (!settled) { settled = true; clean(); resolve(); }
-      } catch (reason) { error(reason instanceof Error ? reason : new Error(String(reason))); }
-    };
-    cancel = error;
-    worker.on('message', message); worker.on('error', error); worker.on('exit', exit);
-  });
-  if (timeoutMs === undefined) return { result, cancel };
-  const timeout = setTimeout(() => cancel(new MemoryGroupProtocolFault('Grouped Worker readiness timed out')), timeoutMs);
-  return { result: result.finally(() => clearTimeout(timeout)), cancel };
-}
-export async function waitForGroupedWorkerReady(worker: WorkerHandle, expected: Expectation, timeoutMs = 10000): Promise<void> {
-  return observeGroupedWorkerReady(worker, createGroupedWorkerPrepare(expected), timeoutMs).result;
-}
-/** Send only after readiness and exact Rust publication have both succeeded.
- * Every launch needs `cache` for the program key it supplies. */
-export function createGroupedWorkerLaunch(init: GroupedWorkerInit, envelope: ProcessMemoryEnvelope,
-    cache: WasmModuleCache): unknown {
-  const data = own(init);
-  if (Object.hasOwn(data, 'memory')) return fail('Grouped launch must carry its backing exactly once');
-  // The caller's optional module is never a proof about these bytes. Only
-  // the kernel Worker's compiler can supply the module in its launch message.
-  delete data.programModule;
-  delete data.cachedGroupProgram;
-  if (data.type === 'centralized_thread_init' && data.programBytes instanceof SharedArrayBuffer) {
-    const compiled = cache.cachedModuleForOwnedBytes(data.programBytes, 'thread');
-    if (compiled) data.cachedGroupProgram = compiled;
-    // Without this key the Worker copies the whole program to hash it.
-    const templateId = cache.programTemplateId(data.programBytes);
-    if (templateId) data.programTemplateId = templateId;
-  }
-  return { type: LAUNCH, init: data, envelope };
-}
-
-/** An actual kernel-selected cancellation of a scalar-only prepared realm. */
-export function createGroupedWorkerCancellation(receipt: MemoryGroupTaskReceipt): unknown {
-  return { type: CANCEL, receipt: { ...receipt } };
-}
-
 type ReceivedInitialization =
   | { init: Init; grouped?: GroupedWorkerRuntime; stopped?: undefined }
   | { init?: undefined; grouped?: undefined; stopped: MemoryGroupTaskReceipt };
 
-/** One-shot authenticated parent transport shared by Node and browser entries.
- * A program in a memory group hears of its place with its init. A thread in one
- * first establishes a separate memory-free expectation on this same channel.
+/** What a Worker entry of Node or a browser runs, from the first message it
+ * got. In a memory group that message also says where the program's pages are.
  */
-export async function receiveGroupedWorkerInitialization(
-  first: unknown,
-  receiveNext: () => Promise<unknown>,
-  post: (message: unknown) => void,
-): Promise<ReceivedInitialization> {
-  const kind = first && typeof first === 'object' ? Object.getOwnPropertyDescriptor(first, 'type') : undefined;
-  if (kind?.value !== PREPARE) {
-    if (kind?.value === LAUNCH) return fail('Grouped launch arrived without its readiness handshake');
-    const { grouped: launch, ...init } = first as CentralizedWorkerInitMessage;
-    if (kind?.value !== 'centralized_init' || launch === undefined) return { init: first as Init };
-    const expected = expectation(launch.expectation), { programBytes: bytes, programModule: module } = init;
-    if (init.memory !== undefined || init.pid !== expected.receipt.pid || init.pid !== expected.receipt.tid) {
-      return fail('A program disagrees with its place in its memory group');
-    }
-    return enter(init, launch.envelope, expected, bytes instanceof SharedArrayBuffer && module ? { bytes, module } : undefined);
+export function openWorkerInitialization(first: unknown): ReceivedInitialization {
+  const kind = first && typeof first === 'object' ? Object.getOwnPropertyDescriptor(first, 'type')?.value : undefined;
+  if (kind !== 'centralized_init' && kind !== 'centralized_thread_init') return { init: first as Init };
+  const { grouped: launch, ...init } = first as Init;
+  if (launch === undefined) return { init: first as Init };
+  const expected = expectation(launch.expectation), { programBytes: bytes, programModule: module } = init;
+  if (init.memory !== undefined || init.pid !== expected.receipt.pid
+      || (init.type === 'centralized_thread_init' ? init.tid : init.pid) !== expected.receipt.tid) {
+    return fail('A Worker disagrees with its place in its memory group');
   }
-  const prepare = own(first, ['type', 'expected']), expected = expectation(prepare.expected);
-  // Install the second listener before acknowledging readiness.
-  const next = receiveNext(); post(ready(expected));
-  const value = await next;
-  const type = value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, 'type') : undefined;
-  if (type?.value === CANCEL) {
-    const cancel = own(value, ['type', 'receipt']), receipt = own(cancel.receipt, Object.keys(expected.receipt));
-    if (Object.entries(expected.receipt).some(([key, value]) => receipt[key] !== value)) {
-      return fail('Grouped cancellation names another admission');
-    }
-    // The one launch listener is consumed and no guest storage was received.
-    // The ordinary entry wrapper now publishes its actual terminal fence.
-    return { stopped: expected.receipt };
-  }
-  const launch = own(value, ['type', 'init', 'envelope']);
-  if (launch.type !== LAUNCH) return fail('Expected one admitted grouped launch');
-  const init = own(launch.init);
-  if (Object.hasOwn(init, 'memory') || init.pid !== expected.receipt.pid
-      || init.type !== 'centralized_thread_init' || init.tid !== expected.receipt.tid) {
-    return fail('Grouped launch disagrees with its prepared Worker identity');
-  }
-  const program = init.cachedGroupProgram instanceof WebAssembly.Module
-    && init.programBytes instanceof SharedArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
-  delete init.cachedGroupProgram;
-  return enter(init, launch.envelope, expected, program);
+  return enter(init, launch.envelope, expected, bytes instanceof SharedArrayBuffer && module ? { bytes, module } : undefined);
 }
 
 /** Find the pages of this Worker's program. */

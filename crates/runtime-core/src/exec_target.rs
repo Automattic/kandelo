@@ -1370,7 +1370,6 @@ fn finish_commit(
     if let Some(layout) = target.layout {
         layout.install(proc);
     }
-    proc.grouped_main_entry = None;
     proc.exec_generation = next_generation;
     proc.entropy_reads.clear();
 

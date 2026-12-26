@@ -4,9 +4,9 @@ mod clone;
 mod layout;
 #[cfg(test)]
 mod tests;
-mod thread_launch;
 use crate::{
     fork_start::{ForkLaunch, ThreadRoot},
+    thread_create::{ThreadLaunch, ThreadStart},
     group_memory_change::Description,
     group_place::Gone,
     io_buffer::IO_MEMORY,
@@ -41,12 +41,11 @@ enum Phase {
     Populate,
     Commit,
     Cancel,
-    ThreadPrepare,
-    ThreadBinding,
-    ThreadLaunch,
-    ThreadDetach,
-    ThreadExit,
-    ThreadControls,
+    /// The new thread has its slot: give it the rest of what it needs. Then it
+    /// is as any other that `clone` made (`thread_create`).
+    ThreadOpen,
+    /// It will not be, because of `failure`.
+    ThreadUndo,
     /// Every thread of the caller stands still: make the child, and give it a
     /// copy of the caller's pages.
     ForkMake,
@@ -76,14 +75,11 @@ struct Operation {
     length: u32,
     deliver: bool,
     owned_packet: bool,
+    /// The main thread of the new process, or the new thread.
     child: Option<ReceiptRecord>,
-    execution: Option<crate::memory_group::ReplicaDescriptor>,
-    thread_retired: bool,
-    thread_layout: Option<W::layout::Thread>,
     fork: Option<ForkLaunch>,
-    thread_binding_entered: bool,
-    clone_task: Option<clone::Task>,
-    thread_launch: Option<thread_launch::Launch>,
+    start: Option<ThreadStart>,
+    thread: Option<(ThreadLaunch, crate::memory_group::ReplicaDescriptor)>,
 }
 impl MapMemory for Operation {
     fn heap_bytes(&self) -> Result<usize, Errno> {
@@ -132,7 +128,6 @@ impl ProcessTable {
         if request.syscall == Syscall::Mmap as u32 || request.syscall == Syscall::Mremap as u32 {
             request.args[3] = u64::from(request.args[3] as u32);
         }
-        let child = None;
         let slot = PreparedMapSlot::new_in(&IO_MEMORY, 0)?;
         let mut packet = [0; W::PAYLOAD_BYTES];
         if request.kind == kind::OWNED_MAPPING {
@@ -156,14 +151,10 @@ impl ProcessTable {
             length: 0,
             deliver: true,
             owned_packet: false,
-            child,
-            execution: None,
-            thread_retired: false,
-            thread_layout: None,
+            child: None,
             fork: None,
-            thread_binding_entered: false,
-            clone_task: None,
-            thread_launch: None,
+            start: None,
+            thread: None,
         };
         let entry = match slot.finish(
             Key {
@@ -220,124 +211,16 @@ impl ProcessTable {
             operation.deliver &= reason & W::TRANSPORT_GONE == 0;
             // ForkResume has already handed over or removed the child. Late
             // parent cancellation can suppress delivery, never undo it.
-            if !matches!(operation.phase, Phase::Done | Phase::ForkResume)
-                || kind::is_thread(operation.request.kind) && !operation.thread_retired
-            {
-                let committed = operation
-                    .thread_launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.committed());
-                if !committed {
-                    operation.failure.get_or_insert(
-                        Errno::from_u32(reason & !W::TRANSPORT_GONE).unwrap_or(Errno::EIO),
-                    );
-                    if operation.phase == Phase::ThreadLaunch {
-                        operation.thread_launch.as_mut().ok_or(Errno::EIO)?.cancel();
-                    } else {
-                        operation.phase = Self::group_operation_cancellation_phase(operation);
-                    }
-                }
+            if !matches!(operation.phase, Phase::Done | Phase::ForkResume) {
+                operation.failure.get_or_insert(
+                    Errno::from_u32(reason & !W::TRANSPORT_GONE).unwrap_or(Errno::EIO),
+                );
+                operation.phase = Self::group_operation_cancellation_phase(operation);
             }
         }
         let result = self.advance_group_operation(operation, host);
         self.group_operations().entries.publish_io(entry);
         result
-    }
-
-    pub fn report_group_thread_binding(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-        detached: bool,
-        host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
-        let key = Key {
-            group: receipt.group,
-            token,
-        };
-        let operation = self
-            .group_operations()
-            .entries
-            .get_mut(&key)
-            .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt || !kind::is_thread(operation.request.kind) {
-            return Err(Errno::ESRCH);
-        }
-        match (detached, operation.phase) {
-            (true, Phase::ThreadDetach) => operation.phase = Phase::ThreadExit,
-            (false, Phase::ThreadBinding) => {
-                if !operation.thread_binding_entered {
-                    return Err(Errno::EBUSY);
-                }
-                let child = operation.child.ok_or(Errno::EIO)?;
-                let groups = self.memory_groups();
-                let admission = groups.resolve_receipt(child)?;
-                groups.start(admission)?;
-                let descriptor = groups.publish_storage(admission)?;
-                let operation = self.group_operations().entries.get_mut(&key).unwrap();
-                operation.execution = Some(descriptor);
-                operation.thread_launch = Some(thread_launch::Launch::new());
-                operation.phase = Phase::ThreadLaunch;
-            }
-            _ => return Err(Errno::EBUSY),
-        }
-        self.poll_group_operation(receipt, token, None, host)
-    }
-
-    pub fn group_operation_thread_exit_target(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-    ) -> Result<ReceiptRecord, Errno> {
-        let operation = self
-            .group_operations()
-            .entries
-            .get(&Key {
-                group: receipt.group,
-                token,
-            })
-            .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt || operation.phase != Phase::ThreadExit {
-            return Err(Errno::ESRCH);
-        }
-        operation.child.ok_or(Errno::EIO)
-    }
-    /// Failed clone construction never ran a child and must not simulate the
-    /// guest exit side effect of clearing an unrelated child-TID word.
-    pub fn group_operation_thread_exit_clears_child_tid(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-    ) -> Result<bool, Errno> {
-        self.group_operation_thread_exit_target(receipt, token)?;
-        Ok(self
-            .group_operations()
-            .entries
-            .get(&Key {
-                group: receipt.group,
-                token,
-            })
-            .ok_or(Errno::ESRCH)?
-            .request
-            .kind
-            != kind::CLONE)
-    }
-
-    pub fn finish_group_operation_thread_exit(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-    ) -> Result<(), Errno> {
-        self.group_operation_thread_exit_target(receipt, token)?;
-        self.group_operations()
-            .entries
-            .get_mut(&Key {
-                group: receipt.group,
-                token,
-            })
-            .unwrap()
-            .phase = Phase::ThreadControls;
-        Ok(())
     }
 
     /// Do what the operation asked its caller for with `KERNEL_FORK_*`. Each
@@ -428,15 +311,11 @@ impl ProcessTable {
         if operation.request.kind == kind::FORK {
             return Phase::ForkCancel;
         }
-        // A control mapping and pause must unwind before the child can exit.
-        // Keep its admission charged through both mapping and physical cleanup.
-        if operation.child.is_none() || operation.description.is_some() || operation.epoch.is_some()
-        {
+        // The program goes on before a thread that failed is taken back.
+        if operation.child.is_none() || operation.description.is_some() || operation.epoch.is_some() {
             Phase::Cancel
-        } else if operation.execution.is_some() {
-            Phase::ThreadDetach
         } else {
-            Phase::ThreadExit
+            Phase::ThreadUndo
         }
     }
 
@@ -445,41 +324,17 @@ impl ProcessTable {
         if !operation.deliver {
             reply.flags &= !flags::DELIVER;
         }
-        if operation.thread_retired {
-            reply.flags |= flags::THREAD_RETIRED;
-        }
-        if operation.failure.is_none()
-            && matches!(
-                operation.phase,
-                Phase::ThreadBinding | Phase::ThreadLaunch | Phase::Done
-            )
-        {
-            if let Some(descriptor) = operation.execution {
-                reply.flags |= flags::THREAD_EXECUTION;
-                StorageReply {
-                    descriptor: Some(descriptor),
-                    value: 0,
-                    wait: None,
-                }
+        if let (Phase::Done, None, Some((launch, descriptor))) = (operation.phase, operation.failure, &operation.thread) {
+            reply.flags |= flags::THREAD_LAUNCH;
+            StorageReply { descriptor: Some(*descriptor), value: 0, wait: None }
                 .encode(&mut reply.storage)
-                .expect("kernel-owned execution descriptor");
-            }
-        }
-        if operation.request.kind == kind::CLONE {
-            if let Some(child) = operation.child {
-                let offset = W::layout::THREAD_RECEIPT_OFFSET;
-                child
-                    .encode(&mut reply.payload[offset..offset + 32])
-                    .expect("kernel-allocated clone receipt");
-                reply.payload_bytes = W::PAYLOAD_BYTES as u32;
-            }
+                .expect("the kernel's own descriptor");
+            let record = reply.payload.first_chunk_mut().expect("a payload holds the record");
+            launch.encode(record);
+            reply.payload_bytes = record.len() as u32;
         }
         reply.value = operation.value;
         reply.length = operation.length;
-        if let Some(layout) = operation.thread_layout {
-            layout.encode(&mut reply.payload);
-            reply.payload_bytes = W::PAYLOAD_BYTES as u32;
-        }
         if let Some(error) = operation.failure {
             reply.errno = error as u32;
             if operation.request.syscall == Syscall::Brk as u32
@@ -565,17 +420,13 @@ impl ProcessTable {
         operation: &mut Operation,
         host: &mut dyn HostIO,
     ) -> Result<Reply, Errno> {
-        use crate::group_memory_change::Effect;
         let receipt = operation.receipt;
         let mut population_chunks = 0;
         for _ in 0..16 {
             if !matches!(
                     operation.phase,
                     Phase::Cancel
-                        | Phase::ThreadLaunch
-                        | Phase::ThreadDetach
-                        | Phase::ThreadExit
-                        | Phase::ThreadControls
+                        | Phase::ThreadUndo
                         | Phase::ForkCancel
                         | Phase::ForkRemove
                         | Phase::ForkResume
@@ -594,10 +445,7 @@ impl ProcessTable {
             if !matches!(
                     operation.phase,
                     Phase::Cancel
-                        | Phase::ThreadLaunch
-                        | Phase::ThreadDetach
-                        | Phase::ThreadExit
-                        | Phase::ThreadControls
+                        | Phase::ThreadUndo
                         | Phase::ForkCancel
                         | Phase::ForkRemove
                         | Phase::ForkResume
@@ -639,10 +487,13 @@ impl ProcessTable {
                         Err(error) => return Err(error),
                     }
                     if operation.request.kind == kind::CLONE && operation.child.is_none() {
-                        if let Err(error) = self.allocate_group_clone(operation, host) {
-                            operation.failure = Some(error);
-                            operation.phase = Phase::Cancel;
-                            continue;
+                        match self.make_group_thread(receipt, host) {
+                            Ok((start, child)) => (operation.start, operation.child) = (Some(start), Some(child)),
+                            Err(error) => {
+                                operation.failure = Some(error);
+                                operation.phase = Phase::Cancel;
+                                continue;
+                            }
                         }
                     }
                     let (store, admission) = self.memory_groups().storage_owner(receipt)?;
@@ -670,138 +521,31 @@ impl ProcessTable {
                         }
                     }
                 }
-                Phase::ThreadPrepare => {
-                    let admission = self.memory_group_prepared_admission(
-                        crate::memory_group::GroupExecution {
-                            pid: receipt.pid,
-                            tid: operation.child.ok_or(Errno::EIO)?.tid,
-                            exec_generation: receipt.generation,
-                        },
-                    )?;
-                    if admission.group().as_raw() != receipt.group {
-                        return Err(Errno::ESRCH);
-                    }
-                    let child = admission.record();
-                    operation.child = Some(child);
-                    let prepared = self.prepare_group_storage_thread(child, host);
-                    match prepared {
-                        Ok(descriptor) => {
-                            let (address, length) = self
-                                .get(receipt.pid)
-                                .ok_or(Errno::ESRCH)?
-                                .memory
-                                .group_thread_control_interval(child)?;
-                            operation.value = address as i64;
-                            operation.length = length as u32;
-                            operation.execution = Some(descriptor);
-                            match self.group_thread_launch_layout(
-                                receipt,
-                                child,
-                                address as u32,
-                                length as u32,
-                                operation.clone_task.as_ref().ok_or(Errno::EIO)?.entry,
-                            ) {
-                                Ok(layout) => {
-                                    operation.thread_layout = Some(layout);
-                                    operation.phase = Phase::ThreadBinding;
-                                }
-                                Err(error) => {
-                                    operation.failure = Some(error);
-                                    operation.phase = Phase::ThreadDetach;
-                                }
-                            }
+                Phase::ThreadOpen => {
+                    let child = operation.child.ok_or(Errno::EIO)?;
+                    let start = operation.start.ok_or(Errno::EIO)?;
+                    match self.open_group_thread(child, start, host) {
+                        Ok(thread) => {
+                            operation.thread = Some(thread);
+                            operation.value = i64::from(child.tid);
+                            operation.phase = Phase::Done;
                         }
                         Err(Errno::EAGAIN) => {
-                            return self.group_operation_wait(
-                                operation,
-                                ProgressTarget::Pool,
-                                host,
-                            );
+                            return self.group_operation_wait(operation, ProgressTarget::Pool, host);
                         }
                         Err(error) => {
                             operation.failure = Some(error);
-                            operation.phase = Phase::ThreadExit;
+                            operation.phase = Phase::ThreadUndo;
                         }
                     }
                 }
-                Phase::ThreadBinding => {
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::PREPARE_THREAD_BINDING,
-                    ));
-                }
-                Phase::ThreadLaunch => {
-                    let launch = operation.thread_launch.as_ref().ok_or(Errno::EIO)?;
-                    if launch.succeeded() {
-                        // Native handoff and its parent-result entry are
-                        // separate turns. The child is already committed;
-                        // revalidate only publication, never undo creation.
-                        if self.group_clone_parent_stopping(receipt) {
-                            operation.deliver = false;
-                        }
-                        match self.running_group_memory_caller(receipt.pid, receipt.tid) {
-                            Ok(current) if current == receipt => {}
-                            Err(Errno::EAGAIN) if operation.deliver => {
-                                let mut reply =
-                                    Self::group_operation_reply(operation, effect::YIELD);
-                                reply.delay = 10;
-                                return Ok(reply);
-                            }
-                            _ => operation.deliver = false,
-                        }
-                        operation.value = i64::from(operation.child.ok_or(Errno::EIO)?.tid);
-                        operation.phase = Phase::Done;
-                        continue;
+                Phase::ThreadUndo => match self.undo_group_thread(operation.child.ok_or(Errno::EIO)?, host) {
+                    Ok(()) => operation.phase = Phase::Done,
+                    Err(Errno::EAGAIN | Errno::EBUSY) => {
+                        return self.group_operation_wait(operation, ProgressTarget::Pool, host);
                     }
-                    if launch.failed() {
-                        operation.phase = Phase::ThreadDetach;
-                        continue;
-                    }
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::THREAD_LAUNCH,
-                    ));
-                }
-                Phase::ThreadDetach => {
-                    self.restore_group_clone_parent_tid(operation, host)?;
-                    self.begin_group_thread_cleanup(operation.child.ok_or(Errno::EIO)?)?;
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::DETACH_THREAD_BINDING,
-                    ));
-                }
-                Phase::ThreadExit => {
-                    self.restore_group_clone_parent_tid(operation, host)?;
-                    let child = operation.child.ok_or(Errno::EIO)?;
-                    self.begin_group_thread_cleanup(child)?;
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::KERNEL_THREAD_EXIT,
-                    ));
-                }
-                Phase::ThreadControls => {
-                    let child = operation.child.ok_or(Errno::EIO)?;
-                    let release = if self.memory_groups().resolve_receipt(child).is_ok() {
-                        self.release_unstarted_group_thread(child, host)
-                    } else {
-                        self.release_group_storage_control(child, host)
-                    };
-                    match release {
-                        Ok(()) => {
-                            operation.thread_retired = true;
-                            operation.execution = None;
-                            operation.phase = Phase::Done;
-                        }
-                        Err(Errno::EAGAIN) | Err(Errno::EBUSY) => {
-                            return self.group_operation_wait(
-                                operation,
-                                ProgressTarget::Pool,
-                                host,
-                            );
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
+                    Err(error) => return Err(error),
+                },
                 Phase::ForkMake => {
                     return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_MAKE));
                 }
@@ -922,13 +666,9 @@ impl ProcessTable {
                                 receipt.tid,
                                 operation.child.ok_or(Errno::EIO)?.tid,
                             ) {
-                                Ok(address) => {
-                                    operation.value = address as i64;
-                                    operation.length =
-                                        wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT
-                                            * 65536;
+                                Ok(_) => {
                                     self.resume_group_operation(operation, host)?;
-                                    operation.phase = Phase::ThreadPrepare;
+                                    operation.phase = Phase::ThreadOpen;
                                     continue;
                                 }
                                 Err(Errno::ENOENT) => self
@@ -1035,13 +775,6 @@ impl ProcessTable {
                         }
                         Ok(_) if operation.phase == Phase::Commit => {
                             operation.value = description.record().result as i64;
-                            if kind::is_thread(operation.request.kind) {
-                                let Effect::Map { addr, .. } = description.effect else {
-                                    return Err(Errno::EIO);
-                                };
-                                operation.value = addr as i64;
-                                operation.length = description.record().length as u32;
-                            }
                             if operation.request.kind == kind::OWNED_MAPPING {
                                 self.recover_group_operation_packet(operation, host)?;
                             }
@@ -1067,8 +800,8 @@ impl ProcessTable {
                             }
                             self.resume_group_operation(operation, host)?;
                             operation.description = None;
-                            operation.phase = if kind::is_thread(operation.request.kind) {
-                                Phase::ThreadPrepare
+                            operation.phase = if operation.request.kind == kind::CLONE {
+                                Phase::ThreadOpen
                             } else {
                                 Phase::Done
                             };
@@ -1098,17 +831,8 @@ impl ProcessTable {
                             Err(error) => return Err(error),
                         }
                     }
-                    self.restore_group_clone_parent_tid(operation, host)?;
                     self.resume_group_operation(operation, host)?;
-                    operation.phase = if operation.child.is_some() {
-                        if operation.execution.is_some() {
-                            Phase::ThreadDetach
-                        } else {
-                            Phase::ThreadExit
-                        }
-                    } else {
-                        Phase::Done
-                    };
+                    operation.phase = if operation.child.is_some() { Phase::ThreadUndo } else { Phase::Done };
                 }
                 Phase::Done => return Ok(Self::group_operation_reply(operation, effect::COMPLETE)),
             }

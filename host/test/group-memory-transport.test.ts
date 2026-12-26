@@ -49,7 +49,7 @@ function harness(width: 4 | 8) {
     if (failed) throw failure;
     return result;
   }
-  const adopt = () => store.adoptExecution(packet.slice(), receipt);
+  const adopt = () => store.adoptProgram(packet.slice(), receipt);
   return { receipt, fixture, memory, packet, view, fields, implementations, store, enter, adopt, resources, settleNative,
     actionStatus: (value: number) => { actionStatus = value; } };
 }
@@ -57,7 +57,7 @@ function harness(width: 4 | 8) {
 describe.each([4, 8] as const)('Rust group storage transport at kernel pointer width %s', width => {
   it('copies exact unsigned identities and keeps the resource lease private when publishing', () => {
     const h = harness(width), handle = h.adopt();
-    const launch = h.store.bindPublishedExecution(handle, h.packet.slice());
+    const launch = h.store.workerLaunch(h.packet.slice(), h.receipt);
     expect(launch.expectation.receipt).toEqual(h.receipt);
     expect(launch.envelope.memory).toBe(h.fixture.memory);
     expect(launch.expectation).not.toHaveProperty('resource');
@@ -70,7 +70,7 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     expect(source.readBytes(0, 4)).toEqual(new Uint8Array(4));
     h.store.close();
     expect(() => source.readBytes(0, 1)).toThrow('retired');
-    expect(() => h.store.bindPublishedExecution(handle, published)).toThrow('retired');
+    expect(() => h.store.workerLaunch(published, h.receipt)).toThrow('retired');
   });
 
   it.each(['serial', 'generation'] as const)('rejects a program with a foreign %s', field => {
@@ -82,17 +82,6 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
   it('takes no program once it is closed', () => {
     const h = harness(width); h.store.close();
     expect(h.adopt).toThrow('transport is closed');
-  });
-
-  it('settles a cancelled never-exposed replica Promise only after the Rust acknowledgement', async () => {
-    const h = harness(width), handle = h.adopt(), stopped = h.store.waitForReplicaQuiescence(handle);
-    h.actionStatus(-ERRNO.EAGAIN);
-    expect(() => h.enter(entry => h.store.forgetCancelledReplica(handle, entry))).toThrow('refused');
-    expect(h.store.receipt(handle)).toEqual(h.receipt);
-    h.actionStatus(-ERRNO.ESRCH);
-    h.enter(entry => h.store.forgetCancelledReplica(handle, entry));
-    await stopped;
-    expect(() => h.store.receipt(handle)).toThrow('Unknown grouped platform handle');
   });
 
   it('reports an unarmed native token exactly once without carrying an entry into its settlement', () => {
@@ -156,12 +145,9 @@ describe.each([4, 8] as const)('Rust group storage transport at kernel pointer w
     expect(h.settleNative).toHaveBeenCalledExactlyOnceWith(h.receipt, 11n);
   });
 
-  it('keeps platform handles until Rust confirms exact cancellation', () => {
-    const h = harness(width), handle = h.adopt(); h.actionStatus(-ERRNO.EAGAIN);
-    expect(() => h.enter(entry => h.store.forgetCancelledReplica(handle, entry))).toThrow();
-    expect(h.store.receipt(handle)).toEqual(h.receipt);
-    h.actionStatus(-ERRNO.ESRCH);
-    h.enter(entry => h.store.forgetCancelledReplica(handle, entry));
+  it('forgets a program whose place the kernel took back', () => {
+    const h = harness(width), handle = h.adopt();
+    h.store.forgetProgram(handle);
     expect(() => h.store.receipt(handle)).toThrow('Unknown grouped platform handle');
   });
 });

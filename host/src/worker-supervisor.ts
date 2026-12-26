@@ -57,10 +57,7 @@ export interface WorkerSupervisorOptions {
 interface Supervised {
   readonly id: number;
   readonly handle: WorkerHandle;
-  /** From `create`, or from `attach` for a grouped Worker. */
-  direct: SupervisedWorkerDirect | undefined;
-  /** The Worker said it holds its life lock (`kandelo_life_lock_held`). */
-  lifeLockHeld: boolean;
+  readonly direct: SupervisedWorkerDirect | undefined;
   /** The Worker is known to be gone: its exit or error event. */
   gone: boolean;
   /**
@@ -126,9 +123,10 @@ export function runWorkerSupervisor(
     poisonIfHolder(record.direct);
   };
 
+  /** The Worker said it holds its life lock (`kandelo_life_lock_held`). */
   const watchLifeLock = (record: Supervised): void => {
     const direct = record.direct;
-    if (direct === undefined || !record.lifeLockHeld || options.locks === undefined) return;
+    if (direct === undefined || options.locks === undefined) return;
     // Queued behind the Worker's own hold, so the grant comes exactly when
     // the Worker can no longer run kernel code: it ended (however it ended,
     // with or without an event) or its process activation finished. Only
@@ -141,19 +139,6 @@ export function runWorkerSupervisor(
     }).catch((error: unknown) => {
       console.error(`[worker-supervisor] life lock for Worker ${direct.owner} failed`, error);
     });
-  };
-
-  const attach = (id: number, direct: SupervisedWorkerDirect): void => {
-    const record = workers.get(id);
-    // The launch travels on the Worker's own channel, so the Worker may have
-    // attached, and even died, before this message was handled. Whatever it
-    // did before its identity was known is settled now.
-    if (record === undefined || record.gone) {
-      poisonIfHolder(direct);
-      return;
-    }
-    record.direct = direct;
-    watchLifeLock(record);
   };
 
   const create = (id: number, kernelPort: MessagePort, direct: SupervisedWorkerDirect | undefined): void => {
@@ -173,13 +158,12 @@ export function runWorkerSupervisor(
       return;
     }
     const record: Supervised = {
-      id, handle, direct, lifeLockHeld: false, gone: false, outOfKernel: false, terminating: false, exited: false,
+      id, handle, direct, gone: false, outOfKernel: false, terminating: false, exited: false,
       fence: createWorkerQuiescence(), drained: createWorkerQuiescence(),
     };
     workers.set(id, record);
     handle.on("message", (message: unknown) => {
       if (isLifeLockHeldMessage(message)) {
-        record.lifeLockHeld = true;
         watchLifeLock(record);
         return;
       }
@@ -252,9 +236,6 @@ export function runWorkerSupervisor(
         return;
       case "create":
         create(message.id, message.port, message.direct);
-        return;
-      case "attach":
-        attach(message.id, message.direct);
         return;
       case "dispose":
         // Destroy waits for this answer, so no spare outlives the machine.

@@ -1,17 +1,15 @@
 /**
- * The pthread Workers of ordinary programs: starting one for `clone`, hearing
- * from it, and ending it.
+ * The pthread Workers of programs: starting one for `clone`, hearing from it,
+ * and ending it.
  *
  * The kernel has made the thread before `launch` runs, and given it a slot in
- * the program's memory. Here the slot is made ready (thread-slots.ts) and the
- * thread gets a channel and a Worker; the clone returns once that Worker can
- * run. If anything fails before then, `launch` rejects and the kernel worker
- * takes the thread back.
+ * the program's memory. Here the thread gets a channel and a Worker; the clone
+ * returns once that Worker can run. If anything fails before then, `launch`
+ * rejects and the kernel worker takes the thread back.
  *
  * WHY JavaScript: Workers, their events and compiled modules exist only in the
- * engine. When a slot may be used again is still decided here, and moves to
- * Rust with step 4 of
- * docs/plans/2026-12-24-rust-program-control-design.md.
+ * engine. The host says how sure it is that a Worker has stopped; the kernel
+ * decides what becomes of its slot (`runtime_core::thread_slots`).
  */
 import {
   createWorkerAbsence,
@@ -27,11 +25,12 @@ import {
   type CentralizedKernelWorker,
   type ThreadChannelAttachment,
 } from "./kernel-worker";
+import { addressSpaceOf } from "./process-lifecycle";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
 import { threadWorkerFailureDisposition } from "./thread-worker-disposition";
-import { observeWasmIndirectCallTrap, type WasmIndirectCallTrap } from "./trap-signals";
+import { hostProcessFailureExitStatus, observeWasmIndirectCallTrap, type WasmIndirectCallTrap } from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
 import { patchWasmForThread } from "./worker-main";
 import type {
@@ -147,9 +146,10 @@ export class ThreadWorkers<Image extends ThreadedImage> {
   readonly launch = async (attachment: ThreadChannelAttachment): Promise<void> => {
     const host = this.#host;
     const kernel = host.kernel();
-    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot } = attachment;
+    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot, place } = attachment;
     const image = host.images.get(pid);
     if (!image) throw new Error(`Unknown pid ${pid} for clone`);
+    const space = addressSpaceOf(image);
     /** Another thread may commit an exec whenever this launch waits. The old
      * program must then not get a thread in the new one. */
     const isCurrentImage = () =>
@@ -186,7 +186,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       },
     });
     const startupPermit = createProcessWorkerStartupPermit();
-    const init: CentralizedThreadInitMessage = {
+    const init = {
       type: "centralized_thread_init",
       syscallSubmit: kernel.syscallSubmitModules(),
       forkResumeStatus: kernel.forkResumeStatus(),
@@ -195,13 +195,14 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       pid,
       tid,
       libraries: image.libraries,
-      direct: kernel.directAttachment(pid, tid, memory),
+      direct: kernel.directAttachment(pid, tid, space),
       startupPermit,
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
       programModule: threadModule,
       programFunctionImports: kernel.programArtifactPolicy(image.programModule, image.programBytes).functionImports,
-      memory,
+      // The Worker finds the memory with what it hears of its place.
+      ...(place ? { grouped: place } : { memory }),
       processChannelOffset: image.channelOffset,
       channelOffset: slot.channelOffset,
       secureExec: image.secureExec,
@@ -216,7 +217,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       ptrWidth: image.ptrWidth,
       kernelAbiVersion: kernel.getKernelAbiVersion(),
       kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
-    };
+    } as CentralizedThreadInitMessage;
     const worker = new DeferredWorkerHandle(() => host.createWorker(init));
     host.bindForkHostImports(worker, forkHostImports);
     const launched: ThreadWorker = thread = {
@@ -239,7 +240,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const reclaim = async (): Promise<void> => {
       // The Worker is gone: free its in-thread kernel descriptors, or fail
       // the kernel if it died holding the kernel lock.
-      kernel.releaseDirectThread(pid, tid, memory);
+      kernel.releaseDirectThread(pid, tid, space);
       // Its memory may serve another thread only if this one provably cannot
       // touch it: its last message says so, it was never constructed, or the
       // engine's end of a Worker is itself a proof. That last one needs a
@@ -253,11 +254,14 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         // It stays among the program's threads, so that the program's own
         // memory is not taken for free when the program ends.
         console.warn(`[kernel-worker] pid=${pid} tid=${tid}: keeping the memory of a thread that did not prove it stopped`);
-        return;
+      } else {
+        await kernel.settleRetiredChannelListeners(pid, space, slot.channelOffset);
       }
-      await kernel.settleRetiredChannelListeners(pid, memory, slot.channelOffset);
-      kernel.giveBackThreadSlot(pid, slot.id);
-      this.#remove(pid, launched);
+      if (await kernel.giveBackThreadSlot(pid, slot.id, stopped)) {
+        if (stopped) this.#remove(pid, launched);
+      } else if (host.images.get(pid) === image) {
+        void host.programs.failed(pid, image, "workerLost", hostProcessFailureExitStatus("workerLost"));
+      }
     };
     const end = (): Promise<void> => {
       launched.readiness.retire();
@@ -272,7 +276,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     this.#listen(pid, image, launched, isCurrentImage, end);
 
     try {
-      const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, memory));
+      const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, space));
       if (state === "stale") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
       if (state !== "running" || !worker.start()) {
         forkHostImports.close();
@@ -283,6 +287,11 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       void end();
       throw error;
     }
+    // A thread in a group takes twice as long to get ready, because its program
+    // is a translated one. Its caller need not wait for that: a group takes a
+    // program's pages back only when each of its Workers has stopped, also one
+    // that is still getting ready.
+    if (place) return;
     // A constructed Worker may not run yet. The clone returns when it can, or
     // fails when it ends first; no time limit stands in for either.
     await launched.readiness.promise;
@@ -320,7 +329,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       });
       // Before any kernel entry for this thread: a Worker that died holding
       // the kernel lock would make that entry wait forever.
-      if (kernel.failIfDirectWorkerHeldLock(pid, image.memory, tid)) {
+      if (kernel.failIfDirectWorkerHeldLock(pid, addressSpaceOf(image), tid)) {
         void end();
         return;
       }

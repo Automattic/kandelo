@@ -263,7 +263,10 @@ export interface CentralizedThreadInitMessage {
    * for as long as it lived.
    */
   programFunctionImports: readonly WasmFunctionImportType[] | undefined;
+  /** Absent for a program in a memory group, whose memory is in `grouped`. */
   memory: WebAssembly.Memory;
+  /** As in `CentralizedWorkerInitMessage`. */
+  grouped?: GroupReplicaLaunch;
   /** Main process channel offset. The thread reads the process-wide dlopen
    * archive head relative to this live shared-memory anchor before fork. */
   processChannelOffset: number;

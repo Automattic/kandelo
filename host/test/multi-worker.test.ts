@@ -371,7 +371,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     // (completeChannelRaw) so the exiting guest's in-wasm memory.atomic.wait32
     // returns and its waiter is removed *before* the thread slot / channel
     // offset is freed and reused by a later clone(). This holds even in the
-    // browser case where onThreadExit reports the host will terminate the
+    // browser case, where the host soon terminates the
     // backing Worker: an earlier revision abandoned the channel here (leaving
     // status=PENDING with the guest still parked), and once #830 made worker
     // teardown immediate, that stale waiter could outlive the slot and steal a
@@ -386,7 +386,6 @@ describe("CentralizedKernelWorker Process Management", () => {
       maximum: 4,
       shared: true,
     });
-    const onThreadExit = vi.fn(() => true);
     let harness!: GatedLifecycleHarness;
     const onClone = vi.fn((attachment) => {
       harness.worker.attachThreadChannel(attachment, threadChannelOffset);
@@ -394,7 +393,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     });
     const threadExit = vi.fn(() => 0n);
     harness = createGatedLifecycleHarness({
-      callbacks: { onClone, onThreadExit },
+      callbacks: { onClone },
       threadTid: () => tid,
       kernelExports: {
         kernel_thread_exit: threadExit,
@@ -427,9 +426,6 @@ describe("CentralizedKernelWorker Process Management", () => {
     );
     await waitForMailboxCompletion(memory, threadChannelOffset);
 
-    // Still asks the host to tear down the backing thread Worker...
-    expect(onThreadExit).toHaveBeenCalledWith(pid, tid, threadChannelOffset);
-    // ...but now completes the channel so the guest's wait waiter is cleared.
     expect(readMailboxResult(memory, threadChannelOffset)).toEqual({
       value: 0,
       errno: 0,
@@ -500,9 +496,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       shared: true,
     });
     const threadExit = vi.fn(() => 0n);
-    const onThreadExit = vi.fn();
     const harness = createGatedLifecycleHarness({
-      callbacks: { onThreadExit },
       kernelExports: { kernel_thread_exit: threadExit },
     });
     const [registrationWitness] =
@@ -534,7 +528,6 @@ describe("CentralizedKernelWorker Process Management", () => {
       cause: { message: expected },
     });
     expect(threadExit).not.toHaveBeenCalled();
-    expect(onThreadExit).not.toHaveBeenCalled();
   });
 
   it("rejects a stale process-generation witness for untracked pthread exit", () => {
@@ -552,10 +545,8 @@ describe("CentralizedKernelWorker Process Management", () => {
       shared: true,
     });
     const threadExit = vi.fn(() => 0);
-    const onThreadExit = vi.fn();
     const createProcess = vi.fn(() => 900);
     const harness = createGatedLifecycleHarness({
-      callbacks: { onThreadExit },
       kernelExports: {
         kernel_create_process_with_stdio: createProcess,
         kernel_thread_exit: threadExit,
@@ -587,7 +578,6 @@ describe("CentralizedKernelWorker Process Management", () => {
       "task-authority test requires an untracked channel in the current process Memory generation",
     );
     expect(threadExit).not.toHaveBeenCalled();
-    expect(onThreadExit).not.toHaveBeenCalled();
 
     // The stale capability is rejected without poisoning the selected
     // generation or retaining work for a later entry.
@@ -607,7 +597,6 @@ describe("CentralizedKernelWorker Process Management", () => {
       },
     );
     const threadExit = vi.fn(() => 0);
-    const onThreadExit = vi.fn();
     let harness!: GatedLifecycleHarness;
     const createProcess = vi.fn(() => {
       expect(() =>
@@ -622,7 +611,6 @@ describe("CentralizedKernelWorker Process Management", () => {
       return 901;
     });
     harness = createGatedLifecycleHarness({
-      callbacks: { onThreadExit },
       kernelExports: {
         kernel_create_process_with_stdio: createProcess,
         kernel_thread_exit: threadExit,
@@ -634,7 +622,6 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     expect(witnessRead).not.toHaveBeenCalled();
     expect(threadExit).not.toHaveBeenCalled();
-    expect(onThreadExit).not.toHaveBeenCalled();
   });
 
   it("clears pthread child TID when forced thread cleanup skips guest SYS_EXIT", async () => {

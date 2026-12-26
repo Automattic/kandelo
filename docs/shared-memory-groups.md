@@ -205,7 +205,7 @@ spans before it reads or writes any bytes. A range-only permission check asks
 Rust to validate the range directly. Both operations check the live image
 binding. [Grouped transfer measurements](measurements/2026-11-26-grouped-transfer-scan.md)
 
-Image-mutating mappings, fork and pthread-control reservations enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. Host promises wake continuations, which must recheck Rust readiness before proceeding.
+Image-mutating mappings, `fork` and the slots of new threads enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. Host promises wake continuations, which must recheck Rust readiness before proceeding.
 
 Rust combines adjacent frames when clearing a pool selection. Fork copies a
 run only when both the parent and child physical pages are consecutive.
@@ -225,15 +225,13 @@ A program in a memory group starts, ends and is replaced by `exec` like any othe
 
 `fork` gets the child's place in another way, because the child needs a copy of pages that its parent uses. The kernel makes the parent's threads stand still, makes the child, copies the pages and lets the threads go on (`crates/runtime-core/src/group_operation.rs`). From then on the child starts as any forked child does (`runtime_core::program_control`): its Worker rebuilds the parent's stack and waits there until the kernel commits the `fork`.
 
+A new thread is similar. It is made as in any program (`runtime_core::thread_create`), but its slot, which has its TLS block and its syscall channel, is a mapping in the program's address space, so the other threads stand still while the kernel makes it. The thread also gets a control block of its own from the group. Then the host starts its Worker as for any other thread. When that Worker has stopped, the host gives the slot back (`runtime_core::thread_slots`), and the next thread of the program can have it. If the host cannot tell whether it stopped, the program ends: every change of its memory waits until all its threads stand still, and this one may never answer. In a program outside a group only the slot is lost.
+
 A place belongs to one image: a pid and its exec generation. It outlives the process record, so a parent can reap a child whose Workers are still stopping. During `exec` the old and the new image each have one.
 
 So a parent can go on while the room that its child had is still taken. Programs do not notice: whatever finds a group full waits for programs that have ended to leave it, and fails only if that does not make room (`crates/runtime-core/src/group_room.rs`). This holds for `fork`, `exec`, `posix_spawn`, new threads, `mmap` and heap growth, and for a new group that needs the name, the GPU or the memory of one whose programs have all ended.
 
-Mapping, fork and pthread preparation use kernel-owned continuations. Rust computes grouped layouts from the SDK artifact and retains exact admissions through allocator contention and cancellation. The host receives copied layouts and transport descriptors.
-
-Worker terminal fences, native exit/join observations and sealed never-started handles are reported as distinct facts to the actual Rust group owner. Rust uses the bound platform capability to decide whether a native exit is a join; a browser's synthetic exit leaves execution custody intact. One host object holder retains real endpoints, callbacks and native observations, without deciding release eligibility.
-
-When a thread ends before its program, Rust detaches and settles its transport first. It then authorizes the disposal of that exact task's references and retains the charge until JavaScript acknowledges it. A disposer failure remains attached to that Worker and leaves the kernel's acknowledgement outstanding. A program that ends takes its threads along.
+Mappings, `fork` and `clone` use kernel-owned continuations. Rust computes grouped layouts from the SDK artifact and retains exact admissions through allocator contention and cancellation. The host receives copied layouts and transport descriptors.
 
 A reaped process-group leader retained in `Limbo` carries identity, not live execution, so it cannot block retirement of its already stopped image. Cooperative stop changes the SDK pause wait predicate before notifying; a task entering its wait after the notification must observe the changed predicate instead of sleeping indefinitely.
 A stop can also land while a Worker is inside a host import, for example while a sibling thread follows its exit-retirement marker into `kernel_exit` during process exit. The Worker's address-space accessor treats the replica's cleared run word as that stop and unwinds the Worker, as the native checkpoint does, instead of reading the stopped address space. Import failure classification counts that unwind as retirement. A replica whose serial, generation or root names another image is still a protocol fault.
@@ -244,11 +242,9 @@ Rust preflights all destination words before writing a signal record or publishi
 
 The kernel Worker holds one physical atomic-word view per group backing. The view covers a prefix of the shared memory. When Rust requests a word beyond it, the adapter checks the current extent and refreshes the view. Per-process translation and exact native-wait pins still follow the current mapping and the Rust-issued receipt. See the [grouped completion and desktop measurements](measurements/2026-11-26-grouped-syscall-desktop-latency.md).
 
-For a grouped process launch, the kernel Worker can send the compiled WebAssembly module it already holds for the exact, privately owned executable bytes. The process Worker accepts this optional value through the prepared launch channel and still validates the artifact, including its imports, group layout and absence of a start section, before instantiating it. A cache miss compiles the bytes in the new Worker. Pthreads continue to prepare their thread-entry variant. [Firefox launch measurements](measurements/2026-11-26-grouped-process-module.md)
+The kernel Worker sends a program's or a thread's Worker the compiled WebAssembly module it already holds for the exact, privately owned executable bytes. The Worker still validates the artifact, including its imports, group layout and absence of a start section, before instantiating it. A cache miss compiles the bytes in the new Worker. [Firefox launch measurements](measurements/2026-11-26-grouped-process-module.md)
 
-The Rust pthread owner selects execution transactions and cancellation. Rust also selects Worker containment before reference disposal. For natural pthread exit, the host starts retirement from the logical `SYS_EXIT` notification and waits for the exact Worker stop observation. An accepted Node native join or sealed constructor absence already satisfies containment; a browser terminal fence still requires the requested platform termination. References and physical frames remain charged until their distinct acknowledgements and native waits settle.
-
-Group shutdown seals admission and selects current members in the actual Rust `ProcessTable`, using normal signal delivery. Native creator draining starts after that stop request, so a pending or stopped launch cannot hold the shutdown open indefinitely. A constructed root awaiting readiness or backing delivery receives exact scalar-only cancellation and must return a real terminal fence. An already completed native retirement can satisfy its late acknowledgement. TypeScript retains genuine platform objects, native observations and pending platform operations. Existing IPC, fork serialization, dynamic loading, graphics presentation and build/lazy-loading helpers remain in their normal layers unless this feature placed group policy there. Moving ordinary algorithms to Rust is not a requirement of this feature.
+Group shutdown seals admission and selects current members in the actual Rust `ProcessTable`, using normal signal delivery. Native creator draining starts after that stop request, so a pending or stopped launch cannot hold the shutdown open indefinitely. TypeScript retains genuine platform objects, native observations and pending platform operations. Existing IPC, fork serialization, dynamic loading, graphics presentation and build/lazy-loading helpers remain in their normal layers unless this feature placed group policy there. Moving ordinary algorithms to Rust is not a requirement of this feature.
 
 Host address translation and ordered queue notification execute shared stateless Rust SDK primitives against the admitted foreign memory; that extraction owns no pages, membership or lifecycle. Its bounded publication callback reports failure as data so Rust releases its own queue lock. The normal generator rejects start/data initialization, memory growth and mutable instance writes. Platform objects and native completion observations remain host responsibilities.
 
@@ -320,15 +316,7 @@ to match the historical name.
 
 ## Executables and process lifecycle
 
-The kernel starts a program of a group as it does any other: its Worker is made when the place opens, and a stopped process starts when it continues. The pthread owner grants construction and launch delivery for threads after checking the exact execution and pending default signals.
-
-Pthread effects use one host Worker object for scalar-only
-preparation, readiness observation and memory delivery. The
-readiness observer matches the exact expectation sent to the Worker. A memory
-delivery requires a started backing Worker on that same deferred handle and
-fails if the handle has retired. Reference disposal cancels any pending
-readiness observation. Rust still selects the sequencing and failure path of
-each operation.
+The kernel starts a program of a group as it does any other: its Worker is made when the place opens, and a stopped process starts when it continues.
 
 The launch transport carries scalar identity and the backing envelope. The
 kernel Worker uses the registered image's translated address-space view for
@@ -336,10 +324,6 @@ syscall and device access. Each guest Worker constructs its own view upon
 receiving the envelope. The session reads a process's PID and replica handle
 from its Worker owner.
 
-A constructed Worker of a pthread that awaits its launch
-receives an exact scalar-only cancellation and returns its real terminal fence
-without guest memory. Readiness requires the exact host adapter version before
-memory delivery, so an older Worker cannot claim this cancellation contract.
 Kernel-owned SDK private-growth allocation is implemented and covered by the
 real SDK validation. The [landing receipt](measurements/2026-11-25-shared-memory-scanner.md)
 records validation of the develop-integrated candidate separately from earlier
@@ -930,31 +914,3 @@ still settles before releasing the retired transport token. STOP/CONT preflight
 preserves this terminal queue owner without reactivating the removed task.
 
 Fork, session shutdown and grouped delayed-result authority also reside in the actual kernel owners described here.
-
-The actual kernel thread record retains its creator and grouped entry recipe.
-The mapping operation emits the complete pthread control/bootstrap layout;
-grouped channel attachments carry identity rather than a second host recipe.
-Before native channel attachment, Rust consumes a one-shot binding grant for
-that operation's exact task and selected offset. Missing, duplicate or mismatched
-grants fail before native registration; binding cannot be acknowledged early.
-Fork derives its continuation and caller mailbox from those retained records.
-A thread-born process leader keeps its thread bootstrap role for subsequent
-forks; exec clears the outgoing recipe.
-
-Grouped clone enters the retained Rust operation before allocating a TID. The
-ordinary direct clone entry refuses grouped callers, and the former separate
-thread-preparation wire entry is unsupported. Rust chooses native object setup,
-reference binding, connection, scalar-only preparation, readiness observation,
-runtime listeners and guest-memory delivery. Issuing memory delivery commits
-creation; a later child exit or parent death cannot roll it back. Parent stop
-holds the result until continue, while parent exit or a pending fatal exit
-suppresses publication without undoing the committed child or parent-TID word.
-
-Before delivery, cancellation retains each entered native observation until its
-actual settlement. A timeout permits another observation; it is not settlement.
-The kernel can stop an undelivered task because no native Worker was authorized
-to receive its memory. This does not fabricate Worker absence or a native join.
-Rust still requires containment, exact reference disposal and control reclamation.
-Uncertain construction or delivery quarantines the image and retains its charges.
-The host holds objects and executes the exact requested effects; it no longer
-selects grouped clone startup, rollback or failed-clone reclamation. Grouped delayed syscall-result publication and session shutdown use the same actual kernel owners. Ordinary host integration remains in TypeScript.
