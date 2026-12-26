@@ -21,7 +21,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth } from "../src/constants";
 import { tryResolveBinary } from "../src/binary-resolver";

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 const SYS_IOCTL = 72;

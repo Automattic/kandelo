@@ -15,7 +15,7 @@ import {
   CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import type { PlatformIO } from "../src/types";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { VirtualPlatformIO } from "../src/vfs/vfs";

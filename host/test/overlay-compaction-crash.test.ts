@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { ERRNO } from "../src/generated/abi";
 import { journalBytes } from "./fixtures/overlay-journal-header";

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   chmodSync,
   existsSync,
-  fstatSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -12,13 +11,13 @@ import {
 import type { BigIntStats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodePlatformIO } from "../src/platform/node";
-import { NativeMetadataOverlay } from "../src/platform/native-metadata";
-import type { StatResult } from "../src/types";
 import {
   createSessionOwnedHostFileSystem,
   HostFileSystem,
+  NodePlatformIO,
 } from "../src/vfs/host-fs";
+import { NativeMetadataOverlay } from "../src/platform/native-metadata";
+import type { StatResult } from "../src/types";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
 import { NodeTimeProvider } from "../src/vfs/time";
 import type { MountSpec } from "../src/vfs/default-mounts";
@@ -255,12 +254,12 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
 
     const fd = c.backend.open(c.vfsPath("fd-file"), O_RDWR, 0);
     try {
-      const before = fstatSync(fd);
+      const before = statSync(native);
       c.backend.fchmod(fd, 0o700);
       c.backend.fchown(fd, 2222, 3333);
 
       const virtual = c.backend.fstat(fd);
-      const nativeAfter = fstatSync(fd);
+      const nativeAfter = statSync(native);
       expect(virtual.mode & MODE_MASK).toBe(0o700);
       expect(virtual.uid).toBe(2222);
       expect(virtual.gid).toBe(3333);
@@ -493,7 +492,7 @@ describe.each(backendFactories)("%s", (_name, makeCase) => {
       // WHY: creation must not expose a permissive host inode before virtual
       // metadata owns the guest-visible mode. The guest still observes its
       // requested 0751 through the authoritative virtual metadata.
-      expect(fstatSync(fd).mode & MODE_MASK).toBe(0o600);
+      expect(nativeMode(c.nativePath("created-file"))).toBe(0o600);
     } finally {
       c.backend.close(fd);
     }

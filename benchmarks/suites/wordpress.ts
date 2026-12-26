@@ -11,7 +11,7 @@ import { fileURLToPath } from "url";
 import { runCentralizedProgram } from "../../host/test/centralized-test-helper.js";
 import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
 import { tryResolveBinary } from "../../host/src/binary-resolver.js";
-import { NodePlatformIO } from "../../host/src/platform/node.js";
+import { NodePlatformIO } from "../../host/src/vfs/host-fs.js";
 import type { BenchmarkSuite } from "../types.js";
 import {
   buildPhpOpcacheArgs,

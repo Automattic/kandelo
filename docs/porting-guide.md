@@ -592,7 +592,7 @@ The simplest way to run a Wasm program is with `examples/run-example.ts`. For cu
 ```typescript
 import { readFileSync } from "fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../host/src/kernel-worker";
-import { NodePlatformIO } from "../host/src/platform/node";
+import { NodePlatformIO } from "../host/src/vfs/host-fs";
 import { NodeWorkerAdapter } from "../host/src/worker-adapter";
 
 const CH_TOTAL_SIZE = 40 + 65536;

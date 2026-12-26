@@ -3,7 +3,7 @@ import { vi } from "vitest";
 import { resolveBinary } from "../../src/binary-resolver";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/deferred-worker-handle";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/platform/node";
+import { NodePlatformIO } from "../../src/vfs/host-fs";
 import { ProcessGenerationObservations } from "../../src/process-generation-observation";
 import {
   ProgramDriver, type EndedProgram, type ProgramDriverHost, type ProgramDriverKernel, type ProgramImage,

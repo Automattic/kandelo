@@ -115,11 +115,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodePlatformIO } from "../src/platform/node";
+import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import { NativePositionedWriteHandles } from "../src/native-positioned-write";
 import { NativeMetadataOverlay } from "../src/platform/native-metadata";
 import type { StatResult } from "../src/types";
-import { HostFileSystem } from "../src/vfs/host-fs";
 
 const O_RDWR = 0o2;
 const O_CREAT = 0o100;

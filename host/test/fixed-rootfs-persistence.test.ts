@@ -15,9 +15,8 @@ import {
 import { CAPTURED_STDIO, CentralizedKernelWorker, createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { layOutProgram } from "./support/test-process";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { NodePlatformIO } from "../src/platform/node";
+import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
-import { HostFileSystem } from "../src/vfs/host-fs";
 import { OverlayStorageFile, type PersistentOverlayStorage } from "../src/vfs/overlay-storage";
 import { verifyOverlayGenerationSeal, writeOverlayGenerationSeal } from "./fixtures/native-overlay-activation";
 import { NoValidOverlayGenerationError } from "../src/vfs/overlay-generation-selection";

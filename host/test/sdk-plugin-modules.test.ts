@@ -19,7 +19,7 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "./centralized-test-helper";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { programProvidedSymbols } from "./support/program-provided-symbols";
 

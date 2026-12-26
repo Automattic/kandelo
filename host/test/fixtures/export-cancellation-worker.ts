@@ -1,7 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/platform/node";
+import { NodePlatformIO } from "../../src/vfs/host-fs";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import type { StagedRootfsImageStorage } from "../../src/vfs/staged-rootfs-image";
 
