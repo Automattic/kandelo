@@ -15,6 +15,11 @@
 #   plugins that fork. A threaded program without -ldl no longer keeps
 #   fork: the instrumenter's table barriers reconcile its Workers' tables
 #   without it.
+# - MarkLive.cpp, Config.h, Driver.cpp, Options.td: add
+#   --kandelo-threads-for-plugins, which the SDK driver passes for an
+#   executable linked with -pthread. With it or --kandelo-fork-for-plugins,
+#   and a live module mapper, keep libc's functions that start and end
+#   threads, which libc.so does not have.
 # - SyntheticSections.cpp, Writer.cpp: give exported functions fixed table
 #   slots and write the dynamic symbol index libc reads in guest memory.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
@@ -144,19 +149,20 @@
  class Symbol;
  class DefinedData;
  class GlobalSymbol;
-@@ -60,6 +65,11 @@ struct Config {
+@@ -60,6 +65,12 @@ struct Config {
    bool emitRelocs;
    bool exportAll;
    bool exportDynamic;
 +  bool kandeloLibc;
 +  bool kandeloSideDynsym;
 +  bool kandeloForkForPlugins;
++  bool kandeloThreadsForPlugins;
 +  bool kandeloTableBoundDynsym;
 +  llvm::SmallVector<llvm::StringRef, 0> kandeloProvideImportModules;
    bool exportTable;
    bool extendedConst;
    bool growableTable;
-@@ -88,6 +98,11 @@ struct Config {
+@@ -88,6 +99,11 @@ struct Config {
    // change as some point in the future if dynamic linking becomes more widely
    // used.
    bool isStatic = true;
@@ -168,7 +174,7 @@
    bool thinLTOEmitImportsFiles;
    bool thinLTOEmitIndexFiles;
    bool thinLTOIndexOnly;
-@@ -139,6 +154,13 @@ struct Config {
+@@ -139,6 +155,13 @@ struct Config {
    bool isMultithreaded() const { return sharedMemory || cooperativeThreading; }
  };
  
@@ -182,7 +188,7 @@
  // The Ctx object hold all other (non-configuration) global state.
  struct Ctx {
    Config arg;
-@@ -279,6 +301,30 @@ struct Ctx {
+@@ -279,6 +302,30 @@ struct Ctx {
    // this is not necessary.
    bool emitBssSegments = false;
  
@@ -213,6 +219,17 @@
    // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
    llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                      0>
+@@ -290,6 +337,10 @@ struct Ctx {
+ 
+ extern Ctx ctx;
+ 
++// The functions of Kandelo's libc that start threads and end them.
++inline constexpr llvm::StringLiteral kandeloThreadFunctions[] = {
++    "pthread_create", "pthread_cancel", "thrd_create", "thrd_exit"};
++
+ void errorOrWarn(const llvm::Twine &msg);
+ 
+ } // namespace lld::wasm
 --- a/lld/wasm/Driver.cpp
 +++ b/lld/wasm/Driver.cpp
 @@ -22,10 +22,12 @@
@@ -391,7 +408,7 @@
      case OPT_whole_archive:
        inWholeArchive = true;
        break;
-@@ -538,6 +655,38 @@ static void readConfigs(opt::InputArgList &args) {
+@@ -538,6 +655,41 @@ static void readConfigs(opt::InputArgList &args) {
    ctx.arg.entry = getEntry(args);
    ctx.arg.exportAll = args.hasArg(OPT_export_all);
    ctx.arg.exportTable = args.hasArg(OPT_export_table);
@@ -412,6 +429,9 @@
 +  }
 +  ctx.arg.kandeloForkForPlugins = args.hasFlag(
 +      OPT_kandelo_fork_for_plugins, OPT_no_kandelo_fork_for_plugins, false);
++  ctx.arg.kandeloThreadsForPlugins =
++      ctx.arg.kandeloForkForPlugins ||
++      args.hasArg(OPT_kandelo_threads_for_plugins);
 +  for (StringRef module :
 +       args::getStrings(args, OPT_kandelo_provide_import_module)) {
 +    // The loader binds env and GOT.* itself, and the host supplies the
@@ -430,7 +450,7 @@
    ctx.arg.growableTable = args.hasArg(OPT_growable_table);
    ctx.arg.noinhibitExec = args.hasArg(OPT_noinhibit_exec);
  
-@@ -592,6 +741,10 @@ static void readConfigs(opt::InputArgList &args) {
+@@ -592,6 +744,10 @@ static void readConfigs(opt::InputArgList &args) {
    ctx.arg.saveTemps = args.hasArg(OPT_save_temps);
    ctx.arg.searchPaths = args::getStrings(args, OPT_library_path);
    ctx.arg.shared = args.hasArg(OPT_shared);
@@ -441,7 +461,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +998,338 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1001,338 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -780,7 +800,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1768,8 @@ static void splitSections() {
+@@ -1283,7 +1771,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -790,10 +810,15 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +1881,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +1884,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
++  // MarkLive keeps these only in a program that can load modules.
++  if (!ctx.arg.shared && ctx.arg.kandeloThreadsForPlugins)
++    for (StringRef name : kandeloThreadFunctions)
++      handleUndefined(name, "<plugins>");
++
 +  dropUnneededLibraries();
 +  linkKandeloLibraries();
 +  if (errorCount())
@@ -802,7 +827,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +1994,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2002,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -811,7 +836,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2012,22 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2020,22 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  
@@ -1107,7 +1132,7 @@
  
  #define DEBUG_TYPE "lld"
  
-@@ -142,6 +143,47 @@ void MarkLive::run() {
+@@ -142,6 +143,56 @@ void MarkLive::run() {
  
    mark();
  
@@ -1129,6 +1154,15 @@
 +      return;
 +    }
 +    enqueue(fork);
++    mark();
++  }
++  // Modules start threads through the program, because libc.so does not have
++  // these functions. A program that keeps fork gets table barriers anyway, so
++  // threads cost it nothing more.
++  if (!ctx.arg.shared && ctx.arg.kandeloThreadsForPlugins && map) {
++    for (StringRef name : kandeloThreadFunctions)
++      if (auto *function = dyn_cast_or_null<DefinedFunction>(symtab->find(name)))
++        enqueue(function);
 +    mark();
 +  }
 +  // A module may bring in the rest of libc (libc.so). Where a file of the
@@ -1175,7 +1209,7 @@
  def Bdynamic: F<"Bdynamic">, HelpText<"Link against shared libraries">;
  
  def Bstatic: F<"Bstatic">, HelpText<"Do not link against shared libraries (default)">;
-@@ -70,6 +81,26 @@ def emit_relocs: F<"emit-relocs">, HelpText<"Generate relocations in output">;
+@@ -70,6 +81,28 @@ def emit_relocs: F<"emit-relocs">, HelpText<"Generate relocations in output">;
  def error_unresolved_symbols: F<"error-unresolved-symbols">,
    HelpText<"Report unresolved symbols as errors">;
  
@@ -1198,6 +1232,8 @@
 +defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
 +  "Retain fork support when the executable uses named module loading",
 +  "Do not retain fork support for loaded modules (default)">;
++def kandelo_threads_for_plugins: FF<"kandelo-threads-for-plugins">,
++  HelpText<"Retain thread support when the executable uses named module loading (implied by --kandelo-fork-for-plugins)">;
 +
  defm export_dynamic: B<"export-dynamic",
      "Put symbols in the dynamic symbol table",

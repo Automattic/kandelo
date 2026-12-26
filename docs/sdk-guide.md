@@ -638,11 +638,12 @@ set of open streams and one allocator. The linker ensures this: a libc source
 file with variables is wholly in the program or wholly in libc.so. This adds
 about 5 KB, compressed, to a program that can load libraries.
 
-- A library that starts threads needs a program that does. A program is built
-  for threads, or without them, when it is linked. Otherwise `dlopen()` fails
-  with an error that names `pthread_create`.
-- `daemon()`, `forkpty()` and `wordexp()` also need a program that contains
-  them, because they call `fork`.
+- A library that starts threads needs a program that does, or that is linked
+  with `-pthread` or `-ldl`. Otherwise `dlopen()` fails with an error that
+  names `pthread_create`.
+- `daemon()`, `forkpty()` and `wordexp()` need a program that contains them,
+  because they call `fork`. So do asynchronous I/O (`aio_read()`), timers
+  (`timer_create()`) and `mq_notify()`, which start threads inside libc.
 - libc.so works with programs built with the same version of libc's internal
   headers. With others, `dlopen()` fails with "the program was built with
   another libc", and the program must be linked again.
@@ -685,14 +686,22 @@ so that it can load instrumented plugins. If it can also start threads,
 the instrumenter adds table barriers: each pthread Worker has its own
 function table, and the barriers bring a Worker's table up to date before
 it calls through a pointer into a plugin another thread loaded. A
-single-threaded program gets no barriers and keeps its indirect calls at
-full speed. Without `fork` no function is made resumable, and that
-program loads instrumented and uninstrumented plugins alike. It refuses a plugin that imports `fork`: link the
-executable with `-ldl` if its plugins may fork. Package installs
-instrument such an executable automatically. If you build one outside
-the package system, run the instrumenter on it: the hosts refuse every
-`dlopen` in an uninstrumented program that can start threads, because
-its threads could not call into the loaded module.
+barrier costs an indirect call about a quarter of a nanosecond, which
+makes a `qsort()` of integers about 13% slower. A single-threaded program
+gets no barriers and keeps its indirect calls at full speed.
+
+A program can start threads for its plugins although it starts none
+itself: linking with `-pthread` or `-ldl` keeps thread support in a
+program that calls `dlopen`. `--kandelo-thread-slots=0` cancels that for
+`-pthread`.
+
+Without `fork` no function is made resumable, and the program loads
+instrumented and uninstrumented plugins alike. It refuses a plugin that
+imports `fork`: link the executable with `-ldl` if its plugins may fork.
+Package installs instrument such an executable automatically. If you build
+one outside the package system, run the instrumenter on it: the hosts
+refuse every `dlopen` in an uninstrumented program that can start threads,
+because its threads could not call into the loaded module.
 
 Build systems often add `-ldl` as soon as they find `dlopen`, so `-ldl`
 alone keeps `fork` for plugins. If the program's plugins never fork,

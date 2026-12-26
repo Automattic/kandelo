@@ -146,6 +146,20 @@ fn ldl_requests_fork_support_for_named_loading() {
 }
 
 #[test]
+fn pthread_requests_thread_support_for_named_loading() {
+    const REQUEST: &str = "-Wl,--kandelo-threads-for-plugins";
+    for flag in ["-pthread", "-lpthread"] {
+        assert!(has(&build(&["foo.c", flag, "-o", "foo.wasm"]), REQUEST));
+        assert!(!has(&build(&["-shared", "plugin.c", flag, "-o", "plugin.so"]), REQUEST));
+        assert!(!has(
+            &build(&["foo.c", flag, "--kandelo-thread-slots=0", "-o", "foo.wasm"]),
+            REQUEST
+        ));
+    }
+    assert!(!has(&build(&["foo.c", "-o", "foo.wasm"]), REQUEST));
+}
+
+#[test]
 fn shared_library_can_limit_exports_to_its_explicit_abi() {
     for controls in [
         vec!["-Wl,--no-export-dynamic"],

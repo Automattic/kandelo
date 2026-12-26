@@ -23,8 +23,9 @@ signal/wasm32posix/stack_overflow thread/wasm32posix/__set_thread_area
 thread/wasm32posix/__wasm_thread_init thread/wasm32posix/clone thread/wasm32posix/kandelo_psync
 legacy/daemon misc/forkpty misc/wordexp
 '
-# A program is built to have threads or not to, when it is linked. So a library
-# that starts threads needs a program that can.
+# The linker keeps the functions that start and end threads in a program linked
+# with -pthread or -ldl. The others here start threads of their own and are
+# called by the program's part of libc, for example by close().
 exclude="$exclude
 thread/pthread_create thread/thrd_create thread/thrd_exit thread/wasm32posix/pthread_cancel
 aio/aio aio/aio_suspend aio/lio_listio mq/mq_notify time/timer_create time/timer_delete
