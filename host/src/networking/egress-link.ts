@@ -7,11 +7,12 @@
  * 10.0.2.15/24 and every off-link destination is behind the host. The guest
  * never sees the host's real addresses.
  *
- * That gateway carries TCP only. A UDP datagram for anywhere beyond this
- * machine fails with EHOSTUNREACH, POSIX's "the destination host cannot be
- * reached (... a remote router cannot reach it)": there is a route, and the
- * router on it cannot deliver UDP. It is not dropped silently, and it is not
- * ENETUNREACH, which would deny the route TCP uses.
+ * That gateway carries TCP, and on Node also UDP (node-udp-nat.ts). Elsewhere
+ * a UDP datagram for beyond this machine fails with EHOSTUNREACH, POSIX's
+ * "the destination host cannot be reached (... a remote router cannot reach
+ * it)": there is a route, and the router on it cannot deliver UDP. It is not
+ * dropped silently, and it is not ENETUNREACH, which would deny the route TCP
+ * uses.
  */
 import type { NetworkAddress, UdpReceiveTarget } from "../types";
 

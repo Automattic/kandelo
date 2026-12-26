@@ -1,7 +1,8 @@
 import { notifyReadiness, readinessGeneration } from "./readiness-generation";
 import * as net from "net";
-import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
+import type { NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from "../types";
 import { EgressLink } from "./egress-link";
+import { NodeUdpNat } from "./node-udp-nat";
 import { lookup } from "dns";
 import { EagainError } from "./fetch-backend";
 import { parseNumericIpv4Hostname, validateDnsHostname } from "./hostname";
@@ -92,13 +93,18 @@ export class TcpNetworkBackend implements NetworkIO {
   // The guest sees the host's sockets as a NAT gateway on its own link
   // (egress-link.ts); it never sees the host's real addresses.
   private readonly egress = new EgressLink();
+  private readonly udp = new NodeUdpNat(this.egress.localAddress);
 
   get localAddress(): Uint8Array { return this.egress.localAddress; }
   get localNetmask(): Uint8Array { return this.egress.localNetmask; }
   udpSourceAddress(destination: Uint8Array): Uint8Array { return this.egress.udpSourceAddress(destination); }
-  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number { return this.egress.bindUdp(id, addr, port, target); }
-  unbindUdp(id: string): void { this.egress.unbindUdp(id); }
-  sendDatagram(): number { return this.egress.sendDatagram(); }
+  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number {
+    const result = this.egress.bindUdp(id, addr, port, target);
+    if (result === 0) this.udp.bind(id, port, target);
+    return result;
+  }
+  unbindUdp(id: string): void { this.udp.unbind(id); this.egress.unbindUdp(id); }
+  sendDatagram(datagram: UdpDatagram): number { return this.udp.send(datagram); }
 
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
     if (!this.egress.ownsSource(source)) throw Object.assign(new Error("EADDRNOTAVAIL"), { errno: 99 });
