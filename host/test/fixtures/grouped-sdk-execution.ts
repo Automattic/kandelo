@@ -687,7 +687,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
                 maybeComplete();
               },
               onError: (error, child) => { try { recordCrash(child.pid, error.message); } catch (failure) { reject(failure); } },
-              onExit: (code, child) => { nativeExits.add(child); if (code !== 0) reject(Error(`Child Worker exit ${code}`)); else maybeComplete(); },
+              onExit: (code, child) => {
+                nativeExits.add(child);
+                // As for a pthread above: once the child's fence came, the
+                // kernel may terminate its Worker before it has closed by
+                // itself, and Node then reports 1.
+                if (code !== 0 && !child.quiescent) reject(Error(`Child Worker exit ${code}`));
+                else maybeComplete();
+              },
             });
             return;
           } catch (error) {

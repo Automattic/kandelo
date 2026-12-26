@@ -607,9 +607,10 @@ test("vfork releases its browser parent after trap and signal", async ({
   expect(result.diagnostics[0].message).toMatch(/unreachable/i);
 });
 
-test("vfork contains a compute-running browser borrower", async ({
+test("a computing vfork child that is killed never shares memory with a parent that runs", async ({
   page,
   baseURL,
+  browserName,
 }) => {
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
@@ -623,7 +624,6 @@ test("vfork contains a compute-running browser borrower", async ({
     await initialAddressSpaceBytes(externalSignalProgramPath),
   );
 
-  expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(139);
   expect(result.stderr).toBe("");
   expectOrdered(result.stdout, [
     "VFORK_EXTERNAL_SIGNAL_BEGIN",
@@ -631,7 +631,20 @@ test("vfork contains a compute-running browser borrower", async ({
     "CHILD_COMPUTE_LOOP",
     "KILLER_SENT_SIGKILL",
   ]);
-  expect(result.stdout).not.toContain("UNSAFE_PARENT_RESUMED");
+  if (browserName === "webkit") {
+    // Programs carry retirement checks there (crates/retirement-checks): the
+    // child leaves its loop and says so, and that is the proof the parent
+    // needs.
+    expectOrdered(result.stdout, ["PARENT_RESUMED", "CHILD_HAS_STOPPED"]);
+    expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(0);
+    expect(result.diagnostics).toEqual([]);
+    expect(runtimeErrors).toEqual([]);
+    return;
+  }
+  // Elsewhere the loop goes on until the engine has ended the Worker, which
+  // it never reports. So the parent must not run again.
+  expect(result.exitCode, JSON.stringify(result, null, 2)).toBe(139);
+  expect(result.stdout).not.toContain("PARENT_RESUMED");
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]).toMatchObject({
     status: 139,

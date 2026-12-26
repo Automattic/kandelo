@@ -186,7 +186,7 @@ describe("production vfork lifecycle", () => {
         "CHILD_COMPUTE_LOOP",
         "KILLER_SENT_SIGKILL",
       ]);
-      expect(result.stdout).not.toContain("UNSAFE_PARENT_RESUMED");
+      expect(result.stdout).not.toContain("PARENT_RESUMED");
       expect(result.hostDiagnostics).toHaveLength(1);
       expect(result.hostDiagnostics[0]).toMatchObject({
         status: 139,
