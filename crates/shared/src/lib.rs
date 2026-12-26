@@ -715,6 +715,11 @@ pub mod wait_completion_wire {
     /// (`kernel_hold_if_stopped`), and goes on now. The host does with the
     /// thread what it held back.
     pub const FLAG_CONTINUED: u32 = 8;
+    /// No wait at all: process `pid` ended. `value` is its exit status, or
+    /// 128 and the signal that ended it, and `tid` is the parent it had. The
+    /// host ends what it runs for it. This record comes before anything that
+    /// the end lets others do, and the process may be reaped already.
+    pub const FLAG_ENDED: u32 = 16;
 }
 
 /// Cross-layer layout values and defensive limits for the non-forking spawn
@@ -3136,7 +3141,7 @@ pub mod abi {
     ///     decides when a `vfork` parent goes on.
     /// 92: the kernel holds the threads of a stopped process
     ///     (`kernel_hold_if_stopped`).
-    pub const HOST_ADAPTER_VERSION: u32 = 92;
+    pub const HOST_ADAPTER_VERSION: u32 = 93;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3310,7 +3315,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_fd_path"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
-        HostAdapterKernelExport::required("kernel_get_process_exit_published"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),

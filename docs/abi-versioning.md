@@ -4679,3 +4679,18 @@ and `CLD_STOPPED` or `CLD_CONTINUED` in its `siginfo_t`. `kernel_has_sa_nocldsto
 is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 93
+
+The kernel reports every process that ends. `kernel_drain_wait_completions`
+returns a record with the new flag `FLAG_ENDED` (16). `pid` is the process,
+`value` its exit status or 128 and the signal that ended it, and `tid` the
+parent it had. The record comes before the completions of others that the exit
+decided. Hosts no longer look for ended processes after a signal, nor remember
+which they have seen.
+
+Taking the record publishes the exit. A host calls `kernel_publish_process_exit`
+only for programs in memory groups. `kernel_get_process_exit_published` and
+`kernel_direct_take_exited` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

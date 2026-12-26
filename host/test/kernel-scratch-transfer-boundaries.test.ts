@@ -461,7 +461,6 @@ function prepareGenericSyscallHarness(
     ],
   ]);
   harness.worker.sharedMmapBackings = new Map();
-  harness.worker.hostReaped = new Set();
 }
 
 function dispatchScratchBoundarySyscall(harness: ScratchHarness): void {

@@ -517,9 +517,8 @@ covers every process and consumes the mark that the kernel Worker's
 
 A default signal action can end the process during a direct call: `SIGPIPE`,
 `SIGXFSZ`, or a default action applied when a signal is handed off. The entry
-then queues the pid for the kernel Worker (`kernel_direct_take_exited`), rings
-the doorbell, and returns `DIRECT_EXITED`. The kernel Worker runs the same
-termination it runs after such a channel call, and the submit module parks
+then rings the doorbell and returns `DIRECT_EXITED`. The kernel Worker learns
+of the exit as of any other (`FLAG_ENDED`), and the submit module parks
 the thread on its idle channel until the host changes the channel's status.
 Process teardown sets every idle channel of the process to `Teardown` and
 notifies it (`CentralizedKernelWorker.#retireIdleChannelForTeardown`), as it

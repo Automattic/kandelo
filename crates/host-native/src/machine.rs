@@ -414,7 +414,6 @@ impl Machine {
     fn serve(&mut self, root: u32) -> Result<GuestExit> {
         let deadline = Instant::now() + LIMIT;
         loop {
-            self.notice_exits()?;
             self.answer_waits()?;
             if self.programs.get(&root).is_none_or(|program| program.over && program.next.is_none()) {
                 let status = self.call("kernel_get_process_exit_status", root)?;
@@ -435,20 +434,15 @@ impl Machine {
         }
     }
 
-    /// Publish what ended, and make its threads leave the guest.
-    fn notice_exits(&mut self) -> Result<()> {
-        let running: Vec<u32> =
-            self.programs.iter().filter(|(_, program)| !program.over).map(|(&pid, _)| pid).collect();
-        for pid in running {
-            if self.call::<_, i32>("kernel_get_process_exit_status", pid)? >= 0 {
-                self.programs.get_mut(&pid).context("a program ended twice")?.over = true;
-                self.checked("kernel_shared_mapping_release_process", (pid, 1, 1))?;
-                // Its parent can wait for it from here on.
-                self.checked("kernel_publish_process_exit", pid)?;
-                self.tasks.tear_down(pid)?;
-            }
+    /// Process `pid` ended. Make its threads leave the guest.
+    fn process_ended(&mut self, pid: u32) -> Result<()> {
+        // It can end before it has a program here, and while exec replaces it.
+        let Some(program) = self.programs.get_mut(&pid) else { return Ok(()) };
+        let next = program.next.take();
+        if !core::mem::replace(&mut program.over, true) {
+            self.tasks.tear_down(pid)?;
         }
-        Ok(())
+        next.map_or(Ok(()), |next| self.memory_gone(&next.program))
     }
 
     /// Answer the calls that the last kernel entry finished, for any thread.
@@ -463,9 +457,16 @@ impl Machine {
             }
             let completion = read(&self.memory, self.scratch.into(), wait::RECORD_BYTES)?;
             let flags = u32_at(&completion, wait::FLAGS_OFFSET);
-            ensure!(flags & !wait::FLAG_CONTINUED == 0, "unsupported wait completion");
+            ensure!(
+                flags & !(wait::FLAG_CONTINUED | wait::FLAG_ENDED) == 0,
+                "unsupported wait completion"
+            );
             let (pid, tid) =
                 (u32_at(&completion, wait::PID_OFFSET), u32_at(&completion, wait::TID_OFFSET));
+            if flags & wait::FLAG_ENDED != 0 {
+                self.process_ended(pid)?;
+                continue;
+            }
             let request = self.tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
             if flags & wait::FLAG_CONTINUED != 0 {
                 match request.held.context("a thread went on that was not held")? {
@@ -643,7 +644,6 @@ impl Machine {
                 let old = self.programs.remove(&pid).context("a program ended twice")?;
                 self.memory_gone(&old)?;
                 if let Some(next) = old.next {
-                    // If its process ended meanwhile, `notice_exits` finds out.
                     self.start(pid, *next)?;
                 }
             }

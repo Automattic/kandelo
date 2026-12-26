@@ -48,6 +48,7 @@ import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 
 import { createKernelSharedMappingStub } from "./support/kernel-shared-mapping-stub";
+import { reportEnds } from "./support/ended-processes";
 const preparedExecProduct = compileSdkFixture(new URL("../../programs/exec-child.c", import.meta.url), [], { forkInstrument: true });
 const preparedExecFixture = new Uint8Array(readFileSync(preparedExecProduct.programPath));
 afterAll(() => preparedExecProduct.cleanup());
@@ -404,11 +405,12 @@ describe("exec host-state transition", () => {
       1,
       2,
     );
-    worker.processes.set(7, { channels: [], memory: newMemory, source: newMemory });
+    const channels = [createChannel(7, newMemory, 0)];
+    worker.processes.set(7, { channels: [...channels], memory: newMemory, source: newMemory });
 
     expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("changed memory generation");
     expect(worker.isProcessExecutionActive(7)).toBe(true);
-    expect(worker.processes.get(7).channels).toEqual([]);
+    expect(worker.processes.get(7).channels).toEqual(channels);
   });
 
   it("drops a stale retry before consulting replacement process state", () => {
@@ -417,19 +419,16 @@ describe("exec host-state transition", () => {
     const oldChannel = createChannel(7, oldMemory, 0);
     const newChannel = createChannel(7, newMemory, 0);
     const getProcessExitSignal = vi.fn(() => 11);
-    const handleProcessTerminated = vi.fn();
     const handleSyscall = vi.fn();
     const worker = createWorker({
       processes: new Map([[7, { channels: [newChannel], memory: newMemory, source: newMemory }]]),
       getProcessExitSignal,
-      handleProcessTerminated,
       handleSyscall,
     });
 
     worker.retrySyscall(oldChannel);
 
     expect(getProcessExitSignal).not.toHaveBeenCalled();
-    expect(handleProcessTerminated).not.toHaveBeenCalled();
     expect(handleSyscall).not.toHaveBeenCalled();
   });
 
@@ -839,104 +838,22 @@ describe("exec host-state transition", () => {
     expect(listener.server.close).not.toHaveBeenCalled();
   });
 
-  it("finalizes signal death during the exec handoff exactly once", () => {
-    const getParentPid = vi.fn(() => 0);
-    const onExit = vi.fn();
+  it("tells of a child that ended before it had a program, and closes its listeners", () => {
+    const onExit = vi.fn(), close = [vi.fn(), vi.fn()];
+    let end!: (pid: number, status: number) => void;
+    const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
     const worker = createWorker({
-      hostReaped: new Set(),
       callbacks: { onExit },
-      kernelInstance: {
-        exports: {
-          kernel_get_parent_pid: getParentPid,
-          kernel_get_process_exit_signal: () => 15,
-        },
-      },
-      sharedMappings: new Map([[7, new Map([[0x1000, { fd: 4 }]])]]),
-    });
-
-    expect(worker.finalizeExecHandoffTermination(7)).toBe(15);
-    expect(worker.finalizeExecHandoffTermination(7)).toBe(15);
-    expect(getParentPid).toHaveBeenCalledOnce();
-    expect(getParentPid).toHaveBeenCalledWith(7);
-    expect(onExit).toHaveBeenCalledTimes(1);
-    expect(onExit).toHaveBeenCalledWith(7, 143);
-    expect(worker.sharedMappings.has(7)).toBe(false);
-  });
-
-  it("fails when the required process-exit-signal export is absent", () => {
-    const worker = createWorker({
-      kernelInstance: {
-        exports: {
-          kernel_get_process_exit_signal: undefined,
-        },
-      },
-    });
-
-    expectGateFailureCause(
-      () => worker.finalizeExecHandoffTermination(7),
-      "Kernel missing required kernel_get_process_exit_signal export",
-    );
-  });
-
-  it('does not publish an already acknowledged exit after host registration retirement', () => {
-    const onExit = vi.fn(), getParentPid = vi.fn();
-    const worker = createWorker({ callbacks: { onExit }, kernelInstance: { exports: {
-      kernel_get_process_exit_signal: () => 9,
-      kernel_get_process_exit_published: () => 1,
-      kernel_get_parent_pid: getParentPid,
-    } } });
-    expect(worker.finalizeExecHandoffTermination(7)).toBe(9);
-    expect(worker.finalizeExecHandoffTermination(7)).toBe(9);
-    expect(onExit).not.toHaveBeenCalled(); expect(getParentPid).not.toHaveBeenCalled();
-    expect(worker.hostReaped.size).toBe(0);
-  });
-
-  it("does not launch a signal-dead pending child or roll back its zombie", () => {
-    const getParentPid = vi.fn(() => 0);
-    const onExit = vi.fn();
-    const removeProcess = vi.fn();
-    const listenerClose = new Map([
-      [8, vi.fn()],
-      [9, vi.fn()],
-      [10, vi.fn()],
-      [11, vi.fn()],
-    ]);
-    const worker = createWorker({
-      hostReaped: new Set(),
-      callbacks: { onExit },
-      kernelInstance: {
-        exports: {
-          kernel_get_parent_pid: getParentPid,
-          kernel_get_process_exit_signal: (pid: number) => {
-            if (pid === 8) return 9;
-            if (pid === 9) return -1;
-            if (pid === 10) return 0;
-            return -3;
-          },
-          kernel_remove_process: removeProcess,
-        },
-      },
-      tcpListeners: new Map(
-        Array.from(listenerClose, ([pid, close]) => [
-          `${pid}:4`,
-          {
-            server: { close },
-            pid,
-            port: 8000 + pid,
-            connections: new Set(),
-          },
-        ]),
-      ),
-    });
-
-    for (const pid of [8, 9, 10, 11]) worker.finalizePendingChildTermination(pid);
-    expect(getParentPid).toHaveBeenCalledWith(8);
-    expect(onExit).toHaveBeenCalledWith(8, 137);
-    expect(listenerClose.get(8)).toHaveBeenCalledOnce();
-    expect(listenerClose.get(9)).not.toHaveBeenCalled();
-    expect(listenerClose.get(10)).toHaveBeenCalledOnce();
-    expect(listenerClose.get(11)).toHaveBeenCalledOnce();
-    expect(removeProcess).not.toHaveBeenCalled();
+      kernelMemory,
+      kernelInstance: { exports: { kernel_wait_next_timeout_ns: () => -1n } },
+      tcpListeners: new Map([8, 9].map((pid, index) =>
+        [`${pid}:4`, { server: { close: close[index] }, pid, port: 8000 + pid, connections: new Set() }])),
+    }, (exports) => { ({ end } = reportEnds(exports, kernelMemory, () => 0)); });
+    end(8, 137);
+    worker.drainAndProcessWakeupEvents();
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(8, 137);
+    expect(close[0]).toHaveBeenCalledOnce();
+    expect(close[1]).not.toHaveBeenCalled();
   });
 });
 
@@ -971,7 +888,7 @@ function pendingExecProcesses(pid = 7): Map<number, unknown> {
   return new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]);
 }
 
-function createWorker(overrides: Record<string, unknown>): any {
+function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Record<string, unknown>) => void): any {
   const callbacks = (overrides.callbacks ?? {}) as ConstructorParameters<
     typeof CentralizedKernelWorker
   >[2];
@@ -995,9 +912,6 @@ function createWorker(overrides: Record<string, unknown>): any {
     | undefined;
   const suppliedExports = suppliedInstance?.exports ?? {};
   const exports: Record<string, unknown> = { ...suppliedExports };
-  if (!Object.prototype.hasOwnProperty.call(suppliedExports, 'kernel_get_process_exit_published')) {
-    exports.kernel_get_process_exit_published = () => 0;
-  }
   if (!Object.prototype.hasOwnProperty.call(
     suppliedExports,
     "kernel_get_process_exit_signal",
@@ -1034,6 +948,7 @@ function createWorker(overrides: Record<string, unknown>): any {
   if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_image_request")) {
     exports.kernel_image_request = vi.fn(() => IMAGE_REQUEST_EXEC_RETIRED);
   }
+  prepare?.(exports);
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory
     ? overrides.kernelMemory
     : new WebAssembly.Memory({ initial: 4, maximum: 8 });

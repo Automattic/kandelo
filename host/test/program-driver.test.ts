@@ -104,10 +104,13 @@ describe("ending a program", () => {
     expect(f.driver.hasEnded(image)).toBe(false);
   });
 
-  it("publishes the exit of a child whose image was never registered", async () => {
+  it.each([true, false])("publishes the exit of a child that gets no image once (it ended first: %s)", async (first) => {
     const f = await programDriverFixture();
     f.driver.launching(PID);
-    await f.driver.exited(PID, 137);
+    if (first) await f.driver.exited(PID, 137);
+    expect(f.log).toEqual([]);
+    f.driver.unstarted(PID);
+    if (!first) await f.driver.exited(PID, 137);
     await f.driver.exited(PID, 137);
     expect(f.log).toEqual([`exit ${PID} 137`, `detached ${PID}`]);
   });

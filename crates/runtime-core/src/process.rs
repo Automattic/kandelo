@@ -1897,7 +1897,7 @@ impl Process {
             status,
         );
         crate::process_table::queue_process_exit(self.pid);
-        crate::wait_park::note_child_exited(self.pid);
+        crate::wait_park::note_process_ended(self.pid, self.ppid, status);
         true
     }
 
@@ -1919,7 +1919,7 @@ impl Process {
             signum as i32,
         );
         crate::process_table::queue_process_exit(self.pid);
-        crate::wait_park::note_child_exited(self.pid);
+        crate::wait_park::note_process_ended(self.pid, self.ppid, 128 + signum as i32);
         true
     }
 
