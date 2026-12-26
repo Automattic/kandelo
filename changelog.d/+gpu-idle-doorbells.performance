@@ -1,0 +1,1 @@
+An idle OpenGL program no longer keeps the machine busy. The two workers that run the GPU used to message each other nonstop while any OpenGL program was open, even with nothing to draw. That used CPU in every browser, and in WebKit it could take about 2 GB of memory.

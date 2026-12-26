@@ -2453,13 +2453,20 @@ impl ProcessTable {
     }
 
     /// A GPU worker's executor is running (`KgpuDevice::executor_ready`).
-    pub fn kgpu_executor_ready(&mut self) {
+    /// Kicks the host if that queued the device state for a replacement
+    /// executor.
+    pub fn kgpu_executor_ready(&mut self, host: &dyn HostIO) {
+        let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_parts().0.executor_ready();
+        self.kgpu_kick_if_filled(host, was_empty);
     }
 
     /// Whether the host can render (`KgpuDevice::set_renderer_available`).
-    pub fn kgpu_set_renderer(&mut self, available: bool) {
+    /// Kicks as `kgpu_executor_ready` does, which a renderer implies.
+    pub fn kgpu_set_renderer(&mut self, host: &dyn HostIO, available: bool) {
+        let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_parts().0.set_renderer_available(available);
+        self.kgpu_kick_if_filled(host, was_empty);
     }
 
     /// Distinct group-memory frames device pins hold, over every group:
@@ -3322,7 +3329,7 @@ mod tests {
             Ok(ParkOutcome::Done(0))
         );
         assert!(f.drain().is_empty());
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         let third = f.create();
         assert_eq!(
             records(&f.drain()),
@@ -3880,7 +3887,7 @@ mod tests {
         f.table.kgpu_settle(&f.host);
         wake_events();
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         assert!(wake_events() != 0, "the parked create re-executes");
         let context = f.create();
         assert!(records(&f.drain()).contains(&(SubmissionKind::ContextCreate, context, 0)));
@@ -3888,7 +3895,7 @@ mod tests {
         // The third reset in the window restarts; the fourth keeps the
         // device down, and a parked create then learns it has no renderer.
         assert_eq!(f.table.kgpu_reset(SECOND), RESTART_DELAY_MS);
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         assert_eq!(f.table.kgpu_reset(2 * SECOND), RESTART_DELAY_MS);
         f.table.kgpu_settle(&f.host);
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
@@ -3899,7 +3906,7 @@ mod tests {
         // A display-only executor (no WebGL 2) ends a restart too.
         let mut f = grouped();
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
-        f.table.kgpu_executor_ready();
+        f.table.kgpu_executor_ready(&f.host);
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
     }
 
@@ -3934,7 +3941,7 @@ mod tests {
         // then, and the new executor ends the restart.
         assert!(!device.follow_backing(groups, backing, 200 * SECOND));
         assert!(device.watchdog(200 * SECOND) > 0);
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         f.create();
         f.drain();
 
@@ -3968,7 +3975,7 @@ mod tests {
         assert!(!device.follow_backing(groups, backing, 3 * SECOND));
         assert!(device.watchdog(3 * SECOND) > 0);
         // The fault was counted; the backing's coming and going was not.
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         let (device, groups) = f.table.kgpu_parts();
         assert_eq!(device.reset(groups, 4 * SECOND), RESTART_DELAY_MS);
         assert_eq!(device.reset(groups, 5 * SECOND), RESTART_DELAY_MS);
@@ -4032,7 +4039,7 @@ mod tests {
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
         assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS + 1), -1);
         // The embedder's restart brings it back, with the device state.
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         let context = f.create();
         assert!(records(&f.drain()).contains(&(SubmissionKind::ContextCreate, context, 0)));
     }
@@ -4056,7 +4063,7 @@ mod tests {
         let mut f = grouped();
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         assert!(f.table.kgpu_watchdog(&mut f.host, 0) > 0);
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS), -1);
         f.create();
     }
@@ -4087,7 +4094,7 @@ mod tests {
         let delivered = crate::signal::dequeue_caught_signal_for_task(proc, locks, &mut f.host, pid).unwrap();
         assert_eq!(delivered.map(|signal| signal.signum), Some(SIGUSR1));
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN), "re-issued, it waits again");
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         assert_eq!(f.request(CREATE, &mut create_arg()), Ok(ParkOutcome::Done(0)));
     }
 
@@ -4143,7 +4150,7 @@ mod tests {
         // The host obeys the delay, starts a new worker, then sets the
         // renderer: the replay (contexts only, until Tasks 6 and 8a)
         // queues nothing, since every old context is lost and detached.
-        f.table.kgpu_set_renderer(true);
+        f.table.kgpu_set_renderer(&f.host, true);
         assert!(f.drain().is_empty());
         assert_eq!(f.status(old), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
         assert_eq!(f.submit(old, 0).0, Err(Errno::EIO));
