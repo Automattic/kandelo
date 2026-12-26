@@ -119,14 +119,12 @@ const SOURCE_ONLY_RECIPE_AMBIENT_ENVIRONMENT: &[&str] = &[
     "RUSTFLAGS",
     // Resolver policy is reapplied from ResolveOpts below.
     "WASM_POSIX_BINARY_CACHE_ROOT",
-    "WASM_POSIX_BINARY_INDEX_URL",
     "WASM_POSIX_BINARY_RESOLVER_REPO_ROOT",
     "WASM_POSIX_BUILD_ORIGINAL_STORE",
     "WASM_POSIX_DEFAULT_ARCH",
     "WASM_POSIX_DEPS_REGISTRY",
     "WASM_POSIX_INSTALL_OUTPUT_METADATA",
     "WASM_POSIX_SOURCE_ONLY_CACHE_ROOT",
-    "WASM_POSIX_USE_PR_STAGING",
     SOURCE_ONLY_POLICY_ENV,
 ];
 
@@ -36791,8 +36789,8 @@ for variable in \
   CARGO_REGISTRY_TOKEN CARGO_HTTP_PROXY \
   HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy \
   BASH_ENV ENV RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS \
-  CARGO_ENCODED_RUSTFLAGS WASM_POSIX_BINARY_INDEX_URL \
-  WASM_POSIX_USE_PR_STAGING WASM_POSIX_DEP_HOSTILE_DIR \
+  CARGO_ENCODED_RUSTFLAGS \
+  WASM_POSIX_DEP_HOSTILE_DIR \
   WASM_POSIX_DEFAULT_ARCH WASM_POSIX_BUILD_GIT_UNDECLARED_DIR \
   WASM_POSIX_BUILD_GIT_UNDECLARED_COMMIT; do
   if env | grep -q "^${{variable}}="; then
@@ -36854,8 +36852,6 @@ printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             .env("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}hostile_ambient")
             .env("BASH_ENV", &bash_env)
             .env("ENV", "/hostile/shell-env")
-            .env("WASM_POSIX_BINARY_INDEX_URL", "https://hostile.invalid/index.toml")
-            .env("WASM_POSIX_USE_PR_STAGING", "1")
             .env("WASM_POSIX_DEP_HOSTILE_DIR", "/hostile/dependency")
             .env("WASM_POSIX_DEFAULT_ARCH", "wasm64")
             .env(
