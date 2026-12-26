@@ -27,8 +27,7 @@ elif jq -e '
   (.mergedAt | type == "string" and length > 0) and
   any(.labels[]; .name == "retain-package-staging")
 ' "$pr_json" >/dev/null; then
-  # WHY: these bytes are an immutable producer input until a post-merge
-  # workflow has validated and promoted their durable package generation.
+  # The label asks to keep these archives after the merge.
   printf '%s\n' retain-merged
 else
   printf '%s\n' delete

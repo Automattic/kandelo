@@ -330,57 +330,11 @@ assert_matches package_publish_flow_changed_files \
   ".github/scripts/test-validate-staging-release.sh" \
   ".github/scripts/test-validate-staging-release.sh"
 assert_matches package_publish_flow_changed_files \
-  ".github/scripts/package-generation.py" \
-  ".github/scripts/package-generation.py"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/prepare-durable-package-generation.sh" \
-  ".github/scripts/prepare-durable-package-generation.sh"
-for authority_validator_script in \
-  .github/scripts/prepare-current-authority-validator.sh \
-  .github/scripts/test-prepare-current-authority-validator.sh; do
-  assert_not_matches package_archive_changed_files \
-    "$authority_validator_script" \
-    "$authority_validator_script"
-  assert_matches package_publish_flow_changed_files \
-    "$authority_validator_script" \
-    "$authority_validator_script"
-done
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/prepare-preserved-pr-package-generation.sh" \
-  ".github/scripts/prepare-preserved-pr-package-generation.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/verify-preserved-package-source.sh" \
-  ".github/scripts/verify-preserved-package-source.sh"
-assert_matches package_publish_flow_changed_files \
   ".github/scripts/classify-pr-staging.sh" \
   ".github/scripts/classify-pr-staging.sh"
 assert_matches package_publish_flow_changed_files \
   ".github/scripts/test-classify-pr-staging.sh" \
   ".github/scripts/test-classify-pr-staging.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/materialize-exact-package-generations.sh" \
-  ".github/scripts/materialize-exact-package-generations.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/test-materialize-exact-package-generations.sh" \
-  ".github/scripts/test-materialize-exact-package-generations.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/materialize-durable-package-generation.sh" \
-  ".github/scripts/materialize-durable-package-generation.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/publish-durable-package-generation.sh" \
-  ".github/scripts/publish-durable-package-generation.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/test-package-generation.sh" \
-  ".github/scripts/test-package-generation.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/scripts/test-publish-durable-package-generation.sh" \
-  ".github/scripts/test-publish-durable-package-generation.sh"
-assert_matches package_publish_flow_changed_files \
-  ".github/workflows/promote-package-generation.yml" \
-  ".github/workflows/promote-package-generation.yml"
-assert_matches package_publish_flow_changed_files \
-  ".github/workflows/preserve-pr-package-generation.yml" \
-  ".github/workflows/preserve-pr-package-generation.yml"
 assert_matches package_publish_flow_changed_files \
   "tools/xtask/src/staging_reuse.rs" \
   "tools/xtask/src/staging_reuse.rs"
@@ -676,54 +630,11 @@ assert_matches ci_control_changed_files \
   ".github/scripts/test-validate-staging-release.sh" \
   ".github/scripts/test-validate-staging-release.sh"
 assert_matches ci_control_changed_files \
-  ".github/scripts/package-generation.py" \
-  ".github/scripts/package-generation.py"
-assert_matches ci_control_changed_files \
-  ".github/scripts/prepare-durable-package-generation.sh" \
-  ".github/scripts/prepare-durable-package-generation.sh"
-for authority_validator_script in \
-  .github/scripts/prepare-current-authority-validator.sh \
-  .github/scripts/test-prepare-current-authority-validator.sh; do
-  assert_matches ci_control_changed_files \
-    "$authority_validator_script" \
-    "$authority_validator_script"
-done
-assert_matches ci_control_changed_files \
-  ".github/scripts/prepare-preserved-pr-package-generation.sh" \
-  ".github/scripts/prepare-preserved-pr-package-generation.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/verify-preserved-package-source.sh" \
-  ".github/scripts/verify-preserved-package-source.sh"
-assert_matches ci_control_changed_files \
   ".github/scripts/classify-pr-staging.sh" \
   ".github/scripts/classify-pr-staging.sh"
 assert_matches ci_control_changed_files \
   ".github/scripts/test-classify-pr-staging.sh" \
   ".github/scripts/test-classify-pr-staging.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/materialize-exact-package-generations.sh" \
-  ".github/scripts/materialize-exact-package-generations.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/test-materialize-exact-package-generations.sh" \
-  ".github/scripts/test-materialize-exact-package-generations.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/materialize-durable-package-generation.sh" \
-  ".github/scripts/materialize-durable-package-generation.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/publish-durable-package-generation.sh" \
-  ".github/scripts/publish-durable-package-generation.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/test-package-generation.sh" \
-  ".github/scripts/test-package-generation.sh"
-assert_matches ci_control_changed_files \
-  ".github/scripts/test-publish-durable-package-generation.sh" \
-  ".github/scripts/test-publish-durable-package-generation.sh"
-assert_matches ci_control_changed_files \
-  ".github/workflows/promote-package-generation.yml" \
-  ".github/workflows/promote-package-generation.yml"
-assert_matches ci_control_changed_files \
-  ".github/workflows/preserve-pr-package-generation.yml" \
-  ".github/workflows/preserve-pr-package-generation.yml"
 assert_matches ci_control_changed_files \
   ".github/scripts/recover-canonical-indexes.sh" \
   ".github/scripts/recover-canonical-indexes.sh"
