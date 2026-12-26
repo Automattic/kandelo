@@ -93,7 +93,6 @@ export interface ProgramDriverHost<Info extends ProgramImage> {
     pid: number,
     image: Info,
     thread: ProgramThreadWorker | undefined,
-    fenced: boolean,
   ): Promise<void>;
   /**
    * Drop what refers to the image's memory outside its Workers. Resolves to
@@ -193,11 +192,6 @@ export class ProgramDriver<Info extends ProgramImage> {
   /** How many processes are ending. */
   get endingCount(): number {
     return this.#ending().length;
-  }
-
-  /** Resolves when every process that is ending now is gone. */
-  async settled(): Promise<void> {
-    await Promise.all(this.#ending().map(({ done }) => done));
   }
 
   /** Whether `image` is ending or gone. */
@@ -339,7 +333,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       // along; what must not outlive it are the Workers.
       await Promise.all(live.flatMap(([pid, image]) =>
         [undefined, ...this.#host.takeThreads(pid)].map((thread) =>
-          this.#host.endWorker(pid, image, thread, false).catch(() => {}))));
+          this.#host.endWorker(pid, image, thread).catch(() => {}))));
       return live.length;
     }
     const done = new Promise<number>((resolve) => { this.#shutdown = resolve; });
@@ -511,7 +505,7 @@ export class ProgramDriver<Info extends ProgramImage> {
         this.#clearTimer(program);
         break;
       case EFFECT.endWorker:
-        void this.#host.endWorker(pid, image, ending.threads.get(task), a === 1)
+        void this.#host.endWorker(pid, image, ending.threads.get(task))
           .catch((error) => console.warn(
             `[kernel-worker] pid=${pid} task=${task}: ending the Worker failed: ${formatHostErrorDiagnostic(error)}`,
           ))
@@ -532,6 +526,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       case EFFECT.releaseMemory:
         ending.exact = a === 1;
         ending.releaseFailed = !this.#try(pid, "process memory retirement", () => image.memoryLease.release());
+        this.#report([{ kind: FACT.memoryReleased, program }]);
         break;
       case EFFECT.reap:
         ending.reaped = this.enterKernel(() =>

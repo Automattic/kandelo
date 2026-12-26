@@ -2,6 +2,8 @@ import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -29,6 +31,47 @@ const execChildWasmPath = resolve(
   "local-binaries/programs/wasm32/exec-child.wasm",
 );
 const CHURN_ITERATIONS = 100;
+
+test("a fork waits for the memory of the child before it, and no longer", async ({
+  page,
+  baseURL,
+  browserName,
+}) => {
+  test.setTimeout(180_000);
+  const churn = compileSdkFixture(
+    new URL("../../../host/test/fixtures/fork-churn.c", import.meta.url), [], { forkInstrument: true },
+  );
+  try {
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const result = await page.evaluate(async ({ url, program, image, maxProcessMemoryBytes }) => {
+      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const decoder = new TextDecoder();
+      const output = { stdout: "", stderr: "" };
+      const kernel = new BrowserKernel({
+        maxProcessMemoryBytes,
+        onStdout: (data: Uint8Array) => { output.stdout += decoder.decode(data); },
+        onStderr: (data: Uint8Array) => { output.stderr += decoder.decode(data); },
+      });
+      try {
+        await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
+        return { exitCode: await kernel.spawn(new Uint8Array(program).buffer, ["fork-churn"]), ...output };
+      } finally {
+        await kernel.destroy();
+      }
+    }, {
+      url: new URL(`/@fs/${browserKernelModulePath}`, baseURL).href,
+      program: Array.from(readFileSync(churn.programPath)),
+      image: Array.from(await KandeloImageFs.create().saveImage()),
+      // The parent and one child of 512 pages each. On WebKit another Worker
+      // makes the child's memory, and the copy for it takes room as well.
+      maxProcessMemoryBytes: (browserName === "webkit" ? 3 : 2) * 512 * 65536,
+    });
+    expect(result).toEqual({ exitCode: 0, stdout: "FORK_CHURN_PASS forks=32\n", stderr: "" });
+  } finally {
+    churn.cleanup();
+  }
+});
+
 for (const maximumPages of [4096, 16384]) {
 test(`browser retires exact-fenced process memory across repeated fork and exec with ${maximumPages} pages`, async ({
   page,

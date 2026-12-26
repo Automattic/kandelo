@@ -39,7 +39,7 @@ describe("ending a program", () => {
     const started = performance.now();
     await f.driver.exited(PID, 0);
     expect(performance.now() - started).toBeGreaterThan(80);
-    expect(f.log).toContain(`end ${PID} without fence`);
+    expect(f.log).toContain(`end ${PID}`);
     expect(image.released).toBe(true);
     expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
   });
@@ -73,7 +73,7 @@ describe("ending a program", () => {
     image.workerQuiescence!.settle();
     await f.driver.exited(PID, 0);
     expect(f.log.filter((line) => /^(end|gone)/.test(line))).toEqual([
-      "end 101 without fence", "gone 101", "end 102 without fence", "gone 102", `end ${PID}`, `gone ${PID}`,
+      "end 101", "gone 101", "end 102", "gone 102", `end ${PID}`, `gone ${PID}`,
     ]);
     expect(image.released).toBe(true);
     expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));

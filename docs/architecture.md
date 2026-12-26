@@ -779,7 +779,11 @@ never used again. A program that an embedder ends dies by `SIGKILL`, so its pare
 can reap it. The rules and their tests are in
 `crates/runtime-core/src/program_control/`; `host/src/program-driver.ts` does
 the work on Node and in browsers. A parent learns of the exit at once, before
-the Workers have stopped. Programs in memory groups still end through their
+the Workers have stopped. Starting another program does not wait for them
+either: it shares neither memory nor Worker with the one that ends, and what
+both need, room for a memory, the kernel hands out. No engine tells when a
+Worker has stopped after `terminate()`, so no host waits a fixed time for it.
+Programs in memory groups still end through their
 own retirement commands.
 
 NodeKernelHost and BrowserKernel expose an optional
@@ -3383,7 +3387,10 @@ The kernel decides when a program gets memory
 machine has, asks for each memory, and reports what became of it; it makes one
 only when told to (`host/src/process-memories.ts`, and `memories.rs` in the
 Wasmtime host). The kernel limits how many memories there are and, before each
-new one, how many bytes they have together. Uninstrumented
+new one, how many bytes they have together. A request over those limits waits,
+in the order of the requests, as long as some program is ending and may free
+its memory; it fails with `ENOMEM` once none is, or at once if the machine
+could never hold it. Uninstrumented
 `WebAssembly.Memory.grow()` does not call JavaScript, so simultaneous live
 memories can grow past the aggregate byte budget until the next allocation
 observes their current lengths; each memory's configured maximum remains its
@@ -3418,8 +3425,8 @@ when the wait reaches its deadline; see
 Once the kernel allows it, the host copies the parent's memory before it
 yields. On WebKit, where another Worker makes the child's memory, that copy
 is a snapshot, and the kernel counts it too. An engine's refusal becomes
-`ENOMEM` when no ended memory awaits collection; other errors stay as they
-are.
+`ENOMEM` when no ended memory awaits collection and no program is ending;
+other errors stay as they are.
 Machine shutdown closes creator admission before draining admitted work.
 If Rust exits a fork child while replay readiness is pending, the exact
 process-exit owner cancels that replay with its already-published teardown.

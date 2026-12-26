@@ -4972,12 +4972,6 @@ the evidence, the standalone reproductions and the removal criteria are in
 the registry entry
 [`JSC-TERMINATE-ATOMICS-WAIT-LEAK`](../tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/entry.md).
 
-The browser host also retains a historical Node relaunch delay for process
-Workers with unproven retirement. An exact terminal acknowledgment releases
-the delay for that generation. See the
-[suspected Chromium teardown issue](../tests/runtime-workarounds/CHROMIUM-NODE-WORKER-SETTLE/entry.md).
-
-
 Audio and framebuffer presentation use independent bounded shared buffers.
 A view into kernel or guest memory retains the full address space, even when
 only a tiny ring or pixel window is visible. Persistent page and worklet realms
@@ -5071,9 +5065,10 @@ These shape how a process-memory failure reaches the guest:
 |---|---|
 | Pace full | Waits, up to 250 ms |
 | Pace still full at its deadline | `EAGAIN` |
-| Engine refuses while retired memory awaits collection | Retries, up to 5 s |
+| Engine refuses while retired memory awaits collection, or a program is ending | Retries, up to 5 s |
 | Engine still refusing at that deadline | `EAGAIN` |
-| Engine refuses with no retired memory awaiting collection | `ENOMEM` at once: the live processes alone fill the engine's limit |
+| Engine refuses with neither | `ENOMEM` at once: the live processes alone fill the engine's limit |
+| `maxProcessMemoryBytes` exhausted while a program is ending | Waits until it fits or no program is ending any more |
 | `maxProcessMemoryBytes` exhausted by live processes | `ENOMEM` |
 
 Ownership never depends on collection: every generation gets a fresh memory

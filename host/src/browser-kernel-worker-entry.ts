@@ -125,8 +125,6 @@ const pendingFramebufferReleaseAcks = new Map<
   number,
   { resolve: (released: boolean) => void; timeout: ReturnType<typeof setTimeout> }
 >();
-const THREADED_WORKER_TERMINATION_SETTLE_MS = 250;
-const NODE_PROCESS_WORKER_TERMINATION_SETTLE_MS = 2000;
 const FRAMEBUFFER_RELEASE_ACK_WAIT_MS = 2000;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
@@ -142,20 +140,6 @@ let pcmConnection: MessagePort | null = null;
 function basename(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx >= 0 ? path.slice(idx + 1) : path;
-}
-
-/** When the next program may start, after a Node guest that ended badly. */
-let nextStartAt = 0;
-
-/** [RUNTIME-WORKAROUND: CHROMIUM-NODE-WORKER-SETTLE] A second Node launch
- * historically trapped after browser Worker termination. Keep the delay for
- * suspected teardown overlap when a retirement fence is missing. Memory
- * retirement still requires its exact fence. */
-function settleAfterNodeGuest(argv: readonly ProcessMetadataEntry[] | undefined): number {
-  const name = basename(processMetadataText(argv?.[0] ?? ""));
-  if (name !== "node" && name !== "spidermonkey-node" && name !== "spidermonkey-node.wasm") return 0;
-  nextStartAt = performance.now() + NODE_PROCESS_WORKER_TERMINATION_SETTLE_MS;
-  return NODE_PROCESS_WORKER_TERMINATION_SETTLE_MS;
 }
 
 function readServiceLogForProcess(argv: readonly ProcessMetadataEntry[] | undefined): string | null {
@@ -191,14 +175,6 @@ const runtime = new ProgramRuntime<ProcessInfo>({
   }),
   imageFields: () => ({ generation: allocateProcessGeneration(), framebufferExposed: false }),
   terminationProvesQuiescence: false,
-  settleMs(image, thread, fenced) {
-    const settleMs = thread || image?.threaded ? THREADED_WORKER_TERMINATION_SETTLE_MS : 0;
-    return fenced ? settleMs : Math.max(settleMs, settleAfterNodeGuest(image?.argv));
-  },
-  startDelay() {
-    const left = nextStartAt - performance.now();
-    return left > 0 ? new Promise((resolve) => setTimeout(resolve, left)) : undefined;
-  },
   releaseViews: releaseMainFramebufferGeneration,
   failureContext: formatProcessFailureContext,
   tracing: () => vforkMechanismTraceEnabled,
