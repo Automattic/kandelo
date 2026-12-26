@@ -3598,8 +3598,34 @@ fn bind_vfs_events(proc: &Process, device: &crate::ofd::OpenFileDesc, buf: &[u8]
     Ok(buf.len())
 }
 
-fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
-    let Some(pipe_idx) = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved) else { return Ok(None); };
+/// The pipe of a FIFO that is on the root disk and that no program has opened
+/// by this name since the disk was mounted. A mount does not look for FIFOs.
+fn register_stored_fifo(path: &[u8], stat: Option<WasmStat>) -> Result<Option<usize>, Errno> {
+    let Some(stat) = stat.filter(|stat| stat.st_mode & S_IFMT == S_IFIFO) else { return Ok(None) };
+    if !crate::rootfs::claims_path(path) || crate::tmpfs::claims_path(path) { return Ok(None); }
+    let names = unsafe { crate::fifo::global_fifo_table() };
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    let mut name = names.prepare_registration(path, 0)?;
+    // Another name of the same FIFO can be open.
+    let pipe_idx = match pipes.find_fifo(stat.st_dev, stat.st_ino) {
+        Some(pipe_idx) => {
+            let pipe = pipes.get_mut(pipe_idx).ok_or(Errno::EIO)?;
+            pipe.add_fifo_name();
+            pipe.update_fifo_metadata(stat);
+            pipe_idx
+        }
+        None => pipes.try_alloc(crate::pipe::PipeBuffer::new_fifo(crate::pipe::DEFAULT_PIPE_CAPACITY, stat))?,
+    };
+    name.set_pipe(pipe_idx);
+    assert!(names.publish_registration(name));
+    Ok(Some(pipe_idx))
+}
+
+fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], stat: Option<WasmStat>, oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
+    let registered = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved);
+    let Some(pipe_idx) = registered.map_or_else(|| register_stored_fifo(resolved, stat), |index| Ok(Some(index)))? else {
+        return Ok(None);
+    };
     if exclusive_create { return Err(Errno::EEXIST); }
     if oflags & O_DIRECTORY != 0 { return Err(Errno::ENOTDIR); }
     refuse_exchange_input_write(resolved, oflags)?;
@@ -3836,7 +3862,7 @@ pub fn sys_open(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
@@ -18259,7 +18285,7 @@ pub fn sys_openat(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
@@ -29747,6 +29773,47 @@ pub(crate) mod tests {
         let fd = sys_openat(&mut proc, &mut host, AT_FDCWD, b"/existing", O_WRONLY | O_TRUNC, 0).unwrap();
         assert_eq!(crate::rootfs::lstat(b"/existing").unwrap().st_size, 0);
         sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn a_fifo_on_a_disk_opens_after_a_restart_and_its_names_share_one_pipe() {
+        use crate::kifs_v3::{DEFAULT_VOLUME_BLOCKS, KifsNamespace, Timestamp};
+        use crate::rootfs::tests::SharedJournalStorage;
+        let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let mut proc = Process::new(81_064);
+        let mut host = MockHostIO::new();
+        let pipes = || unsafe { crate::pipe::global_pipe_table() }.count_active();
+        let mount = |disk: &SharedJournalStorage| {
+            crate::rootfs::reset();
+            crate::rootfs::mount_kifs_v3(alloc::boxed::Box::new(disk.clone()), [7; 32]).unwrap();
+        };
+        let disk = SharedJournalStorage(Default::default());
+        KifsNamespace::format(disk.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], Timestamp { seconds: 1, nanoseconds: 0 }).unwrap();
+        mount(&disk);
+        let before = pipes();
+        sys_mkfifo(&mut proc, &mut host, b"/fifo", 0o640).unwrap();
+        sys_link(&mut proc, &mut host, b"/fifo", b"/alias").unwrap();
+        crate::rootfs::sync_persistence().unwrap();
+
+        mount(&disk);
+        assert_eq!(pipes(), before);
+        let nonblocking = O_RDWR | O_NONBLOCK;
+        assert_eq!(sys_open(&mut proc, &mut host, b"/fifo", nonblocking | O_CREAT | O_EXCL, 0o600), Err(Errno::EEXIST));
+        let writer = sys_open(&mut proc, &mut host, b"/fifo", nonblocking, 0).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, writer, b"one pipe"), Ok(8));
+        // The name that opened it goes; the other one still leads to the open pipe.
+        sys_unlink(&mut proc, &mut host, b"/fifo").unwrap();
+        let reader = sys_openat(&mut proc, &mut host, AT_FDCWD, b"/alias", O_RDONLY | O_NONBLOCK, 0).unwrap();
+        assert_eq!(pipes(), before + 1);
+        let stat = sys_fstat(&mut proc, &mut host, reader).unwrap();
+        assert_eq!((stat.st_mode, stat.st_nlink), (S_IFIFO | 0o640, 1));
+        let mut bytes = [0; 8];
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(8));
+        assert_eq!(&bytes, b"one pipe");
+        for fd in [writer, reader] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+        sys_unlink(&mut proc, &mut host, b"/alias").unwrap();
+        assert_eq!(pipes(), before);
     }
 
     #[test]

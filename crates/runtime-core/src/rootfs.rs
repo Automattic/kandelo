@@ -9248,7 +9248,7 @@ pub fn reset_image_export() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloc::sync::Arc;
     use sha2::{Digest, Sha256};
@@ -9304,7 +9304,7 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct SharedJournalStorage(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct SharedJournalStorage(pub(crate) Arc<Mutex<Vec<u8>>>);
 
     impl OverlayStorage for SharedJournalStorage {
         fn len(&mut self) -> Result<u64, Errno> {

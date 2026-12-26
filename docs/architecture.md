@@ -4040,6 +4040,9 @@ the old namespace/registry usable for retry. Publication then retires old
 rootfs names and installs prepared names/slots without fallible FIFO work,
 preserving foreign registrations and open old backing. This is not an
 allocation-free reset or a whole-process memory bound.
+A FIFO on a saved computer's own KIFS v3 volume is registered when a path first
+opens it, so a boot does not search the disk for them; every name of one inode
+finds the same pipe.
 Restoration excludes shadowed tmpfs paths and requires matching device/inode
 identity before reusing a registration, so a foreign FIFO cannot become an
 alias of an underlying rootfs inode. FD metadata operations on named kernel
