@@ -3110,10 +3110,12 @@ fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\n\n",
+        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n  deviceNotice: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\n\n",
         shared::wakeup_event_wire::IDX_FENCE_READY,
+        shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
         shared::wakeup_event_wire::SETTLED_STOPPED
     ));
+    out.push_str(&render_ts_device_notice_wire());
     out.push_str(&render_ts_wait_completion_wire());
     out.push_str("export const POLL_EVENTS = {\n");
     for (name, value) in poll_events() {
@@ -4964,6 +4966,7 @@ fn declared_snapshot_sections() -> Sections {
     // The process table the kernel hands the host (ps, the inspector).
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
+    s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
     s.add(KernelHost, "entropy_read_wire", json!({
         "pending_step_result": shared::abi::ENTROPY_READ_PENDING,
@@ -5714,6 +5717,7 @@ fn wakeup_event_wire() -> Value {
         "types": types,
         "reserved_indices": {
             "fenceReady": shared::wakeup_event_wire::IDX_FENCE_READY,
+            "deviceNotice": shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
         },
         "settled_stopped": shared::wakeup_event_wire::SETTLED_STOPPED,
     })
@@ -5754,6 +5758,23 @@ fn wait_completion_fields() -> [WakeupEventField; 5] {
             ty: "u32",
         },
     ]
+}
+
+fn device_notice_wire() -> Value {
+    use shared::device_notice_wire as wire;
+    json!({
+        "record_size": wire::RECORD_BYTES,
+        "offsets": { "kind": wire::KIND_OFFSET, "id": wire::ID_OFFSET, "status": wire::STATUS_OFFSET },
+        "kinds": {
+            "clipboardOffer": wire::KIND_CLIPBOARD_OFFER,
+            "clipboardGuestText": wire::KIND_CLIPBOARD_GUEST_TEXT,
+        },
+    })
+}
+
+/// The snapshot's `device_notice_wire` section as one TypeScript constant.
+fn render_ts_device_notice_wire() -> String {
+    format!("export const DEVICE_NOTICE_WIRE = {} as const;\n\n", device_notice_wire())
 }
 
 fn wait_completion_wire() -> Value {

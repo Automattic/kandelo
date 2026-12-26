@@ -83,3 +83,10 @@ if [ "$(cat "$work/stdout")" != FORK_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest forked, vforked, and stopped a child and let it go on"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --paste 'pasted text' -- clipboard-guest > "$work/stdout"
+if [ "$(cat "$work/stdout")" != 'pasted text' ]; then
+    echo "Wasmtime guest did not receive the pasted text" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest took pasted text and the host heard that it did"

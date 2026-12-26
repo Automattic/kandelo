@@ -300,26 +300,24 @@ import {
   WASM_POLL_FD_FD_OFFSET,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
+  WAKEUP_EVENT_RESERVED_INDICES,
   WAKEUP_EVENT_TYPES,
   WAKEUP_SETTLED_STOPPED,
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
+  DEVICE_NOTICE_WIRE,
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
   type SyscallArgDesc,
-  KANDELO_CLIPBOARD_ACK_PENDING,
   KANDELO_CLIPBOARD_MAX_TEXT_BYTES,
   RECORD_HEADER_BYTES,
   RECORD_INLINE_BUDGET,
   RECORD_LEN_OFFSET,
 } from "./generated/abi";
 import {
-  CLIPBOARD_ACK_POLL_MS,
-  CLIPBOARD_ACK_TIMEOUT_MS,
   clipboardAckFailure,
   clipboardOfferFailure,
-  GUEST_CLIPBOARD_TIMEOUT_MS,
   type ClipboardOfferResult,
   type GuestClipboardResult,
 } from "./clipboard";
@@ -19379,11 +19377,16 @@ export class CentralizedKernelWorker {
     let needBroadWake = false;
     let needDatagramWriterWake = false;
     let needWaitCompletionDrain = false;
+    let needDeviceNotices = false;
 
     for (const { wakeIdx, wakeType } of events) {
       // A reserved index names no pipe. fenceReady (a fence signaled)
       // falls through as a readable record, whose only effect is the broad
       // retry.
+      if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.deviceNotice) {
+        needDeviceNotices = true;
+        continue;
+      }
       if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {
         needWaitCompletionDrain = true;
       }
@@ -19479,6 +19482,7 @@ export class CentralizedKernelWorker {
     // conformance case once the Sortix runners stopped claiming Kandelo
     // lacks SIGSTOP, and it cost every shell at a prompt -- bash waits for
     // input in a masked pselect6 -- up to 50 ms per keystroke.
+    if (needDeviceNotices) this.#drainDeviceNoticesWithinKernelEntry(entry);
     if (needWaitCompletionDrain) {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
@@ -28117,15 +28121,51 @@ export class CentralizedKernelWorker {
     );
   }
 
+  /** Offers by sequence number, and waits for a selection by ticket, that the
+   *  kernel has not ended yet. */
+  readonly #clipboardOffers = new Map<number, (result: ClipboardOfferResult) => void>();
+  readonly #clipboardWaits = new Map<number, (result: GuestClipboardResult) => void>();
+
+  /** Hand each device notice the kernel queued to the request it ends. */
+  #drainDeviceNoticesWithinKernelEntry(entry: KernelWorkerEntryContext): void {
+    const { record_size: recordSize, offsets, kinds } = DEVICE_NOTICE_WIRE;
+    const room = 16 * recordSize;
+    for (;;) {
+      const bytes = this.#requireMainScratchRegion().withLease((lease) =>
+        lease.copyOut(0, recordSize * this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_take_device_notices",
+          [lease.exportPointer(0, room), room],
+        )));
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let at = 0; at < bytes.byteLength; at += recordSize) {
+        const kind = view.getUint32(at + offsets.kind, true);
+        const id = view.getUint32(at + offsets.id, true);
+        const status = view.getInt32(at + offsets.status, true);
+        if (kind === kinds.clipboardOffer) {
+          this.#clipboardOffers.get(id)?.(
+            status === 0 ? { ok: true, seq: id } : clipboardAckFailure(status),
+          );
+          this.#clipboardOffers.delete(id);
+        } else if (kind === kinds.clipboardGuestText) {
+          this.#clipboardWaits.get(id)?.(status === 0
+            ? this.#readGuestClipboardWithinKernelEntry(entry)
+            : { ok: false, reason: "timeout" });
+          this.#clipboardWaits.delete(id);
+        }
+      }
+      if (bytes.byteLength < room) return;
+    }
+  }
+
   /**
    * Offer host clipboard text to the guest's clipboard agent through
-   * `/dev/kandelo/clipboard`, and resolve with the agent's answer.
+   * `/dev/kandelo/clipboard`, and resolve with how the offer ended.
    *
    * The text is staged into the kernel in main-scratch-sized chunks and
-   * committed as one offer inside a single kernel entry, then parked
-   * readers are woken. The answer is polled on a timer, and only while
-   * this offer is pending: nothing is added to the syscall path. `text` is
-   * UTF-8; callers normalize line endings first (see `encodeClipboardText`).
+   * committed as one offer inside a single kernel entry. `text` is UTF-8;
+   * callers normalize line endings first (see `encodeClipboardText`).
    */
   offerClipboardText(
     text: Uint8Array,
@@ -28134,23 +28174,10 @@ export class CentralizedKernelWorker {
     if (text.byteLength > KANDELO_CLIPBOARD_MAX_TEXT_BYTES) {
       return Promise.resolve({ ok: false, reason: "too-large" });
     }
-    const timeoutMs = options.timeoutMs ?? CLIPBOARD_ACK_TIMEOUT_MS;
     // The entry may run later; never read the caller's buffer after return.
     const bytes = text.slice();
     return new Promise((resolve) => {
       this.#runOrDeferKernelEntry("clipboard offer and wake", (entry) => {
-        const exports = entry.instance.exports;
-        const offer = exports.kernel_clipboard_offer as
-          | (() => number)
-          | undefined;
-        if (
-          typeof exports.kernel_clipboard_stage !== "function"
-          || typeof offer !== "function"
-          || typeof exports.kernel_clipboard_ack !== "function"
-        ) {
-          resolve({ ok: false, reason: "unsupported" });
-          return undefined;
-        }
         const scratch = this.#requireMainScratchRegion();
         let staged = 0;
         scratch.withLease((lease) => {
@@ -28169,18 +28196,14 @@ export class CentralizedKernelWorker {
             offset += length;
           } while (offset < bytes.byteLength);
         });
-        if (staged !== 0) {
-          resolve(clipboardOfferFailure(staged));
-          return undefined;
-        }
-        const seq = offer();
-        if (!Number.isSafeInteger(seq) || seq <= 0) {
+        const seq = staged !== 0 ? staged : (entry.instance.exports
+          .kernel_clipboard_offer as (timeoutMs: number) => number)(options.timeoutMs ?? 0);
+        if (seq <= 0) {
           resolve(clipboardOfferFailure(seq));
           return undefined;
         }
-        // Wake the agent parked in read() or poll() on the device.
-        this.scheduleWakeBlockedRetries(entry);
-        this.#awaitClipboardAck(seq, Date.now() + timeoutMs, resolve);
+        this.#clipboardOffers.set(seq, resolve);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return undefined;
       });
     });
@@ -28680,108 +28703,59 @@ export class CentralizedKernelWorker {
 
   /**
    * Copy-out: resolve with the next desktop selection the guest's clipboard
-   * agent reports, or `timeout`. The generation is sampled when this
-   * request runs, so callers send it before delivering the copy chord; it
-   * is then polled on a timer only until it moves or the time runs out.
+   * agent reports, or `timeout`. Callers send this before delivering the copy
+   * chord, so the guest's copy is the change it waits for.
    */
   waitForGuestClipboardText(
     options: { timeoutMs?: number } = {},
   ): Promise<GuestClipboardResult> {
-    const deadline = Date.now() + (options.timeoutMs ?? GUEST_CLIPBOARD_TIMEOUT_MS);
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("clipboard guest baseline", (entry) => {
-        const generation = entry.instance.exports.kernel_clipboard_guest_generation as
-          | (() => number)
-          | undefined;
-        if (
-          typeof generation !== "function"
-          || typeof entry.instance.exports.kernel_clipboard_guest_read !== "function"
-        ) {
-          resolve({ ok: false, reason: "unsupported" });
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("clipboard guest wait", (entry) => {
+        const ticket = (entry.instance.exports.kernel_clipboard_await_guest_text as
+          (timeoutMs: number) => number)(options.timeoutMs ?? 0);
+        if (ticket <= 0) {
+          reject(new Error(`kernel_clipboard_await_guest_text returned ${ticket}`));
           return undefined;
         }
-        this.#awaitGuestClipboard(generation(), deadline, resolve);
+        this.#clipboardWaits.set(ticket, resolve);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return undefined;
       });
     });
   }
 
-  #awaitGuestClipboard(
-    baseline: number,
-    deadline: number,
-    resolve: (result: GuestClipboardResult) => void,
-  ): void {
-    setTimeout(() => {
-      this.#runOrDeferKernelEntry("clipboard guest poll", (entry) => {
-        const generation = entry.instance.exports.kernel_clipboard_guest_generation as
-          () => number;
-        if (generation() === baseline) {
-          if (Date.now() >= deadline) resolve({ ok: false, reason: "timeout" });
-          else this.#awaitGuestClipboard(baseline, deadline, resolve);
-          return undefined;
-        }
-        // Read it in scratch-sized chunks inside this one entry, so the text
-        // cannot change between chunks.
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        let dropped = false;
-        const scratch = this.#requireMainScratchRegion();
-        scratch.withLease((lease) => {
-          for (;;) {
-            const n = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_clipboard_guest_read",
-              [lease.exportPointer(0, scratch.capacity), scratch.capacity, total],
-            );
-            // -ENOENT: the agent released the device after reporting, which
-            // drops the text. Reading it as "" would empty the host clipboard.
-            if (n < 0) { dropped = true; return; }
-            if (!Number.isSafeInteger(n) || n === 0 || n > scratch.capacity) return;
-            chunks.push(lease.copyOut(0, n));
-            total += n;
-          }
-        });
-        if (dropped) {
-          resolve({ ok: false, reason: "no-agent" });
-          return undefined;
-        }
-        const bytes = new Uint8Array(total);
-        let at = 0;
-        for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
-        try {
-          resolve({ ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
-        } catch {
-          resolve({ ok: false, reason: "invalid-text" });
-        }
-        return undefined;
-      });
-    }, CLIPBOARD_ACK_POLL_MS);
-  }
-
-  #awaitClipboardAck(
-    seq: number,
-    deadline: number,
-    resolve: (result: ClipboardOfferResult) => void,
-  ): void {
-    setTimeout(() => {
-      this.#runOrDeferKernelEntry("clipboard ack poll", (entry) => {
-        const ack = entry.instance.exports.kernel_clipboard_ack as
-          | ((seq: number) => number)
-          | undefined;
-        const status = typeof ack === "function" ? ack(seq) : KANDELO_CLIPBOARD_ACK_PENDING;
-        if (status === 0) {
-          resolve({ ok: true, seq });
-        } else if (status !== KANDELO_CLIPBOARD_ACK_PENDING) {
-          resolve(clipboardAckFailure(status));
-        } else if (Date.now() >= deadline) {
-          resolve({ ok: false, reason: "timeout" });
-        } else {
-          this.#awaitClipboardAck(seq, deadline, resolve);
-        }
-        return undefined;
-      });
-    }, CLIPBOARD_ACK_POLL_MS);
+  /** The reported selection, read in scratch-sized chunks inside one entry, so
+   *  the text cannot change between chunks. */
+  #readGuestClipboardWithinKernelEntry(entry: KernelWorkerEntryContext): GuestClipboardResult {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let dropped = false;
+    const scratch = this.#requireMainScratchRegion();
+    scratch.withLease((lease) => {
+      for (;;) {
+        const n = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_clipboard_guest_read",
+          [lease.exportPointer(0, scratch.capacity), scratch.capacity, total],
+        );
+        // -ENOENT: the agent released the device after reporting, which
+        // drops the text. Reading it as "" would empty the host clipboard.
+        if (n < 0) { dropped = true; return; }
+        if (n === 0) return;
+        chunks.push(lease.copyOut(0, n));
+        total += n;
+      }
+    });
+    if (dropped) return { ok: false, reason: "no-agent" };
+    const bytes = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+    try {
+      return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    } catch {
+      return { ok: false, reason: "invalid-text" };
+    }
   }
 
   /**

@@ -622,6 +622,28 @@ pub mod wakeup_event_wire {
     /// Added to the count of records that `kernel_settle_wakeup_events`
     /// returns while a process is stopped.
     pub const SETTLED_STOPPED: u32 = 1 << 30;
+
+    /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the host has
+    /// [`crate::device_notice_wire`] records to take.
+    pub const IDX_DEVICE_NOTICE: u32 = u32::MAX - 1;
+}
+
+/// What the kernel tells the host about a device, one packed little-endian
+/// record each, taken with `kernel_take_device_notices` when a wake record
+/// names [`wakeup_event_wire::IDX_DEVICE_NOTICE`].
+pub mod device_notice_wire {
+    pub const KIND_OFFSET: usize = 0;
+    /// The number the kernel gave the host when it asked.
+    pub const ID_OFFSET: usize = 4;
+    /// `i32`: 0, or a negative errno.
+    pub const STATUS_OFFSET: usize = 8;
+    pub const RECORD_BYTES: usize = 12;
+
+    /// An offer of clipboard text ended (`kernel_clipboard_offer`).
+    pub const KIND_CLIPBOARD_OFFER: u32 = 1;
+    /// The desktop has a new selection to read, or none came in time
+    /// (`kernel_clipboard_await_guest_text`).
+    pub const KIND_CLIPBOARD_GUEST_TEXT: u32 = 2;
 }
 
 /// Checked outcome of one DRI cleanup effect the kernel asks the host to
@@ -3148,7 +3170,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 96;
+    pub const HOST_ADAPTER_VERSION: u32 = 97;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3274,11 +3296,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_background_step"),
         HostAdapterKernelExport::required("kernel_blocking_retry_release"),
         HostAdapterKernelExport::required("kernel_blocking_retry_token"),
-        HostAdapterKernelExport::optional("kernel_clipboard_ack"),
-        HostAdapterKernelExport::optional("kernel_clipboard_guest_generation"),
-        HostAdapterKernelExport::optional("kernel_clipboard_guest_read"),
-        HostAdapterKernelExport::optional("kernel_clipboard_offer"),
-        HostAdapterKernelExport::optional("kernel_clipboard_stage"),
+        HostAdapterKernelExport::required("kernel_clipboard_await_guest_text"),
+        HostAdapterKernelExport::required("kernel_clipboard_guest_read"),
+        HostAdapterKernelExport::required("kernel_clipboard_offer"),
+        HostAdapterKernelExport::required("kernel_clipboard_stage"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
@@ -3446,6 +3467,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
+        HostAdapterKernelExport::required("kernel_take_device_notices"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
         HostAdapterKernelExport::required("kernel_thread_create"),
@@ -4754,11 +4776,11 @@ pub mod oss {
 /// `kernel_clipboard_offer`. The single process that holds the device open
 /// (the clipboard agent) reads each offer as one record — a
 /// [`ClipboardRecordHeader`] followed by `len` payload bytes — and
-/// acknowledges it by writing a [`ClipboardAck`]. The host reads the
-/// acknowledgement back with `kernel_clipboard_ack`. In the other direction
-/// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record;
-/// the host watches `kernel_clipboard_guest_generation` and reads it with
-/// `kernel_clipboard_guest_read`. The generated
+/// acknowledges it by writing a [`ClipboardAck`]. In the other direction
+/// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record,
+/// which the host asks for with `kernel_clipboard_await_guest_text` and
+/// reads with `kernel_clipboard_guest_read`. The host learns the outcome of
+/// both from a [`device_notice_wire`] record. The generated
 /// `<kandelo/clipboard.h>` mirrors these values for C agents.
 pub mod clipboard {
     /// Device path; `open()` of it is how an agent claims the device.
@@ -4776,10 +4798,12 @@ pub mod clipboard {
     /// before offering it and the kernel refuses it again with EMSGSIZE;
     /// clipboard text is never truncated.
     pub const MAX_TEXT_BYTES: u32 = 1024 * 1024;
-    /// `kernel_clipboard_ack` result while the agent has not answered yet.
-    /// Settled results are 0 (the agent installed the selection) or a
-    /// negative errno: the agent's own, or one of the three below.
+    /// Unused since the kernel reports an offer's outcome itself. Part of the
+    /// frozen program surface, as is [`ACK_UNKNOWN_SEQ`].
     pub const ACK_PENDING: i32 = 1;
+    /// How long a host request waits for the agent when the host names no
+    /// time of its own.
+    pub const DEFAULT_WAIT_MS: u32 = 2_000;
     /// -ECANCELED (musl's 125): a newer offer replaced this one.
     pub const ACK_SUPERSEDED: i32 = -125;
     /// -ENXIO: the agent closed the device before answering.

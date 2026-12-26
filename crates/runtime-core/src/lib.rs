@@ -116,6 +116,7 @@ pub mod group_operation;
 pub mod group_completion;
 pub mod process_wire;
 pub mod device_id;
+pub mod device_notice;
 pub mod program_preparation;
 pub mod procfs;
 pub mod pshared;

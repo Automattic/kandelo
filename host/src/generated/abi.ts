@@ -566,8 +566,11 @@ export const WAKEUP_EVENT_FIELDS = {
 } as const;
 export const WAKEUP_EVENT_RESERVED_INDICES = {
   fenceReady: 4294967295,
+  deviceNotice: 4294967294,
 } as const;
 export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
+
+export const DEVICE_NOTICE_WIRE = {"kinds":{"clipboardGuestText":2,"clipboardOffer":1},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
 
 export const WAIT_COMPLETION_RECORD_BYTES = 24 as const;
 export const KERNEL_WAIT_PARKED_ERRNO = 65536 as const;
@@ -870,7 +873,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 96 as const;
+export const HOST_ADAPTER_VERSION = 97 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -907,6 +910,10 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_background_step",
   "kernel_blocking_retry_release",
   "kernel_blocking_retry_token",
+  "kernel_clipboard_await_guest_text",
+  "kernel_clipboard_guest_read",
+  "kernel_clipboard_offer",
+  "kernel_clipboard_stage",
   "kernel_commit_process_exit",
   "kernel_create_process",
   "kernel_create_process_with_stdio",
@@ -1016,6 +1023,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_syscall_submit_module64_ptr",
   "kernel_syscall_trace_drain",
   "kernel_syscall_trace_set",
+  "kernel_take_device_notices",
   "kernel_take_process_timer_cleanup",
   "kernel_tcp_connection_id",
   "kernel_thread_create",
@@ -1034,11 +1042,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
 ] as const;
 
 export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
-  "kernel_clipboard_ack",
-  "kernel_clipboard_guest_generation",
-  "kernel_clipboard_guest_read",
-  "kernel_clipboard_offer",
-  "kernel_clipboard_stage",
   "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
