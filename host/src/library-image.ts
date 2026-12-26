@@ -13,6 +13,7 @@ import type {
   WasmFunctionSignature,
 } from "./constants";
 import { describeLibrary, type DylinkMetadata } from "./dylink";
+import { encodeLibraryMetadata } from "./guest-library-metadata";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";
 
 /** What the loader reads from a library's bytes. */
@@ -25,8 +26,6 @@ export interface LibraryFacts {
   readonly definedFunctionExports: ReadonlySet<string>;
   readonly declaredAbi: number | null;
   readonly forkContractFailures: readonly string[];
-  /** Where the `kandelo.dynsym.v1` section's content lies in the bytes. */
-  readonly index: { readonly offset: number; readonly length: number };
 }
 
 export interface LibraryImage {
@@ -40,6 +39,15 @@ export interface LibraryImage {
    * and are decoded on first use.
    */
   readonly encodedFacts: SharedArrayBuffer;
+  readonly ptrWidth: 4 | 8;
+  /**
+   * What libc reads before it maps the library (`encodeLibraryMetadata`), or
+   * undefined for a library with too many imports.
+   *
+   * WHY here: every program that loads a library asks for the same bytes.
+   * Making them from the facts left 8 MB of garbage in a GTK program.
+   */
+  readonly loaderMetadata: SharedArrayBuffer | undefined;
   /** The fork archive's name for these bytes: their SHA-256. */
   readonly templateId: Uint8Array;
 }
@@ -49,15 +57,20 @@ export interface LibraryImage {
  *
  * WHY not the facts themselves: each function import repeats its `imports`
  * entry and carries a whole signature, though a library uses few different
- * ones. Every thread of a GTK program decodes the facts of about 20 libraries
- * and keeps them while it lives, and three quarters of those 6 MB were these
- * repeats.
+ * ones. Every thread of a GTK program decodes the facts of about 20 libraries,
+ * and three quarters of those 6 MB were these repeats.
  */
 interface EncodedFacts extends Omit<LibraryFacts, "functionImports"> {
   readonly signatures: readonly WasmFunctionSignature[];
   /** The place in `signatures` of each function in `imports`, in order. */
   readonly functionSignatures: readonly number[];
 }
+
+const sharedCopy = (bytes: Uint8Array): SharedArrayBuffer => {
+  const shared = new SharedArrayBuffer(bytes.byteLength);
+  new Uint8Array(shared).set(bytes);
+  return shared;
+};
 
 const encodeFacts = ({ functionImports, ...facts }: LibraryFacts): SharedArrayBuffer => {
   const places = new Map<string, number>();
@@ -72,11 +85,8 @@ const encodeFacts = ({ functionImports, ...facts }: LibraryFacts): SharedArrayBu
     return place;
   });
   const encoded: EncodedFacts = { ...facts, signatures, functionSignatures };
-  const text = new TextEncoder().encode(JSON.stringify(encoded, (_key, value: unknown) =>
-    value instanceof Set ? [...value] : value));
-  const shared = new SharedArrayBuffer(text.byteLength);
-  new Uint8Array(shared).set(text);
-  return shared;
+  return sharedCopy(new TextEncoder().encode(JSON.stringify(encoded, (_key, value: unknown) =>
+    value instanceof Set ? [...value] : value)));
 };
 
 const decodeFunctionImports = (
@@ -116,18 +126,32 @@ export function libraryFacts(image: LibraryImage): LibraryFacts {
   return facts;
 }
 
+/**
+ * Drop the decoded facts of a library that is loaded. Only a fork needs them
+ * again, and then `libraryFacts` decodes them again.
+ *
+ * WHY: a thread keeps what it holds here for as long as it lives, and the
+ * facts of a GTK program's libraries are 2 MB.
+ */
+export function releaseLibraryFacts(image: LibraryImage): void {
+  decodedFacts.delete(image.encodedFacts);
+}
+
 /** Describe a library this realm compiled so that others can map it. */
 export function createLibraryImage(
   version: number, module: WebAssembly.Module, bytes: Uint8Array<ArrayBuffer>,
   digest: Uint8Array = computeForkModuleTemplateIdSync(bytes),
 ): LibraryImage {
-  const shared = new SharedArrayBuffer(bytes.byteLength);
-  new Uint8Array(shared).set(bytes);
+  const { facts, index } = describeLibrary(bytes);
+  // Only loader version 3 maps an image.
+  const metadata = encodeLibraryMetadata(facts.metadata, facts.imports, index, 3);
   return {
     version,
     module,
-    bytes: shared,
-    encodedFacts: encodeFacts(describeLibrary(bytes)),
+    bytes: sharedCopy(bytes),
+    encodedFacts: encodeFacts(facts),
+    ptrWidth: facts.ptrWidth,
+    loaderMetadata: metadata && sharedCopy(metadata),
     templateId: digest,
   };
 }

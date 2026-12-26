@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { describeLibrary } from "../src/dylink";
-import { createLibraryImage, libraryFacts } from "../src/library-image";
+import { createLibraryImage, libraryFacts, releaseLibraryFacts } from "../src/library-image";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { memoryGroupOfPages, TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -45,17 +45,22 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
   // First, because it starts no machine.
   it.skipIf(!ready)("describe themselves to a Worker completely and without repeats", () => {
     const bytes = new Uint8Array(readFileSync(join(out, "libtop.so.1")));
-    const described = describeLibrary(bytes);
-    const facts = libraryFacts(createLibraryImage(1, new WebAssembly.Module(bytes), bytes));
+    const { facts: described } = describeLibrary(bytes);
+    const image = createLibraryImage(1, new WebAssembly.Module(bytes), bytes);
+    const facts = libraryFacts(image);
     expect(described.functionImports.length).toBeGreaterThan(1);
     expect(facts).toEqual(described);
-    // Each thread of a program keeps these facts, so equal signatures are one
+    // Each thread of a program decodes these facts, so equal signatures are one
     // object. The module's own list shares one per type, and may repeat a type.
     const signatures = ({ functionImports }: typeof described | typeof facts) =>
       new Set(functionImports.map(({ signature }) => signature)).size;
     const distinct = new Set(described.functionImports.map(({ signature }) => JSON.stringify(signature)));
     expect(signatures(facts)).toBe(distinct.size);
     expect(signatures(described)).toBeLessThan(described.functionImports.length);
+    // A loaded library's thread lets go of them, and a fork reads them again.
+    releaseLibraryFacts(image);
+    expect(libraryFacts(image)).not.toBe(facts);
+    expect(libraryFacts(image)).toEqual(described);
   });
 
   it.skipIf(!ready)("calls, shares data, starts threads, forks, execs and reopens them", { timeout: 60_000 }, async () => {
