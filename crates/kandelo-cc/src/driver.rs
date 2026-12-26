@@ -1717,6 +1717,20 @@ fn run_compiler_link(
         if !failures.is_empty() {
             return Err(failures.join("; "));
         }
+        // An executable is finished like any other once its roots are
+        // spilled; a shared module's are spilled in `prepare_dynamic_link`.
+        let spilled = if spill_roots && !facts.is_relocatable {
+            let spilled = spill_executable_roots(module, &facts)
+                .and_then(|spilled| write_output(&output, &spilled).map(|()| spilled))
+                .map_err(|error| {
+                    let _ = std::fs::remove_file(&output);
+                    error
+                })?;
+            Some(spilled)
+        } else {
+            None
+        };
+        let module = spilled.as_deref().unwrap_or(module);
         if let Some(prepared) =
             prepare_dynamic_link(module, &facts, spill_roots, target).map_err(|error| {
                 let _ = std::fs::remove_file(&output);
@@ -1781,6 +1795,26 @@ fn run_compiler_link(
     Ok(0)
 }
 
+/// The executable with its `i32` locals and operands mirrored on the stack
+/// around calls, where a conservative GC finds them. The compiler's fork
+/// facts describe the code before that, so they are dropped: the instrumenter
+/// analyzes the code itself.
+fn spill_executable_roots(
+    module: &[u8],
+    facts: &wasm_artifact::ArtifactFacts,
+) -> Result<Vec<u8>> {
+    if facts.is_relocatable_object {
+        return Err(
+            "-fkandelo-conservative-roots applies to a linked program or shared library, \
+             not to a relocatable object (-r)"
+                .into(),
+        );
+    }
+    let spilled = wasm_local_root_spill::spill(module, &Default::default())
+        .map_err(|error| format!("cannot spill the program's GC roots: {error:#}"))?;
+    Ok(without_custom_section(&spilled, CALLTYPES_SECTION)?.unwrap_or(spilled))
+}
+
 /// Prepare plugins and their hosts at link time when linking for a Kandelo
 /// guest (`LinkTarget::Guest`). The cross SDK leaves fork preparation to the
 /// package installer as usual.
@@ -1790,10 +1824,7 @@ fn prepare_dynamic_link(
     spill_roots: bool,
     target: LinkTarget,
 ) -> Result<Option<Vec<u8>>> {
-    if spill_roots && !facts.is_relocatable {
-        return Err("-fkandelo-conservative-roots requires a shared module link".into());
-    }
-    let spilled = spill_roots
+    let spilled = (spill_roots && facts.is_relocatable)
         .then(|| wasm_local_root_spill::spill(module, &Default::default()))
         .transpose()
         .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
@@ -1920,6 +1951,64 @@ readable and writable (for example to commit a PROT_NONE reservation), link \
 -lkandelo-mprotect: its mprotect() accepts PROT_READ|PROT_WRITE (with or without \
 PROT_EXEC) and fails with ENOTSUP for a request that would remove read or write \
 access. See \"Opt-in libraries for unsupported APIs\" in docs/sdk-guide.md.";
+
+#[cfg(test)]
+mod executable_root_tests {
+    use super::*;
+
+    const PROGRAM: &str = r#"(module
+      (import "env" "alloc" (func $alloc (result i32)))
+      (memory 1)
+      (global $__stack_pointer (mut i32) (i32.const 65536))
+      (func (export "_start") (local $value i32)
+        (local.set $value (call $alloc))
+        (drop (call $alloc))
+        (drop (local.get $value)))
+      (@custom "kandelo.calltypes" "facts"))"#;
+
+    fn spill(module: &[u8]) -> Result<Vec<u8>> {
+        let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
+        spill_executable_roots(module, &facts)
+    }
+
+    fn describe(module: &[u8]) -> (bool, usize) {
+        let (mut facts, mut stores) = (false, 0);
+        for payload in wasmparser::Parser::new(0).parse_all(module) {
+            match payload.unwrap() {
+                wasmparser::Payload::CustomSection(section) => {
+                    facts |= section.name() == CALLTYPES_SECTION;
+                }
+                wasmparser::Payload::CodeSectionEntry(body) => {
+                    stores += body
+                        .get_operators_reader()
+                        .unwrap()
+                        .into_iter()
+                        .filter(|op| matches!(op, Ok(wasmparser::Operator::I32Store { .. })))
+                        .count();
+                }
+                _ => {}
+            }
+        }
+        (facts, stores)
+    }
+
+    #[test]
+    fn a_program_keeps_its_live_values_on_the_stack_and_loses_stale_fork_facts() {
+        let module = wat::parse_str(PROGRAM).unwrap();
+        assert_eq!(describe(&module), (true, 0));
+        let (facts, stores) = describe(&spill(&module).unwrap());
+        assert!(!facts, "the compiler's facts describe the code before the spill");
+        assert!(stores > 0, "the value is in memory across the second call");
+    }
+
+    /// An `-r` output is an input of a later link, which spills it if asked.
+    #[test]
+    fn a_relocatable_object_is_refused() {
+        let object = wat::parse_str(r#"(module (@custom "linking" "\02"))"#).unwrap();
+        let error = spill(&object).unwrap_err();
+        assert!(error.contains("relocatable object"), "{error}");
+    }
+}
 
 #[cfg(test)]
 mod link_hint_tests {

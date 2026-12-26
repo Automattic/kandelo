@@ -2056,11 +2056,12 @@ it does not replace entropy with fixed seeds or patch out mmap writeback.
 In Kandelo, `cc -shared` applies fork instrumentation so the module can
 load in fork-capable programs. The driver also prepares executables that
 use the process loader. Rebuild older, uninstrumented plugin hosts to load
-newly prepared plugins. When an extension must keep references visible to a
-conservative GC, add `-fkandelo-conservative-roots` to its wasm32 shared link.
-This spills live 32-bit locals and operand-stack values before fork
-instrumentation. Use the same option for C++ links where the runtime needs
-these roots.
+newly prepared plugins. A conservative GC finds references by scanning the
+stack, and WebAssembly keeps most of them in locals it cannot scan. Add
+`-fkandelo-conservative-roots` to the link of each program or shared library
+that holds such references: the runtime itself and its extensions, in C or
+C++. The link then keeps live 32-bit locals and operand-stack values on the
+stack around calls, before fork instrumentation.
 
 The base C/C++ SDK archive does not include the standalone fork instrumenter.
 An executable that calls `fork` and does not map plugins still needs explicit
