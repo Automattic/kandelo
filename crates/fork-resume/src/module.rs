@@ -66,27 +66,30 @@ enum Next {
 }
 
 /// Entities of each program the generated code uses, imported on first use
-/// and keyed by (program, index), and the types it adds after the programs'
-/// own. Reencoding maps the indices of the program being peeled, `current`.
+/// and keyed by (program, index), and the types they and the code need.
+/// Reencoding maps the indices of the program being peeled, `current`.
 pub(crate) struct Imports<'p> {
     programs: Vec<&'p Program>,
     /// Generating continuation sites: the cursor is the program's own
     /// global and the one resume global is the table base.
     linked: bool,
     current: usize,
-    /// Where each program's types start in the generated type section.
-    type_offsets: Vec<u32>,
-    /// Every program's types, which the added types follow.
-    program_types: u32,
+    /// The program types the module declares. A program has hundreds, and an
+    /// engine reads every type a module declares, so only what is used is.
+    types: BTreeMap<(u32, u32), u32>,
+    /// The type section: recursion groups, and whether each is written as
+    /// one, in an order in which a type refers only to its own group and
+    /// earlier ones.
+    type_groups: Vec<(bool, Vec<wasm_encoder::SubType>)>,
+    type_count: u32,
+    /// Plain function types, by index, so that equal ones are declared once.
+    function_types: Vec<(u32, wasm_encoder::FuncType)>,
     functions: BTreeMap<(u32, u32), u32>,
     /// Program globals, after the resume globals.
     globals: BTreeMap<(u32, u32), u32>,
     tables: BTreeMap<(u32, u32), u32>,
     memories: BTreeMap<(u32, u32), u32>,
     tags: BTreeMap<(u32, u32), u32>,
-    /// Added function types, already encoded: a concrete reference type
-    /// names a type of the program it came from.
-    extra_types: Vec<(Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)>,
     /// The host's tag for its own exceptions, before the programs' tags, when
     /// a program links guest-local continuations.
     host_tag: bool,
@@ -111,12 +114,6 @@ fn allocate(map: &mut BTreeMap<(u32, u32), u32>, key: (u32, u32), base: u32) -> 
 
 impl<'p> Imports<'p> {
     fn new(programs: Vec<&'p Program>, linked: bool) -> Self {
-        let mut type_offsets = Vec::with_capacity(programs.len());
-        let mut program_types = 0u32;
-        for program in &programs {
-            type_offsets.push(program_types);
-            program_types += program.types.len() as u32;
-        }
         let host_tag = programs.iter().any(|program| program.by_frame());
         // Frame restore code reaches memory through the program's
         // accessors, so a memory is imported only for copied code that
@@ -125,14 +122,15 @@ impl<'p> Imports<'p> {
             programs,
             linked,
             current: 0,
-            type_offsets,
-            program_types,
+            types: BTreeMap::new(),
+            type_groups: Vec::new(),
+            type_count: 0,
+            function_types: Vec::new(),
             functions: BTreeMap::new(),
             globals: BTreeMap::new(),
             tables: BTreeMap::new(),
             memories: BTreeMap::new(),
             tags: BTreeMap::new(),
-            extra_types: Vec::new(),
             host_tag,
             declared: BTreeSet::new(),
             unsupported: None,
@@ -191,7 +189,7 @@ impl<'p> Imports<'p> {
     }
 
     /// Index of function type `params -> results`, of the current program's
-    /// value types, appended after the programs' types.
+    /// value types.
     pub(crate) fn function_type(&mut self, params: &[ValType], results: &[ValType]) -> u32 {
         let encode = |imports: &mut Self, types: &[ValType]| {
             types
@@ -202,18 +200,96 @@ impl<'p> Imports<'p> {
         // A value type the reencoder refuses is reported where it is used.
         let (Ok(params), Ok(results)) = (encode(self, params), encode(self, results)) else {
             self.unsupported.get_or_insert("a value type the generator cannot encode");
-            return self.program_types;
+            return 0;
         };
-        let base = self.program_types;
-        if let Some(index) = self
-            .extra_types
-            .iter()
-            .position(|(p, r)| *p == params && *r == results)
-        {
-            return base + index as u32;
+        self.plain_type(wasm_encoder::FuncType::new(params, results))
+    }
+
+    /// Index of an already encoded function type that is final, has no
+    /// supertype and is a recursion group of its own.
+    fn plain_type(&mut self, ty: wasm_encoder::FuncType) -> u32 {
+        if let Some((index, _)) = self.function_types.iter().find(|(_, known)| *known == ty) {
+            return *index;
         }
-        self.extra_types.push((params, results));
-        base + self.extra_types.len() as u32 - 1
+        let index = self.type_count;
+        self.type_count += 1;
+        self.type_groups.push((false, vec![plain(ty.clone())]));
+        self.function_types.push((index, ty));
+        index
+    }
+
+    /// Declare type `ty` of the current program: its recursion group, and
+    /// first every group that refers to, directly or not.
+    fn declare(&mut self, ty: u32) -> Result<()> {
+        let program = self.programs[self.current];
+        let mut groups = BTreeMap::new();
+        let mut wanted = vec![ty];
+        while let Some(ty) = wanted.pop() {
+            if self.types.contains_key(&self.key(ty)) {
+                continue;
+            }
+            let (group, explicit) = program.type_group(ty)?;
+            if groups.contains_key(&group.start) {
+                continue;
+            }
+            for member in group.clone() {
+                let mut references = References(Vec::new());
+                references
+                    .sub_type(program.types[member as usize].clone())
+                    .map_err(|error| anyhow!("{error:?}"))?;
+                wanted.extend(references.0.into_iter().filter(|ty| !group.contains(ty)));
+            }
+            groups.insert(group.start, (group, explicit));
+        }
+        // A type refers to its own group and earlier ones, so in the
+        // program's order each group finds what it refers to declared.
+        for (group, explicit) in groups.into_values() {
+            let first = self.type_count;
+            for member in group.clone() {
+                self.types
+                    .insert(self.key(member), first + (member - group.start));
+            }
+            let mut members = Vec::with_capacity(group.len());
+            for member in group.clone() {
+                members.push(
+                    self.sub_type(program.types[member as usize].clone())
+                        .map_err(|error| anyhow!("{error:?}"))?,
+                );
+            }
+            if let (
+                false,
+                [wasm_encoder::SubType {
+                    is_final: true,
+                    supertype_idx: None,
+                    composite_type:
+                        wasm_encoder::CompositeType {
+                            inner: wasm_encoder::CompositeInnerType::Func(ty),
+                            shared: false,
+                            descriptor: None,
+                            describes: None,
+                        },
+                }],
+            ) = (explicit, &members[..])
+            {
+                let index = self.plain_type(ty.clone());
+                self.types.insert(self.key(group.start), index);
+                continue;
+            }
+            self.type_count += members.len() as u32;
+            self.type_groups.push((explicit, members));
+        }
+        Ok(())
+    }
+
+    fn type_section(&mut self) -> TypeSection {
+        let mut section = TypeSection::new();
+        for (explicit, members) in core::mem::take(&mut self.type_groups) {
+            match &members[..] {
+                [only] if !explicit => section.ty().subtype(only),
+                _ => section.ty().rec(members),
+            }
+        }
+        section
     }
 
     pub(crate) fn block_type(&mut self, results: &[ValType]) -> Result<wasm_encoder::BlockType> {
@@ -237,7 +313,7 @@ impl<'p> Imports<'p> {
     }
 
     /// `host_tag` is the type of the host's tag, when code uses it.
-    fn imports(&self, host_tag: Option<u32>) -> Result<(ImportSection, u32)> {
+    fn imports(&mut self, host_tag: Option<u32>) -> Result<(ImportSection, u32)> {
         let mut section = ImportSection::new();
         let module = |program: u32| program_module(program);
         let error = |error| anyhow!("{error:?}");
@@ -259,17 +335,17 @@ impl<'p> Imports<'p> {
                          which its resume map does not list as callable"
                     )
                 })?;
+            self.enter(program as usize);
+            let ty = self.programs[program as usize].functions[index as usize];
             section.import(
                 &module(program),
                 &format!("{}{slot}", abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX),
-                EntityType::Function(
-                    self.type_offsets[program as usize]
-                        + self.programs[program as usize].functions[index as usize],
-                ),
+                EntityType::Function(self.type_index(ty).map_err(error)?),
             );
         }
         for (_, (program, index)) in sorted(&self.tables) {
-            let ty = OffsetTypes(self.type_offsets[program as usize])
+            self.enter(program as usize);
+            let ty = self
                 .table_type(self.programs[program as usize].tables[index as usize])
                 .map_err(error)?;
             section.import(
@@ -326,7 +402,8 @@ impl<'p> Imports<'p> {
             );
         }
         for (_, (program, index)) in sorted(&self.globals) {
-            let ty = OffsetTypes(self.type_offsets[program as usize])
+            self.enter(program as usize);
+            let ty = self
                 .global_type(self.programs[program as usize].globals[index as usize])
                 .map_err(error)?;
             section.import(
@@ -346,13 +423,14 @@ impl<'p> Imports<'p> {
             );
         }
         for (_, (program, index)) in sorted(&self.tags) {
+            self.enter(program as usize);
+            let ty = self.programs[program as usize].tags[index as usize];
             section.import(
                 &module(program),
                 &format!("{}{index}", abi::WPK_FORK_RESUME_TAG_EXPORT_PREFIX),
                 EntityType::Tag(wasm_encoder::TagType {
                     kind: wasm_encoder::TagKind::Exception,
-                    func_type_idx: self.type_offsets[program as usize]
-                        + self.programs[program as usize].tags[index as usize],
+                    func_type_idx: self.type_index(ty).map_err(error)?,
                 }),
             );
         }
@@ -371,21 +449,42 @@ pub fn cursor_import(program: u32) -> String {
     format!("{}.{program}", abi::WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT)
 }
 
-/// Reencodes a program's types where its type section starts in the
-/// generated module.
-struct OffsetTypes(u32);
+/// Collects the types that what it reencodes refers to.
+struct References(Vec<u32>);
 
-impl Reencode for OffsetTypes {
+impl Reencode for References {
     type Error = core::convert::Infallible;
     fn type_index(&mut self, ty: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(self.0 + ty)
+        self.0.push(ty);
+        Ok(ty)
+    }
+}
+
+/// A function type as a type section entry of its own.
+fn plain(ty: wasm_encoder::FuncType) -> wasm_encoder::SubType {
+    wasm_encoder::SubType {
+        is_final: true,
+        supertype_idx: None,
+        composite_type: wasm_encoder::CompositeType {
+            inner: wasm_encoder::CompositeInnerType::Func(ty),
+            shared: false,
+            descriptor: None,
+            describes: None,
+        },
     }
 }
 
 impl Reencode for Imports<'_> {
     type Error = core::convert::Infallible;
     fn type_index(&mut self, ty: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        Ok(self.type_offsets[self.current] + ty)
+        if !self.types.contains_key(&self.key(ty))
+            && self.declare(ty).is_err()
+        {
+            self.unsupported
+                .get_or_insert("a type the program does not have or the generator cannot encode");
+            return Ok(0);
+        }
+        Ok(self.types[&self.key(ty)])
     }
     fn function_index(&mut self, f: u32) -> Result<u32, wasm_encoder::reencode::Error> {
         let key = self.key(f);
@@ -654,7 +753,8 @@ fn assemble<S: Source + ?Sized>(
         let (program, function) = program_functions[import as usize];
         let source = programs[program as usize].0;
         let ty = source.functions[function as usize];
-        functions.function(imports.type_offsets[program as usize] + ty);
+        imports.enter(program as usize);
+        functions.function(imports.type_index(ty).map_err(error)?);
         let mut out = Function::new([]);
         for param in 0..source.func_type(ty)?.params().len() as u32 {
             out.instruction(&Instruction::LocalGet(param));
@@ -695,27 +795,15 @@ fn assemble<S: Source + ?Sized>(
         code.function(&out);
     }
 
-    // Each program's types, where its offset says, then the added types.
-    let mut types = TypeSection::new();
-    for (index, &(program, _)) in programs.iter().enumerate() {
-        if let Some((offset, bytes)) = &program.type_section {
-            let reader = wasmparser::TypeSectionReader::new(BinaryReader::new(bytes, *offset))?;
-            OffsetTypes(imports.type_offsets[index])
-                .parse_type_section(&mut types, reader)
-                .map_err(|error| anyhow!("{error:?}"))?;
-        }
-    }
     let host_tag = imports.host_tag.then(|| {
         imports.function_type(&[ValType::EXTERNREF], &[])
     });
-    for (params, results) in core::mem::take(&mut imports.extra_types) {
-        types.ty().function(params, results);
-    }
-
+    let (mut import_section, function_imports) = imports.imports(host_tag)?;
+    // Everything that refers to a type has its index now.
+    let types = imports.type_section();
     if let Some(why) = imports.unsupported {
         bail!("unsupported: {why}");
     }
-    let (mut import_section, function_imports) = imports.imports(host_tag)?;
     debug_assert_eq!(function_imports, program_imports);
     let mut export_section = ExportSection::new();
     if !linked {
