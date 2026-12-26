@@ -1,0 +1,3 @@
+**Programs that draw on the framebuffer get the keyboard mode they ask for.** `KDSKBMODE` used to do nothing, and every such program received raw key codes. Now a program that asks for them gets key codes, and any other gets the characters you type, in your own keyboard layout. A key released as a game ends no longer shows up in the shell's next command.
+
+TyrQuake and the retro emulators now ask for key codes. An older copy of either, in an image or a saved computer made before this update, does not, and its keys will not work until you update it.

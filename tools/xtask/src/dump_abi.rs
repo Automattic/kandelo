@@ -3116,6 +3116,7 @@ fn render_ts_module() -> String {
         shared::wakeup_event_wire::SETTLED_STOPPED
     ));
     out.push_str(&render_ts_device_notice_wire());
+    out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
     out.push_str(&render_ts_wait_completion_wire());
     out.push_str("export const POLL_EVENTS = {\n");
     for (name, value) in poll_events() {
@@ -4967,6 +4968,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
+    s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
     s.add(KernelHost, "entropy_read_wire", json!({
         "pending_step_result": shared::abi::ENTROPY_READ_PENDING,
@@ -5769,6 +5771,33 @@ fn device_notice_wire() -> Value {
             "clipboardOffer": wire::KIND_CLIPBOARD_OFFER,
             "clipboardGuestText": wire::KIND_CLIPBOARD_GUEST_TEXT,
         },
+    })
+}
+
+fn host_input_wire() -> Value {
+    use shared::host_input_wire as wire;
+    json!({
+        "headerBytes": wire::HEADER_BYTES,
+        "maxTextBytes": wire::MAX_TEXT_BYTES,
+        "kinds": {
+            "key": wire::KIND_KEY,
+            "modifiers": wire::KIND_MODIFIERS,
+            "pasteEnd": wire::KIND_PASTE_END,
+            "keyboardLost": wire::KIND_KEYBOARD_LOST,
+        },
+        "keyFlags": {
+            "down": wire::KEY_DOWN,
+            "repeat": wire::KEY_REPEAT,
+            "ctrl": wire::KEY_CTRL,
+            "shift": wire::KEY_SHIFT,
+            "alt": wire::KEY_ALT,
+            "meta": wire::KEY_META,
+            "modifiersKnown": wire::KEY_MODIFIERS_KNOWN,
+            "capsLockOff": wire::KEY_CAPS_LOCK_OFF,
+            "outside": wire::KEY_OUTSIDE,
+            "pasteChord": wire::KEY_PASTE_CHORD,
+        },
+        "pasteDone": wire::PASTE_DONE,
     })
 }
 

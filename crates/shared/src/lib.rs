@@ -662,6 +662,121 @@ pub mod dri_cleanup_status {
     pub const COMPLETE: i32 = 0;
 }
 
+/// What happened at the host's keyboard, in the order it happened.
+///
+/// Each record is a header of little-endian words -- kind, flags, and the
+/// lengths of two UTF-8 texts -- then the texts, then padding to a multiple of
+/// four bytes. A host sends what its window system told it and leaves the
+/// meaning to `runtime_core::input::keyboard`.
+pub mod host_input_wire {
+    pub const HEADER_BYTES: usize = 16;
+    /// Longer than any name of a key.
+    pub const MAX_TEXT_BYTES: usize = 32;
+
+    /// A key went down or up. The texts are the key's position and its value,
+    /// `code` and `key` of the W3C's `KeyboardEvent`.
+    pub const KIND_KEY: u32 = 1;
+    /// The `KEY_*` modifier flags as another device's event carried them.
+    pub const KIND_MODIFIERS: u32 = 2;
+    /// The paste that a `KEY_PASTE_CHORD` announced is over.
+    pub const KIND_PASTE_END: u32 = 3;
+    /// The host's window lost the keyboard. No release will come for the keys
+    /// that are down.
+    pub const KIND_KEYBOARD_LOST: u32 = 4;
+
+    pub const KEY_DOWN: u32 = 1 << 0;
+    pub const KEY_REPEAT: u32 = 1 << 1;
+    pub const KEY_CTRL: u32 = 1 << 2;
+    pub const KEY_SHIFT: u32 = 1 << 3;
+    pub const KEY_ALT: u32 = 1 << 4;
+    pub const KEY_META: u32 = 1 << 5;
+    /// The four flags above say what is held. Without this they say nothing.
+    pub const KEY_MODIFIERS_KNOWN: u32 = 1 << 6;
+    /// Caps Lock is not on.
+    pub const KEY_CAPS_LOCK_OFF: u32 = 1 << 7;
+    /// The event happened outside the machine's screen.
+    pub const KEY_OUTSIDE: u32 = 1 << 8;
+    /// The host may paste because of this key: hold keys back until
+    /// `KIND_PASTE_END`.
+    pub const KEY_PASTE_CHORD: u32 = 1 << 9;
+
+    /// `KIND_PASTE_END`: the guest has the text, or there was none.
+    pub const PASTE_DONE: u32 = 1 << 0;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Record<'a> {
+        pub kind: u32,
+        pub flags: u32,
+        pub text: &'a str,
+        pub more_text: &'a str,
+    }
+
+    impl<'a> Record<'a> {
+        /// The first record of `bytes`, and what follows it.
+        pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
+            let (header, rest) = bytes.split_first_chunk::<HEADER_BYTES>()?;
+            let word = |index: usize| {
+                u32::from_le_bytes([0, 1, 2, 3].map(|byte| header[index * 4 + byte]))
+            };
+            let lengths = [word(2) as usize, word(3) as usize];
+            if lengths.iter().any(|length| *length > MAX_TEXT_BYTES) {
+                return None;
+            }
+            let size = (lengths[0] + lengths[1]).next_multiple_of(4);
+            let (texts, rest) = rest.split_at_checked(size)?;
+            let record = Self {
+                kind: word(0),
+                flags: word(1),
+                text: core::str::from_utf8(&texts[..lengths[0]]).ok()?,
+                more_text: core::str::from_utf8(&texts[lengths[0]..][..lengths[1]]).ok()?,
+            };
+            Some((record, rest))
+        }
+
+        /// Write the record to the start of `out` and return its size, or
+        /// `None` if it does not fit.
+        pub fn encode(&self, out: &mut [u8]) -> Option<usize> {
+            let (text, more) = (self.text.as_bytes(), self.more_text.as_bytes());
+            if text.len().max(more.len()) > MAX_TEXT_BYTES {
+                return None;
+            }
+            let size = HEADER_BYTES + (text.len() + more.len()).next_multiple_of(4);
+            let out = out.get_mut(..size)?;
+            out.fill(0);
+            let words = [self.kind, self.flags, text.len() as u32, more.len() as u32];
+            for (slot, word) in out.chunks_exact_mut(4).zip(words) {
+                slot.copy_from_slice(&word.to_le_bytes());
+            }
+            out[HEADER_BYTES..][..text.len()].copy_from_slice(text);
+            out[HEADER_BYTES + text.len()..][..more.len()].copy_from_slice(more);
+            Some(size)
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn records_survive_the_wire() {
+        let records = [
+            Record { kind: KIND_KEY, flags: KEY_DOWN, text: "Digit7", more_text: "è" },
+            Record { kind: KIND_KEYBOARD_LOST, flags: 0, text: "", more_text: "" },
+        ];
+        let mut bytes = [0xff; 64];
+        let first = records[0].encode(&mut bytes).unwrap();
+        assert_eq!(first, HEADER_BYTES + 8);
+        let second = records[1].encode(&mut bytes[first..]).unwrap();
+        let (record, rest) = Record::decode(&bytes[..first + second]).unwrap();
+        assert_eq!(record, records[0]);
+        assert_eq!(Record::decode(rest), Some((records[1], &[][..])));
+        // Cut short, too long, and not UTF-8.
+        assert_eq!(Record::decode(&bytes[..first - 1]), None);
+        assert_eq!(Record::decode(&bytes[..HEADER_BYTES - 1]), None);
+        bytes[HEADER_BYTES] = 0xff;
+        assert_eq!(Record::decode(&bytes), None);
+        bytes[8] = MAX_TEXT_BYTES as u8 + 1;
+        assert_eq!(Record::decode(&bytes), None);
+    }
+}
+
 /// Kernel-owned parking: the host/kernel contract for a syscall whose result
 /// the kernel withholds and later decides.
 ///
@@ -3170,7 +3285,7 @@ pub mod abi {
     ///     (`crate::program_control`, `MEMORY_RELEASED`).
     /// 96: the kernel built with Rust 1.102 imports a memory of 36 pages or
     ///     more, not 37.
-    pub const HOST_ADAPTER_VERSION: u32 = 97;
+    pub const HOST_ADAPTER_VERSION: u32 = 98;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3374,6 +3489,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_host_program_layout"),
         HostAdapterKernelExport::required("kernel_image_request"),
+        HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
@@ -6924,6 +7040,14 @@ pub mod input {
     pub const KEY_PAUSECD: u16 = 201;
     pub const KEY_BRIGHTNESSDOWN: u16 = 224;
     pub const KEY_BRIGHTNESSUP: u16 = 225;
+    pub const KEY_MAIL: u16 = 155;
+    pub const KEY_BOOKMARKS: u16 = 156;
+    pub const KEY_COMPUTER: u16 = 157;
+    pub const KEY_BACK: u16 = 158;
+    pub const KEY_FORWARD: u16 = 159;
+    pub const KEY_HOMEPAGE: u16 = 172;
+    pub const KEY_SEARCH: u16 = 217;
+    pub const KEY_MEDIA: u16 = 226;
     pub const KEY_MICMUTE: u16 = 248;
 
     // --- BTN_* codes (button class; reuse the EV_KEY event type) ---------
@@ -7127,6 +7251,14 @@ pub mod input {
         ("KEY_PAUSECD", KEY_PAUSECD),
         ("KEY_BRIGHTNESSDOWN", KEY_BRIGHTNESSDOWN),
         ("KEY_BRIGHTNESSUP", KEY_BRIGHTNESSUP),
+        ("KEY_MAIL", KEY_MAIL),
+        ("KEY_BOOKMARKS", KEY_BOOKMARKS),
+        ("KEY_COMPUTER", KEY_COMPUTER),
+        ("KEY_BACK", KEY_BACK),
+        ("KEY_FORWARD", KEY_FORWARD),
+        ("KEY_HOMEPAGE", KEY_HOMEPAGE),
+        ("KEY_SEARCH", KEY_SEARCH),
+        ("KEY_MEDIA", KEY_MEDIA),
         ("KEY_MICMUTE", KEY_MICMUTE),
         ("BTN_LEFT", BTN_LEFT),
         ("BTN_RIGHT", BTN_RIGHT),

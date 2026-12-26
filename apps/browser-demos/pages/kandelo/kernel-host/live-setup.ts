@@ -74,7 +74,10 @@ import {
   CopyOutFailure,
   startHostClipboardCopyOut,
 } from "../../../../../host/src/input/clipboard-copy-out";
-import { demoSurfaceCaptureGate } from "../../../../../host/src/input/demo-surface-gate";
+import {
+  demoSurfaceCaptureGate,
+  isKeyboardReleaseChord,
+} from "../../../../../host/src/input/demo-surface-gate";
 import {
   resolveBrowserCorsProxyConfig,
 } from "../../../lib/browser-cors-proxy";
@@ -2562,10 +2565,9 @@ async function bootProfile(
       // Capture only over its real canvas, using the same evdev input path.
       // A program may likewise bind /dev/fb0 after boot without a terminal to
       // read keys from (the retro ROM exchange handler starts the emulator so).
-      // On Linux every key reaches the keyboard's evdev device as well as the
-      // console, so while the framebuffer canvas holds focus its keys go to
-      // /dev/input/event0 too. The framebuffer pane still writes them to the
-      // bound program's terminal; a program reads one source or the other.
+      // While the framebuffer canvas holds focus its keys go to the machine
+      // too. As on Linux, each reaches the keyboard's evdev device and the
+      // console; a program reads one or the other.
       attachDeclaredInputSource(kernel, machine, tick, host, KMS_DISPLAY_SELECTOR, ".kframebuffer-canvas");
     }
 
@@ -2869,6 +2871,7 @@ function withFocusedKeyboard(
   return (e) => {
     if (gate(e)) return true;
     if (e.type !== "keydown" && e.type !== "keyup") return false;
+    if (isKeyboardReleaseChord(e as KeyboardEvent)) return false;
     const active = document.activeElement;
     return active !== null && document.querySelector(selector)?.contains(active) === true;
   };

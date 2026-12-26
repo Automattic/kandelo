@@ -17,8 +17,10 @@
  * tests skip when the package has not been built.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { hostKeyRecord } from "../src/input/host-input";
+import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
@@ -155,6 +157,43 @@ describe("retro-emulators CLI", () => {
       expect(result.stderr, detail).toMatch(/^Keys for FCEUmm:$/m);
     } finally {
       if (timer !== undefined) clearInterval(timer);
+    }
+  }, 90_000);
+
+  // From a terminal it asks for key codes (KDSKBMODE) and gives the terminal
+  // back as it was, so no key of the game reaches the shell.
+  it.skipIf(!nes || !rom || !existsSync(rom))("in a terminal it reads key codes, and Ctrl+C quits", async () => {
+    const image = KandeloImageFs.create();
+    image.setImageCapacity(4 * 1024 * 1024);
+    ensureDirRecursive(image, "/roms");
+    ensureDirRecursive(image, "/tmp", 0o1777);
+    ensureDirRecursive(image, "/home/player", 0o777);
+    writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
+    let output = "";
+    const host = new NodeKernelHost({
+      rootfsImage: await image.saveImage(),
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
+    });
+    const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);
+    const press = (code: string) => host.reportInput(hostKeyRecord(code, true));
+    try {
+      await host.init();
+      const program = readFileSync(nes!);
+      const exit = host.spawn(
+        program.buffer.slice(program.byteOffset, program.byteOffset + program.byteLength) as ArrayBuffer,
+        ["fceumm", "/roms/240pee.nes"],
+        { pty: true, env: ["HOME=/home/player"] },
+      );
+      await printed("[retro] running");
+      press("F2");
+      await printed("[retro] saved state:");
+      press("ControlLeft");
+      press("KeyC");
+      expect(await exit, output).toBe(0);
+      expect(output).toContain("[retro] quit");
+      expect(output).not.toContain("[retro] keyboard:");
+    } finally {
+      await host.destroy().catch(() => {});
     }
   }, 90_000);
 

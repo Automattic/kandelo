@@ -1593,6 +1593,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         line_buffer: Vec::new(),
         cooked_buffer: Vec::new(),
         eof_pending: false,
+        keyboard_mode: Default::default(),
     };
 
     // ── Program break ──
@@ -2283,6 +2284,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
         line_buffer: Vec::new(),
         cooked_buffer: Vec::new(),
         eof_pending: false,
+        keyboard_mode: Default::default(),
     };
 
     // ── Program break ──

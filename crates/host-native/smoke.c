@@ -1,8 +1,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <kandelo/clipboard.h>
+#include <linux/input.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -29,8 +31,30 @@ static int clipboard_guest(void)
     return 0;
 }
 
+/* Prints the code and value of each key event until a key is released. */
+static int keyboard_guest(void)
+{
+    const struct timespec delay = { .tv_nsec = 1000000 };
+    struct input_event event;
+    int fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return 1;
+    for (;;) {
+        ssize_t length = read(fd, &event, sizeof event);
+        if (length < 0 && (errno != EAGAIN || nanosleep(&delay, 0) != 0))
+            return 2;
+        if (length != sizeof event || event.type != EV_KEY)
+            continue;
+        dprintf(STDOUT_FILENO, "%d:%d\n", event.code, event.value);
+        if (event.value == 0)
+            return 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 1 && !strcmp(argv[0], "keyboard-guest"))
+        return keyboard_guest();
     if (argc == 1 && !strcmp(argv[0], "clipboard-guest"))
         return clipboard_guest();
     if (argc == 1 && !strcmp(argv[0], "terminate-guest")) {

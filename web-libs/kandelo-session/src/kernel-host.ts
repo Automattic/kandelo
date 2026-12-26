@@ -1,4 +1,5 @@
 import type { GpuDeviceState } from "./gpu-device-state";
+import { hostKeyRecord } from "../../../host/src/input/host-input.js";
 import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
@@ -316,12 +317,9 @@ export interface KernelLike {
    * round-trip.
    */
   writeFileToVfs?(path: string, bytes: Uint8Array, mode?: number): Promise<void>;
-  /**
-   * Append bytes to a process's stdin buffer. Used by the framebuffer
-   * input path so DOM key events on the canvas reach the fb-bound
-   * process (fbDOOM reads scancodes from stdin).
-   */
-  appendStdinData?(pid: number, data: Uint8Array): void;
+  /** Pass events at the host's keyboard to the kernel
+   *  (`host/src/input/host-input.ts`). */
+  reportInput?(records: Uint8Array): void;
   /**
    * Inject one PS/2 mouse event into `/dev/input/mice`. Deltas use the
    * device convention: positive X is right, positive Y is up; buttons are
@@ -673,8 +671,9 @@ export interface TerminalSessionPolicy {
  * `/dev/input/mice`. PCM playback belongs to the machine-level host.
  */
 export interface FramebufferHandle {
-  /** Send raw bytes to the fb-bound process's stdin. No-op if nothing is bound. */
-  sendInput(bytes: Uint8Array): void;
+  /** Press or release a key of the machine's keyboard, named by its position
+   *  (`KeyboardEvent.code`). For controls the page draws itself. */
+  sendKey(code: string, down: boolean): void;
   /**
    * Send one mouse event to `/dev/input/mice`. No-op if no framebuffer
    * process is bound or the wrapped kernel lacks mouse injection support.
@@ -3501,35 +3500,6 @@ export class LiveKernelHost implements KernelHost {
     return off;
   }
 
-  /**
-   * Walk the parent chain of `pid` and return the shell pid it descends from
-   * when it shares a terminal PTY for stdin. Used by attachFramebuffer to pick
-   * the right stdin-routing path.
-   *
-   * Returns null if there's no active shell, or the bound pid is itself
-   * the shell, or enumProcs can't reach the kernel.
-   */
-  private async findPtyRoutingPid(pid: number): Promise<number | null> {
-    if (this.shellPids.size === 0) return null;
-    if (this.shellPids.has(pid)) return null;
-    try {
-      const procs = await this.enumProcs();
-      const byPid = new Map(procs.map((p) => [p.pid, p.ppid]));
-      // Walk up the parent chain; bounded by the table size so a
-      // cycle (shouldn't happen but defensive) can't loop forever.
-      let cur: number | undefined = byPid.get(pid);
-      const seen = new Set<number>();
-      while (cur !== undefined && cur !== 0 && !seen.has(cur)) {
-        if (this.shellPids.has(cur)) return cur;
-        seen.add(cur);
-        cur = byPid.get(cur);
-      }
-    } catch {
-      // Kernel introspection unavailable; default to the non-PTY path.
-    }
-    return null;
-  }
-
   // ── KernelHost: framebuffer ──────────────────────────────────────────────
 
   attachFramebuffer(canvas: HTMLCanvasElement): FramebufferHandle {
@@ -3548,35 +3518,17 @@ export class LiveKernelHost implements KernelHost {
 
     let stop: (() => void) | null = null;
     let attachedPid: number | null = null;
-    /**
-     * Shell pid when the bound fb process inherits stdin from a terminal PTY
-     * (forked from bash). In that case sendInput routes bytes through
-     * `ptyWrite(shellPid)` so they reach the foreground process. Null for
-     * standalone host-spawned processes (e.g. fbdoom #1 from
-     * createLiveHost's auto-spawn) which read from their own stdin
-     * buffer; we route to `appendStdinData(pid)` and skip the PTY to
-     * avoid leaking scancode bytes into the shell after exit.
-     */
-    let attachedPtyPid: number | null = null;
     const boundPidListeners = new ListenerSet<number | null>();
 
     const setBoundPid = (pid: number | null) => {
       if (pid === attachedPid) return;
       attachedPid = pid;
-      if (pid === null) attachedPtyPid = null;
       boundPidListeners.emit(pid);
     };
 
     const tryAttach = (pid: number) => {
       if (attachedPid !== null) return; // already attached
       setBoundPid(pid);
-      // Decide which stdin path to use: if this pid descends from the
-      // shell's PTY, route input through the PTY master; otherwise feed
-      // the process's own host-side stdin buffer. We query enumProcs
-      // and check ppid — if it descends from a shell, use that PTY.
-      void this.findPtyRoutingPid(pid).then((ptyPid) => {
-        if (attachedPid === pid) attachedPtyPid = ptyPid;
-      });
       // Lazy-import the host renderer so it is not pulled into Kandelo
       // bundles that do not render framebuffers.
       void import("../../../host/src/framebuffer/canvas-renderer.js").then(({ attachCanvas }) => {
@@ -3632,19 +3584,7 @@ export class LiveKernelHost implements KernelHost {
     };
 
     return {
-      sendInput: (bytes) => {
-        const pid = ensureStillBound();
-        if (pid === null) return;
-        // Route input to the source the bound process actually reads from.
-        // Sending to both would leak unread bytes into bash's PTY buffer
-        // when a standalone fb process exits, polluting the next bash
-        // command line.
-        if (attachedPtyPid !== null) {
-          kernel.ptyWrite(attachedPtyPid, bytes);
-        } else if (kernel.appendStdinData) {
-          kernel.appendStdinData(pid, bytes);
-        }
-      },
+      sendKey: (code, down) => kernel.reportInput?.(hostKeyRecord(code, down)),
       sendMouseEvent: (dx, dy, buttons) => {
         if (ensureStillBound() === null) return;
         kernel.injectMouseEvent?.(dx, dy, buttons);

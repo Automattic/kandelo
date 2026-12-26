@@ -572,6 +572,8 @@ export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
 
 export const DEVICE_NOTICE_WIRE = {"kinds":{"clipboardGuestText":2,"clipboardOffer":1},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
 
+export const HOST_INPUT_WIRE = {"headerBytes":16,"keyFlags":{"alt":16,"capsLockOff":128,"ctrl":4,"down":1,"meta":32,"modifiersKnown":64,"outside":256,"pasteChord":512,"repeat":2,"shift":8},"kinds":{"key":1,"keyboardLost":4,"modifiers":2,"pasteEnd":3},"maxTextBytes":32,"pasteDone":1} as const;
+
 export const WAIT_COMPLETION_RECORD_BYTES = 24 as const;
 export const KERNEL_WAIT_PARKED_ERRNO = 65536 as const;
 export const KERNEL_FINAL_EAGAIN_ERRNO = 131072 as const;
@@ -873,7 +875,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 97 as const;
+export const HOST_ADAPTER_VERSION = 98 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -968,6 +970,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_host_adapter_manifest_ptr",
   "kernel_host_program_layout",
   "kernel_image_request",
+  "kernel_input_report",
   "kernel_install_host_stdin_pipe",
   "kernel_is_fd_nonblock",
   "kernel_kgpu_complete",
@@ -1332,6 +1335,14 @@ export const INPUT_CODES = {
   KEY_PAUSECD: 201,
   KEY_BRIGHTNESSDOWN: 224,
   KEY_BRIGHTNESSUP: 225,
+  KEY_MAIL: 155,
+  KEY_BOOKMARKS: 156,
+  KEY_COMPUTER: 157,
+  KEY_BACK: 158,
+  KEY_FORWARD: 159,
+  KEY_HOMEPAGE: 172,
+  KEY_SEARCH: 217,
+  KEY_MEDIA: 226,
   KEY_MICMUTE: 248,
   BTN_LEFT: 272,
   BTN_RIGHT: 273,

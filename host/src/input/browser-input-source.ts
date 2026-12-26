@@ -1,35 +1,24 @@
 /**
- * `BrowserInputSource` — captures DOM keyboard/pointer/wheel events,
- * translates them to Linux evdev records (`KEY_*`, `BTN_*`, `REL_*`,
- * `ABS_*`) and closes each logical input with a `SYN_REPORT`. Wired
- * into `kernel.exports.kernel_input_event` by the browser host's worker
- * entry at boot (B4).
+ * `BrowserInputSource` listens to a page's keyboard, pointer and wheel.
  *
- * Coordinate convention:
+ * Keyboard events go to the kernel as they happened (`host-input.ts`), and
+ * Rust decides what they mean. This class keeps what the browser wants
+ * answered inside the event: whether the machine's screen owns it, and whether
+ * it may be the browser's paste or copy chord.
+ *
+ * Pointer events become Linux evdev records here:
  *   - Pointer-lock active   → REL_X / REL_Y deltas (from movementX/Y).
  *   - Pointer-lock inactive → REL_X / REL_Y deltas derived from the
  *     change in absolute viewport position (clientX/Y minus the previous
  *     clientX/Y).
- *   Both branches emit *relative* motion because `/dev/input/event1`
- *   advertises REL_X/REL_Y: SDL2's evdev backend classifies it as a
- *   relative mouse and ignores EV_ABS entirely (see the PEG note in
- *   web-libs/kandelo-session kernel-host.ts). Emitting EV_ABS here would
- *   silently produce no motion. The device still advertises ABS_X/Y with
- *   canvas maxima for callers that read EVIOCGABS bounds, which is why the
- *   resize hook below keeps those maxima current.
  *   The absolute→delta baseline is cleared on a pointer-lock transition
  *   and when the pointer leaves the target, so re-entry never reports a
  *   phantom jump. On a lock transition we also emit a bare SYN_REPORT so
  *   SDL2 sees a re-sync point and doesn't carry a stale axis value.
- *
- * Event-type / SYN / REL / BTN codes come from the generated ABI
- * (`INPUT_CODES`), sourced from `shared::input`, so a code renumber in
- * the kernel cannot silently leave this translator emitting a stale
- * value.
  */
 import type { InputSource, InputEvent } from "./input-source.js";
-import { INPUT_CODES } from "../generated/abi.js";
-import { charToKey, codeToKey } from "./key-code-table.js";
+import { HOST_INPUT_WIRE, INPUT_CODES } from "../generated/abi.js";
+import { hostInputRecord } from "./host-input.js";
 import { pointerButtons } from "./pointer-buttons.js";
 import type { ClipboardOfferFailure, ClipboardOfferResult } from "../clipboard.js";
 
@@ -45,49 +34,29 @@ const {
   BTN_LEFT,
   BTN_RIGHT,
   BTN_MIDDLE,
-  KEY_LEFTCTRL,
-  KEY_LEFTSHIFT,
-  KEY_LEFTALT,
-  KEY_LEFTMETA,
 } = INPUT_CODES;
 
-/**
- * Modifiers follow what the OS says a key IS, not where it sits. A user who
- * remaps Caps Lock to Control (macOS System Settings, or a Linux xkb option)
- * presses a key whose `code` is still "CapsLock" but which the OS reports as
- * Control — as `key: "Control"` on the key itself, or only as `ctrlKey` on the
- * keys pressed while it is held, depending on the platform and browser. The
- * guest's keymap is a fixed US layout, so the wire must carry the modifier
- * the user meant; `code` alone would send KEY_CAPSLOCK and no bind fires.
- */
-type ModifierKind = "Control" | "Shift" | "Alt" | "Meta";
-const MODIFIER_KINDS: readonly ModifierKind[] = ["Control", "Shift", "Alt", "Meta"];
-const MODIFIER_FLAG = {
-  Control: "ctrlKey",
-  Shift: "shiftKey",
-  Alt: "altKey",
-  Meta: "metaKey",
-} as const;
-const MODIFIER_LEFT_KEY: Record<ModifierKind, number> = {
-  Control: KEY_LEFTCTRL,
-  Shift: KEY_LEFTSHIFT,
-  Alt: KEY_LEFTALT,
-  Meta: KEY_LEFTMETA,
-};
-const MODIFIER_CODES: Record<ModifierKind, readonly string[]> = {
-  Control: ["ControlLeft", "ControlRight"],
-  Shift: ["ShiftLeft", "ShiftRight"],
-  Alt: ["AltLeft", "AltRight"],
-  Meta: ["MetaLeft", "MetaRight"],
-};
+const { kinds: KIND, keyFlags: KEY } = HOST_INPUT_WIRE;
 
-/** Every evdev code a modifier key can arrive as, either side. */
-const MODIFIER_KEY_CODES: ReadonlySet<number> = new Set(
-  MODIFIER_KINDS.flatMap((kind) => [
-    MODIFIER_LEFT_KEY[kind],
-    ...MODIFIER_CODES[kind].map((code) => codeToKey(code) ?? MODIFIER_LEFT_KEY[kind]),
-  ]),
-);
+const MODIFIER_VALUES: readonly string[] = ["Control", "Shift", "Alt", "Meta"];
+
+/** The modifier flags of an event. A synthetic event may have none. */
+function modifierFlags(e: Pick<KeyboardEvent, "ctrlKey" | "shiftKey" | "altKey" | "metaKey">): number {
+  if (typeof e.ctrlKey !== "boolean") return 0;
+  return KEY.modifiersKnown
+    | (e.ctrlKey ? KEY.ctrl : 0) | (e.shiftKey ? KEY.shift : 0)
+    | (e.altKey ? KEY.alt : 0) | (e.metaKey ? KEY.meta : 0);
+}
+
+function keyRecord(e: KeyboardEvent, flags: number): Uint8Array {
+  const capsLockOff = e.key === "CapsLock" && typeof e.getModifierState === "function"
+    && !e.getModifierState("CapsLock");
+  return hostInputRecord(
+    KIND.key,
+    flags | modifierFlags(e) | (e.repeat ? KEY.repeat : 0) | (capsLockOff ? KEY.capsLockOff : 0),
+    [e.code ?? "", e.key ?? ""],
+  );
+}
 
 /**
  * The browser's own paste chord: V with exactly one of Cmd or Ctrl (Shift
@@ -124,7 +93,7 @@ function isCopyChordCandidate(e: KeyboardEvent): boolean {
  * later task (observed in Brave). Playwright's synthetic chord carries the
  * paste command inside the key event, so it fires in the same task and hid
  * this. A chord that is not a paste (Ctrl+V on macOS) is held this long
- * before it reaches the guest as plain keys.
+ * before it reaches the guest as plain keys. The kernel holds it.
  */
 export const PASTE_DECISION_MS = 500;
 
@@ -156,29 +125,15 @@ export interface BrowserCopyHandler {
 
 /** A paste chord awaiting the browser's verdict, then the guest's answer. */
 interface PendingPaste {
-  /** Keyboard records held back, in order; the chord's own come first. */
-  queue: InputEvent[];
-  /** The evdev code of the chord's key (V). */
-  chordKey: number;
   sawPaste: boolean;
+  /** Keys pressed since the chord, which a failed paste discards. */
+  keystrokes: number;
   timer: ReturnType<typeof setTimeout>;
-}
-
-function isModifierKind(key: unknown): key is ModifierKind {
-  return typeof key === "string" && (MODIFIER_KINDS as readonly string[]).includes(key);
-}
-
-/** The modifier a key event is, by its OS meaning; keeps the physical side
- *  when the code agrees with the meaning (ControlRight stays right). */
-function modifierKeyOf(e: KeyboardEvent): { kind: ModifierKind; key: number } | null {
-  if (!isModifierKind(e.key)) return null;
-  const kind = e.key;
-  const positional = MODIFIER_CODES[kind].includes(e.code) ? codeToKey(e.code) : null;
-  return { kind, key: positional ?? MODIFIER_LEFT_KEY[kind] };
 }
 
 export class BrowserInputSource implements InputSource {
   private dispatch: ((ev: InputEvent) => void) | null = null;
+  private report: (record: Uint8Array) => void = () => {};
   private bindings: Array<
     [EventTarget, string, EventListener, AddEventListenerOptions | undefined]
   > = [];
@@ -187,28 +142,11 @@ export class BrowserInputSource implements InputSource {
   // next non-lock move only re-establishes it and emits no motion.
   private lastAbsX: number | null = null;
   private lastAbsY: number | null = null;
-  // Modifiers the guest currently holds down, by kind, with the key code
-  // that was pressed for each (so the release matches the press).
-  private heldModifiers = new Map<ModifierKind, number>();
-  // Non-modifier keys the guest holds down, by DOM `code` (the key's
-  // position, stable between its keydown and keyup), with the evdev code
-  // sent for each; and which of them went down while Meta was held.
-  // macOS delivers no keyup for a key released while Cmd is held, so a
-  // Cmd+V would otherwise leave V down in the guest forever, and libinput
-  // drops a press of a key it believes is already down: the next V typed
-  // would vanish. Releasing those keys when Meta goes up is the only signal
-  // the page gets. Elsewhere the real keyup usually arrives first and
-  // removes the key here; if it arrives after Meta's, the guest sees a
-  // second release, which evdev consumers ignore.
-  private heldKeys = new Map<string, number>();
-  // Track what was delivered, separately from keys queued behind a paste.
-  // Losing capture must release real presses without delivering a cancelled
-  // paste chord or manufacturing releases for presses the guest never saw.
-  private deliveredDown = [new Set<number>(), new Set<number>()] as const;
+  // Buttons the guest has seen go down.
+  private readonly buttonsDown = new Set<number>();
   private pointerActive = false;
-  private keysPressedUnderMeta = new Set<string>();
-  // The paste gesture (opts.paste). While a paste is pending, keyboard
-  // records queue here instead of reaching the guest.
+  // The paste gesture (opts.paste). While one is pending, the kernel holds
+  // the chord and every later key back.
   private pendingPaste: PendingPaste | null = null;
   // Text the guest accepted from the last paste. Re-pasting the same host
   // text is not offered again, so an in-desktop copy made since survives.
@@ -240,7 +178,7 @@ export class BrowserInputSource implements InputSource {
    *   guest's next selection is written to the host clipboard.
    * @param opts.shouldCapture  Consulted at the top of every handler. When
    *   it returns `false` new presses stay with the browser. Releases of
-   *   guest-owned keys/buttons still reach evdev without `preventDefault`,
+   *   guest-owned keys/buttons still reach the guest without `preventDefault`,
    *   so focus changes cannot leave them stuck. The surrounding app chrome
    *   (the "New" menu, dialogs, scrollable panels) stays usable while a
    *   demo runs. Bind to `window` for global reach, then scope capture to
@@ -265,15 +203,16 @@ export class BrowserInputSource implements InputSource {
     return this.opts.shouldCapture ? this.opts.shouldCapture(e) : true;
   }
 
-  start(dispatch: (ev: InputEvent) => void): void {
+  start(dispatch: (ev: InputEvent) => void, report: (record: Uint8Array) => void): void {
     this.dispatch = dispatch;
+    this.report = report;
     // Keyboard in the CAPTURE phase. This source binds to `window` for
     // global reach and lets `shouldCapture` decide what the demo owns, but a
     // focused widget inside the demo stage gets the event first and can end
     // it: xterm.js calls `stopPropagation()` on every key it handles, so a
     // bubbling keydown never reaches window while the Shell pane holds focus
     // — and keyup, which xterm does not cancel, still does. That asymmetry
-    // handed `/dev/input/event0` a key release with no matching press, which
+    // handed the guest a key release with no matching press, which
     // is worse for an evdev consumer than receiving neither. Capture phase
     // sees the event before any target handler can cancel it; the gate still
     // decides whether this demo wants it.
@@ -314,9 +253,8 @@ export class BrowserInputSource implements InputSource {
     // back with it or a capture-phase listener outlives stop().
     for (const [t, n, l, o] of this.bindings) t.removeEventListener(n, l, o);
     this.bindings = [];
-    if (this.pendingPaste) clearTimeout(this.pendingPaste.timer);
-    this.pendingPaste = null;
     this.dispatch = null;
+    this.report = () => {};
   }
 
   private bind(
@@ -329,68 +267,39 @@ export class BrowserInputSource implements InputSource {
     this.bindings.push([this.target, name, wrapped as EventListener, options]);
   }
 
-  private emit(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void {
+  private emit(ev_type: number, code: number, value: number): void {
+    if (ev_type === EV_KEY) {
+      if (value === 1) this.buttonsDown.add(code);
+      else this.buttonsDown.delete(code);
+    }
     // A DOM event already queued when stop() runs can still fire its
     // listener after dispatch was nulled and before removeEventListener
     // unwinds; drop it rather than call null.
-    if (!this.dispatch) return;
-    // Keys typed while a paste is pending wait behind it, so "paste, Enter"
-    // cannot run the command line before the pasted text lands. The pointer
-    // is not held: it carries no text and lagging it would be felt.
-    if (device === 0 && this.pendingPaste) {
-      this.pendingPaste.queue.push({ device, ev_type, code, value });
-      return;
-    }
-    this.deliver({ device, ev_type, code, value });
-  }
-
-  private deliver(ev: InputEvent): void {
-    if (ev.ev_type === EV_KEY) {
-      if (ev.value === 1) this.deliveredDown[ev.device].add(ev.code);
-      else if (ev.value === 0) this.deliveredDown[ev.device].delete(ev.code);
-    }
-    this.dispatch?.(ev);
+    this.dispatch?.({ device: 1, ev_type, code, value });
   }
 
   private releaseInput(): void {
     if (this.pendingPaste) clearTimeout(this.pendingPaste.timer);
     this.pendingPaste = null;
-    this.releaseDevice(0);
-    this.releaseDevice(1);
-    this.pointerActive = false;
-    this.heldKeys.clear();
-    this.heldModifiers.clear();
-    this.keysPressedUnderMeta.clear();
-    this.lastAbsX = null;
-    this.lastAbsY = null;
-  }
-
-  private releaseDevice(device: 0 | 1): void {
-    const keys = [...this.deliveredDown[device]];
-    // Release ordinary keys before their modifiers to preserve chord order.
-    keys.sort((a, b) => Number(MODIFIER_KEY_CODES.has(a)) - Number(MODIFIER_KEY_CODES.has(b)));
-    for (const key of keys) this.emit(device, EV_KEY, key, 0);
-    if (keys.length) this.frame(device);
+    this.report(hostInputRecord(KIND.keyboardLost));
+    this.onPointerCancel();
   }
 
   private onPointerCancel(): void {
-    this.releaseDevice(1);
+    const buttons = [...this.buttonsDown];
+    for (const button of buttons) this.emit(EV_KEY, button, 0);
+    if (buttons.length) this.frame();
     this.pointerActive = false;
     this.lastAbsX = null;
     this.lastAbsY = null;
   }
 
   private onPointerModifiers(e: PointerEvent): void {
-    if (this.shouldCapture(e) && this.syncModifiers(e)) this.frame(0);
+    if (this.shouldCapture(e)) this.report(hostInputRecord(KIND.modifiers, modifierFlags(e)));
   }
 
-  private frame(device: 0 | 1): void {
-    this.emit(device, EV_SYN, SYN_REPORT, 0);
+  private frame(): void {
+    this.emit(EV_SYN, SYN_REPORT, 0);
   }
 
   private onPointerLockChange(): void {
@@ -399,7 +308,7 @@ export class BrowserInputSource implements InputSource {
     // next non-lock move re-establishes it.
     this.lastAbsX = null;
     this.lastAbsY = null;
-    this.frame(1);
+    this.frame();
   }
 
   private onPointerLeave(): void {
@@ -415,26 +324,9 @@ export class BrowserInputSource implements InputSource {
 
   private onKeyDown(e: KeyboardEvent): void {
     if (!this.shouldCapture(e)) return;
-    const modifier = modifierKeyOf(e);
-    if (modifier !== null) {
-      e.preventDefault();
-      this.emit(0, EV_KEY, modifier.key, e.repeat ? 2 : 1);
-      this.heldModifiers.set(modifier.kind, modifier.key);
-      this.frame(0);
-      return;
-    }
-    // A Caps Lock the OS did not engage is a remapped key whose meaning
-    // arrives as a modifier flag on the next key (see above); forwarding it
-    // would toggle the guest into upper case.
-    if (e.key === "CapsLock" && typeof e.getModifierState === "function"
-      && e.getModifierState("CapsLock") === false) {
-      return;
-    }
-    const key = this.heldKeys.get(e.code) ?? charToKey(e.key) ?? codeToKey(e.code);
-    if (key === null) return;
     if (this.opts.copy && !this.pendingPaste && isCopyChordCandidate(e)) {
-      // Before the chord's keys go out, so the wait samples the guest's
-      // selection generation ahead of the copy it is waiting for.
+      // Before the chord goes out, so the wait starts ahead of the copy it
+      // is waiting for.
       this.opts.copy.onCopyGesture().then(
         // Host and guest now hold the same text, so a later paste of it is
         // not re-offered — and a host copy of anything else is.
@@ -442,51 +334,31 @@ export class BrowserInputSource implements InputSource {
         () => {},
       );
     }
+    let flags: number = KEY.down;
     if (this.opts.paste && !this.pendingPaste && isPasteChordCandidate(e)) {
       // Leave the keydown to the browser so its paste binding can fire
-      // `paste`; hold the chord until we know what it was.
-      this.beginPaste(key);
+      // `paste`; the kernel holds the chord until we know what it was.
+      this.beginPaste();
+      flags |= KEY.pasteChord;
     } else {
       e.preventDefault();
+      if (this.pendingPaste && !e.repeat && !MODIFIER_VALUES.includes(e.key)) {
+        this.pendingPaste.keystrokes++;
+      }
     }
-    this.syncModifiers(e);
-    this.emit(0, EV_KEY, key, e.repeat && this.heldKeys.has(e.code) ? 2 : 1);
-    this.heldKeys.set(e.code, key);
-    if (this.heldModifiers.has("Meta")) this.keysPressedUnderMeta.add(e.code);
-    this.frame(0);
+    this.report(keyRecord(e, flags));
   }
 
   private onKeyUp(e: KeyboardEvent): void {
     const captured = this.shouldCapture(e);
-    const modifier = modifierKeyOf(e);
-    if (modifier !== null) {
-      if (!captured && !this.heldModifiers.has(modifier.kind)) return;
-      if (captured) e.preventDefault();
-      if (modifier.kind === "Meta") this.releaseKeysPressedUnderMeta();
-      this.emit(0, EV_KEY, this.heldModifiers.get(modifier.kind) ?? modifier.key, 0);
-      this.heldModifiers.delete(modifier.kind);
-      this.frame(0);
-      return;
-    }
-    const held = this.heldKeys.get(e.code);
-    if (!captured && held === undefined) return;
-    // The key value/layout can change while held. Release the exact evdev
-    // code that went down, even if focus moved to another UI control.
-    const key = held ?? charToKey(e.key) ?? codeToKey(e.code);
-    if (key === null) return;
     if (captured) e.preventDefault();
-    this.heldKeys.delete(e.code);
-    this.keysPressedUnderMeta.delete(e.code);
-    if (captured) this.syncModifiers(e);
-    this.emit(0, EV_KEY, key, 0);
-    this.frame(0);
+    this.report(keyRecord(e, captured ? 0 : KEY.outside));
   }
 
-  private beginPaste(chordKey: number): void {
+  private beginPaste(): void {
     const pending: PendingPaste = {
-      queue: [],
-      chordKey,
       sawPaste: false,
+      keystrokes: 0,
       timer: setTimeout(() => {
         if (this.pendingPaste === pending && !pending.sawPaste) {
           this.finishPaste();
@@ -527,89 +399,22 @@ export class BrowserInputSource implements InputSource {
     );
   }
 
-  /**
-   * Release the held keyboard records. On success (or no paste at all)
-   * they reach the guest in order, chord first. On failure the chord and
-   * every key typed meanwhile are dropped — delivering "Enter" after a
-   * paste that never landed could run a half-typed command — but modifier
-   * transitions still go through, so the guest's view of Shift, Ctrl, Alt
-   * and Super stays true, as do releases of keys pressed before the paste.
-   */
+  /** Let the kernel deliver the keys it holds back (no paste at all counts as
+   *  a success), or drop them if the paste failed. */
   private finishPaste(failure?: { reason: ClipboardOfferFailure; errno?: number }): void {
     const pending = this.pendingPaste;
-    if (!pending || !this.dispatch) return;
+    if (!pending) return;
     clearTimeout(pending.timer);
     this.pendingPaste = null;
-    if (!failure) {
-      for (const ev of pending.queue) this.deliver(ev);
-      return;
+    this.report(hostInputRecord(KIND.pasteEnd, failure ? 0 : HOST_INPUT_WIRE.pasteDone));
+    if (failure) {
+      this.opts.paste?.onFailure?.({ ...failure, discardedKeystrokes: pending.keystrokes });
     }
-    const dropped = new Set<number>();
-    let discardedKeystrokes = 0;
-    for (const ev of pending.queue) {
-      if (ev.ev_type === EV_KEY && !MODIFIER_KEY_CODES.has(ev.code)) {
-        if (ev.value === 1) {
-          if (!(dropped.size === 0 && ev.code === pending.chordKey)) discardedKeystrokes++;
-          dropped.add(ev.code);
-          continue;
-        }
-        if (dropped.has(ev.code)) continue;   // repeat or release of a dropped press
-      }
-      this.deliver(ev);
-    }
-    // The guest never saw those presses; forget them here too.
-    for (const [code, key] of this.heldKeys) {
-      if (dropped.has(key)) {
-        this.heldKeys.delete(code);
-        this.keysPressedUnderMeta.delete(code);
-      }
-    }
-    this.opts.paste?.onFailure?.({ ...failure, discardedKeystrokes });
-  }
-
-  /** Release every key still held that went down while Meta was held (see
-   *  `heldKeys`). Called just before the guest's Meta release. */
-  private releaseKeysPressedUnderMeta(): void {
-    for (const code of this.keysPressedUnderMeta) {
-      const key = this.heldKeys.get(code);
-      if (key === undefined) continue;
-      this.emit(0, EV_KEY, key, 0);
-      this.heldKeys.delete(code);
-    }
-    this.keysPressedUnderMeta.clear();
-  }
-
-  /**
-   * Make the guest's held modifiers match the event's modifier flags before
-   * a non-modifier key. The flags are the OS's word on what is held, so this
-   * covers a remapped key that never produced a modifier keydown, and a
-   * modifier released while the page did not have focus. An event without
-   * boolean flags (a synthetic one) leaves the state alone.
-   */
-  private syncModifiers(e: Pick<KeyboardEvent, "ctrlKey" | "shiftKey" | "altKey" | "metaKey">): boolean {
-    let changed = false;
-    for (const kind of MODIFIER_KINDS) {
-      const flag = (e as unknown as Record<string, unknown>)[MODIFIER_FLAG[kind]];
-      if (typeof flag !== "boolean") continue;
-      const held = this.heldModifiers.get(kind);
-      if (flag && held === undefined) {
-        const key = MODIFIER_LEFT_KEY[kind];
-        this.emit(0, EV_KEY, key, 1);
-        this.heldModifiers.set(kind, key);
-        changed = true;
-      } else if (!flag && held !== undefined) {
-        if (kind === "Meta") this.releaseKeysPressedUnderMeta();
-        this.emit(0, EV_KEY, held, 0);
-        this.heldModifiers.delete(kind);
-        changed = true;
-      }
-    }
-    return changed;
   }
 
   private onPointerMove(e: PointerEvent): void {
     if (!this.shouldCapture(e)) {
-      if (e.buttons === 0 && this.syncPointerButtons(e, "move", false)) this.frame(1);
+      if (e.buttons === 0 && this.syncPointerButtons(e, "move", false)) this.frame();
       // Drop the absolute baseline so re-entering the stage re-derives it
       // from the first in-stage move rather than reporting a phantom jump
       // across the region the pointer traversed off-stage.
@@ -618,8 +423,8 @@ export class BrowserInputSource implements InputSource {
       return;
     }
     if (document.pointerLockElement) {
-      if (e.movementX !== 0) this.emit(1, EV_REL, REL_X, e.movementX);
-      if (e.movementY !== 0) this.emit(1, EV_REL, REL_Y, e.movementY);
+      if (e.movementX !== 0) this.emit(EV_REL, REL_X, e.movementX);
+      if (e.movementY !== 0) this.emit(EV_REL, REL_Y, e.movementY);
     } else {
       // event1 is a relative device to SDL, so convert the absolute
       // viewport position (clientX/Y — the same space as the EVIOCGABS
@@ -630,14 +435,14 @@ export class BrowserInputSource implements InputSource {
       if (this.lastAbsX !== null && this.lastAbsY !== null) {
         const dx = x - this.lastAbsX;
         const dy = y - this.lastAbsY;
-        if (dx !== 0) this.emit(1, EV_REL, REL_X, dx);
-        if (dy !== 0) this.emit(1, EV_REL, REL_Y, dy);
+        if (dx !== 0) this.emit(EV_REL, REL_X, dx);
+        if (dy !== 0) this.emit(EV_REL, REL_Y, dy);
       }
       this.lastAbsX = x;
       this.lastAbsY = y;
     }
-    this.frame(1);
-    if (this.syncPointerButtons(e, "move", this.pointerActive)) this.frame(1);
+    this.frame();
+    if (this.syncPointerButtons(e, "move", this.pointerActive)) this.frame();
   }
 
   private onPointerDown(e: PointerEvent): void {
@@ -645,24 +450,24 @@ export class BrowserInputSource implements InputSource {
     // Even an unsupported side button can start a gesture whose later
     // supported-button changes arrive only through pointermove.
     this.pointerActive = true;
-    if (this.syncPointerButtons(e, "down", true)) this.frame(1);
+    if (this.syncPointerButtons(e, "down", true)) this.frame();
   }
 
   private onPointerUp(e: PointerEvent): void {
-    if (this.syncPointerButtons(e, "up", false)) this.frame(1);
+    if (this.syncPointerButtons(e, "up", false)) this.frame();
     this.pointerActive = false;
   }
 
   private syncPointerButtons(e: PointerEvent, phase: "down" | "move" | "up", allowPresses: boolean): boolean {
     const mapping = [[1, BTN_LEFT], [2, BTN_RIGHT], [4, BTN_MIDDLE]] as const;
     const current = mapping.reduce<number>((mask, [bit, key]) =>
-      mask | (this.deliveredDown[1].has(key) ? bit : 0), 0);
+      mask | (this.buttonsDown.has(key) ? bit : 0), 0);
     const next = pointerButtons(current, e, phase, allowPresses);
     // Recover releases before new presses when a snapshot repairs both.
     for (const value of [0, 1]) {
       for (const [bit, key] of mapping) {
         if (((current ^ next) & bit) && Number(Boolean(next & bit)) === value) {
-          this.emit(1, EV_KEY, key, value);
+          this.emit(EV_KEY, key, value);
         }
       }
     }
@@ -686,8 +491,8 @@ export class BrowserInputSource implements InputSource {
     let ticks_x = Math.trunc(e.deltaX / scale);
     if (ticks_y === 0 && e.deltaY !== 0) ticks_y = e.deltaY < 0 ? 1 : -1;
     if (ticks_x === 0 && e.deltaX !== 0) ticks_x = e.deltaX > 0 ? 1 : -1;
-    if (ticks_y !== 0) this.emit(1, EV_REL, REL_WHEEL, ticks_y);
-    if (ticks_x !== 0) this.emit(1, EV_REL, REL_HWHEEL, ticks_x);
-    if (ticks_y !== 0 || ticks_x !== 0) this.frame(1);
+    if (ticks_y !== 0) this.emit(EV_REL, REL_WHEEL, ticks_y);
+    if (ticks_x !== 0) this.emit(EV_REL, REL_HWHEEL, ticks_x);
+    if (ticks_y !== 0 || ticks_x !== 0) this.frame();
   }
 }

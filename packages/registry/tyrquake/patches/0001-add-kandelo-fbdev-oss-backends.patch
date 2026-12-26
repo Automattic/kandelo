@@ -38,7 +38,7 @@ new file mode 100644
 index 0000000..8d3dfeb
 --- /dev/null
 +++ b/common/in_fbdev.c
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,264 @@
 +/*
 +Copyright (C) 1996-1997 Id Software, Inc.
 +
@@ -60,14 +60,16 @@ index 0000000..8d3dfeb
 +*/
 +// in_fbdev.c -- Kandelo framebuffer-pane input.
 +//
-+// The host framebuffer pane delivers keyboard input to the fb-bound process's
-+// stdin as one-byte Linux MEDIUMRAW codes (bit 7 = release) and mouse motion
-+// as PS/2 packets on /dev/input/mice. We translate keycodes to TyrQuake
++// The terminal delivers the keyboard as one-byte Linux MEDIUMRAW codes (bit 7
++// = release), the mode we set with KDSKBMODE, and mouse motion comes as PS/2
++// packets on /dev/input/mice. We translate keycodes to TyrQuake
 +// keysyms and accumulate mouse deltas for IN_Move. This backend also owns
 +// Sys_SendKeyEvents for the fbdev video target (each video backend supplies
 +// its own).
 +
 +#include <fcntl.h>
++#include <linux/kd.h>
++#include <sys/ioctl.h>
 +#include <termios.h>
 +#include <unistd.h>
 +
@@ -92,10 +94,11 @@ index 0000000..8d3dfeb
 +
 +static struct termios saved_term;
 +static qboolean have_saved_term = false;
++static int saved_kbmode;
 +
 +/*
 + * Linux input-event keycode (input-event-codes.h) -> TyrQuake keysym.
-+ * The framebuffer pane sends the one-byte MEDIUMRAW form, so only codes
++ * We read the one-byte MEDIUMRAW form, so only codes
 + * 0..127 arrive; index the table directly. Zero means "no mapping".
 + */
 +static const int linux_to_quake[128] = {
@@ -178,7 +181,7 @@ index 0000000..8d3dfeb
 +    mouse_available = COM_CheckParm("-nomouse") ? false : true;
 +
 +    /*
-+     * The framebuffer pane delivers one-byte Linux keycodes on stdin. Many
++     * In MEDIUMRAW mode the terminal delivers one-byte Linux keycodes. Many
 +     * keycodes fall in the ASCII control range (e.g. Enter = 28 = 0x1C = ^\),
 +     * so the tty line discipline must NOT interpret them: with ISIG on, keycode
 +     * 0x1C is VQUIT and would send SIGQUIT (killing the engine on Enter), 0x03
@@ -193,6 +196,9 @@ index 0000000..8d3dfeb
 +	raw.c_cc[VTIME] = 0;
 +	tcsetattr(STDIN_FILENO, TCSANOW, &raw);
 +	have_saved_term = true;
++	if (ioctl(STDIN_FILENO, KDGKBMODE, &saved_kbmode) != 0 ||
++	    ioctl(STDIN_FILENO, KDSKBMODE, K_MEDIUMRAW) != 0)
++	    Con_Printf("Keyboard: the terminal has no raw mode.\n");
 +    }
 +
 +    /* Keyboard arrives on stdin; never block the game loop waiting for it. */
@@ -218,6 +224,7 @@ index 0000000..8d3dfeb
 +    }
 +    mouse_available = false;
 +    if (have_saved_term) {
++	ioctl(STDIN_FILENO, KDSKBMODE, saved_kbmode);
 +	tcsetattr(STDIN_FILENO, TCSANOW, &saved_term);
 +	have_saved_term = false;
 +    }

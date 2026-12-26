@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 
-use anyhow::{Result, ensure};
-use wasm_posix_shared::{Errno, channel::MIN_CHANNEL_SIZE, device_notice_wire};
+use anyhow::{Context, Result, ensure};
+use wasm_posix_shared::{Errno, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire};
 use wasmtime::{Instance, SharedMemory, Store};
 
 use crate::machine::call;
@@ -13,6 +13,8 @@ use crate::{KernelHost, check, read, u32_at, write};
 #[derive(Clone)]
 pub enum Action {
     Paste(Vec<u8>),
+    /// Press and release a key, named by its position as `host_input_wire` has it.
+    Key(String),
 }
 
 impl Action {
@@ -23,6 +25,7 @@ impl Action {
                 ensure!(value.len() <= MIN_CHANNEL_SIZE, "--paste text is too long");
                 Ok(Self::Paste(value.as_bytes().to_vec()))
             }
+            "--key" => Ok(Self::Key(value.to_owned())),
             _ => anyhow::bail!("no action {option}"),
         }
     }
@@ -66,6 +69,19 @@ impl User {
                     self.offer = Some(check("offer clipboard text", offer)?);
                     self.actions.pop_front();
                 }
+            }
+            Some(Action::Key(code)) => {
+                let mut records = [0; 256];
+                let mut length = 0;
+                for flags in [host_input_wire::KEY_DOWN, 0] {
+                    let kind = host_input_wire::KIND_KEY;
+                    let key = host_input_wire::Record { kind, flags, text: code, more_text: "" };
+                    length += key.encode(&mut records[length..]).context("--key code is too long")?;
+                }
+                write(memory, scratch.into(), &records[..length])?;
+                let report = (scratch, length as u32);
+                check("report input", call(store, instance, "kernel_input_report", report)?)?;
+                self.actions.pop_front();
             }
         }
         Ok(())
