@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::archive_extract_member::rename_no_replace;
+use crate::rename_no_replace::rename_no_replace;
 use crate::remote_fetch::{
     MAX_SOURCE_ARCHIVE_BYTES, stream_source_archive_to_file, validate_archive_url,
 };

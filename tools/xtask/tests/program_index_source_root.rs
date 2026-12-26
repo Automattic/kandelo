@@ -109,10 +109,6 @@ fn source_fixture() -> SourceFixture {
     assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
 
     for path in [
-        ".github/actions/package-archive-build/input",
-        ".github/actions/package-toolchain/input",
-        ".github/actions/fetch-submodules/input",
-        ".github/actions/download-run-artifacts/input",
         "libc/glue/input",
         "libc/musl-overlay/input",
         "libc/musl/input",

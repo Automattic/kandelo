@@ -1,8 +1,6 @@
 name: Fetch submodules with retry
 description: |
-  `git submodule update --init --depth 1` with retry. Replaces inline
-  bash blocks across staging-build.yml, prepare-merge.yml,
-  force-rebuild.yml.
+  `git submodule update --init --depth 1` with retry.
 
   Why this exists: submodule hosts occasionally fail or stall during
   CI. A one-shot fetch fails the whole job. We retry up to 3 times

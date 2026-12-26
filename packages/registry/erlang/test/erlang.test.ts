@@ -22,7 +22,7 @@ const serveScript = join(repoRoot, "packages/registry/erlang/demo/serve.ts");
 // passes those paths through to the BEAM emulator. Without the
 // install tree, BEAM crashes during boot. The tree comes from
 // `bash packages/registry/erlang/build-erlang.sh` (a full source build);
-// the binaries-abi-v6 release ships only erlang.wasm. Skip when the
+// the package itself installs only erlang.wasm. Skip when the
 // host-side OTP runtime isn't present — re-running this test on a
 // machine without a local erlang build is an environment setup
 // issue, not a regression.

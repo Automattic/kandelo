@@ -10,7 +10,6 @@ case "$check" in
         # Use the locked nixpkgs tools without realizing the full SDK shell.
         nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
         ;;
-    scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
     changelog)
         scripts/dev-shell.sh --shell changelog-render python3 -m unittest discover -s tests/changelog -v
         ;;
@@ -98,7 +97,7 @@ case "$check" in
             cargo test --locked --package kandelo-cc --target "$target" --test delegate_sandbox'
         ;;
     package-inputs)
-        # The matcher parses build.toml during selection. Also parse package
+        # Selection parses build.toml. Also parse package
         # recipes here to catch TOML syntax errors before source builds.
         python3 -c 'from pathlib import Path; import tomllib
 for path in sorted(Path("packages/registry").glob("*/package.toml")):
