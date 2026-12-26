@@ -53,7 +53,7 @@ describe("Node native rootfs lazy cohort", () => {
         expect(bytes).not.toBeNull();
         expect(Buffer.compare(bytes!, expected[index])).toBe(0);
       }
-      const calls = readFileSync(marker, "utf8").split("\n").filter((line) => line.includes("program-index-context-ensure"));
+      const calls = readFileSync(marker, "utf8").split("\n").filter((line) => line.includes("resolve-artifacts"));
       expect(calls).toHaveLength(1);
       await expect(host.readFileFromVfs("/bin/unused")).rejects.toThrow();
     } finally {
@@ -83,7 +83,7 @@ describe("Node native rootfs lazy cohort", () => {
       // not slowed; then run the real checker when it has been prepared.
       writeFileSync(wrapper, [
         "#!/bin/sh",
-        `case "$*" in *program-index-context-ensure*) [ -e ${quote(slow)} ] && sleep 35 ;; esac`,
+        `case "$*" in *resolve-artifacts*) [ -e ${quote(slow)} ] && sleep 35 ;; esac`,
         `exec ${quote(checker)} "$@"`,
         "",
       ].join("\n"), { mode: 0o755 });

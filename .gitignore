@@ -89,7 +89,7 @@ test-results/
 # hash of the build/toolchain trees, so a committed copy drifts against whatever
 # checkout last generated it. Like the catalog above it is derived, not tracked:
 # `xtask build-deps program-index` regenerates it (run automatically at the
-# start of every `xtask local-build`, and by build.sh / prepare-host-package.sh
+# start of every `xtask local-build`, and by build.sh
 # / build-programs.sh); the TS resolver generates it on demand from the
 # authenticated source root when a source checkout lacks it.
 /packages/registry/program-packages.json

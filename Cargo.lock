@@ -98,6 +98,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "artifact-resolver"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "wasm-artifact",
+ "wasm-posix-shared",
+ "wat",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1607,6 +1621,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2561,6 +2585,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "artifact-resolver",
  "base64",
  "bzip2",
  "flate2",

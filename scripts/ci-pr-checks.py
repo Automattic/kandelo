@@ -117,10 +117,7 @@ def select(paths):
             selected.add(("workflow", path))
         if path.startswith(".github/actions/detect-change-scope/"):
             selected.add(("scope", ""))
-        if path.startswith(("host/", "web-libs/kandelo-session/")) or path in {
-            "scripts/resolve-binary.ts", "scripts/resolve-binary.sh", "scripts/resolve-binary.bundle.mjs",
-            "scripts/build-resolve-binary-bundle.sh", "scripts/test-resolve-binary-bundle.sh",
-        }:
+        if path.startswith(("host/", "web-libs/kandelo-session/")):
             selected.add(("host", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
             selected.add(("browser-unit", ""))

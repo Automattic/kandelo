@@ -182,7 +182,8 @@ pub(crate) fn ambient_resolution_policy() -> Result<ResolvePolicy, String> {
 }
 
 /// Root directory of the package cache. `WASM_POSIX_BINARY_CACHE_ROOT` is the
-/// explicit cross-language override shared with the TypeScript resolver.
+/// explicit override, which `binaryProgramCacheRoot` in
+/// `host/src/binary-resolver.ts` honors the same way.
 /// Otherwise honors `XDG_CACHE_HOME`, then `$HOME/.cache`.
 pub fn default_cache_root() -> PathBuf {
     if let Some(explicit) = std::env::var_os("WASM_POSIX_BINARY_CACHE_ROOT") {
@@ -2164,55 +2165,15 @@ impl Registry {
     }
 }
 
-const PROGRAM_PACKAGE_INDEX_FORMAT: &str = "kandelo-program-packages-v2";
 const PROGRAM_PACKAGE_CONTEXT_ARCHES: [TargetArch; 2] = [TargetArch::Wasm32, TargetArch::Wasm64];
 
-/// Runtime-facing projection of the program-package contract.
-///
-/// `package.toml` remains the only authored source. Rust's complete manifest
-/// parser emits this deliberately small, versioned index so Node, browser
-/// tooling, shell scripts, external registry roots, and the standalone host
-/// package all consume exactly the same closure and artifact policy without
-/// growing independent TOML parsers.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageIndex {
-    pub(crate) format: &'static str,
-    pub(crate) identities: BTreeMap<String, ProgramPackageIdentity>,
-    pub(crate) packages: BTreeMap<String, ProgramPackageProjection>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageIdentity {
-    pub(crate) manifest_sha256: String,
-    pub(crate) cache_keys: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageProjection {
-    pub(crate) manifest_sha256: String,
-    pub(crate) arches: Vec<String>,
-    pub(crate) cache_keys: BTreeMap<String, String>,
-    pub(crate) dependency_closures: BTreeMap<String, Vec<ProgramDependencyIdentity>>,
-    pub(crate) members: Vec<ProgramPackageProjectionMember>,
-    /// The package's declared fictions, absent when it declares none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) fictions: Vec<ProgramFictionDeclaration>,
-}
-
-/// A declared fiction as the program package index reports it: provenance
-/// for whoever installs the package, next to the stamp each linked program
-/// carries (`kandelo.fictions`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramFictionDeclaration {
-    pub(crate) name: String,
-    pub(crate) reason: String,
-    /// `name:key=value,...` as declared, keys sorted.
-    pub(crate) selection: String,
-}
+use artifact_resolver::ProgramRegistry;
+pub(crate) use artifact_resolver::index::{
+    ForkInstrumentation, MemberKind, PROGRAM_PACKAGE_INDEX_FORMAT, ProgramDependencyIdentity,
+    ProgramFictionDeclaration, ProgramPackageIdentity, ProgramPackageIndex,
+    ProgramPackageProjection, ProgramPackageProjectionMember,
+};
+pub(crate) use artifact_resolver::receipt::ReceiptMember as MaterializedProgramMemberV1;
 
 fn program_fiction_declarations(manifest: &DepsManifest) -> Vec<ProgramFictionDeclaration> {
     manifest
@@ -2224,49 +2185,6 @@ fn program_fiction_declarations(manifest: &DepsManifest) -> Vec<ProgramFictionDe
             selection: fiction_selection_text(fiction),
         })
         .collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramDependencyIdentity {
-    pub(crate) package_name: String,
-    pub(crate) manifest_sha256: String,
-    pub(crate) cache_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProgramPackageProjectionMember {
-    pub(crate) kind: &'static str,
-    pub(crate) source_artifact: String,
-    pub(crate) mirror_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) output_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) fork_instrumentation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) original_wasm: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) guest_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) mode: Option<u32>,
-    /// `Some(true)` on a run-time file that is a library's declared side
-    /// module or its grouped variant (`[[side_modules]]`). The resolver
-    /// exempts only these from the executable-program policy: the loader
-    /// judges a side module at `dlopen`. A program's `[[runtime_files]]`
-    /// named `.wasm` stays judged as an executable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) side_module: Option<bool>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MaterializedProgramMemberV1 {
-    pub(crate) source_artifact: String,
-    pub(crate) mirror_path: String,
-    pub(crate) mode: u32,
-    pub(crate) size: u64,
-    pub(crate) sha256: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -5895,11 +5813,14 @@ fn program_package_index_for_root_once(
                 &mut mirror_paths,
             )?;
             members.push(ProgramPackageProjectionMember {
-                kind: "output",
+                kind: MemberKind::Output,
                 source_artifact: output.wasm.clone(),
                 mirror_path,
                 output_name: Some(output.name.clone()),
-                fork_instrumentation: Some(output.fork_instrumentation.as_str().to_string()),
+                fork_instrumentation: Some(match output.fork_instrumentation {
+                    ForkInstrumentationPolicy::Auto => ForkInstrumentation::Auto,
+                    ForkInstrumentationPolicy::Disabled => ForkInstrumentation::Disabled,
+                }),
                 original_wasm: output.original_wasm.clone(),
                 guest_path: None,
                 mode: None,
@@ -5920,7 +5841,7 @@ fn program_package_index_for_root_once(
                 &mut mirror_paths,
             )?;
             members.push(ProgramPackageProjectionMember {
-                kind: "runtime-file",
+                kind: MemberKind::RuntimeFile,
                 source_artifact: runtime_file.artifact.clone(),
                 mirror_path,
                 output_name: None,
@@ -6003,7 +5924,7 @@ fn program_package_index_for_root_once(
     }
 
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -6175,7 +6096,7 @@ pub(crate) fn source_only_program_package_index_for_nodes(
         );
     }
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -6201,11 +6122,14 @@ fn program_projection_members(
             &mut mirror_paths,
         )?;
         members.push(ProgramPackageProjectionMember {
-            kind: "output",
+            kind: MemberKind::Output,
             source_artifact: output.wasm.clone(),
             mirror_path,
             output_name: Some(output.name.clone()),
-            fork_instrumentation: Some(output.fork_instrumentation.as_str().to_string()),
+            fork_instrumentation: Some(match output.fork_instrumentation {
+                    ForkInstrumentationPolicy::Auto => ForkInstrumentation::Auto,
+                    ForkInstrumentationPolicy::Disabled => ForkInstrumentation::Disabled,
+                }),
             original_wasm: output.original_wasm.clone(),
             guest_path: None,
             mode: None,
@@ -6226,7 +6150,7 @@ fn program_projection_members(
             &mut mirror_paths,
         )?;
         members.push(ProgramPackageProjectionMember {
-            kind: "runtime-file",
+            kind: MemberKind::RuntimeFile,
             source_artifact: runtime_file.artifact.clone(),
             mirror_path,
             output_name: None,
@@ -6335,7 +6259,11 @@ fn insert_projection_identity(
 }
 
 fn serialize_program_package_index(root: &Path, registry: &Registry) -> Result<String, String> {
-    let mut json = serde_json::to_string_pretty(&program_package_index_for_root(root, registry)?)
+    program_package_index_json(&program_package_index_for_root(root, registry)?)
+}
+
+fn program_package_index_json(index: &ProgramPackageIndex) -> Result<String, String> {
+    let mut json = serde_json::to_string_pretty(index)
         .map_err(|e| format!("serialize program package index: {e}"))?;
     json.push('\n');
     Ok(json)
@@ -6438,7 +6366,7 @@ where
     before_lock();
 
     // All xtask index publishers (vitest global setup, every vitest worker's
-    // context ensure, build-programs.sh, prepare-host-package.sh, and
+    // context ensure, build-programs.sh, and
     // local-build/bootstrap) coordinate through one durable lock inode. Take
     // it BEFORE snapshotting the target: the snapshot is the compare half of
     // a compare-and-swap, so a snapshot taken outside the lock goes stale the
@@ -6900,10 +6828,12 @@ fn check_program_package_indexes_in_context(
 /// registry context beginning at that root, exactly as the check variant
 /// validates. Writes only when the freshly serialized projection differs from
 /// what is on disk, so an already-current index is left untouched (no mtime
-/// churn that would disturb source-build content caches).
+/// churn that would disturb source-build content caches). Returns the indexes,
+/// first registry first.
 pub(crate) fn ensure_program_package_indexes_in_context(
     registry: &Registry,
-) -> Result<(), String> {
+) -> Result<ProgramRegistry, String> {
+    let mut indexes = ProgramRegistry::default();
     for (root_index, root) in registry.roots.iter().enumerate() {
         let root_metadata = match std::fs::metadata(root) {
             Ok(metadata) => metadata,
@@ -6926,13 +6856,15 @@ pub(crate) fn ensure_program_package_indexes_in_context(
         let suffix_registry = Registry {
             roots: registry.roots[root_index..].to_vec(),
         };
-        let expected = serialize_program_package_index(root, &suffix_registry)?;
+        let projection = program_package_index_for_root(root, &suffix_registry)?;
+        let expected = program_package_index_json(&projection)?;
         let current = std::fs::read_to_string(&index).ok();
         if current.as_deref() != Some(expected.as_str()) {
             cmd_program_package_index(root, &index, &suffix_registry)?;
         }
+        indexes.roots.push((root.clone(), projection));
     }
-    Ok(())
+    Ok(indexes)
 }
 
 fn parse_selected_program_package_names(value: &str) -> Result<Vec<String>, String> {
@@ -7003,7 +6935,7 @@ fn selected_program_package_index_for_root(
         identities.insert(package_name, identity.clone());
     }
     Ok(ProgramPackageIndex {
-        format: PROGRAM_PACKAGE_INDEX_FORMAT,
+        format: PROGRAM_PACKAGE_INDEX_FORMAT.to_string(),
         identities,
         packages,
     })
@@ -9659,7 +9591,7 @@ pub struct ResolveOpts<'a> {
     /// Hermetic SourceOnlyV1 output tree (the local-build engine's
     /// `--output-root`). When `Some`, source-build children receive it as
     /// `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT`, so a recipe that boots the
-    /// kernel host (`host/src/binary-resolver.ts` demands that variable
+    /// kernel host (artifact lookup demands that variable
     /// whenever the policy env is set) works under the env-scrubbed
     /// `dev-shell.sh` entry. `None` leaves the child's ambient value
     /// untouched (standalone `build-deps resolve` callers export it
@@ -18364,7 +18296,7 @@ const KANDELO_CHECKOUT_MARKERS: &[&str] = &[
     "scripts/dev-shell.sh",
 ];
 
-fn validate_source_repo_root(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn validate_source_repo_root(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!(
             "--source-repo-root must be an absolute path: {}",
@@ -18581,7 +18513,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             if target.is_some() || extra.is_some() {
                 return Err("build-deps program-index-context-ensure: takes no arguments".into());
             }
-            ensure_program_package_indexes_in_context(&registry)
+            ensure_program_package_indexes_in_context(&registry).map(|_| ())
         }
         "program-index-selected" => {
             let selected = target.ok_or_else(|| {
@@ -19432,11 +19364,9 @@ fn cmd_install_local_artifact(
 }
 
 /// The higher-priority resolver tier that lives inside a `--binaries-dir`
-/// root. `host/src/binary-resolver.ts`'s `binaryCandidateTiers` orders
-/// `local-binaries/source-only-v1` **before** ambient `local-binaries`, so a
-/// file staged here shadows the same relative path installed by
-/// `install-local-artifact`.
-const SOURCE_ONLY_TIER_DIR: &str = "source-only-v1";
+/// root. The resolver tries it before the rest of `local-binaries`, so a file
+/// staged here shadows the same path installed by `install-local-artifact`.
+use artifact_resolver::SOURCE_ONLY_TREE as SOURCE_ONLY_TIER_DIR;
 
 /// Where `install-local-artifact` publishes `declared`, relative to the
 /// `--binaries-dir` root. Pure, so the tier-shadow check and the publisher
@@ -19458,7 +19388,7 @@ fn local_artifact_mirror_rel(
 /// tier holding different bytes for the same path.
 ///
 /// WHY: the resolver tries `local-binaries/source-only-v1/` before ambient
-/// `local-binaries/` (`binaryCandidateTiers` in `host/src/binary-resolver.ts`).
+/// `local-binaries/` (`crates/artifact-resolver`).
 /// `./run.sh rebuild kernel` refreshes the first; this command refreshes the
 /// second. Running only this one therefore refreshes the copy the guest tests
 /// do NOT read, and they keep executing the previous kernel while the command
@@ -19527,7 +19457,7 @@ fn report_higher_priority_tier_shadow(
          installed (lower priority):  {}\n  \
          still shadows it (higher):   {}\n\
          The resolver tries `{}` before ambient `local-binaries` \
-         (`binaryCandidateTiers` in host/src/binary-resolver.ts), so every consumer \
+         (crates/artifact-resolver), so every consumer \
          keeps resolving the older artifact.\n\
          Refresh the higher tier through the build engine that owns it -- \
          `./run.sh rebuild {}` (or `cargo xtask bootstrap {}`) -- then run \
@@ -21963,7 +21893,7 @@ fn cleanup_reserved_local_stage(
 ///
 /// This is the single source of truth for the symlink layout. Browser
 /// demos hardcode these paths (see `apps/browser-demos/vite.config.ts`
-/// and `host/src/binary-resolver.ts`), so the layout MUST NOT change
+/// and `crates/artifact-resolver`), so the layout MUST NOT change
 /// here without coordinating with the consumer-side import paths.
 ///
 /// Targets are absolute paths into the resolver cache. Any package with more
@@ -39624,7 +39554,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             canonical_program_members(&manifest, &canonical, TEST_ARCH, &"0".repeat(64)).unwrap()
         );
         let index_members = program_projection_members(&manifest).unwrap();
-        assert!(index_members.iter().all(|member| member.kind == "runtime-file"
+        assert!(index_members.iter().all(|member| member.kind == MemberKind::RuntimeFile
             && member.guest_path.as_deref() == Some("/usr/lib/libudev.so.1")));
         // A receipt written before libraries projected their side modules
         // lists none: a cached node with it is not clean, so it runs and

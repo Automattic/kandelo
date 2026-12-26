@@ -5,9 +5,6 @@ inputs = [
   "cargo:xtask",
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
   "host/src/binary-resolver.ts",
-  "host/src/native-artifact-identity.ts",
-  "host/src/vfs/vfs-asset-group-reference.ts",
-  "host/src/constants.ts",
   # The canonical rootfs builder, run here in eager mode: the same inputs
   # packages/registry/rootfs/build.toml declares.
   "scripts/build-rootfs.sh",
@@ -16,11 +13,7 @@ inputs = [
   "package-lock.json",
   "rootfs.kandelo-manifest",
   "images/rootfs",
-  "host/src/generated/abi.ts",
   "cargo:runtime-core",
-  "host/src/generated/program-extensions.ts",
-  "host/src/program-extensions.ts",
-  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

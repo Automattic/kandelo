@@ -32,7 +32,7 @@ describe("Node lazy asset resolver ownership", () => {
     const resolver = new NodeLazyAssetResolver([url]);
     try {
       expect(await resolver.resolve(url)).toBe(expected);
-      expect(readFileSync(marker, "utf8")).toContain("program-index-context-ensure");
+      expect(readFileSync(marker, "utf8")).toContain("resolve-artifacts");
     } finally {
       await resolver.close();
       freshness?.mockRestore();

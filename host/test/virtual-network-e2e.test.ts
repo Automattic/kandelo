@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as net from "node:net";
-import { resolveBinary, tryResolveBinary, withProgramIndexFreshness } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../src/binary-resolver";
 import { LocalVirtualNetwork } from "../src/networking/virtual-network";
 import { NodePlatformIO } from "../src/platform/node";
 import type { PlatformIO } from "../src/types";
@@ -17,15 +17,14 @@ import { runCentralizedProgram, type RunProgramOptions } from "./centralized-tes
 vi.setConfig({ testTimeout: 30_000 });
 
 // Select all runtime inputs once, before any of the two-guest socket budgets start.
-const { kernelWasmBytes, udpServerPath, udpClientPath, tcpServerPath, tcpClientPath, ncPath } =
-  withProgramIndexFreshness(() => ({
-    kernelWasmBytes: readFileSync(resolveBinary("kernel.wasm")),
-    udpServerPath: tryResolveBinary("programs/virtual-udp-echo-server.wasm"),
-    udpClientPath: tryResolveBinary("programs/virtual-udp-echo-client.wasm"),
-    tcpServerPath: tryResolveBinary("programs/virtual-tcp-echo-server.wasm"),
-    tcpClientPath: tryResolveBinary("programs/virtual-tcp-echo-client.wasm"),
-    ncPath: tryResolveBinary("programs/netcat/nc.wasm"),
-  }));
+const kernelWasmBytes = readFileSync(resolveBinary("kernel.wasm"));
+const [udpServerPath, udpClientPath, tcpServerPath, tcpClientPath, ncPath] = tryResolveBinaries([
+  "programs/virtual-udp-echo-server.wasm",
+  "programs/virtual-udp-echo-client.wasm",
+  "programs/virtual-tcp-echo-server.wasm",
+  "programs/virtual-tcp-echo-client.wasm",
+  "programs/netcat/nc.wasm",
+]);
 
 function runNetworkProgram(options: RunProgramOptions): ReturnType<typeof runCentralizedProgram> {
   return runCentralizedProgram({ ...options, kernelWasmBytes });

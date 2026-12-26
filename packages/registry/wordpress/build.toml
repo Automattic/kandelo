@@ -21,7 +21,6 @@ inputs = [
   "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
 
-  "host/src/native-artifact-identity.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
   "web-libs/kandelo-session/src/machine-display.ts",

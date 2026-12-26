@@ -23,6 +23,9 @@ use crate::local_build_executor::{
 };
 use crate::pkg_manifest::{BuildToml, DepsManifest, ManifestKind, SourceProvider, TargetArch};
 use crate::shell_optional::OptionalPackageFlags;
+use artifact_resolver::receipt::{
+    MEMBER_LIMIT, RECEIPT_FORMAT, RECEIPT_LIMIT, ReceiptNode, ReceiptNodeIdentity, SourceOnlyReceipt,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,10 +51,6 @@ const SOURCE_ONLY_OUTPUT_REL: &str = "local-binaries/source-only-v1";
 const MAX_SET_BYTES: usize = 1024 * 1024;
 const MAX_GRAPH_MANIFEST_BYTES: usize = 1024 * 1024;
 const GRAPH_AUTHORITY_DOMAIN: &[u8] = b"kandelo-local-build-graph-authority-v1\0";
-const SOURCE_ONLY_PROGRAM_PROJECTION_FORMAT: &str =
-    "kandelo-source-only-program-projection-v1";
-const SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT: usize = 16 * 1024 * 1024;
-const SOURCE_ONLY_PROGRAM_MEMBER_LIMIT: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,33 +215,6 @@ pub(crate) struct NodeExecutionResultV1 {
     pub(crate) result: NodeRunResultV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) package_receipt: Option<PackageNodeReceiptV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramProjectionV1 {
-    format: &'static str,
-    projection: ProgramPackageIndex,
-    graph_authority_sha256: String,
-    nodes: Vec<SourceOnlyProgramNodeV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramNodeV1 {
-    node: SourceOnlyProgramNodeIdentityV1,
-    manifest_sha256: String,
-    cache_key_sha256: String,
-    cache_receipt_sha256: String,
-    members: Vec<MaterializedProgramMemberV1>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SourceOnlyProgramNodeIdentityV1 {
-    kind: &'static str,
-    name: String,
-    target_arch: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1040,9 +1012,8 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
 
 /// `xtask verify-fresh` — a pre-test freshness check, not a divergence guard.
 /// Stage 2 converged Node and browser binary resolution onto the one
-/// hermetic tier `local-binaries/source-only-v1/` (see `binaryCandidateTiers`
-/// in `host/src/binary-resolver.ts`), so there is exactly one kernel copy to
-/// go stale, not two copies that could diverge from each other. This closes
+/// hermetic tier `local-binaries/source-only-v1/` (see
+/// `crates/artifact-resolver`), so there is exactly one kernel copy to go stale, not two copies that could diverge from each other. This closes
 /// the documented hazard that Vitest/conformance can silently exercise a
 /// kernel built before the last source change
 /// (`docs/plans/2026-08-25-rust-first-runtime-design.md`): `./run.sh test`
@@ -1068,8 +1039,7 @@ pub(crate) fn run_verify_fresh(args: Vec<String>) -> Result<(), String> {
 /// `local-binaries/source-only-v1/` that carries an `__abi_version` export
 /// (`crates/kernel/src/wasm_api.rs`'s `__abi_version() -> u32`). That is the
 /// literal filename the local-build engine writes and the resolver's
-/// `source-only-v1` tier requests (`candidatesFor` in `binary-resolver.ts`
-/// resolves the raw `kernel.wasm` relPath, unadjusted) — `kandelo-kernel.wasm`
+/// `source-only-v1` tier is asked for — `kandelo-kernel.wasm`
 /// was the old `build.sh`-era name in the ambient `local-binaries/` tier,
 /// which Stage 1 stopped producing. The other artifacts the tier's
 /// default-policy priority now covers — everything under `programs/` — are
@@ -2335,7 +2305,7 @@ fn generate_vfs_product_catalog(repo: &Path) -> Result<(), String> {
 /// is derived from. `ensure_*` writes only when the projection has drifted, so
 /// an already-current index is left untouched.
 fn generate_program_package_index(repo: &Path) -> Result<(), String> {
-    crate::build_deps::ensure_program_package_indexes_in_context(&fixed_registry(repo))
+    crate::build_deps::ensure_program_package_indexes_in_context(&fixed_registry(repo)).map(|_| ())
 }
 
 /// Whether the on-disk source-only program projection authority already records
@@ -3738,6 +3708,17 @@ pub(crate) const CORESIDENT_SIDE_MODULES: &[CoresidentSideModule] = &[Coresident
                           workspace dependencies",
 }];
 
+/// The files the resolver may serve from the tree's root for these modules.
+pub(crate) fn standalone_modules() -> Vec<artifact_resolver::receipt::StandaloneModule> {
+    CORESIDENT_SIDE_MODULES
+        .iter()
+        .map(|module| artifact_resolver::receipt::StandaloneModule {
+            name: module.node_name.to_string(),
+            artifacts: module.artifacts.iter().map(|(file, _, _)| file.to_string()).collect(),
+        })
+        .collect()
+}
+
 /// Whether a projection node name belongs to a co-resident side module rather
 /// than a registry package. Those nodes are not package-graph members: they
 /// carry no package receipt and are re-derived by every finalization, so the
@@ -3849,7 +3830,7 @@ fn coresident_side_module_projection(
 fn coresident_side_module_nodes(
     module: &CoresidentSideModule,
     projection: &CoresidentSideModuleProjection,
-) -> Vec<SourceOnlyProgramNodeV1> {
+) -> Vec<ReceiptNode> {
     let mut by_arch: BTreeMap<&str, Vec<MaterializedProgramMemberV1>> = BTreeMap::new();
     for member in &projection.members {
         let target_arch = module
@@ -3878,9 +3859,9 @@ fn coresident_side_module_nodes(
                 receipt.update((member.mode as u64).to_le_bytes());
             }
             let cache_receipt_sha256 = crate::util::hex(&receipt.finalize());
-            SourceOnlyProgramNodeV1 {
-                node: SourceOnlyProgramNodeIdentityV1 {
-                    kind: "package",
+            ReceiptNode {
+                node: ReceiptNodeIdentity {
+                    kind: "package".to_string(),
                     name: module.node_name.to_string(),
                     target_arch: target_arch.to_string(),
                 },
@@ -3909,7 +3890,7 @@ fn coresident_side_module_projections(
 /// receipt validation is untouched. Shared by the whole-graph and the partial
 /// finalizers, so both describe the same side modules.
 fn append_coresident_side_module_nodes(
-    authority: &mut SourceOnlyProgramProjectionV1,
+    authority: &mut SourceOnlyReceipt,
     projections: &[(&'static CoresidentSideModule, CoresidentSideModuleProjection)],
 ) -> Result<(), String> {
     for (module, projection) in projections {
@@ -6429,7 +6410,7 @@ fn source_only_program_projection_candidate(
     graph_authority_sha256: &str,
     receipts: &BTreeMap<PlanNodeV1, PackageNodeReceiptV1>,
     root_mirror_nodes: &BTreeSet<PlanNodeV1>,
-) -> Result<SourceOnlyProgramProjectionV1, String> {
+) -> Result<SourceOnlyReceipt, String> {
     require_lowercase_sha256(graph_authority_sha256, "graph authority")?;
     if projection.format != "kandelo-program-packages-v2" {
         return Err(format!(
@@ -6543,7 +6524,7 @@ fn source_only_program_projection_candidate(
             let mut receipt_members = BTreeMap::new();
             for member in &sorted_members {
                 require_lowercase_sha256(&member.sha256, "materialized member digest")?;
-                if member.size > SOURCE_ONLY_PROGRAM_MEMBER_LIMIT {
+                if member.size > MEMBER_LIMIT {
                     return Err(format!(
                         "source-only program {name:?}/{target_arch} exceeds the 512 MiB member limit at {:?}",
                         member.mirror_path
@@ -6585,9 +6566,9 @@ fn source_only_program_projection_candidate(
                 }
             }
 
-            nodes.push(SourceOnlyProgramNodeV1 {
-                node: SourceOnlyProgramNodeIdentityV1 {
-                    kind: "package",
+            nodes.push(ReceiptNode {
+                node: ReceiptNodeIdentity {
+                    kind: "package".to_string(),
                     name: name.clone(),
                     target_arch: target_arch.clone(),
                 },
@@ -6667,7 +6648,7 @@ fn source_only_program_projection_candidate(
                 "source-only root-mirror source artifact",
             )?;
             require_lowercase_sha256(&member.sha256, "root-mirror materialized digest")?;
-            if member.size > SOURCE_ONLY_PROGRAM_MEMBER_LIMIT {
+            if member.size > MEMBER_LIMIT {
                 return Err(format!(
                     "source-only root-mirror package {name:?}/{target_arch} exceeds the 512 MiB member limit at {:?}",
                     member.mirror_path
@@ -6679,9 +6660,9 @@ fn source_only_program_projection_candidate(
                 ));
             }
         }
-        nodes.push(SourceOnlyProgramNodeV1 {
-            node: SourceOnlyProgramNodeIdentityV1 {
-                kind: "package",
+        nodes.push(ReceiptNode {
+            node: ReceiptNodeIdentity {
+                kind: "package".to_string(),
                 name: name.clone(),
                 target_arch: target_arch.clone(),
             },
@@ -6698,8 +6679,8 @@ fn source_only_program_projection_candidate(
         ))
     });
 
-    Ok(SourceOnlyProgramProjectionV1 {
-        format: SOURCE_ONLY_PROGRAM_PROJECTION_FORMAT,
+    Ok(SourceOnlyReceipt {
+        format: RECEIPT_FORMAT.to_string(),
         projection,
         graph_authority_sha256: graph_authority_sha256.to_string(),
         nodes,
@@ -6707,16 +6688,16 @@ fn source_only_program_projection_candidate(
 }
 
 fn source_only_program_projection_bytes(
-    authority: &SourceOnlyProgramProjectionV1,
+    authority: &SourceOnlyReceipt,
 ) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec_pretty(authority)
         .map_err(|error| format!("serialize source-only program projection authority: {error}"))?;
     bytes.push(b'\n');
-    if bytes.len() > SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT {
+    if bytes.len() as u64 > RECEIPT_LIMIT {
         return Err(format!(
             "source-only program projection authority is {} bytes, exceeding the {}-byte limit",
             bytes.len(),
-            SOURCE_ONLY_PROGRAM_PROJECTION_LIMIT,
+            RECEIPT_LIMIT,
         ));
     }
     Ok(bytes)
@@ -9955,7 +9936,7 @@ materialization = "lazy"
         let cache_receipt_sha256 = "44".repeat(32);
         let member_sha256 = "55".repeat(32);
         let projection = ProgramPackageIndex {
-            format: "kandelo-program-packages-v2",
+            format: "kandelo-program-packages-v2".to_string(),
             identities: BTreeMap::from([
                 (
                     "app".to_string(),
@@ -9996,11 +9977,11 @@ materialization = "lazy"
                         }],
                     )]),
                     members: vec![ProgramPackageProjectionMember {
-                        kind: "output",
+                        kind: crate::build_deps::MemberKind::Output,
                         source_artifact: "app.wasm".to_string(),
                         mirror_path: "app.wasm".to_string(),
                         output_name: Some("app".to_string()),
-                        fork_instrumentation: Some("auto".to_string()),
+                        fork_instrumentation: Some(crate::build_deps::ForkInstrumentation::Auto),
                         original_wasm: None,
                         guest_path: None,
                         mode: None,
@@ -10227,7 +10208,7 @@ materialization = "lazy"
 
         let mut oversized_receipt = receipt.clone();
         oversized_receipt.materialized_members[0].size =
-            SOURCE_ONLY_PROGRAM_MEMBER_LIMIT + 1;
+            MEMBER_LIMIT + 1;
         let error = source_only_program_projection_candidate(
             authority.projection.clone(),
             &"66".repeat(32),
@@ -10242,7 +10223,7 @@ materialization = "lazy"
 
         let mut oversized_kernel_receipt = kernel_receipt.clone();
         oversized_kernel_receipt.materialized_members[0].size =
-            SOURCE_ONLY_PROGRAM_MEMBER_LIMIT + 1;
+            MEMBER_LIMIT + 1;
         let error = source_only_program_projection_candidate(
             authority.projection.clone(),
             &"66".repeat(32),

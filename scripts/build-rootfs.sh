@@ -212,11 +212,8 @@ rootfs_input_hash() {
         crates/runtime-core/Cargo.toml \
         crates/runtime-core/src \
         crates/shared/src \
-        host/src/vfs/zip.ts \
-        host/src/vfs/vfs-asset-group-reference.ts \
+        crates/artifact-resolver \
         host/src/binary-resolver.ts \
-        host/src/native-artifact-identity.ts \
-        host/src/constants.ts \
         scripts/build-rootfs.sh \
         scripts/resolve-rootfs-package-sources.mjs \
         scripts/build-step-input-hash.sh \

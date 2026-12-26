@@ -89,8 +89,6 @@ const excludedDirectories = new Set([
 
 const excludedFiles = new Set([
   "packages/registry/program-packages.json",
-  "scripts/resolve-binary.bundle.LICENSES.txt",
-  "scripts/resolve-binary.bundle.mjs",
 ]);
 
 const ignoredSourcePaths = gitIgnoredPaths(repoRoot);

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build user programs (programs/*.c) into local-binaries/programs/.
-# The resolver (host/src/binary-resolver.ts) prefers local-binaries/
+# The resolver (crates/artifact-resolver) prefers local-binaries/
 # over binaries/, so locally-built binaries automatically override
 # whatever the fetcher placed under `binaries/`.
 # Compiles and links through this checkout's SDK drivers (sdk/bin/), the

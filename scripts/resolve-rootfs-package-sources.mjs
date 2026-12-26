@@ -2,15 +2,9 @@
 // Find the file that serves each rootfs package output, and its retained
 // original, for `xtask vfs-image prepare-rootfs --sources`.
 //
-// WHY TypeScript: the answers come from the repository's binary resolver
-// (host/src/binary-resolver.ts), which is still TypeScript because the Node
-// host and the npm package run it. The image's recorded digests must describe
-// the bytes the hosts later serve, so this asks that same resolver instead of
-// keeping a second lookup. Everything else -- reading the package list,
-// digesting outputs, checking originals against the programs that reference
-// them, writing manifest lines, building the image -- is Rust. Removal
-// condition: the resolver is ported to Rust and prepare-rootfs calls it
-// directly (local plan, campaign R).
+// WHY not Rust: this was written when the binary resolver was TypeScript. The
+// resolver is now crates/artifact-resolver, which prepare-rootfs can call
+// itself; this script goes when it does.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -203,8 +197,7 @@ async function findOriginals(outputs, { binariesDir, resolverMode }) {
   }
   const inputs = [];
   for (const output of candidates) {
-    const key = `WASM_POSIX_DEP_${output.package.replaceAll("-", "_").toUpperCase()}_DIR`;
-    const original = resolveProgramOriginalWasmArtifact(output.binary, output.package, output.path, process.env[key]);
+    const original = resolveProgramOriginalWasmArtifact(output.binary, output.package, output.path);
     if (original === null) continue;
     const program = readFileSync(output.path);
     inputs.push({

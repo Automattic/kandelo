@@ -20,7 +20,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { resolveBinary, withProgramIndexFreshness } from "../../../../host/src/binary-resolver";
+import { resolveBinaries } from "../../../../host/src/binary-resolver";
 
 function parseArgs(args: string[]) {
   const result: {
@@ -76,11 +76,9 @@ function parseArgs(args: string[]) {
 }
 
 async function runNginx(opts: ReturnType<typeof parseArgs>) {
-  const { nginxBytes, kernelBytes, rootfsImage } = withProgramIndexFreshness(() => ({
-    nginxBytes: readFileSync(resolveBinary("programs/nginx.wasm")),
-    kernelBytes: readFileSync(resolveBinary("kernel.wasm")),
-    rootfsImage: readFileSync(resolveBinary("programs/rootfs.kandelo-disk")),
-  }));
+  const [nginxBytes, kernelBytes, rootfsImage] = resolveBinaries([
+    "programs/nginx.wasm", "kernel.wasm", "programs/rootfs.kandelo-disk",
+  ]).map((path) => readFileSync(path));
   const prefix = resolve(opts.prefix || process.cwd());
   const launchesServer = !opts.version && !opts.test && !opts.testDump;
   const config = launchesServer ? readFileSync(resolve(prefix, opts.config), "utf8") : "";

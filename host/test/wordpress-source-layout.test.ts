@@ -18,7 +18,7 @@ import {
   resolveWordPressSqlitePluginSource,
 } from "../../images/vfs/scripts/wordpress-source-layout";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { prepareProgramIndexChecker } from "../src/binary-resolver";
+import { prepareXtask } from "../src/binary-resolver";
 
 const O_RDONLY = 0;
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -45,7 +45,7 @@ function buildSourceSection(
     const empty = join(scratch, "empty");
     mkdirSync(empty);
     const output = join(scratch, "source.kandelo-disk");
-    const result = spawnSync(prepareProgramIndexChecker(repoRoot), [
+    const result = spawnSync(prepareXtask(repoRoot), [
       "vfs-image", "build", `${WORDPRESS_SOURCE_MANIFEST}#${section}`, empty,
       "--standalone-product", "--artifact", `${artifact}=${root}`, "-o", output,
     ], { encoding: "utf8" });

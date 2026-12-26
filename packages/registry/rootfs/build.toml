@@ -4,19 +4,12 @@ inputs = [
   "scripts/build-rootfs.sh",
   "scripts/resolve-rootfs-package-sources.mjs",
   "host/src/binary-resolver.ts",
-  "host/src/native-artifact-identity.ts",
-  "host/src/constants.ts",
-  "host/src/vfs/vfs-asset-group-reference.ts",
   "package.json",
   "package-lock.json",
   "rootfs.kandelo-manifest",
   "images/rootfs",
   "cargo:xtask",
-  "host/src/generated/abi.ts",
   "cargo:runtime-core",
-  "host/src/generated/program-extensions.ts",
-  "host/src/program-extensions.ts",
-  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

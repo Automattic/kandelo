@@ -214,17 +214,8 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
  * has not been built. Never throws for "not built" — a fresh worktree has
  * zero `.kandelo-disk` files and this check must skip cleanly there, not fail.
  *
- * `sourceOnlyBinaryRoot() !== null` mirrors exactly how the rest of the
- * platform decides which artifact tier is live
- * (host/src/binary-resolver.ts's `sourceOnlyPolicyEnabled`,
- * apps/browser-demos/source-only-vite-assets.ts): when the dev-shell's
- * source-only-v1 policy is active, `local-binaries/source-only-v1/` is the
- * one tier that matters and `snapshotSourceOnlyBinary` is the reviewed API
- * for reading out of it — `tryResolveBinary` deliberately REJECTS that tier
- * ("a mutable source-checkout wasm tree is not an installed package
- * identity"), so calling it here instead would misreport every locally
- * built image as absent. Outside that policy, `tryResolveBinary` is the
- * ordinary installed-package/fetched-binary resolver.
+ * Under the source-only policy, `snapshotSourceOnlyBinary` also checks the
+ * bytes it returns against the build's receipt.
  */
 function readBuiltArtifactBytes(artifactRelPath: string): Uint8Array | null {
   if (sourceOnlyBinaryRoot() !== null) {

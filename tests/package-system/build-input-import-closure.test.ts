@@ -46,10 +46,10 @@ describe("package build input import closure", () => {
     for (const packageName of packages) {
       expect(declaredInputs(packageName), packageName).toContain("cargo:xtask");
     }
-    // Builders that run TypeScript key the generated copy as well. The
-    // Rust-only assemblers build and audit with xtask alone; the rootfs
-    // builders still run the TypeScript binary resolver.
-    const rustOnly = ["kandelo-sdk", "mariadb-test", "mariadb-vfs"];
+    // Builders that run host TypeScript key the generated copy as well. The
+    // others build and audit with xtask; the two rootfs builders run only the
+    // TypeScript client of the binary resolver, which holds no ABI facts.
+    const rustOnly = ["kandelo-build-image", "kandelo-sdk", "mariadb-test", "mariadb-vfs", "rootfs"];
     expect(packagesAffectedBy("host/src/generated/abi.ts")).toEqual(
       packages.filter((name) => !rustOnly.includes(name)),
     );
@@ -57,8 +57,7 @@ describe("package build input import closure", () => {
     // key it.
     expect(
       packagesAffectedBy("images/vfs/lib/kandelo-image-fs.ts"),
-    ).toEqual(packages.filter((name) =>
-      ![...rustOnly, "kandelo-build-image", "rootfs"].includes(name)));
+    ).toEqual(packages.filter((name) => !rustOnly.includes(name)));
 
     expect(
       packagesAffectedBy(
