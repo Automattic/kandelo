@@ -1199,6 +1199,60 @@ fn cxx_executable_links_get_the_cxx_library_between_the_callers_inputs_and_libc(
     assert!(lcxxabi < position(&args, "/tmp/sysroot/lib/libc.a"));
 }
 
+/// A shared library that imports `symbol` and needs the libraries `needed`.
+fn shared_library(dir: &std::path::Path, file: &str, symbol: &str, needed: &[&str]) -> String {
+    let name = |text: &str| [&[text.len() as u8], text.as_bytes()].concat();
+    let mut list = vec![needed.len() as u8];
+    for library in needed {
+        list.extend(name(library));
+    }
+    let mut dylink = name("dylink.0");
+    dylink.extend([2, list.len() as u8]);
+    dylink.extend(list);
+    let mut imports = vec![1];
+    imports.extend(name("env"));
+    imports.extend(name(symbol));
+    imports.extend([0, 0]);
+    let mut module = b"\0asm\x01\0\0\0".to_vec();
+    for (id, body) in [(0, dylink), (1, vec![1, 0x60, 0, 0]), (2, imports)] {
+        module.extend([id, body.len() as u8]);
+        module.extend(body);
+    }
+    let path = dir.join(file);
+    std::fs::write(&path, module).unwrap();
+    path.to_str().unwrap().into()
+}
+
+/// On macOS, Linux and the BSDs a C++ shared library names its runtime, so a
+/// C program links with the library alone.
+#[test]
+fn a_c_program_that_links_a_cxx_shared_library_gets_the_cxx_runtime() {
+    let dir = TempDir::new("kandelo-cc-cxx-library-").unwrap();
+    let search = format!("-L{}", dir.path().display());
+    let cxx = shared_library(dir.path(), "libcxx-user.so", "_ZSt9terminatev", &[]);
+    let through = shared_library(dir.path(), "libthrough.so", "puts", &["libcxx-user.so"]);
+    let plain = shared_library(dir.path(), "libplain.so", "puts", &["libmissing.so"]);
+    for link in [
+        &["main.o", &cxx, "-o", "app"][..],
+        &["main.o", &search, "-lcxx-user", "-o", "app"][..],
+        &["main.o", "-L", dir.path().to_str().unwrap(), "-l", "cxx-user", "-o", "app"][..],
+        &["main.o", &through, "-o", "app"][..],
+    ] {
+        let args = build(link);
+        assert!(position(&args, "-lc++") < position(&args, "-lc++abi"), "{link:?}");
+        assert!(has(&args, "/tmp/glue/cxxrt_entry.cpp"), "{link:?}");
+    }
+    for link in [
+        &["main.o", &plain, "-o", "app"][..],
+        &["main.o", &search, "-lplain", "-labsent", "-o", "app"][..],
+        &["main.o", &cxx, "-nostdlib++", "-o", "app"][..],
+    ] {
+        let args = build(link);
+        assert!(!has(&args, "-lc++"), "{link:?}");
+        assert!(!has(&args, "/tmp/glue/cxxrt_entry.cpp"), "{link:?}");
+    }
+}
+
 #[test]
 fn cxx_library_is_not_added_to_c_links_side_modules_or_opted_out_links() {
     assert!(!has(&build(&["main.c", "-o", "app.wasm"]), "-lc++"));

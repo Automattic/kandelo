@@ -464,7 +464,9 @@ main: error while loading shared libraries: symbol not found: greet
 **C++ libraries** take the C++ runtime from the program, so exceptions,
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline
 variable that several modules define is one object. Link C++ programs with
-`wasm32posix-c++` as usual. A C program that uses a C++ library adds
+`wasm32posix-c++` as usual. A C program that links with a C++ library gets
+the runtime too, as it does on macOS, Linux and the BSDs, where the library
+names it. A C program that opens one only with `dlopen` must add
 `-lc++ -lc++abi`. One limit remains: a C++ library that is opened with `dlopen`
 and shares template types with its own dependency has its own copy of them.
 
@@ -1231,8 +1233,9 @@ When linking an executable (not compile-only), the SDK adds:
   the libatomic calls for atomic objects wider than 8 bytes or not naturally
   aligned, which use address-hashed locks shared by a process's threads
 - `libc/glue/cxxrt_entry.cpp` — the C++ runtime's entries (see "C++
-  exceptions"), when the link includes libc++abi: the C++ driver adds it, or
-  the caller names `-lc++abi` or `libc++abi.a`
+  exceptions"), when the link includes libc++abi: the C++ driver adds it, a
+  C++ shared library needs it, or the caller names `-lc++abi` or
+  `libc++abi.a`
 - `sysroot/lib/crt1.o` — C runtime startup
 - `libc/glue/dlopen.c` — the dynamic loader, a lazy member a program gets
   when it calls `dlopen`, `dlsym`, `dlclose` or `dlerror`
