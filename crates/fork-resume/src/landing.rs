@@ -11,7 +11,10 @@
 //!
 //! A call can also have a marker right before it, `i32.const k; local.set l`,
 //! which notes for a later capture that the frame is in call `k`. It is part
-//! of the sequence, so it moves the landing of a call without operands.
+//! of the sequence, so it moves the landing of a call without operands. A
+//! program can store a constant there itself, where the instrumenter wrote no
+//! marker. The landing moves then too: storing the constant again changes
+//! nothing.
 //!
 //! The instrumenter knows where it put each sequence, and refuses its own
 //! output where this rule finds another place
@@ -25,10 +28,19 @@ use wasmparser::{BinaryReader, FuncValidator, FunctionBody, Operator, ValidatorR
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Landings {
     /// The landing of each call that can be saved, by call ordinal.
-    pub calls: Vec<u32>,
+    pub calls: Vec<CallLanding>,
     /// `[landing, opener]` of each construct that holds such a call and has
     /// operands of an enclosing construct below it, by opener.
     pub constructs: Vec<[u32; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallLanding {
+    pub at: u32,
+    /// Where the call is, if it has no operands and the landing is a constant
+    /// stored right before it. An instrumenter that wrote no marker there
+    /// starts its sequence here.
+    pub unmarked: Option<u32>,
 }
 
 impl Program {
@@ -58,7 +70,11 @@ impl Program {
             walk.arrive(index);
             let end = u32::try_from(reader.original_position() - offset)?;
             if end == activation.calls[found.calls.len()] {
-                found.calls.push(offsets[walk.call_landing(&ops, index)]);
+                let landing = walk.call_landing(&ops, index);
+                found.calls.push(CallLanding {
+                    at: offsets[landing],
+                    unmarked: (landing != walk.landing()).then(|| offsets[index]),
+                });
                 for (level, outer) in walk.levels().iter().enumerate() {
                     if let Some(inner) = walk.levels().get(level + 1) {
                         let construct = [offsets[outer.landing], offsets[inner.opener]];
@@ -102,7 +118,7 @@ impl Walk {
 
     /// The landing of the call at `index`, where the walk has arrived.
     pub(crate) fn call_landing(&self, ops: &[Operator<'_>], index: usize) -> usize {
-        let landing = self.levels.last().map_or(index, |level| level.landing);
+        let landing = self.landing();
         match ops[..landing] {
             // WHY no check that it is the instrumenter's: storing a constant
             // again right after it was stored changes nothing.
@@ -111,6 +127,11 @@ impl Walk {
             }
             _ => landing,
         }
+    }
+
+    /// The landing in the innermost open construct, markers aside.
+    fn landing(&self) -> usize {
+        self.levels.last().expect("the walk is inside the function").landing
     }
 
     /// The open constructs, outermost first.
