@@ -1503,6 +1503,7 @@ An executable's syscall glue, wasm32 or wasm64, writes each request into the thr
 
 These flags are common in build systems but irrelevant for Wasm (the
 [`elf-link-flags`](sdk-workarounds.md#elf-link-flags) workaround):
+- `-fuse-ld=lld` (the SDK always links with its own lld)
 - `-lpthread` (pthread symbols are provided by musl's `libc.a`)
 - `-fPIE`, `-pie` (no position-independent executables in Wasm)
 - `-lrt`, `-lresolv`, `-lm`, `-lcrypt`, `-lutil` (all in musl libc.a)
