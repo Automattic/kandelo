@@ -1169,10 +1169,12 @@ These PHP needs are well-handled by the current kernel:
   Loader-owned VFS/mapping completions leave caught signals pending, and libc
   performs an ordinary signal-delivery checkpoint after each staged import
   returns and after `dlclose`. RTLD_NEXT lookup is not currently supported.
-  `dladdr` reports every non-null address against the main program: its
-  `dli_fname` is the executable (`/proc/self/exe`), and the symbol fields
-  are not filled in. Addresses inside a side module are not distinguished,
-  because side modules share the main program's memory and table.
+  `dladdr` names the library or program that a function or static variable
+  belongs to. In a program that uses `dlopen` or is linked against shared
+  libraries, it also names the symbol: a function only by its exact address, a
+  variable also by an address inside it, taking the nearest one below. Heap and
+  stack addresses belong to no object. `dli_fbase` is the address of a
+  library's data, and null for the program.
 - POSIX timers: `SIGEV_SIGNAL`, `SIGEV_NONE`, and `SIGEV_THREAD` timer creation,
   timer_settime, timer_gettime, overrun reporting, and deletion. Timer timing
   remains host-scheduled at millisecond granularity. Direct wasm64

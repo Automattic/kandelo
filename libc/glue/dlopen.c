@@ -52,8 +52,8 @@ struct guest_module {
     unsigned char *metadata;
     const unsigned char *index;
     size_t index_size;
-    uintptr_t table_base;
-    uintptr_t memory_base;
+    uintptr_t table_base, table_end;
+    uintptr_t memory_base, memory_size;
     dev_t device;
     ino_t inode;
     int global;
@@ -271,6 +271,31 @@ static int find_side_global_symbol(const char *import_module, const char *name,
     return 0;
 }
 
+static int read_leb(const unsigned char **at, const unsigned char *end, uint32_t *value)
+{
+    *value = 0;
+    for (unsigned shift = 0; *at < end && shift < 35; shift += 7) {
+        unsigned char byte = *(*at)++;
+        *value |= (uint32_t)(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) return 1;
+    }
+    return 0;
+}
+
+/* The size of a library's data, as linked: the start of subsection 1 of
+ * dylink.0, the file's first section, in the WebAssembly dynamic linking
+ * convention. 0 if the file says nothing about it. */
+static uint32_t library_data_size(int fd)
+{
+    unsigned char head[48];
+    const unsigned char *at = head + 9, *end = head + sizeof(head);
+    uint32_t length, size;
+    if (pread(fd, head, sizeof(head), 0) != sizeof(head) || head[8] ||
+        !read_leb(&at, end, &length) || memcmp(at, "\x08" "dylink.0" "\x01", 10)) return 0;
+    at += 10;
+    return read_leb(&at, end, &length) && read_leb(&at, end, &size) ? size : 0;
+}
+
 static char *join_path(const char *prefix, size_t prefix_length, const char *name)
 {
     size_t length = strlen(name);
@@ -426,7 +451,7 @@ void __vm_lock(void);
 struct __locale_map;
 const struct __locale_map *__get_locale(int, const char *);
 __attribute__((used)) static void *const linked_parts[] = {
-    dlopen, dlsym, dlclose, dlerror, __tls_symbol_address,
+    dlopen, dlsym, dlclose, dlerror, dladdr, __tls_symbol_address,
     at_quick_exit, ftrylockfile, pthread_key_create, setenv, sigaction,
     __stack_chk_fail, __stdio_exit_needed, __get_locale, __vm_lock,
     (void *)&stdin, (void *)&stdout, (void *)&stderr,
@@ -714,6 +739,7 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     file.size = status.st_size;
     int size = inspect_library(&file);
     if (size < 0) goto fail;
+    module->memory_size = library_data_size(file.fd);
     close(file.fd);
     file.fd = -1;
     const unsigned char *metadata = module->metadata = file.metadata;
@@ -787,6 +813,7 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
         ((void (*)(void))(uintptr_t)entry)();
     }
     module->table_base = packet[1];
+    module->table_end = packet[3];
     module->memory_base = packet[2];
     if (defer) {
         module->constructors = (void (*)(void))(constructors + module->table_base);
@@ -866,17 +893,6 @@ static const char *program_run_path(void)
     if (!__start_kandelo_dynlink) return 0;
     uint32_t offset = ((struct dynlink_header *)__start_kandelo_dynlink)->run_path;
     return offset ? dynlink_text(offset) : 0;
-}
-
-static int read_leb(const unsigned char **at, const unsigned char *end, uint32_t *value)
-{
-    *value = 0;
-    for (unsigned shift = 0; *at < end && shift < 35; shift += 7) {
-        unsigned char byte = *(*at)++;
-        *value |= (uint32_t)(byte & 0x7f) << shift;
-        if (!(byte & 0x80)) return 1;
-    }
-    return 0;
 }
 
 /* The strings of a dylink.0 run path, each followed by a colon. */
@@ -1227,6 +1243,39 @@ static struct guest_module *module_at(const void *address)
         if (module->memory_base <= (uintptr_t)address &&
             (!found || module->memory_base > found->memory_base)) found = module;
     return found;
+}
+
+extern char __global_base[], __data_end[];
+
+/* What dladdr() (libc's, which refers to this weakly) can't know: the library
+ * an address is in, if any, and the symbol there. A function's address is its
+ * table slot, below all data. Returns whether a library has the address. */
+LOADER_INTERNAL int __kandelo_loader_dladdr(uintptr_t address, Dl_info *info)
+{
+    uint32_t kind = address < (uintptr_t)__global_base ? 1 : 2;
+    uintptr_t symbol = 0, base = 0;
+    struct guest_module *found = 0;
+    if (!lock_modules()) return 0;
+    /* The highest base: a library whose constructor loaded another one shares
+     * the end of its table slots. */
+    for (struct guest_module *module = modules; module; module = module->next) {
+        uintptr_t start = kind == 1 ? module->table_base : module->memory_base;
+        uintptr_t end = kind == 1 ? module->table_end : start + module->memory_size;
+        if (start && start <= address && address < end && start > base) {
+            found = module;
+            base = start;
+        }
+    }
+    if (found) {
+        info->dli_fname = found->path;
+        info->dli_fbase = (void *)found->memory_base;
+    }
+    if (found || address < (uintptr_t)__data_end)
+        info->dli_sname = __kandelo_loader_find_address(found ? found->index : 0,
+            found ? found->index_size : 0, kind, address - base, &symbol);
+    if (info->dli_sname) info->dli_saddr = (void *)(symbol + base);
+    unlock_modules();
+    return !!found;
 }
 
 /* Where a module uses a thread-local variable that another module defines,
