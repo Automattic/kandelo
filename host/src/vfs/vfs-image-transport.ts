@@ -21,7 +21,7 @@
  * violation on a few kilobytes of header rather than as an allocation failure
  * somewhere with less context.
  */
-import { Decompress, decompress as zstdDecompress } from "fzstd";
+import { decompress as zstdDecompress } from "fzstd";
 
 
 // zstd frame magic (little-endian on the wire: 28 B5 2F FD).
