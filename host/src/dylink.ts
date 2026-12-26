@@ -1336,6 +1336,13 @@ export interface LoadSharedLibraryOptions {
    * Route the exact final function import through the process Worker owner.
    * This runs at Proxy property resolution so duplicate declarations and
    * activation-owned exception identities are not collapsed eagerly.
+   *
+   * A function that the program or another library defines is not routed.
+   * WHY: routing puts a JavaScript function in the way, to handle what host
+   * code can throw. Libraries call each other all the time, a GTK program
+   * binds about 8,000 such imports, and every thread of it binds them again.
+   * The host functions which that code calls were routed when its own module
+   * was instantiated.
    */
   routeFunctionImport?: (
     imported: WasmFunctionImportType,
@@ -1370,6 +1377,27 @@ function symbolOwners(
     Array.from(options.globalSymbols.keys(), (name) => [name, undefined]),
   );
   return options.globalSymbolOwners;
+}
+
+let funcrefProbe: WebAssembly.Table | undefined;
+
+/**
+ * Whether `value` is a function of a Wasm instance, which another instance
+ * calls without entering JavaScript.
+ *
+ * WHY a table: the JavaScript API has no direct question for it, but a
+ * funcref table takes these functions and refuses every other.
+ */
+function isWasmFunction(value: unknown): value is Function {
+  if (typeof value !== "function") return false;
+  funcrefProbe ??= new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+  try {
+    funcrefProbe.set(0, value as never);
+  } catch {
+    return false;
+  }
+  funcrefProbe.set(0, null);
+  return true;
 }
 
 function functionTableIndex(
@@ -2497,6 +2525,7 @@ function* instantiateSharedLibrarySteps(
                 value = options.globalSymbols.get(prop);
               } else if (guestBindings) {
                 value = guestFunction("env", prop);
+                if (isWasmFunction(value)) return value;
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -2506,6 +2535,7 @@ function* instantiateSharedLibrarySteps(
                 if (resolved !== undefined) {
                   recordProvider(resolved.owner);
                   value = resolved.value;
+                  if (isWasmFunction(value)) return value;
                 } else if (selfFunctionImports.has(prop)) {
                   value = selfFunction(prop);
                 }
@@ -2557,7 +2587,8 @@ function* instantiateSharedLibrarySteps(
       if (importModule === "env") continue;
       imports[importModule] = new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
-          return routeFunctionImport(importModule, prop, guestFunction(importModule, prop));
+          const value = guestFunction(importModule, prop);
+          return isWasmFunction(value) ? value : routeFunctionImport(importModule, prop, value);
         },
         has(_target, prop: string) {
           return guestFunction(importModule, prop) !== undefined;

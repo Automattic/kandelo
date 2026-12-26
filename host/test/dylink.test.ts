@@ -717,6 +717,38 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
     expect(apply(1, 10, 3)).toBe(7);  // sub
   });
 
+  it("gives a library another library's function without a JavaScript wrapper", () => {
+    const provider = buildDylinkWat(
+      '(module (func (export "answer") (result i32) i32.const 42))',
+      "direct-import-provider",
+    );
+    const user = buildDylinkWat(`(module
+      (import "env" "answer" (func $answer (result i32)))
+      (import "env" "host_service" (func $host (result i32)))
+      (func (export "ask") (result i32) (i32.add (call $answer) (call $host))))`,
+      "direct-import-user",
+    );
+    const routed: string[] = [];
+    const options = {
+      memory: new WebAssembly.Memory({ initial: 4, maximum: 100, shared: true }),
+      table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
+      stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
+      heapPointer: { value: 65536 * 2 },
+      globalSymbols: new Map<string, Function | WebAssembly.Global>([["host_service", () => 100]]),
+      got: new Map(),
+      loadedLibraries: new Map(),
+      routeFunctionImport: (imported: { name: string }, implementation: CallableFunction) => {
+        routed.push(imported.name);
+        return (...args: unknown[]) => implementation(...args);
+      },
+    } satisfies LoadSharedLibraryOptions;
+    loadSharedLibrarySync("libprovider.so", provider, options);
+    const library = loadSharedLibrarySync("libuser.so", user, options);
+    expect((library.exports.ask as () => number)()).toBe(142);
+    // Only a host function can throw a JavaScript error that needs handling.
+    expect(routed).toEqual(["host_service"]);
+  });
+
   it("resolves cross-library symbols through globalSymbols", async () => {
     // First library provides a function
     const providerBytes = buildSharedLib(

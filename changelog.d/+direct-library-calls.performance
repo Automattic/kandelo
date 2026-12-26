@@ -1,0 +1,1 @@
+**Shared libraries call each other directly.** A call from one shared library to another went through a JavaScript function that each thread created for itself, about 8,000 of them for a GTK 3 program. The call now stays in WebAssembly, and a desktop program with two threads takes about 15 MB less in Chromium.
