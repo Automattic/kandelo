@@ -553,8 +553,10 @@ one per process. Now there is one per kernel (`host/src/fork-resume-service.ts`,
   maps of the programs it has indexed (`forkResumeGeneratorMaxPages`),
   capped at the module's 512 MiB, and at most 16 programs held. Past
   either limit it drops the least recently used programs the current
-  stack does not cross; when the next program needs a larger maximum it
-  starts a new instance and indexes the rest again. A dropped program is
+  stack does not cross. A dropped program's index stays in the memory, so
+  when the next program does not fit beside every index so far, it starts a
+  new instance, sized for twice the maps it still holds, and indexes those
+  again. A dropped program is
   asked for again when a stack reaches it. `runtime-memory-profile.ts`
   budgets one generator per kernel.
 - **Failure.** A generator trap or a refused program comes back as an

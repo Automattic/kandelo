@@ -5,7 +5,8 @@
  * use. Covers generating a module (in the window and, longer, fetched),
  * the generator asking for a program it does not hold, the generator
  * starting work ahead (`prepare`), a program it refuses, a host with no
- * generator Worker, and a generator Worker that dies.
+ * generator Worker, and a generator Worker that dies. Also covers the
+ * generator's memory as a machine runs ever more programs that fork.
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -19,6 +20,7 @@ import {
   type ForkResumeClientProgram,
   type ForkResumeServiceWorker,
 } from "../src/fork-resume-service";
+import { ForkResumeGenerator } from "../src/fork-resume-generator";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { kernelForkResumeModule, kernelRetirementChecksModule } from "./support/syscall-submit-module";
 import { RETIREMENT_IMPORT_MODULE } from "../src/generated/abi";
@@ -179,4 +181,21 @@ describe("fork resume generator Worker", () => {
   it("sizes the response buffer the kernel worker checks", () => {
     expect(FORK_RESUME_RESPONSE_BYTES).toBe(FORK_RESUME_HEADER_BYTES + 128 * 1024);
   });
+});
+
+describe("fork resume generator memory", () => {
+  it("serves any number of programs, one after another", () => {
+    const programs = new ForkResumeGenerator(generator);
+    let first: Uint8Array | undefined;
+    // Each key is a new program to the generator, which holds 16. The memory
+    // of those it dropped used to fill up at about the 1,200th.
+    for (let index = 0; index < 4000; index++) {
+      const key = `program-${index}`;
+      programs.add({ ...program, key }, "test");
+      const bytes = programs.generate([key], [{ program: 0, ordinal: 0, call: 0 }], "test");
+      first ??= bytes;
+      if (!Buffer.from(bytes).equals(Buffer.from(first))) throw new Error(`program ${index} differs`);
+    }
+    expect(programs.size).toBe(ForkResumeGenerator.PROGRAMS);
+  }, 60_000);
 });
