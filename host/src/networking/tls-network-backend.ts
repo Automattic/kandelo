@@ -3,7 +3,7 @@ import { notifyReadiness, readinessGeneration } from "./readiness-generation";
  * TLS-MITM Network Backend for browser environments.
  *
  * Implements the NetworkIO interface by handling:
- *   - HTTP (non-443): same approach as FetchNetworkBackend
+ *   - HTTP (non-443): collects a request and answers it with fetch()
  *   - HTTPS (port 443): TLS MITM using the vendored WordPress Playground
  *     TLS 1.2 library. Programs do real TLS handshakes via their compiled-in
  *     OpenSSL; this backend terminates the TLS locally, decrypts the HTTP
@@ -18,7 +18,7 @@ import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
 import { EgressLink, SyntheticHostAddresses } from "./egress-link";
 import { NET_READINESS } from "../generated/abi";
 import { readHttpRequestHead } from "./http-request-head";
-import { EagainError } from "./fetch-backend";
+import { EagainError } from "./eagain-error";
 import {
   parseNumericIpv4Hostname,
   validateSyntheticDnsHostname,

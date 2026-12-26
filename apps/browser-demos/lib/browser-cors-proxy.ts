@@ -7,8 +7,7 @@ const defaultConfig = validateBrowserCorsProxyConfig({
   url: "https://wordpress-playground-cors-proxy.net/?",
   // WHY range: forwarding it is what makes a byte-range read possible at
   // all. It is relayed opaquely; nothing here parses it. A relay that still
-  // ignores it answers 200 with the whole entity, which fetchByteRange()
-  // reports as such instead of as the requested slice.
+  // ignores it answers 200 with the whole entity.
   //
   // WHY NOT if-range: the Playground proxy's preflight does not allow it, and
   // If-Range is never CORS-safelisted, so listing it here would make every

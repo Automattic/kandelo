@@ -5,7 +5,7 @@ import {
   createServer as createTlsServer,
 } from "node:tls";
 import { afterEach, expect, it, vi } from "vitest";
-import { EagainError } from "../src/networking/fetch-backend";
+import { EagainError } from "../src/networking/eagain-error";
 import { TlsNetworkBackend } from "../src/networking/tls-network-backend";
 import {
   certificateToPEM,

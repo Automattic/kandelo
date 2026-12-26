@@ -3,7 +3,7 @@ import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { NET_READINESS } from "../src/generated/abi";
-import { FetchNetworkBackend } from "../src/networking/fetch-backend";
+import { TlsNetworkBackend } from "../src/networking/tls-network-backend";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
 import { RemoteSegmentRuntime, SessionNetwork } from "../src/networking/remote-segment-runtime";
 import { NodeKernelHost } from "../src/node-kernel-host";
@@ -14,7 +14,7 @@ const runtimes: RemoteSegmentRuntime[] = [];
 afterEach(() => { for (const runtime of runtimes.splice(0)) runtime.close(); });
 const errnoOf = (run: () => unknown) => { try { run(); return 0; } catch (error) { return (error as { errno?: number }).errno; } };
 
-function machine(fallback?: FetchNetworkBackend) {
+function machine(fallback?: TlsNetworkBackend) {
   const runtime = new RemoteSegmentRuntime(); runtimes.push(runtime);
   return { runtime, network: runtime.install(fallback) as SessionNetwork };
 }
@@ -121,7 +121,7 @@ describe("host TCP services in the session network", () => {
   });
 
   it("resets open connections and stops routing once the embedder closes the service", async () => {
-    const fallback = new FetchNetworkBackend();
+    const fallback = new TlsNetworkBackend();
     const connectFallback = vi.spyOn(fallback, "connect");
     const { runtime, network } = machine(fallback);
     expect(errnoOf(() => network.connect(2, SERVICE, 7022))).toBe(111);
@@ -140,7 +140,7 @@ describe("host TCP services in the session network", () => {
 
   it("keeps a host TCP service private from another machine in its network session", async () => {
     const host = machine();
-    const joiner = machine(new FetchNetworkBackend());
+    const joiner = machine(new TlsNetworkBackend());
     const service = serve(host.runtime);
     const hostAddress = host.runtime.host();
     const { port1, port2 } = new MessageChannel();

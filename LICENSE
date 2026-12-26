@@ -110,10 +110,10 @@ third_party/Inconsolata-Regular.ttf
   Raph Levien and The Inconsolata Project Authors. SIL Open Font License
   1.1. See third_party/NOTICE.md.
 
-packages/registry/openssl/src/tls/
+host/src/networking/tls/
   TLS 1.2 implementation from WordPress Playground. Copyright WordPress
   Foundation and contributors. GPL-2.0-or-later. Local changes are listed in
-  packages/registry/openssl/src/tls/NOTICE.
+  host/src/networking/tls/NOTICE.
 
 images/vfs/ruby-todo-app/vendor/
   Rack 3.2.7 (Copyright Leah Neukirchen) and Roda 3.108.0 (Copyright Jeremy

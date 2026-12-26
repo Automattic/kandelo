@@ -49,7 +49,6 @@ inputs = [
   "images/vfs/lib/image-helpers.ts",
   "host/src/vfs/types.ts",
   "images/vfs/lib/zip.ts",
-  "host/src/networking/byte-range-fetch.ts",
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/demo-config.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",

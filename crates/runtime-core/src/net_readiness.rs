@@ -8,7 +8,7 @@
 //! 2. `HostIO::host_net_poll`'s default method — `Ok(events)`, i.e. "every
 //!    event you asked for is ready". Every test `HostIO` in the tree inherited
 //!    it, so no kernel unit test could observe a readiness divergence at all.
-//! 3. `FetchNetworkBackend.poll` (`host/src/networking/fetch-backend.ts`).
+//! 3. `FetchNetworkBackend.poll` (a backend that is gone).
 //! 4. `TcpNetworkBackend.poll` (`host/src/networking/tcp-backend.ts`).
 //! 5. `TlsNetworkBackend.poll` (`host/src/networking/tls-network-backend.ts`),
 //!    itself two rules behind one `if` — an HTTP branch and a tunnel branch.
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn hangup_and_pollout_are_mutually_exclusive() {
         // POSIX: "POLLHUP and POLLOUT are mutually exclusive: a stream can
-        // never be writable if a hangup has occurred." `fetch-backend.ts` and
+        // never be writable if a hangup has occurred." The fetch backend and
         // the HTTP branch of `tls-network-backend.ts` reported POLLOUT
         // unconditionally alongside POLLHUP.
         let revents = stream_revents(facts::HANGUP | facts::SEND_READY, ALL);
