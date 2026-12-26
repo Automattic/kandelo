@@ -20,7 +20,7 @@ import {
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import type { KgpuWebgl2Context } from '../src/kgpu/gl-imports';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 import { kgpuStreamConstant } from './support/kgpu-stream-header';
 import {
@@ -862,14 +862,13 @@ describe('GPU worker uploads', () => {
     const submissions = ByteRing.create();
     const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
     const channel = new MessageChannel();
-    let shell: GpuShell | null = null;
-    const backend = createWebgl2Backend({ gl: gl as KgpuWebgl2Context['gl'], canvas: double.canvas }, () => shell!.rendererLost());
-    shell = new GpuShell({
+    const context = { gl: gl as KgpuWebgl2Context['gl'], canvas: double.canvas };
+    const shell = new GpuShell({
       type: GPU_WORKER_INIT, groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: submissions.buffer, completions: ByteRing.create().buffer, port: channel.port2, renderer: 'webgl2',
-    }, backend, memory, error => failures.push({ message: String((error as Error).message), inside }));
+    }, context, memory, error => failures.push({ message: String((error as Error).message), inside }));
     const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
-      { env: { memory }, kgpu_backend: shell.imports() });
+      { env: { memory }, ...shell.imports() });
     shell.attach(instance.exports as never);
     // A context, then a stream that clears a surface (no readback, so its
     // batch is fenced). The stream sits at offset 0 of the group backing.
@@ -947,13 +946,12 @@ describe('kgpu run checks', () => {
     const posted: any[] = [];
     channel.port1.onmessage = event => { if (event.data !== null) posted.push(event.data); };
     const failures: unknown[] = [];
-    const backend = createWebgl2Backend(double, () => {});
     const shell = new GpuShell({
       type: GPU_WORKER_INIT, groupMemory, submissions: submissions.buffer, completions: completions.buffer,
       port: channel.port2, renderer: 'webgl2',
-    }, backend, memory, error => failures.push(error));
+    }, double, memory, error => failures.push(error));
     const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
-      { env: { memory }, kgpu_backend: shell.imports() });
+      { env: { memory }, ...shell.imports() });
     shell.attach(instance.exports as never);
     const entries = [vertices, vertex, fragment, iface];
     const at: number[] = [], extraAt: number[] = [];

@@ -5,7 +5,7 @@
 // each case calls the backend as the guest driver's commands would for a
 // 4x4 window of four samples with depth and stencil.
 import { describe, expect, it } from 'vitest';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TEXTURE = 0x1702, TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, RENDERBUFFER = 0x8d41;

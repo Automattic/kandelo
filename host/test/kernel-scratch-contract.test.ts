@@ -1752,10 +1752,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "The disposable GPU worker allocates the kgpu executor's private nonshared memory, device-side state like the GBM baseline. It runs in its own worker, apart from any kernel Memory, and its 16 MiB ceiling is budgeted in runtime-memory-profile.ts.",
   },
   {
-    key: "host/src/kgpu/gpu-worker.ts::startGpuWorker::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() })",
+    key: "host/src/kgpu/gpu-worker.ts::startGpuWorker::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, ...shell.imports() })",
     disposition: "non-kernel",
     authorityOwner: "framebuffer",
-    why: "The kgpu executor instance imports only its own private memory and the backend callbacks. Group memory reaches it only as bytes the shell copies into that memory, and no kernel Memory exists in the GPU worker.",
+    why: "The kgpu executor instance imports only its own private memory, the WebGL 2 calls and the shell's callbacks. Group memory reaches it only as bytes the shell copies into that memory, and no kernel Memory exists in the GPU worker.",
   },
   {
     key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-memory-authority::new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES })",
@@ -1764,10 +1764,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "A regression replay (test-only, slice 7 J8) runs a fresh kgpu executor in its own disposable GPU worker with no kernel. Its private nonshared memory has the live executor's 16 MiB ceiling (runtime-memory-profile.ts); no kernel or group Memory exists in that worker.",
   },
   {
-    key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() })",
+    key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory }, ...shell.imports() })",
     disposition: "non-kernel",
     authorityOwner: "framebuffer",
-    why: "The replay executor instance imports only its own private memory and the backend callbacks, as the live worker's does. Captured group bytes reach it only as copies the shell makes from the replay backing; the instance is dropped with the disposable worker.",
+    why: "The replay executor instance imports only its own private memory, the WebGL 2 calls and the shell's callbacks, as the live worker's does. Captured group bytes reach it only as copies the shell makes from the replay backing; the instance is dropped with the disposable worker.",
   },
   {
     key: "host/src/kgpu/gpu-worker.ts::startGpuReplay::wasm-memory-authority::new WebAssembly.Memory({ initial: 0, maximum: 0 })",

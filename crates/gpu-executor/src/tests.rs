@@ -1,4 +1,4 @@
-//! Native executor tests over the recording and null backends.
+//! Native executor tests over the recording backend.
 //!
 //! These drive `Executor::handle_record` with records encoded by the shared
 //! kernel-host codec and streams encoded by `kgpu_stream::Encoder`, the same
@@ -8,11 +8,11 @@
 //! Most cases ask for one record's answer (`Answer::answer`): a submit's
 //! `Retired` is deferred to its batch's fence (protocol 2, ruling G3), so
 //! the helper flushes the batch the record is alone in and polls it, which
-//! the recording and null backends' unheld fences signal at once. The
+//! the recording backend's unheld fences signal at once. The
 //! fence cases at the end drive `flush` and `poll` themselves.
 
 use super::*;
-use crate::backend::{Call, DepthStencilRegion, NullBackend, ReadTarget, RecordingBackend, Twin};
+use crate::backend::{Call, DepthStencilRegion, ReadTarget, RecordingBackend, Twin};
 use kgpu_stream::RECORD_HEADER_SIZE;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
@@ -550,8 +550,9 @@ fn malformed_record_faults_named_context() {
 }
 
 #[test]
-fn null_backend_reports_enodev_on_create() {
-    let mut exec = Executor::new(NullBackend);
+fn a_host_with_no_renderer_reports_enodev_on_create() {
+    let mut exec = recording();
+    exec.backend_mut().create_context_result = Err(-(wasm_posix_shared::Errno::ENODEV as i32));
     assert_eq!(
         create(&mut exec, 7),
         completion(CompletionKind::ContextLost, 7, 0, ENODEV)

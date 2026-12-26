@@ -14,14 +14,14 @@ import {
   KGPU_COMPLETION_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE,
 } from "../src/generated/abi";
 import { KGPU_READBACK, type GpuWorkerInit } from "../src/kgpu/protocol";
-import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
+import { createWebgl2Backend } from "./support/kgpu-webgl-backend";
 import {
   createWebGL2Context, type DoubleBuffer, type DoubleProgram, type DoubleRenderbuffer, type DoubleTexture,
   type DoubleVertexArray,
 } from "./support/kgpu-webgl2-double";
 import {
-  EEXIST, EINVAL, EIO, ENOENT, ENOMEM, EPROTO, INITIAL_DRAW_STATE, decodeDrawState, encodeDrawState,
-} from "../src/kgpu/backend";
+  EEXIST, EINVAL, EIO, ENOENT, ENOMEM, EPROTO, INITIAL_DRAW_STATE,
+} from "./support/kgpu-webgl-backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
 
@@ -672,7 +672,10 @@ describe("WebGL 2 backend", () => {
       inner[name] = (...args: unknown[]) => {
         const { drawFramebuffer, readFramebuffer } = gl.bindings();
         if (drawFramebuffer === null || readFramebuffer === null) {
-          onDefault.push(`${name}(${args.map(a => (ArrayBuffer.isView(a) ? `[${Array.from(a as Int32Array)}]` : typeof a === "object" ? "obj" : String(a))).join(",")})`);
+          // A uniform's values are its part of a view of memory used again.
+          const shown = name.startsWith("uniform")
+            ? [args[0], (args[1] as Int32Array).slice(args[2] as number, (args[2] as number) + (args[3] as number))] : args;
+          onDefault.push(`${name}(${shown.map(a => (ArrayBuffer.isView(a) ? `[${Array.from(a as Int32Array)}]` : typeof a === "object" ? "obj" : String(a))).join(",")})`);
         }
         return call(...args);
       };
@@ -1048,14 +1051,14 @@ describe("WebGL 2 backend", () => {
     // context's scissor (here a 0x0 box, on) does not apply.
     backend.scissor(1, 0, 0, 0, 0);
     backend.setEnabled(1, 0x0c11, 1);
-    expect(backend.textureBlitSub(1, 3, TEXTURE_2D, 0, 1, 0, 0, 0, 1, 2)).toBe(0);
+    expect(backend.textureBlitSub(1, 3, TEXTURE_2D, 0, 1, 0, 0, 0, 1, 2, false)).toBe(0);
     const image = textures[0]!.images.get(`${TEXTURE_2D}:0`)!;
     expect(Array.from(image.data)).toEqual([0, 0, 0x9f, 0x36, 0, 0, 0x9f, 0x36]);
     // A luminance-alpha image cannot be a blit target: nothing is written,
     // the GL error state stays clean, and the executor copies another way.
     expect(backend.createTexture(1, 4, TEXTURE_2D)).toBe(0);
     expect(backend.textureImage(1, 4, TEXTURE_2D, 0, LUMINANCE_ALPHA, 2, 2, LUMINANCE_ALPHA, UNSIGNED_BYTE, null)).toBe(0);
-    expect(backend.textureBlitSub(1, 4, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)).toBe(-ENOTSUP);
+    expect(backend.textureBlitSub(1, 4, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2, false)).toBe(-ENOTSUP);
     expect(Array.from(textures[1]!.images.get(`${TEXTURE_2D}:0`)!.data)).toEqual(new Array(8).fill(0));
     expect(backend.textureSubImage(1, 4, TEXTURE_2D, 0, 0, 0, 1, 1, LUMINANCE_ALPHA, UNSIGNED_BYTE, Uint8Array.of(3, 255))).toBe(0);
     // A copy that keeps every size is one copy.
@@ -1528,7 +1531,7 @@ describe("WebGL 2 backend", () => {
     }
   });
 
-  it("uniform_uploads_set_the_named_program: by type, null locations ignored, the program GL held kept", () => {
+  it("uniform_uploads_set_the_named_program: by type, null locations ignored, that program installed", () => {
     const { context, programs, inner } = programDouble();
     const gl = inner as unknown as { currentProgram(): unknown; getError(): number };
     const backend = createWebgl2Backend(context);
@@ -1539,7 +1542,7 @@ describe("WebGL 2 backend", () => {
     backend.useProgram(1, 5);
     const FLOAT = 0x1406, FLOAT_VEC4 = 0x8b52, INT_VEC4 = 0x8b55;
     const words = (v: number[]) => new Uint32Array(new Float32Array(v).buffer);
-    // Program 4 is installed for each call, then what GL held again.
+    // Program 4 is installed for the calls.
     expect(backend.uniform(1, 4, 0, FLOAT_VEC4, 1, words([1, 2, 3, 4]))).toBe(0);
     expect(backend.uniform(1, 4, 2, FLOAT_VEC4, 2, words([5, 6, 7, 8, 9, 10, 11, 12]))).toBe(0);
     // `_kunused` resolved to null: nothing happens, and no error.
@@ -1549,8 +1552,8 @@ describe("WebGL 2 backend", () => {
       ["_ku", [1, 2, 3, 4]], ["_kc[0]", [5, 6, 7, 8]], ["_kc[1]", [9, 10, 11, 12]],
     ]));
     expect(programs[1]!.values.size).toBe(0);
-    // The context's program is installed by its draws, not by useProgram.
-    expect(gl.currentProgram()).toBeNull();
+    // Naming the context's program installs nothing: its draws do.
+    expect(gl.currentProgram()).toBe(programs[0]);
     // The double holds WebGL's type rules: an int call on a vec4 fails,
     // and the refusal stays pending for the executor's run check (ruling
     // G4), which drains it.
@@ -1560,8 +1563,8 @@ describe("WebGL 2 backend", () => {
 
   it("keeps the shared GL context truthful across kgpu contexts", () => {
     // Every kgpu context shares one GL context: a program or vertex array
-    // object another context's call left installed is compared against
-    // and restored, never assumed to be this context's.
+    // object another context's call left installed is compared against,
+    // never assumed to be this context's.
     const { context, programs, inner } = programDouble();
     const gl = inner as unknown as Record<string, (...args: unknown[]) => unknown> & {
       currentProgram(): unknown; getError(): number;
@@ -1577,14 +1580,14 @@ describe("WebGL 2 backend", () => {
     backend.useProgram(2, 4);
     const FLOAT_VEC4 = 0x8b52;
     const words = (v: number[]) => new Uint32Array(new Float32Array(v).buffer);
-    // Context 1 uses PA, then context 2 PB: whatever GL holds now, context
-    // 1's upload must install PA for the call and put back what GL held,
-    // with no error left for anyone.
+    // Context 1 uses PA, then context 2 PB: whatever GL holds now, each
+    // upload must install its own context's program for the call, with no
+    // error left for anyone.
     expect(backend.uniform(2, 4, 0, FLOAT_VEC4, 1, words([9, 9, 9, 9]))).toBe(0);
     expect(backend.uniform(1, 4, 0, FLOAT_VEC4, 1, words([1, 2, 3, 4]))).toBe(0);
     expect(pa!.values.get("_ku")).toEqual([1, 2, 3, 4]);
     expect(pb!.values.get("_ku")).toEqual([9, 9, 9, 9]);
-    expect(gl.currentProgram()).toBeNull();
+    expect(gl.currentProgram()).toBe(pa);
     expect(gl.getError()).toBe(0);
   });
 
@@ -1645,17 +1648,6 @@ describe("WebGL 2 backend", () => {
     expect(backend.draw(1, TRIANGLES, 0, 3)).toBe(0);
     (inner as unknown as { drawElements(m: number, c: number, t: number, o: number): void }).drawElements(TRIANGLES, 3, USHORT, 0);
     expect(gl.getError()).toBe(0x0502);
-  });
-
-  it("encodes a draw state as its exact wire words", () => {
-    // encodeDrawState inverts decodeDrawState bit for bit, floats included
-    // (-0 and 0 differ), so the backend's fixed-state key is exact.
-    const words = new Uint32Array(31).map((_, i) => (i * 0x9e3779b9) >>> 0);
-    const floats = new Float32Array(words.buffer);
-    for (const i of [7, 8, 9, 10, 12, 13, 27, 28, 29, 30]) floats[i] = i === 27 ? -0 : i / 64;
-    const out = new Uint32Array(33);
-    encodeDrawState(decodeDrawState(words), out, 2);
-    expect(Array.from(out.subarray(2))).toEqual(Array.from(words));
   });
 
   it("applies the fixed-function state again only when its words change", () => {
@@ -1868,10 +1860,14 @@ describe("WebGL 2 backend error checks (ruling G4)", () => {
       { checkEachCall: true });
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(backend.textureParam(1, 5, MIN_FILTER, NEAREST)).toBe(0);
-    // A refused call answers -EPROTO at once, and its flag waits for the
-    // executor's drain, which then finds the GL context clear.
-    expect(backend.textureParam(1, 5, WRAP_S, NEAREST)).toBe(-EPROTO);
+    expect(said).not.toHaveBeenCalled();
+    // A refused call is named on the console at once, and its flag waits for
+    // the executor's drain, which then finds the GL context clear.
+    expect(backend.textureParam(1, 5, WRAP_S, NEAREST)).toBe(0);
+    expect(said.mock.calls).toEqual([[`kgpu: WebGL refused texParameteri(${TEXTURE_2D}, ${WRAP_S}, ${NEAREST}): 0x500`]]);
+    said.mockRestore();
     expect(backend.getError()).toBe(INVALID_ENUM);
     expect(backend.getError()).toBe(0);
   });
@@ -1901,18 +1897,17 @@ describe("WebGL 2 backend error checks (ruling G4)", () => {
 describe("Task 3 review fixes", () => {
   const nullShell = async (exports: Record<string, unknown>, lost = false) => {
     const { GpuShell, SHELL_INTERFACE_VERSION } = await import("../src/kgpu/gpu-worker");
-    const { createNullBackend } = await import("../src/kgpu/null-backend");
-    const backend = { ...createNullBackend(), isLost: () => lost };
+    const context = lost ? { gl: { isContextLost: () => true }, canvas: null } as never : null;
     const failures: unknown[] = [];
     const shell = new GpuShell({
       type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
       renderer: "null",
-    } as GpuWorkerInit, backend, new WebAssembly.Memory({ initial: 40 }), error => failures.push(error));
+    } as GpuWorkerInit, context, new WebAssembly.Memory({ initial: 40 }), error => failures.push(error));
     let next = 16;
     shell.attach({
       ge_version: () => 2, ge_interface: () => SHELL_INTERFACE_VERSION, ge_alloc: (n: number) => { const at = next; next += n; return at; },
-      ge_next: () => -1, ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
+      ge_open: () => {}, ge_next: () => -1, ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
     } as never);
     return { shell, failures };
   };
@@ -1972,8 +1967,10 @@ describe("Task 3 review fixes", () => {
     });
     const backend = createWebgl2Backend({ ...context, gl } as never, undefined, { checkEachCall: true });
     expect(backend.createContext(1)).toBe(0);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
     flooding = true;
-    expect(backend.createTexture(1, 5, 0x0de1)).toBe(-EPROTO);
+    expect(backend.createTexture(1, 5, 0x0de1)).toBe(0);
+    said.mockRestore();
     expect(reads).toBe(17);
     let drained = 0;
     for (; drained < 17 && backend.getError() !== 0; drained++);
@@ -1995,10 +1992,13 @@ describe("Task 3 review fixes", () => {
     });
     const backend = createWebgl2Backend({ ...context, gl } as never, undefined, { checkEachCall: true });
     expect(backend.createContext(1)).toBe(0);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
     for (let i = 0; i < 17; i++) {
       pending = true;
-      expect(backend.createTexture(1, 10 + i, 0x0de1)).toBe(-EPROTO);
+      expect(backend.createTexture(1, 10 + i, 0x0de1)).toBe(0);
     }
+    expect(said).toHaveBeenCalledTimes(17);
+    said.mockRestore();
     expect(backend.getError()).toBe(0x0502);
     expect(backend.getError()).toBe(0);
   });
@@ -2029,12 +2029,11 @@ describe("Task 3 review fixes", () => {
 describe("GPU worker handshake (Task 2 review M4)", () => {
   it("stale_executor_fails_naming_its_interface", async () => {
     const { GpuShell, SHELL_INTERFACE_VERSION } = await import("../src/kgpu/gpu-worker");
-    const { createNullBackend } = await import("../src/kgpu/null-backend");
     const shell = new GpuShell({
       type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
       renderer: "null",
-    } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), () => {});
+    } as GpuWorkerInit, null, new WebAssembly.Memory({ initial: 1 }), () => {});
     // The same kgpu protocol, but an executor from before the shell
     // interface had a version (slice 5 Task 2), and one of another version.
     expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(new RegExp(`shell interface none, expected ${SHELL_INTERFACE_VERSION}: a stale`));
