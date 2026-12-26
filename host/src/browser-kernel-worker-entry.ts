@@ -1,4 +1,5 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
@@ -1146,6 +1147,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
+  // The start message, which outlives this, would keep the compiled file.
+  releaseBytes(msg.kernelWasmBytes);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total.
   if (msg.config.memoryGroups !== undefined) {
