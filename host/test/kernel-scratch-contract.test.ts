@@ -880,7 +880,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
   // kernel_settle_wakeup_events is ()->i32: it settles parked waits and returns
-  // the count of queued wake records within the existing kernel entry. It
+  // the count of queued wake records, and whether a process is stopped, within the existing kernel entry. It
   // accepts no pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn()",
@@ -1176,8 +1176,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#snapshotExecTcpListenerWakeIdsWithinKernelEntry::kernel-export-direct-use::getAcceptWake(pid, target.fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#startProcessWorkerWhenRunnableWithinKernelEntry::kernel-export-direct-use::getState(pid)",
-    2,
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#holdIfStopped::kernel-export-direct-use::hold(channel.pid, this.guestTidForChannel(channel))",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.workerMayStart::kernel-export-direct-use::getState(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(PcmTransportMode.SharedClock)",
@@ -1306,9 +1308,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.notifyParentOfChildStateTransition::kernel-export-direct-use::hasNoCldStop(parentPid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmClockUpdate::kernel-export-direct-use::clockUpdate(requestedFrames)",
   ),
   reviewedScalarKernelExportCall(
@@ -1328,10 +1327,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.resolvePollReadinessIndices::kernel-export-direct-use::getRecvPipe(pid, fd)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.resumeStoppedProcess::kernel-export-direct-use::getState(pid)",
-    6,
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",

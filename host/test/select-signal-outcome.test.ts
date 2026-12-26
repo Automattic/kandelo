@@ -151,6 +151,7 @@ function createHarness(options: {
         "kernel_get_process_exec_generation",
         "kernel_get_process_exit_signal",
         "kernel_handle_channel",
+        "kernel_hold_if_stopped",
         "kernel_set_current_tid",
         "kernel_trace_syscall",
         "kernel_take_process_timer_cleanup",

@@ -1,0 +1,1 @@
+**A parent learns which child was stopped or continued.** The `SIGCHLD` it gets now names the child and says what happened to it, as it already did when a child ended. [How processes are stopped](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#signal-subsystem)

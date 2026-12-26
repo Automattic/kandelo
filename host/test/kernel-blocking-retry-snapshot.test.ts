@@ -232,6 +232,7 @@ function createRetryHarness(
     kernel_rootfs_take_compaction_request: () => 0,
     kernel_is_fd_nonblock: () => 0,
     kernel_pick_signal_target_tid: vi.fn(() => pid),
+    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
     kernel_signal_suppress_restart: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,

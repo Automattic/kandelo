@@ -169,6 +169,7 @@ kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
 kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
 kernel_fork_launch(program, out_ptr, out_len) → 0 | -errno
+kernel_hold_if_stopped(pid, tid) → wait_generation | 0
 kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
@@ -11476,18 +11477,26 @@ dies rather than resume it; `fork()` has not returned, so it fails with
 start fails its `clone` with `ENOMEM`. A launch without its own handler for a
 refused start gets the same `SIGKILL` death instead of failing the kernel.
 
-Child status is a Rust-owned, per-process record covering stop, continue, and
+The kernel sends the parent SIGCHLD for an exit, a stop and a continue. Child
+status is a Rust-owned, per-process record covering stop, continue, and
 termination. POSIX replacement semantics apply: a new transition replaces
 older unconsumed status, ordinary waits consume it, and `waitid(WNOWAIT)` only
 peeks. Stopped and continued reports never reap; consuming termination status
 does. The host validates every guest output range before asking the kernel to
 consume a record, so an `EFAULT` cannot lose child status or reap a zombie.
 
-Default stop actions park execution cooperatively at the syscall boundary. The
-kernel emits a process-transition event. The shared Node/browser host holds
-ordinary completions by exact channel identity; grouped completions and their
-all-thread resume signal barrier remain in `ProcessTable` until SIGCONT.
-SIGCONT changes state immediately even when blocked,
+Default stop actions park execution cooperatively at the syscall boundary. While
+`kernel_settle_wakeup_events` reports a stopped process, the host asks
+`kernel_hold_if_stopped` when a thread's request comes in and when an answer is
+ready for it. If the process is stopped, the kernel keeps the thread
+waiting and the host keeps the request or the answer. What the thread was
+blocked in can end meanwhile; the kernel keeps that result too. Once the process
+goes on, the kernel first applies the signals that came meanwhile to all of its
+held threads, as one of them can end the process or stop it again. Then it ends
+their waits with `FLAG_CONTINUED`, and the host serves the request or gives the
+answer. A Worker that starts for a stopped process waits at its first system
+call. Members of memory groups are held by the completion protocol of
+`ProcessTable` instead. SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
 never reaches a syscall cannot be suspended immediately; that boundary is

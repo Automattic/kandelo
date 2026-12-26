@@ -65,6 +65,7 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
+    kernel_settle_wakeup_events: { parameters: [], result: i32 },
     kernel_take_pty_readiness_changed: {
       parameters: [],
       result: i32,
@@ -255,10 +256,6 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_has_sa_nocldstop: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_getrusage: {
       parameters: [i32, pointer, i32],
       result: i32,
@@ -441,6 +438,10 @@ function signatures(
     },
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
     kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
+    kernel_hold_if_stopped: {
+      parameters: [i32, i32],
+      result: i64,
+    },
     kernel_launch_fork: {
       parameters: [i32, i32, i32, i64, i64],
       result: i64,
@@ -874,6 +875,11 @@ export function createKernelScratchTestInstance(
         new DataView(memory.buffer).setBigUint64(Number(args[1]), 0n, true);
         return 8;
       }
+      // Have the host drain the records after every call, as it did before it
+      // could ask how many there are, unless a test counts them.
+      if (name === "kernel_settle_wakeup_events" && implementation === undefined) return 1;
+      // No process of a fixture that does not model stopping is stopped.
+      if (name === "kernel_hold_if_stopped" && implementation === undefined) return 0n;
       if (typeof implementation !== "function") {
         throw new Error(`missing test implementation for ${name}`);
       }
