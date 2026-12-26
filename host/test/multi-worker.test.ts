@@ -22,7 +22,8 @@ import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
 import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
 import { NodePlatformIO } from "../src/platform/node";
-import { FORK_SAVE_BUFFER_SIZE, ProcessMemoryRetirementBacklogError } from "../src/process-memory";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { ProcessMemoryRefusedError } from "../src/process-memories";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
 import {
@@ -897,14 +898,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     publishMainForkContinuation(memory, channelOffset);
     const removeProcess = vi.fn(() => 0);
     const launchErrno = vi.fn(() => ERRNO.EAGAIN);
-    const admissionError = new ProcessMemoryRetirementBacklogError(
-      "retired process-memory debt is saturated",
-      4 * WASM_PAGE_SIZE,
-      1,
-      4 * WASM_PAGE_SIZE,
-      1,
-      4 * WASM_PAGE_SIZE,
-    );
+    const admissionError = new ProcessMemoryRefusedError(ERRNO.EAGAIN);
     const onFork = vi.fn(() => Promise.reject(admissionError));
     const harness = createGatedLifecycleHarness({
       callbacks: { onFork },

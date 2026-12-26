@@ -3,6 +3,7 @@
 //! smoke fixture and short, single-process build commands, which may have
 //! threads (`tasks`). Reaching any unimplemented import fails the run.
 
+mod memories;
 mod tasks;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +21,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use memories::Memories;
 use tasks::{Event, Launch, Parked, Tasks};
 use wasm_posix_shared::{
     platform_limits, process_layout_contract, process_memory, thread_slot_contract,
@@ -52,7 +54,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -119,10 +121,17 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
 struct Startup {
     argv: Vec<Vec<u8>>,
     env: Vec<Vec<u8>>,
+    /// What all programs of the machine may have together.
+    memory_pages: u32,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self { argv: Vec::new(), env: Vec::new(), memory_pages: process_memory::DEFAULT_MAX_PAGES }
+    }
 }
 
 impl Startup {
@@ -133,9 +142,14 @@ impl Startup {
                 .context("guest command metadata must be UTF-8")
         });
         let mut env = Vec::new();
+        let mut memory_pages = process_memory::DEFAULT_MAX_PAGES;
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
+                Some("--memory-pages") => {
+                    let pages = args.next().transpose()?.context("missing --memory-pages value")?;
+                    memory_pages = pages.parse().context("expected --memory-pages N")?;
+                }
                 Some("--env") => {
                     let entry = args.next().transpose()?.context("missing --env value")?;
                     ensure!(
@@ -173,7 +187,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env })
+        Ok(Self { argv, env, memory_pages })
     }
 }
 
@@ -636,7 +650,9 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let field = |index: usize| u64_at(&layout, index * 8);
     ensure!(field(0) == 4, "native runner needs a wasm32 guest");
     let guest_type = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
-    let guest_mem = SharedMemory::new(&guest_engine, guest_type)?;
+    let mut memories =
+        Memories::new(&mut store, &kernel, kernel_mem.clone(), scratch, startup.memory_pages)?;
+    let (memory, guest_mem) = memories.make(&mut store, &guest_engine, guest_type, 0)?;
     store.data_mut().guest = Some(guest_mem.clone());
     let channel = field(3);
     let set_channel =
@@ -731,6 +747,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                     }
                 }
             }
+            memories.ended(&mut store, memory, u32::try_from(guest_mem.size())?)?;
             return Ok(GuestExit { status, parked });
         }
 

@@ -4556,3 +4556,12 @@ the kernel no longer needs to be told: `kernel_configure_thread_slots`,
 `kernel_set_mmap_base` and `kernel_set_process_pointer_width`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 86
+
+The kernel decides when a program gets memory. `kernel_program_report` takes
+new facts about memories (`MEMORY_LIMITS` to `MEMORY_COLLECTED`) and answers
+with `MAKE_MEMORY` or `REFUSE_MEMORY`. A host has to report its limits before
+it starts the first program, and to ask before it makes a memory.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

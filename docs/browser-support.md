@@ -5031,7 +5031,8 @@ build that starts and ends hundreds of processes a second therefore leaves
 retired but uncollected memories behind, and each still holds resident
 pages, address space or, on WebKit, reservation pool. Kandelo compensates
 in three ways. All three depend on timing, which is a platform shortcoming,
-not a guarantee: no engine promises when it collects.
+not a guarantee: no engine promises when it collects. The kernel decides about
+the first and the third, for Node and browsers alike.
 
 - **A turnover pace.** Each retired memory counts against new process
   memory for 50 ms, and new process memory waits while 16 retired memories

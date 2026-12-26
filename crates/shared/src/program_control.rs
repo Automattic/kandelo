@@ -1,5 +1,5 @@
 //! What the kernel and a host tell each other about the programs of a
-//! machine.
+//! machine and their memories.
 //!
 //! The host reports facts: what it saw, never what should follow. The kernel
 //! answers with effects: what only the host can do, in the order to do it.
@@ -8,7 +8,8 @@
 //!
 //! A program is named by a number the host chooses and never reuses, because
 //! exec gives a process a new image under the same pid. A Worker is named by
-//! its program and the task that runs on it: the pid for the main one.
+//! its program and the task that runs on it: the pid for the main one. A
+//! memory has a number of its own, in `program`, from the same row.
 
 use crate::Errno;
 
@@ -103,6 +104,25 @@ pub mod fact {
     pub const LIVE: u32 = 11;
     /// The image that replaces this one took over its pid.
     pub const SUCCEEDED: u32 = 12;
+    /// What the machine has for programs: at most `a` memories with `b` pages
+    /// together. It comes before any `MEMORY_WANTED`.
+    pub const MEMORY_LIMITS: u32 = 13;
+    /// The host wants to make a memory of `a` pages. All memories in use have
+    /// `b` pages now. The answer, now or later, is `MAKE_MEMORY` or
+    /// `REFUSE_MEMORY`.
+    pub const MEMORY_WANTED: u32 = 14;
+    /// `MAKE_MEMORY` was done. The memory has `a` pages.
+    pub const MEMORY_MADE: u32 = 15;
+    /// The engine had no room for the memory of `MAKE_MEMORY`.
+    pub const MEMORY_REFUSED: u32 = 16;
+    /// The memory is not wanted any more, or could not be made for a reason
+    /// that has nothing to do with room.
+    pub const MEMORY_UNWANTED: u32 = 17;
+    /// No program uses the memory any more. It had `a` pages. `b` is 1 if
+    /// they are free already; otherwise `MEMORY_COLLECTED` follows, if the
+    /// host can tell.
+    pub const MEMORY_ENDED: u32 = 18;
+    pub const MEMORY_COLLECTED: u32 = 19;
 }
 
 /// Effects, kernel to host.
@@ -144,6 +164,11 @@ pub mod effect {
     /// Every Worker of a `REPLACED` image is gone. The new image may start:
     /// answer with `SUCCEEDED`, or with `ENDED` if the process dies instead.
     pub const STOPPED: u32 = 15;
+    /// Make the memory that was wanted. Answer with `MEMORY_MADE`,
+    /// `MEMORY_REFUSED` or `MEMORY_UNWANTED`.
+    pub const MAKE_MEMORY: u32 = 16;
+    /// The memory that was wanted cannot be had: `a` is the errno.
+    pub const REFUSE_MEMORY: u32 = 17;
 }
 
 /// Why a program ends.
