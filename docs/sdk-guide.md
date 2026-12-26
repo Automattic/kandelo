@@ -616,9 +616,12 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   then be fork-instrumented. In a program, the symbols it selects are
   index rows like `-rdynamic`'s, not Wasm exports.
 
-What `-rdynamic` selects is what the program links. A plugin that calls a
-libc function the program never uses fails to load, because a static
-program contains only the libc members it references; link and export it
+A program that can load modules offers them the libc functions and variables
+it contains, also without `-rdynamic`: on macOS, Linux and the BSDs libc is a
+shared library, which a plugin can use whatever the program exports. It
+contains only what it uses, though. A plugin that calls a libc function the
+program never uses fails to load, because Kandelo's libc is static; link and
+export it
 with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
 likewise needs a program that links `fork` and is fork-instrumented. For
 executables that open named modules, pass `-ldl` to retain that support
