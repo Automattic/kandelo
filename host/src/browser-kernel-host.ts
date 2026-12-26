@@ -22,7 +22,7 @@ import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from ".
 import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
-import type { SavedDiskSource } from "./vfs/overlay-generation-selection";
+import type { SavedDiskSource } from "./vfs/saved-computer";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
@@ -92,7 +92,7 @@ import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
 import { isImageIntegrity, snapshotPersistentImageReadBinding, type ImageIntegrity, type PersistentImageReadBinding } from "./vfs/image-integrity";
-import { NoValidOverlayGenerationError, UnfinishedDiskError } from "./vfs/overlay-generation-selection";
+import { NoValidOverlayGenerationError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
   encodeClipboardText,
@@ -282,7 +282,7 @@ export interface BrowserKernelBootOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
@@ -339,7 +339,7 @@ export interface BrowserKernelOwnedImageInitOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
@@ -709,7 +709,7 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
     journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
@@ -877,7 +877,7 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
-    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
     journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;

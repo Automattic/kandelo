@@ -36,7 +36,7 @@ import type {
 } from "./types";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
-import type { DiskFiles } from "./vfs/disk-files";
+import { type DiskFiles, OpenFiles } from "./vfs/disk-files";
 import type { RootfsResolution } from "./vfs/deferred-fetch";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
@@ -770,7 +770,7 @@ export interface KernelCallbacks {
   onKgpuKick?: () => void;
 }
 
-/** What the kernel's `host_disk_*` imports reach. */
+/** What the kernel's `host_disk_*` imports reach that ask for a file by name. */
 export interface DiskHost {
   files: DiskFiles;
   loadImage(): void;
@@ -861,10 +861,9 @@ export class WasmPosixKernel {
   #rootfsImageProvider:
     | ((offset: bigint, dest: Uint8Array) => number)
     | undefined = undefined;
-  #persistentOverlayStorage: PersistentOverlayStorage | null = null;
-  #persistentOverlayTargetStorage: PersistentOverlayStorage | null = null;
-  #persistentOverlayCompactionStorage: PersistentOverlayStorage | null = null;
   #disk: DiskHost | null = null;
+  /** Files behind the `host_disk_*` calls that name one by number. */
+  readonly openFiles = new OpenFiles();
   #reportedStorageReadFailure = false;
   #reportedStorageSpaceFailure = false;
   #storageReadStaging: Uint8Array | null = null;
@@ -1065,34 +1064,6 @@ export class WasmPosixKernel {
    */
   setDisk(disk: DiskHost): void {
     this.#disk = disk;
-  }
-
-  setPersistentOverlayStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayStorage = storage;
-  }
-
-  setPersistentOverlayTargetStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayTargetStorage = storage;
-  }
-
-  setPersistentOverlayCompactionStorage(storage: PersistentOverlayStorage | null): void {
-    this.#persistentOverlayCompactionStorage = storage;
-  }
-
-  withInactiveKifsPair<Result>(
-    checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage, run: () => Result,
-  ): Result {
-    // 2026-12-02: Boot can verify a staged pair in a synchronous entry
-    // while the legacy mount keeps its exact storage slots for retry.
-    const previousCheckpoint = this.#persistentOverlayStorage;
-    const previousRedo = this.#persistentOverlayCompactionStorage;
-    this.#persistentOverlayStorage = checkpoint;
-    this.#persistentOverlayCompactionStorage = redo;
-    try { return run(); }
-    finally {
-      this.#persistentOverlayStorage = previousCheckpoint;
-      this.#persistentOverlayCompactionStorage = previousRedo;
-    }
   }
 
   constructor(
@@ -2026,33 +1997,33 @@ export class WasmPosixKernel {
           files.ask(request, () => { loadImage(); return 0; });
         },
         host_disk_len: (handle: number): bigint => {
-          try { return BigInt(this.#requireDisk().files.file(handle).len()); }
+          try { return BigInt(this.openFiles.get(handle).len()); }
           catch (error) { return BigInt(this.#diskErrno("read", error)); }
         },
         host_disk_read: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
           try {
             const destination = this.#rustLentKernelDestination(ptr, len, "host_disk_read destination");
-            return this.#readOverlayIntoDestination("disk", this.#requireDisk().files.file(handle), offset, destination);
+            return this.#readOverlayIntoDestination("disk", this.openFiles.get(handle), offset, destination);
           } catch (error) {
             this.#reportStorageReadFailure("disk read", offset, len, error);
             return this.#diskErrno("read", error);
           }
         },
         host_disk_write: (handle: number, offset: bigint, ptr: KernelPointer, len: number): number => {
-          try { this.#requireDisk().files.file(handle).writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
+          try { this.openFiles.get(handle).writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
           catch (error) { return this.#diskErrno("write", error); }
         },
         host_disk_flush: (handle: number): number => {
-          try { this.#requireDisk().files.file(handle).flush(); return 0; }
+          try { this.openFiles.get(handle).flush(); return 0; }
           catch (error) { return this.#diskErrno("flush", error); }
         },
         host_disk_truncate: (handle: number, length: bigint): number => {
-          try { this.#requireDisk().files.file(handle).truncate(length); return 0; }
+          try { this.openFiles.get(handle).truncate(length); return 0; }
           catch (error) { return this.#diskErrno("truncate", error); }
         },
         host_disk_close: (handle: number): void => {
           // The storage close ledger remembers a file that did not close.
-          try { this.#requireDisk().files.close(handle); }
+          try { this.openFiles.release(handle).close(); }
           catch (error) { console.error("A disk file could not be closed", error); }
         },
         host_disk_flush_names: (): number => {
@@ -2066,102 +2037,6 @@ export class WasmPosixKernel {
         },
         host_disk_done: (operation: number, how: number, detail: number): void => {
           this.#requireDisk().done(operation, how, detail);
-        },
-        host_overlay_len: (): bigint => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
-        },
-        host_overlay_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_read destination");
-            return this.#readOverlayIntoDestination("overlay", storage, offset, destination);
-          } catch (error) {
-            this.#reportStorageReadFailure("overlay read", offset, len, error);
-            return negErrno(error);
-          }
-        },
-        host_overlay_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write", error); }
-        },
-        host_overlay_flush: (): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush", error); }
-        },
-        host_overlay_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate", error); }
-        },
-        host_overlay_target_len: (): bigint => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
-        },
-        host_overlay_target_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_target_read destination");
-            return this.#readOverlayIntoDestination("overlay target", storage, offset, destination);
-          } catch (error) {
-            this.#reportStorageReadFailure("overlay target read", offset, len, error);
-            return negErrno(error);
-          }
-        },
-        host_overlay_target_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write staging", error); }
-        },
-        host_overlay_target_flush: (): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush staging", error); }
-        },
-        host_overlay_target_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayTargetStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate staging", error); }
-        },
-        host_overlay_compaction_len: (): bigint => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38n;
-          try { return BigInt(storage.len()); } catch (error) { return BigInt(negErrno(error)); }
-        },
-        host_overlay_compaction_read: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try {
-            const destination = this.#rustLentKernelDestination(ptr, len, "host_overlay_compaction_read destination");
-            return this.#readOverlayIntoDestination("overlay compaction", storage, offset, destination);
-          } catch (error) {
-            this.#reportStorageReadFailure("overlay compaction read", offset, len, error);
-            return negErrno(error);
-          }
-        },
-        host_overlay_compaction_write: (offset: bigint, ptr: KernelPointer, len: number): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.writeAllAt(offset, this.#readKernelBytes(ptr, len)); return 0; }
-          catch (error) { return this.#persistentWriteErrno("write compaction", error); }
-        },
-        host_overlay_compaction_flush: (): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.flush(); return 0; } catch (error) { return this.#persistentWriteErrno("flush compaction", error); }
-        },
-        host_overlay_compaction_truncate: (length: bigint): number => {
-          const storage = this.#persistentOverlayCompactionStorage;
-          if (storage === null) return -38;
-          try { storage.truncate(length); return 0; } catch (error) { return this.#persistentWriteErrno("truncate compaction", error); }
         },
         host_pwrite: (
           handle: bigint,
@@ -3290,7 +3165,7 @@ export class WasmPosixKernel {
 
   /** The kernel gets an errno. What happened stays with the files, for people. */
   #diskErrno(operation: string, error: unknown): number {
-    if (this.#disk !== null) this.#disk.files.failure = error;
+    this.openFiles.failure = error;
     return operation === "read" ? negErrno(error) : this.#persistentWriteErrno(operation, error);
   }
 

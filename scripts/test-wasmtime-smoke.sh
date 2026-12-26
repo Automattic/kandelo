@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
@@ -116,3 +116,28 @@ for round in one two three four; do
     expected="$expected"$'\n'"$round"
 done
 echo "Wasmtime guest found its changes on the saved computer, also after it was compacted"
+mkdir "$work/older"
+expected='kandelo'
+for step in 'one --older-journal' 'two --older-journal --compact' 'three --upgrade' 'four'; do
+    read -r round options <<< "$step"
+    status=0
+    # shellcheck disable=SC2086 # options are words
+    "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+        --saved-computer "$work/older" $options -- saved-guest "$round" > "$work/stdout" || status=$?
+    case "$round" in
+        one) files='journal' ;;
+        two) files='g0.journal' ;;
+        *) files='*.volume' ;;
+    esac
+    # shellcheck disable=SC2086 # files is a pattern
+    if [ "$status" -ne 0 ] || [ "$(cat "$work/stdout")" != "$expected" ] || \
+        ! (cd "$work/older" && ls $files) > /dev/null || \
+        { [ "$round" = four ] && ls "$work/older" | grep -q journal; }; then
+        echo "Wasmtime older saved computer was not right in round $round (status $status)" >&2
+        cat "$work/stdout" >&2
+        ls -l "$work/older" >&2
+        exit 1
+    fi
+    expected="$expected"$'\n'"$round"
+done
+echo "Wasmtime guest found its changes in an older journal, and on the disk made of it"

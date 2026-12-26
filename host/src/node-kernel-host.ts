@@ -55,7 +55,7 @@ import {
 } from "node:worker_threads";
 import { BinaryNotFoundError, resolveBinary } from "./binary-resolver";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import { NoValidOverlayGenerationError } from "./vfs/overlay-generation-selection";
+import { NoValidOverlayGenerationError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import type {
   HostDiagnostic,
@@ -147,7 +147,7 @@ export interface NodeKernelHostOptions {
   experimentalFixedPersistencePath?: string;
   /** Opt-in resizable image-file persistence at this absolute journal path. */
   experimentalResizablePersistencePath?: string;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Maximum concurrent workers (default: 4) */

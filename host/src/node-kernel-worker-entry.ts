@@ -66,9 +66,7 @@ import type {
 import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
 import { nodeDiskDirectory, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
-import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
-import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
+import { NoValidOverlayGenerationError, UnconfirmedDiskError, validateSavedKifsProfile } from "./vfs/saved-computer";
 import {
   NodeTimeProvider,
 } from "./vfs";
@@ -201,9 +199,6 @@ const memoryGroupRootKernel: MemoryGroupRootKernel = {
 };
 let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
-let persistentOverlayIndex: PersistentOverlayStorage | null = null;
-let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
-let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let pcmDriver: NodePcmDriver | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
@@ -585,12 +580,10 @@ const storageCloseLedger = new StorageCloseLedger();
 
 function cleanupSessionDir(): Promise<void> {
   sessionCleanup ??= closeKernelRealmStorageAsync([
-    () => { overlayGenerationMetadata?.dispose(); overlayGenerationMetadata = null; },
     () => kernelWorker?.disposeRootfsDeferredTransport(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
     () => { persistentOverlay?.close(); persistentOverlay = null; },
-    () => { persistentOverlayIndex?.close(); persistentOverlayIndex = null; },
     () => { nodeImageReader?.close(); nodeImageReader = null; },
     async () => { await storageCloseLedger.beginRetirement(); storageCloseLedger.closeAll(); },
   ]).then(() => {
@@ -998,7 +991,8 @@ async function handleInit(msg: InitMessage) {
   if (msg.config.exchangeByteLimit !== undefined) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
-  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
+  await kernelWorker.init(msg.kernelWasmBytes,
+    msg.experimentalResizablePersistencePath !== undefined || msg.experimentalFixedPersistencePath !== undefined);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total. Node grows a backing on demand,
   // so it reports no platform fact.
@@ -1023,7 +1017,9 @@ async function handleInit(msg: InitMessage) {
     );
     names?.dispose();
   };
-  if (msg.experimentalResizablePersistencePath === undefined) findRepositoryFiles(v3Identity !== undefined);
+  if (msg.experimentalResizablePersistencePath === undefined && msg.experimentalFixedPersistencePath === undefined) {
+    findRepositoryFiles(v3Identity !== undefined);
+  }
 
   const pcmTransport = kernelWorker.claimPcmTransport(false);
   pcmDriver = new NodePcmDriver({
@@ -1047,35 +1043,15 @@ async function handleInit(msg: InitMessage) {
     const lock = await acquireRootfsStorageLock(path);
     try {
       persistentOverlayLock = lock;
-      overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
-      const boot = await kernelWorker.bootComputerPersistence(
-        nodeDiskDirectory(path, storageCloseLedger),
-        {
-          metadata: overlayGenerationMetadata,
-          activationCodec: kernelWorker.overlayActivationCodec(),
-          sealCodec: kernelWorker.overlaySealCodec(),
-        },
-        resizable, msg.requireExistingRootfsPersistence,
-        (message, source) => post({
+      const volume = await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
+        resizable, requireExisting: msg.requireExistingRootfsPersistence, profile: msg.kifsUpgradeProfile,
+        journalEnabled: msg.journalEnabled,
+        report: (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => findRepositoryFiles(false), msg.journalEnabled,
-      );
-      if (boot === null) {
-        findRepositoryFiles(true);
-      } else {
-        const { active, handoff, files } = boot;
-        persistentOverlay = active.journal;
-        persistentOverlayIndex = active.index ?? null;
-        processMemoryCreators.assertOpen("persistent compactor initialization");
-        liveOverlayCompactor = new LiveOverlayCompactor(active, files, handoff, (next) => {
-          persistentOverlay = next.journal;
-          persistentOverlayIndex = next.index ?? null;
-        }, (error) => {
-          if (error instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(error);
-          post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `live compaction failed: ${error}` });
-        });
-      }
+        imageLoaded: () => findRepositoryFiles(v3Identity !== undefined),
+      });
+      if (volume) findRepositoryFiles(true);
     } catch (error) {
       if (persistentOverlayLock !== lock) lock.close();
       throw error;
@@ -1090,11 +1066,6 @@ async function handleInit(msg: InitMessage) {
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
   kernelWorker.startRootfsWriteback();
-  liveOverlayCompactor?.start();
-  if (liveOverlayCompactor !== null) {
-    const compactor = liveOverlayCompactor;
-    kernelWorker.setRootfsCompactionHandler(() => compactor.compactNow());
-  }
   post({ type: "ready" });
 }
 
@@ -3018,8 +2989,6 @@ async function performDestroy() {
   kernelWorker?.stopRootfsWriteback();
   await groupedSession?.destroy();
   groupedSession = undefined;
-  await liveOverlayCompactor?.stop();
-  liveOverlayCompactor = null;
   await kernelWorker?.stopSavedDisk();
   // Destroy can run before init constructs the adapter. Spares hold no
   // process state; wait until each has ended so none outlives destroy.
@@ -3566,7 +3535,7 @@ port.on("message", (msg: MainToKernelMessage) => {
         try {
           await handleInit(msg);
         } catch (error) {
-          if (error instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(error);
+          if (error instanceof UnconfirmedDiskError) kernelWorker.failPersistenceWriter(error);
           try {
             await cleanupSessionDir();
           } catch (cleanupError) {

@@ -205,7 +205,7 @@ export interface InitMessage {
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */

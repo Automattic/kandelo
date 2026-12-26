@@ -24,7 +24,7 @@ import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web
 
 import { BrowserKernel, PreparedKernelWorkers } from "@host/browser-kernel-host";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
-import { isNoValidOverlayGenerationError, isUnfinishedDiskError } from "@host/vfs/overlay-generation-selection";
+import { isNoValidOverlayGenerationError, isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
 import { ABSOLUTE_POINTER_EXTENT } from "@host/input/input-source";

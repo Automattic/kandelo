@@ -78,9 +78,7 @@ import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
-import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
-import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
+import { NoValidOverlayGenerationError, UnconfirmedDiskError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/saved-computer";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
 import {
   BROWSER_MITM_CA_BUNDLE_PATH,
@@ -184,9 +182,6 @@ const memoryGroupRootKernel: MemoryGroupRootKernel = {
 };
 let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
-let persistentOverlayIndex: PersistentOverlayStorage | null = null;
-let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
-let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
@@ -1069,8 +1064,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // A new computer's disk is the image it loads from, so both use one handle.
   let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
   if (msg.savedDisk?.installImageSha256 !== undefined) {
-    installing = await OpfsOverlayStorageFile.openFile(
-      msg.experimentalResizablePersistenceName!, "g0", "volume", false, storageCloseLedger);
+    installing = await OpfsOverlayStorageFile.openEntry(
+      msg.experimentalResizablePersistenceName!, "g0.volume", false, storageCloseLedger);
     if (installing === null) throw new Error("The downloaded image is missing from the computer's storage");
   }
   if (v3Identity !== undefined) {
@@ -1116,7 +1111,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.config.exchangeByteLimit !== undefined) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
-  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
+  await kernelWorker.init(msg.kernelWasmBytes,
+    msg.experimentalResizablePersistenceName !== undefined || msg.experimentalFixedPersistenceName !== undefined);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total.
   if (msg.config.memoryGroups !== undefined) {
@@ -1263,9 +1259,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     }
     if (!kernelWorker?.servesRoot) throw new Error("rootfs persistence requires a rootfs image");
     const resizable = msg.experimentalResizablePersistenceName !== undefined;
-    overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
     const directory = opfsDiskDirectory(persistenceName, storageCloseLedger);
-    const boot = await kernelWorker.bootComputerPersistence(
+    const volume = await kernelWorker.openSavedComputer(
       {
         ...directory,
         // The image that is loaded is the disk's first volume already.
@@ -1277,32 +1272,17 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         },
       },
       {
-        metadata: overlayGenerationMetadata,
-        activationCodec: kernelWorker.overlayActivationCodec(),
-        sealCodec: kernelWorker.overlaySealCodec(),
+        resizable, requireExisting: msg.requireExistingRootfsPersistence, profile: msg.kifsUpgradeProfile,
+        journalEnabled: msg.journalEnabled, disk: msg.savedDisk,
+        report: (message, source) => post({
+          type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
+        }),
       },
-      resizable, msg.requireExistingRootfsPersistence,
-      (message, source) => post({
-        type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
-      }),
-      msg.kifsUpgradeProfile, () => {}, msg.journalEnabled, msg.savedDisk,
     );
-    if (boot === null) {
+    if (volume) {
       // The disk has everything now, so the image's owner may remove it.
       opfsImageReader?.close();
       opfsImageReader = null;
-    } else {
-      const { active, handoff, files } = boot;
-      persistentOverlay = active.journal;
-      persistentOverlayIndex = active.index ?? null;
-      processMemoryCreators.assertOpen("persistent compactor initialization");
-      liveOverlayCompactor = new LiveOverlayCompactor(active, files, handoff, (next) => {
-        persistentOverlay = next.journal;
-        persistentOverlayIndex = next.index ?? null;
-      }, (error) => {
-        if (error instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(error);
-        post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `live compaction failed: ${formatError(error)}` });
-      });
     }
   }
 
@@ -1316,11 +1296,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
   kernelWorker.startRootfsWriteback();
-  liveOverlayCompactor?.start();
-  if (liveOverlayCompactor !== null) {
-    const compactor = liveOverlayCompactor;
-    kernelWorker.setRootfsCompactionHandler(() => compactor.compactNow());
-  }
 
   const pcmTransport = kernelWorker.claimPcmTransport(true);
   pcmMirror = new BrowserPcmMirror(pcmTransport);
@@ -3758,8 +3733,6 @@ async function performDestroy() {
   // An early image failure can leave storage open before the kernel exists.
   await groupedSession?.destroy();
   groupedSession = undefined;
-  await liveOverlayCompactor?.stop();
-  liveOverlayCompactor = null;
   await kernelWorker?.stopSavedDisk();
   await storageCloseLedger.beginRetirement();
   // Destroy can run before init constructs the adapter. Spares hold no
@@ -3816,10 +3789,8 @@ async function performDestroy() {
       () => { pcmAudioActivity?.stop(); pcmAudioActivity = null; },
       () => { pcmConnection?.close(); pcmConnection = null; },
       () => kernelWorker?.disposeRootfsDeferredTransport(),
-      () => { overlayGenerationMetadata?.dispose(); overlayGenerationMetadata = null; },
       () => kernelWorker?.shutdownPcmTransport(),
       () => { persistentOverlay?.close(); persistentOverlay = null; },
-      () => { persistentOverlayIndex?.close(); persistentOverlayIndex = null; },
       () => { opfsImageReader?.close(); opfsImageReader = null; },
       () => storageCloseLedger.closeAll(),
     ]);
@@ -4061,7 +4032,7 @@ sw.onmessage = (e: MessageEvent) => {
     case "init":
       void processMemoryCreators.run("kernel initialization", () =>
         storageCloseLedger.run(() => handleInit(msg))).catch((err) => {
-        if (err instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(err);
+        if (err instanceof UnconfirmedDiskError) kernelWorker.failPersistenceWriter(err);
         const error = formatError(err);
         connectedNamesFile?.close(); connectedNamesFile = undefined;
         remoteSegmentRuntime.close();

@@ -1095,11 +1095,9 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_owned_mapping_finish",
   "kernel_reserve_host_region_at",
   "kernel_rootfs_format_version",
-  "kernel_rootfs_initialize_saved_kifs_journal",
   "kernel_rootfs_inspect_file_version",
   "kernel_rootfs_mount_kifs_v3",
   "kernel_rootfs_rename_file",
-  "kernel_rootfs_stage_saved_kifs_v3",
   "kernel_rootfs_stat_lease",
   "kernel_rootfs_supports_stat_lease",
   "kernel_set_cpu_count",
@@ -1466,6 +1464,10 @@ export const DISK_OPEN_REQUIRE_EXISTING = 4 as const;
 export const DISK_OPEN_CONVERT_IMAGE = 8 as const;
 export const DISK_OPEN_HAS_BASE = 16 as const;
 export const DISK_OPEN_NOSUID = 32 as const;
+export const DISK_OPEN_FIXED = 64 as const;
+export const DISK_OPEN_UPGRADE = 128 as const;
+export const DISK_OPEN_UPGRADE_DEVELOPMENT = 256 as const;
+export const DISK_OPEN_UPGRADE_JOURNALED = 512 as const;
 export const DISK_DONE_MOUNTED = 0 as const;
 export const DISK_DONE_JOURNAL = 1 as const;
 export const DISK_DONE_NO_GENERATION = 2 as const;

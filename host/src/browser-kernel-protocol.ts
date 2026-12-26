@@ -195,12 +195,12 @@ export interface InitMessage {
   opfsImage?: OpfsFileReference;
   opfsImageIntegrity?: ImageIntegrity;
   /** A saved computer that needs no image: its own disk has everything. */
-  savedDisk?: import("./vfs/overlay-generation-selection").SavedDiskSource;
+  savedDisk?: import("./vfs/saved-computer").SavedDiskSource;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalKifsV3Identity?: string;
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
-  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  kifsUpgradeProfile?: import("./vfs/saved-computer").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Ignore set-user-ID and set-group-ID mode bits on `/`. */

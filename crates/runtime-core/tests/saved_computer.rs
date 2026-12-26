@@ -4,11 +4,14 @@
 use runtime_core::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{DiskHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
+use runtime_core::saved_computer::{Options, Outcome, Refusal, SavedComputer, Upgrade};
 use runtime_core::vfsi_container::{self, ContainerSections};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[path = "support/disk_store.rs"]
+mod disk_store;
+use disk_store::{Bytes, Fault, Kept, Store, Told, reader};
 use wasm_posix_shared::Errno;
 
 /// The rootfs is one per process.
@@ -19,271 +22,6 @@ fn alone() -> MutexGuard<'static, ()> {
 }
 
 const MOUNTED: Result<Outcome, Refusal> = Ok(Outcome::Mounted { journaled: true });
-
-type Names = BTreeMap<String, Arc<Mutex<Bytes>>>;
-
-#[derive(Clone, Default)]
-struct Bytes {
-    live: Vec<u8>,
-    flushed: Vec<u8>,
-    last_write: Option<(usize, Vec<u8>)>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Fault {
-    Fail(Errno),
-    PowerLoss,
-}
-
-/// What an interrupted disk keeps of what was not flushed.
-#[derive(Clone, Copy, Debug)]
-enum Kept {
-    All,
-    Nothing,
-    /// The first bytes of the last write to each file.
-    Torn,
-}
-
-enum Ask {
-    Open(String, bool),
-    Remove(String),
-    List,
-    LoadImage,
-}
-
-#[derive(Default)]
-struct State {
-    names: Names,
-    flushed_names: Names,
-    /// A browser has no way to flush names, and orders them itself.
-    can_flush_names: bool,
-    open: BTreeMap<u32, String>,
-    asked: Vec<(u32, Ask)>,
-    handles: u32,
-    calls: usize,
-    fault: Option<(usize, Fault)>,
-    failed: Option<Errno>,
-    now: u64,
-    image: Vec<u8>,
-    done: Vec<(Operation, Result<Outcome, Refusal>)>,
-}
-
-#[derive(Clone, Default)]
-struct Store(Arc<Mutex<State>>);
-
-impl State {
-    fn call(&mut self) -> Result<(), Errno> {
-        let at = self.calls;
-        self.calls += 1;
-        match self.fault {
-            Some((fault, Fault::Fail(error))) if fault == at => Err(error),
-            Some((fault, Fault::PowerLoss)) if fault <= at => Err(Errno::EIO),
-            _ => Ok(()),
-        }
-    }
-
-    fn file(&mut self, handle: u32) -> Result<Arc<Mutex<Bytes>>, Errno> {
-        self.call()?;
-        let name = &self.open[&handle];
-        Ok(self.names[name].clone())
-    }
-
-    fn name_changed(&mut self) {
-        if !self.can_flush_names {
-            self.flushed_names = self.names.clone();
-        }
-    }
-
-    fn answer(&mut self, ask: Ask) -> Result<u32, Errno> {
-        self.call()?;
-        match ask {
-            Ask::Open(name, create) => {
-                assert!(!self.open.values().any(|open| *open == name), "{name} is open already");
-                if !self.names.contains_key(&name) {
-                    if !create {
-                        return Err(Errno::ENOENT);
-                    }
-                    self.names.insert(name.clone(), Arc::default());
-                    self.name_changed();
-                }
-                self.handles += 1;
-                self.open.insert(self.handles, name);
-                Ok(self.handles)
-            }
-            Ask::Remove(name) => {
-                assert!(!self.open.values().any(|open| *open == name), "{name} is still open");
-                self.names.remove(&name);
-                self.name_changed();
-                Ok(0)
-            }
-            Ask::List => Ok(0),
-            Ask::LoadImage => unreachable!("answered by the driver"),
-        }
-    }
-}
-
-impl Store {
-    fn new(image: &[u8], can_flush_names: bool) -> Self {
-        Self(Arc::new(Mutex::new(State { image: image.to_vec(), can_flush_names, ..State::default() })))
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap()
-    }
-
-    /// The same disk on the next start.
-    fn restart(&self, kept: Kept) -> Self {
-        rootfs::reset();
-        let state = self.state();
-        let names = if matches!(kept, Kept::All) { &state.names } else { &state.flushed_names };
-        let names: Names = names.iter().map(|(name, bytes)| {
-            let bytes = bytes.lock().unwrap();
-            let mut live = if matches!(kept, Kept::All) { bytes.live.clone() } else { bytes.flushed.clone() };
-            if let (Kept::Torn, Some((offset, write))) = (kept, &bytes.last_write) {
-                let torn = &write[..write.len().min(73)];
-                live.resize(live.len().max(offset + torn.len()), 0);
-                live[*offset..][..torn.len()].copy_from_slice(torn);
-            }
-            (name.clone(), Arc::new(Mutex::new(Bytes { flushed: live.clone(), live, last_write: None })))
-        }).collect();
-        Self(Arc::new(Mutex::new(State {
-            flushed_names: names.clone(),
-            names,
-            can_flush_names: state.can_flush_names,
-            image: state.image.clone(),
-            ..State::default()
-        })))
-    }
-
-    fn file_names(&self) -> Vec<String> {
-        self.state().names.keys().cloned().collect()
-    }
-
-    fn fail_at(&self, call: usize, fault: Fault) {
-        let mut state = self.state();
-        let start = state.calls;
-        state.fault = Some((start + call, fault));
-    }
-
-    /// Whether the fault was reached. It does not come back.
-    fn hit(&self) -> bool {
-        let mut state = self.state();
-        let calls = state.calls;
-        state.fault.take().is_some_and(|(at, _)| at < calls)
-    }
-
-    /// Answer the computer until it asks nothing more; how the operation ended.
-    fn run(&self, computer: &mut SavedComputer<Self>) -> Result<Outcome, Refusal> {
-        loop {
-            let next = self.state().asked.pop();
-            let Some((request, ask)) = next else { break };
-            let answer = if matches!(ask, Ask::LoadImage) {
-                let image = self.state().image.clone();
-                rootfs::load_image(image.len() as u64, reader(&image)).map(|_| 0)
-            } else {
-                if matches!(ask, Ask::List) {
-                    for name in self.file_names() {
-                        computer.name(request, name.as_bytes()).unwrap();
-                    }
-                }
-                self.state().answer(ask)
-            };
-            computer.reply(request, answer).unwrap();
-        }
-        self.state().done.pop().expect("an operation that asks nothing has ended").1
-    }
-
-    fn open(&self, options: Options) -> (SavedComputer<Self>, Result<Outcome, Refusal>) {
-        let mut computer = SavedComputer::new(self.clone());
-        computer.open(options).unwrap();
-        let result = self.run(&mut computer);
-        (computer, result)
-    }
-}
-
-impl DiskHost for Store {
-    fn open(&self, request: u32, name: &[u8], create: bool) {
-        let name = String::from_utf8(name.to_vec()).unwrap();
-        self.state().asked.push((request, Ask::Open(name, create)));
-    }
-    fn remove(&self, request: u32, name: &[u8]) {
-        self.state().asked.push((request, Ask::Remove(String::from_utf8(name.to_vec()).unwrap())));
-    }
-    fn list(&self, request: u32) {
-        self.state().asked.push((request, Ask::List));
-    }
-    fn load_image(&self, request: u32) {
-        self.state().asked.push((request, Ask::LoadImage));
-    }
-    fn len(&self, handle: u32) -> Result<u64, Errno> {
-        Ok(self.state().file(handle)?.lock().unwrap().live.len() as u64)
-    }
-    fn read(&self, handle: u32, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        let file = self.state().file(handle)?;
-        let file = file.lock().unwrap();
-        bytes.copy_from_slice(file.live.get(offset as usize..offset as usize + bytes.len()).ok_or(Errno::EIO)?);
-        Ok(())
-    }
-    fn write(&self, handle: u32, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        let file = self.state().file(handle)?;
-        let mut file = file.lock().unwrap();
-        let end = offset as usize + bytes.len();
-        let length = file.live.len().max(end);
-        file.live.resize(length, 0);
-        file.live[offset as usize..end].copy_from_slice(bytes);
-        file.last_write = Some((offset as usize, bytes.to_vec()));
-        Ok(())
-    }
-    fn flush(&self, handle: u32) -> Result<(), Errno> {
-        let file = self.state().file(handle)?;
-        let mut file = file.lock().unwrap();
-        file.flushed = file.live.clone();
-        file.last_write = None;
-        Ok(())
-    }
-    fn truncate(&self, handle: u32, length: u64) -> Result<(), Errno> {
-        self.state().file(handle)?.lock().unwrap().live.resize(length as usize, 0);
-        Ok(())
-    }
-    fn close(&self, handle: u32) {
-        self.state().open.remove(&handle).expect("closed once");
-    }
-    fn flush_names(&self) -> Result<(), Errno> {
-        let mut state = self.state();
-        state.call()?;
-        state.flushed_names = state.names.clone();
-        Ok(())
-    }
-    fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
-        reader(&self.state().image)(ByteReq::Image { offset }, bytes)
-    }
-    fn now_ms(&self) -> u64 {
-        self.state().now
-    }
-    fn random(&self, bytes: &mut [u8]) -> Result<(), Errno> {
-        bytes.fill(self.state().calls as u8 | 1);
-        Ok(())
-    }
-    fn fence_mappings(&self) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn note(&self, _note: Note, text: &str) {
-        println!("{text}");
-    }
-    fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
-        self.state().done.push((operation, result));
-    }
-}
-
-fn reader(image: &[u8]) -> impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno> + '_ {
-    |request, bytes| {
-        let ByteReq::Image { offset } = request else { return Err(Errno::EIO) };
-        let rest = image.get(offset as usize..).unwrap_or_default();
-        let count = rest.len().min(bytes.len());
-        bytes[..count].copy_from_slice(&rest[..count]);
-        Ok(count)
-    }
-}
 
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<Vec<u8>>>);
@@ -315,7 +53,7 @@ impl PositionedStorage for Memory {
 
 /// An image in the format before KIFS v3, with `/file`.
 fn older_image() -> Vec<u8> {
-    let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(1 << 20)).unwrap();
+    let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(1 << 16)).unwrap();
     writer.create_file(writer.root(), b"file", 0o644, Content::Bytes(b"original")).unwrap();
     writer.declare_deferred_section().unwrap();
     let image = writer.finish().unwrap().to_vec(&NoContent).unwrap();
@@ -335,16 +73,30 @@ fn image() -> Vec<u8> {
 }
 
 fn contents() -> Vec<u8> {
+    contents_with(|_, _| Err(Errno::EIO))
+}
+
+/// `source` reads the image, for what no journal holds yet.
+fn contents_with(source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
     let mut bytes = vec![0; 64];
-    let count = rootfs::read_file_at(b"/file", 0, &mut bytes, |_, _| Err(Errno::EIO)).unwrap();
+    let count = rootfs::read_file_at(b"/file", 0, &mut bytes, source).unwrap();
     bytes.truncate(count);
+    while bytes.last() == Some(&b'.') { bytes.pop(); }
     bytes
 }
 
+/// Write over all eight bytes, which also a journal of fixed size allows.
 fn save(text: &[u8]) {
-    let mut source = |_: ByteReq, _: &mut [u8]| Err(Errno::EIO);
-    rootfs::write_file_at(b"/file", 0, text, 0o644, true, &mut source).unwrap();
-    rootfs::sync_persistence().unwrap();
+    try_save(text).unwrap();
+}
+
+fn try_save(text: &[u8]) -> Result<(), Errno> {
+    let mut bytes = [b'.'; 8];
+    bytes[..text.len()].copy_from_slice(text);
+    let image = older_image();
+    let mut source = reader(&image);
+    rootfs::write_file_at(b"/file", 0, &bytes, 0o644, false, &mut source)?;
+    rootfs::sync_persistence()
 }
 
 /// A computer that starts from an image it still has.
@@ -353,6 +105,8 @@ const FROM_IMAGE: Options = Options {
     without_image: false,
     require_existing: false,
     convert_image: true,
+    upgrade: None,
+    fixed: false,
     base: None,
     nosuid: false,
 };
@@ -505,6 +259,42 @@ fn an_interrupted_compaction_keeps_everything_that_was_saved() {
     }
 }
 
+/// Programs run while the host opens and removes files.
+#[test]
+fn what_programs_save_during_a_compaction_is_kept() {
+    let _alone = alone();
+    let disk = image();
+    for journal in [false, true] {
+        for kept in [Kept::All, Kept::Nothing] {
+            for stop in 0.. {
+                let (store, mut computer) =
+                    if journal { with_journal(true, 1, false) } else { installed(&disk, true) };
+                computer.compact().unwrap();
+                let mut round = 0;
+                loop {
+                    save(format!("round {round}").as_bytes());
+                    if round == stop || !store.answer_next(|request, told| match told {
+                        Told::Name(name) => computer.name(request, name).unwrap(),
+                        Told::Answer(answer) => computer.reply(request, answer).unwrap(),
+                    }) { break; }
+                    round += 1;
+                }
+                let ended = !store.state().done.is_empty();
+                drop(computer);
+                let options = if journal { EXISTING } else { FROM_DISK };
+                let (_computer, result) = store.restart(kept).open(options);
+                assert!(result.is_ok(), "{journal}, {kept:?}, {stop}: {result:?}");
+                assert_eq!(contents(), format!("round {round}").as_bytes(), "{journal}, {kept:?}, {stop}");
+                rootfs::reset();
+                if ended && round < stop {
+                    assert!(round > 5, "{round}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn compactions_take_turns_in_two_slots_and_leave_no_files() {
     let _alone = alone();
@@ -568,20 +358,156 @@ fn a_damaged_disk_is_refused_and_not_replaced() {
     }
 }
 
+/// A computer that keeps its changes in an older journal.
+const JOURNAL: Options = Options { convert_image: false, ..FROM_IMAGE };
+const EXISTING: Options = Options { require_existing: true, ..JOURNAL };
+
+fn with_journal(can_flush_names: bool, compactions: usize, fixed: bool) -> (Store, SavedComputer<Store>) {
+    let store = Store::new(&older_image(), can_flush_names);
+    let (mut computer, result) = store.open(Options { fixed, ..JOURNAL });
+    assert_eq!(result, Ok(Outcome::Journal));
+    for round in 0..compactions {
+        save(format!("round {round}").as_bytes());
+        computer.compact().unwrap();
+        assert_eq!(store.run(&mut computer), Ok(Outcome::Journal));
+    }
+    save(b"saved");
+    (store, computer)
+}
+
+#[test]
+fn the_first_journal_is_there_after_somebody_saved() {
+    let _alone = alone();
+    let image = older_image();
+    for fixed in [false, true] {
+        let options = Options { fixed, ..JOURNAL };
+        for (fault, kept, can_flush_names) in faults() {
+            for call in 0.. {
+                let store = Store::new(&image, can_flush_names);
+                store.fail_at(call, fault);
+                let (computer, result) = store.open(options);
+                let hit = store.hit();
+                let context = format!("{fault:?} at call {call}, then {kept:?}; {result:?}");
+                let saved = result.is_ok() && !matches!((hit, fault), (true, Fault::PowerLoss));
+                if saved { save(b"saved"); }
+                drop(computer);
+                let (_computer, result) = store.restart(kept).open(options);
+                if !saved && matches!(kept, Kept::Torn) && result == Err(Refusal::NoGeneration) {
+                    // A torn first record. Nobody can tell it from a damaged one.
+                    continue;
+                }
+                assert_eq!(result, Ok(Outcome::Journal), "{context}");
+                assert_eq!(contents_with(reader(&image)), if saved { &b"saved"[..] } else { b"original" }, "{context}");
+                rootfs::reset();
+                if !hit { break; }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_journal_keeps_everything_that_was_saved() {
+    let _alone = alone();
+    // The first journal, one made of it, and one that takes the first slot again.
+    for (compactions, fixed) in [(0, false), (1, false), (3, false), (1, true)] {
+        let existing = Options { fixed, ..EXISTING };
+        let first = with_journal(true, compactions, fixed).0;
+        for (fault, kept, can_flush_names) in faults() {
+            for call in (0..).step_by(if compactions == 1 { 1 } else { 5 }) {
+                let store = first.restart(Kept::All);
+                store.state().can_flush_names = can_flush_names;
+                let (mut computer, result) = store.open(existing);
+                assert_eq!(result, Ok(Outcome::Journal));
+                save(b"later");
+                store.fail_at(call, fault);
+                computer.compact().unwrap();
+                let result = store.run(&mut computer);
+                let hit = store.hit();
+                let context = format!("{compactions}, {fault:?} at call {call}, then {kept:?}; {result:?}");
+                if !hit {
+                    assert_eq!(result, Ok(Outcome::Journal));
+                    assert!(call > 30, "{call} calls");
+                }
+                if matches!(result, Err(Refusal::Unconfirmed(_))) {
+                    assert!(try_save(b"lost").is_err(), "{context}");
+                }
+                let mut expected = &b"later"[..];
+                if matches!(fault, Fault::Fail(_)) && !matches!(result, Err(Refusal::Unconfirmed(_))) {
+                    save(b"again");
+                    expected = b"again";
+                    computer.compact().unwrap();
+                    assert_eq!(store.run(&mut computer), Ok(Outcome::Journal), "{context}");
+                }
+                drop(computer);
+                let (_computer, result) = store.restart(kept).open(existing);
+                assert_eq!(result, Ok(Outcome::Journal), "{context}");
+                assert_eq!(contents(), expected, "{context}");
+                rootfs::reset();
+                if !hit { break; }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_upgrade_keeps_everything_that_was_saved() {
+    let _alone = alone();
+    for (compactions, journaled) in [(0, false), (1, false), (1, true)] {
+        let first = with_journal(true, compactions, false).0;
+        let upgrade = Options {
+            upgrade: Some(Upgrade { development: true, journaled }),
+            require_existing: !journaled,
+            ..JOURNAL
+        };
+        for (fault, kept, can_flush_names) in faults() {
+            for call in (0..).step_by(3) {
+                let store = first.restart(Kept::All);
+                store.state().can_flush_names = can_flush_names;
+                store.fail_at(call, fault);
+                let (computer, result) = store.open(upgrade);
+                let hit = store.hit();
+                let context = format!("{compactions}, {fault:?} at call {call}, then {kept:?}; {result:?}");
+                if !hit {
+                    assert_eq!(result, Ok(Outcome::Mounted { journaled }), "{context}");
+                }
+                if result.is_ok() {
+                    assert_eq!(contents(), b"saved", "{context}");
+                    save(b"later");
+                }
+                let expected = if result.is_ok() { &b"later"[..] } else { b"saved" };
+                drop(computer);
+                let store = store.restart(kept);
+                let (computer, result) = store.open(EXISTING);
+                assert!(result.is_ok(), "{context}; then {result:?}");
+                assert_eq!(contents(), expected, "{context}; then {result:?}");
+                drop(computer);
+                let store = store.restart(Kept::All);
+                let (_computer, result) = store.open(upgrade);
+                assert!(matches!(result, Ok(Outcome::Mounted { .. })), "{context}; then {result:?}");
+                assert_eq!(contents(), expected, "{context}");
+                let left = store.file_names();
+                let older = |name: &String| name.ends_with(".journal") || name.ends_with(".seal") || !hit && name == "journal";
+                assert!(!left.iter().any(older), "{context}: {left:?}");
+                rootfs::reset();
+                if !hit { break; }
+            }
+        }
+    }
+}
+
 /// An older journal beside records that nobody can read. Its owner may have
 /// moved on to a disk that is gone.
 #[test]
 fn damaged_records_refuse_an_older_journal() {
     let _alone = alone();
     for damaged in [false, true] {
-        let store = Store::new(&older_image(), true);
-        for (name, length) in [("journal", 100), ("activation0", if damaged { 128 } else { 0 })] {
-            let bytes = Bytes { live: vec![9; length], flushed: vec![9; length], last_write: None };
-            store.state().names.insert(name.into(), Arc::new(Mutex::new(bytes)));
+        let store = with_journal(true, 0, false).0.restart(Kept::All);
+        for name in ["activation0", "activation1"] {
+            store.state().names[name].lock().unwrap().live = vec![9; if damaged { 128 } else { 0 }];
         }
         let expected = if damaged { Err(Refusal::NoGeneration) } else { Ok(Outcome::Journal) };
         assert_eq!(store.open(FROM_IMAGE).1, expected);
-        assert_eq!(store.file_names(), ["activation0", "journal"]);
+        assert_eq!(store.file_names(), ["activation0", "activation1", "journal"]);
     }
 }
 
