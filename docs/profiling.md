@@ -245,6 +245,7 @@ Some suites require additional binaries:
 | Suite | Requires |
 |-------|----------|
 | `syscall-io` | Base sysroot + benchmark programs |
+| `stdin-throughput`, `input-delivery` | Base sysroot + benchmark programs |
 | `process-lifecycle` | Base sysroot + benchmark programs |
 | `spawn-scratch` | Benchmark programs; supplies both executables and uses an empty VFS |
 | `go-runtime` | `benchmarks/wasm/go-bench.wasm`, built with the Kandelo Go toolchain (see [go-runtime](#go-runtime)) |

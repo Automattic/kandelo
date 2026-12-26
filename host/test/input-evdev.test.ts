@@ -3,9 +3,10 @@
  * inside the centralized kernel, then reports evdev events to it with
  * `NodeKernelHost.reportInput`.
  *
- * The fixture gates each phase on a stdin byte so the host reports
- * events AFTER the fixture has opened the matching device. `push_event`
- * fans out when they arrive, so an OFD must already exist.
+ * The host reports events only after the fixture says it has opened the
+ * matching device: `push_event` fans out when they arrive, so an OFD must
+ * already exist. The keyboard phase then waits in a blocking read; the later
+ * phases wait for a stdin byte, so their events are queued before the read.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -78,11 +79,10 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
           },
         });
 
-        // Phase 1 — keyboard.
+        // Phase 1 — keyboard. The fixture reads without a sync byte, so its
+        // read waits for these; one report arrives as one read.
         await waitFor(stdout, "READY:kbd\n", 10_000);
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.appendStdinData(pid, KICK);
+        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1], [0, EV_SYN, SYN_REPORT, 0]));
 
         // Phase 2 — pointer.
         await waitFor(stdout, "READY:ptr\n", 10_000);

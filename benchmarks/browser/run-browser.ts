@@ -37,7 +37,7 @@ declare global {
 
 /** Suites available in the browser benchmark page. */
 const BROWSER_SUITES = [
-  "syscall-io", "stdin-throughput", "process-lifecycle", "spawn-scratch", "go-runtime", "wordpress",
+  "syscall-io", "stdin-throughput", "input-delivery", "process-lifecycle", "spawn-scratch", "go-runtime", "wordpress",
   "mariadb-aria", "mariadb-aria-64",
   "mariadb-innodb", "mariadb-innodb-64",
 ];
@@ -48,6 +48,7 @@ const DISABLED_BROWSER_SUITES: Record<string, string> = {};
 const SUITE_TIMEOUTS: Record<string, number> = {
   "syscall-io": 60_000,
   "stdin-throughput": 120_000,
+  "input-delivery": 60_000,
   "process-lifecycle": 60_000,
   "spawn-scratch": 60_000,
   "go-runtime": 120_000,
