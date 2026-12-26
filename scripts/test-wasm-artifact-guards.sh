@@ -25,14 +25,12 @@ cat >"$work/target-aware-exec.wat" <<'WAT'
 (module
   (func (export "kernel_exec_request_begin"))
   (func (export "kernel_exec_request_resolve"))
-  (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
   (func (export "kernel_exec_commit"))
   (func (export "kernel_initial_exec_commit"))
-  (func (export "kernel_publish_spawn_child"))
-  (func (export "kernel_spawn_exec_commit")))
+  (func (export "kernel_launch_spawn")))
 WAT
 wat2wasm "$work/target-aware-exec.wat" -o "$work/target-aware-exec.wasm"
 
@@ -40,14 +38,12 @@ cat >"$work/hybrid-exec.wat" <<'WAT'
 (module
   (func (export "kernel_exec_request_begin"))
   (func (export "kernel_exec_request_resolve"))
-  (func (export "kernel_spawn_exec_target_prepare_handle"))
   (func (export "kernel_exec_target_size"))
   (func (export "kernel_exec_target_read"))
   (func (export "kernel_exec_target_cancel"))
   (func (export "kernel_exec_commit"))
   (func (export "kernel_initial_exec_commit"))
-  (func (export "kernel_publish_spawn_child"))
-  (func (export "kernel_spawn_exec_commit"))
+  (func (export "kernel_launch_spawn"))
   (func (export "kernel_exec_prepare"))
   (func (export "kernel_exec_setup"))
   (func (export "kernel_exec_setup_for_thread"))

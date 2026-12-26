@@ -8387,6 +8387,7 @@ fn program_control() -> Value {
     use shared::program_control::{self as W, detach, detached, effect, fact, fence, outcome, reason};
     json!({
         "record_bytes": W::RECORD_BYTES,
+        "kernel_programs": W::KERNEL_PROGRAMS,
         "fields": W::RECORD_FIELDS.iter().copied().collect::<BTreeMap<_, _>>(),
         "facts": {
             "ended": fact::ENDED, "worker": fact::WORKER, "startupCanceled": fact::STARTUP_CANCELED,
@@ -8398,6 +8399,8 @@ fn program_control() -> Value {
             "memoryMade": fact::MEMORY_MADE, "memoryRefused": fact::MEMORY_REFUSED,
             "memoryUnwanted": fact::MEMORY_UNWANTED, "memoryEnded": fact::MEMORY_ENDED,
             "memoryCollected": fact::MEMORY_COLLECTED,
+            "content": fact::CONTENT, "imageTried": fact::IMAGE_TRIED,
+            "prepared": fact::PREPARED, "started": fact::STARTED,
         },
         "effects": {
             "recordFailure": effect::RECORD_FAILURE, "publishExit": effect::PUBLISH_EXIT,
@@ -8409,6 +8412,9 @@ fn program_control() -> Value {
             "shutdownProgress": effect::SHUTDOWN_PROGRESS, "shutdownDone": effect::SHUTDOWN_DONE,
             "stopped": effect::STOPPED,
             "makeMemory": effect::MAKE_MEMORY, "refuseMemory": effect::REFUSE_MEMORY,
+            "awaitContent": effect::AWAIT_CONTENT, "child": effect::CHILD,
+            "tryImage": effect::TRY_IMAGE, "prepare": effect::PREPARE,
+            "start": effect::START, "drop": effect::DROP,
         },
         "reasons": { "exited": reason::EXITED, "failed": reason::FAILED, "abandoned": reason::ABANDONED, "replaced": reason::REPLACED },
         "fences": { "noneYet": fence::NONE_YET, "proven": fence::PROVEN, "never": fence::NEVER },

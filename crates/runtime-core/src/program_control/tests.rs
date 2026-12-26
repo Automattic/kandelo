@@ -1,5 +1,6 @@
 //! The host in these tests answers effects in every order an engine could.
 
+use super::launching_tests::NoLaunches;
 use super::*;
 use alloc::{vec, vec::Vec};
 use std::collections::{BTreeMap, HashSet};
@@ -143,7 +144,7 @@ impl Host {
 
     fn report(&mut self, facts: Vec<Record>) {
         let mut effects = Vec::new();
-        self.control.report(&facts, &mut effects).unwrap();
+        self.control.report(&mut NoLaunches, &facts, &mut effects).unwrap();
         for effect in effects {
             self.perform(effect);
         }
@@ -471,7 +472,7 @@ fn a_late_failure_of_a_replaced_image_is_not_its_successors() {
 
 fn effects(control: &mut ProgramControl, facts: &[Record]) -> Vec<Record> {
     let mut out = Vec::new();
-    control.report(facts, &mut out).unwrap();
+    control.report(&mut NoLaunches, facts, &mut out).unwrap();
     out
 }
 
@@ -521,7 +522,7 @@ fn a_malformed_report_changes_nothing() {
     ] {
         let mut control = ProgramControl::new();
         let mut out = Vec::new();
-        assert_eq!(control.report(&[end, wrong], &mut out), Err(Errno::EINVAL), "{wrong:?}");
+        assert_eq!(control.report(&mut NoLaunches, &[end, wrong], &mut out), Err(Errno::EINVAL), "{wrong:?}");
         assert!(out.is_empty() && control == ProgramControl::new());
     }
 }
@@ -561,7 +562,7 @@ fn effects_that_do_not_fit_wait_for_the_next_report() {
     let mut got = Vec::new();
     let mut report = wire(&facts);
     loop {
-        let written = control.report_wire(&report, &mut out).unwrap();
+        let written = control.report_wire(&mut NoLaunches, &report, &mut out).unwrap();
         got.extend(out[..written].chunks(RECORD_BYTES).map(|bytes| Record::decode(bytes).unwrap()));
         report.clear();
         if written < out.len() {
@@ -576,8 +577,8 @@ fn a_report_of_the_wrong_size_is_refused() {
     let mut control = ProgramControl::new();
     let report = wire(&[fact(fact::SHUTDOWN, 0, 0, 0)]);
     let mut out = [0; RECORD_BYTES];
-    assert_eq!(control.report_wire(&report[1..], &mut out), Err(Errno::EINVAL));
-    assert_eq!(control.report_wire(&report, &mut out[1..]), Err(Errno::EINVAL));
-    assert_eq!(control.report_wire(&report, &mut []), Err(Errno::EINVAL));
+    assert_eq!(control.report_wire(&mut NoLaunches, &report[1..], &mut out), Err(Errno::EINVAL));
+    assert_eq!(control.report_wire(&mut NoLaunches, &report, &mut out[1..]), Err(Errno::EINVAL));
+    assert_eq!(control.report_wire(&mut NoLaunches, &report, &mut []), Err(Errno::EINVAL));
     assert!(control == ProgramControl::new());
 }

@@ -1,4 +1,5 @@
-//! Decides when a machine's programs get memory, and how they end.
+//! Decides how a machine's programs start, when they get memory, and how they
+//! end.
 //!
 //! A host owns what only an engine can own: Workers, memories, timers. It
 //! reports what it saw as facts and performs the effects this module answers
@@ -10,10 +11,13 @@
 //! moves each program as far as that allows. So facts may arrive in any
 //! order, late, or twice.
 //!
-//! Only programs that are ending are known here. One is forgotten once its
-//! memory is given up.
+//! Only programs that are starting or ending are known here. One is forgotten
+//! once its Worker may start, and again once its memory is given up.
 
 mod ending;
+mod launching;
+#[cfg(test)]
+mod launching_tests;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
@@ -22,10 +26,12 @@ mod tests;
 
 use alloc::{collections::{BTreeMap, VecDeque}, vec::Vec};
 use ending::{Program, Step};
+use launching::Launch;
+pub use launching::{Backend, Found, LaunchKernel, Order};
 use memory::Memories;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::program_control::{
-    RECORD_BYTES, Record, detach, detached, effect, fact, fence, reason,
+    KERNEL_PROGRAMS, RECORD_BYTES, Record, detach, detached, effect, fact, fence, reason,
 };
 
 /// How long the programs of a machine that shuts down get to leave by
@@ -39,6 +45,9 @@ const COOPERATIVE_EXIT_MS: u32 = 1500;
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct ProgramControl {
     programs: BTreeMap<u64, Program>,
+    launches: BTreeMap<u64, Launch>,
+    /// How many programs the kernel has named.
+    named: u64,
     memories: Memories,
     shutdown: Option<Shutdown>,
     /// The number the last `WAKE` or `SET_TIMER` carried. An answer with
@@ -62,6 +71,8 @@ impl ProgramControl {
     pub const fn new() -> Self {
         Self {
             programs: BTreeMap::new(),
+            launches: BTreeMap::new(),
+            named: 0,
             memories: Memories::new(),
             shutdown: None,
             sequence: 0,
@@ -71,26 +82,51 @@ impl ProgramControl {
 
     /// Take in one report and answer with what the host does now, in order.
     /// A report that is refused changes nothing.
-    pub fn report(&mut self, facts: &[Record], out: &mut Vec<Record>) -> Result<(), Errno> {
+    pub fn report(
+        &mut self, kernel: &mut dyn LaunchKernel, facts: &[Record], out: &mut Vec<Record>,
+    ) -> Result<(), Errno> {
         validate(facts)?;
         for fact in facts {
             self.learn(fact, out);
         }
+        self.advance_launches(kernel, out);
         self.advance(out);
         Ok(())
+    }
+
+    /// Start a program for task `caller_tid` of `caller_pid`, which waits for
+    /// `LaunchKernel::answer`. `begin` gets the program's number before the
+    /// kernel is asked anything. What the host has to do comes with the answer
+    /// to its next report.
+    pub fn launch(
+        &mut self, kernel: &mut dyn LaunchKernel, caller_pid: u32, caller_tid: u32, begin: impl FnOnce(u64),
+    ) {
+        let id = KERNEL_PROGRAMS + self.named;
+        self.named += 1;
+        begin(id);
+        self.launches.insert(id, Launch::new(id, caller_pid, caller_tid));
+        let mut effects = Vec::new();
+        self.advance_launches(kernel, &mut effects);
+        self.undelivered.extend(effects);
+    }
+
+    fn advance_launches(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) {
+        self.launches.retain(|_, launch| !launch.advance(kernel, out));
     }
 
     /// `report` for a host on the other side of a Wasm boundary: both lists
     /// are encoded records, and the result is the number of bytes written to
     /// `out`. When it fills `out`, there may be more: the host asks with an
     /// empty report before it performs any.
-    pub fn report_wire(&mut self, facts: &[u8], out: &mut [u8]) -> Result<usize, Errno> {
+    pub fn report_wire(
+        &mut self, kernel: &mut dyn LaunchKernel, facts: &[u8], out: &mut [u8],
+    ) -> Result<usize, Errno> {
         if out.is_empty() || !out.len().is_multiple_of(RECORD_BYTES) {
             return Err(Errno::EINVAL);
         }
         let facts = facts.chunks(RECORD_BYTES).map(Record::decode).collect::<Result<Vec<_>, _>>()?;
         let mut effects = Vec::new();
-        self.report(&facts, &mut effects)?;
+        self.report(kernel, &facts, &mut effects)?;
         self.undelivered.extend(effects);
         let mut written = 0;
         for bytes in out.chunks_mut(RECORD_BYTES) {
@@ -115,6 +151,12 @@ impl ProgramControl {
                     .or_insert_with(|| Program::new(fact.program, fact.task));
                 if fact.kind == fact::ENDED {
                     program.ended(fact.a, fact.b, fact.c);
+                }
+                return;
+            }
+            fact::CONTENT..=fact::STARTED => {
+                if let Some(launch) = self.launches.get_mut(&fact.program) {
+                    launch.learn(fact);
                 }
                 return;
             }
@@ -244,6 +286,8 @@ fn validate(facts: &[Record]) -> Result<(), Errno> {
             fact::MEMORY_WANTED | fact::MEMORY_MADE => fact.a != 0,
             fact::MEMORY_ENDED => fact.b <= 1,
             fact::MEMORY_REFUSED | fact::MEMORY_UNWANTED | fact::MEMORY_COLLECTED => true,
+            fact::CONTENT => fact.a <= 1,
+            fact::IMAGE_TRIED | fact::PREPARED | fact::STARTED => true,
             _ => false,
         };
         let about_machine = matches!(

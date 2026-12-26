@@ -59,7 +59,7 @@ describe("kernel task-ID authority", () => {
   it("does not substitute the process leader for a pthread missing its TID mapping", () => {
     const parentPid = 77;
     const onFork = vi.fn();
-    const onSpawn = vi.fn();
+    const launchSpawn = vi.fn();
     const kernelForkProcess = vi.fn(() => 100);
     const forkHarness = createTaskAuthorityHarness({
       pid: parentPid,
@@ -86,7 +86,7 @@ describe("kernel task-ID authority", () => {
 
     const spawnHarness = createTaskAuthorityHarness({
       pid: parentPid,
-      callbacks: { onSpawn },
+      kernelExports: { kernel_launch_spawn: launchSpawn },
     });
     const spawnThread = untrackedThreadChannel(
       parentPid,
@@ -101,7 +101,7 @@ describe("kernel task-ID authority", () => {
           ),
       expected,
     );
-    expect(onSpawn).not.toHaveBeenCalled();
+    expect(launchSpawn).not.toHaveBeenCalled();
   });
 
   it("does not let an untracked pthread replace the leader's program image", () => {
@@ -253,31 +253,6 @@ describe("kernel task-ID authority", () => {
     expect(harness.completeChannel).toHaveBeenCalledWith(
       harness.channel,
       HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-      origArgs,
-      undefined,
-      -1,
-      5,
-    );
-  });
-
-  it("rejects zero before a host callback can attach an unallocated spawn child", () => {
-    const parentPid = 77;
-    const onSpawn = vi.fn(async () => 0);
-    const kernelSpawnProcess = vi.fn(() => 0);
-    const harness = createTaskAuthorityHarness({
-      pid: parentPid,
-      callbacks: { onSpawn },
-      kernelExports: { kernel_spawn_process: kernelSpawnProcess },
-    });
-    const origArgs = [1, 2, 3, 4, 0, 0];
-
-    harness.worker.testAuthority.dispatchSpawnForTest(harness.channel, origArgs);
-
-    expect(kernelSpawnProcess).toHaveBeenCalledWith(parentPid, parentPid, 1n, 2, 3n, 4);
-    expect(onSpawn).not.toHaveBeenCalled();
-    expect(harness.completeChannel).toHaveBeenCalledWith(
-      harness.channel,
-      HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN,
       origArgs,
       undefined,
       -1,
@@ -597,10 +572,8 @@ describe("kernel task-ID authority", () => {
       "kernel_exec_request_begin",
       "kernel_exec_request_resolve",
       "kernel_exec_commit",
-      "kernel_spawn_exec_commit",
-      "kernel_publish_spawn_child",
       "kernel_fork_process",
-      "kernel_spawn_process",
+      "kernel_launch_spawn",
       "kernel_thread_exit",
     ];
     for (const exportName of requiredAuthorityExports) {
