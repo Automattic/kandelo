@@ -8,21 +8,13 @@ const ENTRY_SOURCES = [
   "../src/node-kernel-worker-entry.ts",
 ] as const;
 
+// The rest come from `runtime.callbacks()`, which both entries spread.
 const REQUIRED_KERNEL_CALLBACKS = [
-  "onChildLaunchRolledBack",
-  "onClone",
-  "onExec",
-  "onExit",
-  "onFork",
+  "...runtime.callbacks()",
   "onGpuDeviceState",
-  "onGroupedClone",
-  "onGroupedExec",
-  "onGroupedFork",
   "onHostDiagnostic",
   "onKernelFatal",
   "onProcessMemoryTarget",
-  "onSpawn",
-  "onThreadExit",
 ] as const;
 
 // These names denote raw Wasm authority or mutable queues whose invariants
@@ -217,6 +209,7 @@ function kernelCallbackNames(sourceText: string, fileName: string): string[] {
       const callbacks = node.arguments?.[2];
       if (callbacks !== undefined && ts.isObjectLiteralExpression(callbacks)) {
         callbackSets.push(callbacks.properties.flatMap((property) => {
+          if (ts.isSpreadAssignment(property)) return [property.getText(source)];
           if (
             !ts.isPropertyAssignment(property)
             && !ts.isShorthandPropertyAssignment(property)

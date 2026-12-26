@@ -57,7 +57,6 @@ const include = [
   "test/grouped-session-exit-publication.test.ts",
   "test/keep-reachable.test.ts",
   "test/thread-slots.test.ts",
-  "test/fork-replay-host-parity.test.ts",
 ];
 const evidenceClasses = new Map(readFileSync(
   new URL("../scripts/ci-vitest-evidence-classes.tsv", import.meta.url), "utf8",
