@@ -2925,7 +2925,7 @@ TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
 
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
-`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The host grows the process `WebAssembly.Memory` after successful brk/mmap/mremap syscalls and after dynamic pthread-slot reservations so returned guest addresses are backed before user code touches them.
+`mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The kernel makes the process `WebAssembly.Memory` large enough before it commits a `brk`, `mmap` or `mremap`, so one that cannot be backed fails with `ENOMEM` and changes nothing. It clears only the pages that existed before, since new ones are zero, and moves the bytes of an `mremap` itself. The host still grows the memory for a pthread slot.
 
 For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
@@ -11911,8 +11911,9 @@ process's resources through ordinary complete file-description cleanup.
 Storage inheritance does not grant execution in the parent's GL renderer.
 
 Owned mappings use a staged constructor. The kernel reserves a mapping
-plan without retiring a fixed-address predecessor. While holding the same
-serialized kernel entry, the host grows memory, asks the optional
+plan, for which it grows the memory, without retiring a fixed-address
+predecessor. While holding the same serialized kernel entry, the host
+publishes what a fixed mapping replaces, asks the optional
 `kernel_owned_mapping_finish` export to commit or roll back, and constructs
 new host mapping state before publishing success. Re-reading a completed
 receipt cannot zero or re-prime a mapping that guest code has since used.

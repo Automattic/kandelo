@@ -4565,3 +4565,14 @@ with `MAKE_MEMORY` or `REFUSE_MEMORY`. A host has to report its limits before
 it starts the first program, and to ask before it makes a memory.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 87
+
+The kernel grows a process's memory before it hands out addresses there, clears
+what was used before, and moves the bytes of an `mremap`. Three imports do
+that: `host_proc_grow_memory` returns the size from before, and
+`host_proc_clear_memory` and `host_proc_copy_memory` return 0 or a negated
+errno. A host does nothing more after `mmap`, `brk` or `mremap`. Programs in a
+memory group are not affected.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -202,6 +202,24 @@ pub(crate) fn in_process_worker() -> bool {
     current_thread().is_some()
 }
 
+/// `HostIO::proc_grow_memory` of an in-thread call. `memory_eligible` lets
+/// only what fits come here, and all of it may have been used before.
+pub(crate) fn memory_reaches(pid: i32, end: u64) -> Result<u64, Errno> {
+    let end = u32::try_from(end).map_err(|_| Errno::ENOMEM)?;
+    match unsafe { host_proc_validate_range(pid, 0, end, 0) } {
+        0 => Ok(u64::MAX),
+        _ => Err(Errno::ENOMEM),
+    }
+}
+
+/// `HostIO::proc_clear_memory` of an in-thread call. The range is the calling
+/// thread's until the call returns, so it is cleared without the kernel lock.
+pub(crate) fn clear_later(addr: u64, len: u64) {
+    if let Some(thread) = current_thread() {
+        thread.to_clear.set((addr, len));
+    }
+}
+
 fn note_direct_exit(pid: u32) {
     let exits = unsafe { &mut *DIRECT_EXITS.0.get() };
     if !exits.contains(&pid) {
@@ -281,6 +299,9 @@ pub struct DirectThread {
     tls_size: usize,
     tls_align: usize,
     sig: SigArea,
+    /// The part of a new mapping that is to be cleared once the thread has
+    /// given the kernel lock back: its start and length.
+    to_clear: Cell<(u64, u64)>,
     wake: WakeWord,
     /// Set by the host when pthread_cancel targets this thread; a sleeping
     /// cancellation point with wake authority returns EINTR, as the host
@@ -509,6 +530,7 @@ pub extern "C" fn kernel_direct_self_attach(
             tls_size: tls_size as usize,
             tls_align,
             sig: SigArea(core::cell::UnsafeCell::new([0; channel::SIG_DELIVERY_SIZE])),
+            to_clear: Cell::new((0, 0)),
             wake: WakeWord::new(),
             cancel_requested: AtomicU32::new(0),
             torn_down: AtomicU32::new(0),
@@ -1658,13 +1680,9 @@ fn memory_eligible(pid: u32, proc: &Process, grouped: bool, nr: u32, args: &[i64
     }
 }
 
-/// Clear a new mapping, which may reuse addresses. The range is the calling
-/// thread's until the call returns, so this needs no lock.
-fn clear_mapping(pid: u32, addr: i64, len: i64) -> bool {
+fn clear_mapping(pid: u32, (addr, len): (u64, u64)) -> bool {
     static ZEROES: [u8; 4096] = [0; 4096];
-    let start = addr as u32 as u64;
-    let end = (start + len as u32 as u64).next_multiple_of(65536);
-    (start..end).step_by(ZEROES.len()).all(|addr| write_proc(pid, addr, ZEROES.as_ptr() as usize, ZEROES.len()))
+    (addr..addr + len).step_by(ZEROES.len()).all(|addr| write_proc(pid, addr, ZEROES.as_ptr() as usize, ZEROES.len()))
 }
 
 fn read_proc(pid: u32, addr: u64, dst: usize, len: usize) -> bool {
@@ -2154,7 +2172,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
 
     // 6. Publish the result into the guest's channel (no lock: scratch and
     //    the guest channel belong to this thread).
-    if nr == SYS_MMAP && errno == 0 && !clear_mapping(t.pid.get(), ret, args[1]) {
+    if !clear_mapping(t.pid.get(), t.to_clear.take()) {
         return -(Errno::EFAULT as i32);
     }
     unsafe {

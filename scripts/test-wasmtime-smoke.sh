@@ -14,10 +14,11 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
+wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -56,3 +57,10 @@ if [ "$status" -ne 1 ] || ! grep -q 'no memory for the program (errno 12)' "$wor
     exit 1
 fi
 echo "Wasmtime refused a program that the machine has no memory for"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/mappings.wasm" -- mapping-memory > "$work/stdout"
+if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
+    echo "Wasmtime guest found something wrong with the memory of its mappings" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest mapped, moved, grew and reused memory"
