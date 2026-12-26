@@ -39,6 +39,10 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
     suites: ["stdin-throughput"],
   },
   {
+    path: "benchmarks/wasm/input-delivery.wasm",
+    suites: ["input-delivery"],
+  },
+  {
     path: "benchmarks/wasm/hello.wasm",
     suites: ["process-lifecycle", "spawn-scratch"],
   },
@@ -70,6 +74,7 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
 export const RUNNABLE_BENCHMARK_SUITES = [
   "syscall-io",
   "stdin-throughput",
+  "input-delivery",
   "process-lifecycle",
   "spawn-scratch",
   "go-runtime",

@@ -156,6 +156,9 @@ test("static Wasm evidence follows the selected suite and host", () => {
   assert.deepEqual(usedPaths("node", "stdin-throughput"), [
     "benchmarks/wasm/stdin-throughput.wasm",
   ]);
+  assert.deepEqual(usedPaths("node", "input-delivery"), [
+    "benchmarks/wasm/input-delivery.wasm",
+  ]);
   assert.deepEqual(usedPaths("node", "process-lifecycle"), [
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/fork-bench.wasm",
@@ -177,6 +180,7 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/blocking-wait.wasm",
     "benchmarks/wasm/ipc-latency.wasm",
     "benchmarks/wasm/stdin-throughput.wasm",
+    "benchmarks/wasm/input-delivery.wasm",
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/fork-bench.wasm",
     "benchmarks/wasm/clone-bench.wasm",

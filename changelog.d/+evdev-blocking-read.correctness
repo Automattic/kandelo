@@ -1,0 +1,1 @@
+**A read from `/dev/input/event0` or `event1` now waits for input.** A blocking `read()` with no event queued returned 0, which means end of file, so a program that reads the keyboard or pointer this way stopped at once or spun. It now waits for the next event, as on Linux and FreeBSD. Programs that open the device with `O_NONBLOCK` see no change.

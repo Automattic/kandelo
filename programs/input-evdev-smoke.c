@@ -3,6 +3,7 @@
  * and ioctl numbers are inlined rather than taken from <linux/input.h>
  * so this ABI check stays independent of the vendored header.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -60,8 +61,8 @@ int main(void) {
     printf("kbd_name=%s\n", name0);
     printf("READY:kbd\n");
     fflush(stdout);
-    wait_sync();
 
+    /* No sync: the read waits for the first events. */
     char buf0[48];
     ssize_t n0 = read(fd0, buf0, sizeof(buf0));
     if (n0 != 48) { fprintf(stderr, "kbd read returned %zd\n", n0); return 1; }
@@ -100,13 +101,14 @@ int main(void) {
     fflush(stdout);
     wait_sync();
 
-    /* Blocking read on an empty+clean ring returns 0 — drain terminator. */
+    /* An empty ring ends the drain with EAGAIN. */
+    if (fcntl(fd0, F_SETFL, O_NONBLOCK) < 0) { perror("F_SETFL"); return 1; }
     int count = 0, syn_dropped_at = -1, non_syn_dropped = 0;
     struct wpk_event last = {0};
     for (;;) {
         char rec[24];
         ssize_t n = read(fd0, rec, sizeof(rec));
-        if (n == 0) break;
+        if (n < 0 && errno == EAGAIN) break;
         if (n != 24) { fprintf(stderr, "drain short read %zd\n", n); return 1; }
         struct wpk_event ev;
         memcpy(&ev, rec, sizeof(ev));

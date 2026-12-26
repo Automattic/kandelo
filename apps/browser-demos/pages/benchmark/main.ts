@@ -6,6 +6,8 @@
  *
  * Supported suites:
  *   - "syscall-io": pipe/file throughput and syscall latency
+ *   - "stdin-throughput": host-supplied stdin into one reader
+ *   - "input-delivery": pointer moves to a blocked reader
  *   - "process-lifecycle": hello start, fork, clone
  *   - "spawn-scratch": ordinary and large spawn requests
  *   - "go-runtime": the Go runtime's own syscalls, scheduling and collection
@@ -27,6 +29,7 @@ import { collectSpawnScratchEvidence } from "../../../../benchmarks/spawn-scratc
 import { readImageFileBytes } from "../../../../benchmarks/read-image-file";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../../../web-libs/kandelo-session/src/vfs-capacity";
 
+import { INPUT_DELIVERY_ARGV, inputDeliveryRun } from "../../../../benchmarks/input-delivery";
 import { SYSCALL_IO_PROGRAMS } from "../../../../benchmarks/syscall-io-programs";
 
 // Micro-benchmark wasm URLs (always built by scripts/build-programs.sh)
@@ -36,6 +39,7 @@ import syscallWasmUrl from "../../../../benchmarks/wasm/syscall-latency.wasm?url
 import blockingWaitWasmUrl from "../../../../benchmarks/wasm/blocking-wait.wasm?url";
 import ipcLatencyWasmUrl from "../../../../benchmarks/wasm/ipc-latency.wasm?url";
 import stdinWasmUrl from "../../../../benchmarks/wasm/stdin-throughput.wasm?url";
+import inputDeliveryWasmUrl from "../../../../benchmarks/wasm/input-delivery.wasm?url";
 import forkWasmUrl from "../../../../benchmarks/wasm/fork-bench.wasm?url";
 import cloneWasmUrl from "../../../../benchmarks/wasm/clone-bench.wasm?url";
 import spawnBenchWasmUrl from "../../../../benchmarks/wasm/spawn-bench.wasm?url";
@@ -221,6 +225,22 @@ async function runStdinThroughput(): Promise<Record<string, number>> {
     throw new Error(`stdin-throughput read ${metrics.stdin_bytes} bytes`);
   }
   return { stdin_mbps: metrics.stdin_mbps };
+}
+
+// ─── input-delivery ─────────────────────────────────────────────────────────
+
+async function runInputDelivery(): Promise<Record<string, number>> {
+  log("  Running input-delivery...");
+  const bytes = await fetchWasm(inputDeliveryWasmUrl);
+  const run = inputDeliveryRun();
+  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: run.onStdout, onStderr: () => {} });
+  try {
+    await kernel.initFromImage({ vfsImage: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
+    return await run.measure((records) => kernel.reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV));
+  } finally {
+    try { await kernel.destroy(); } catch {}
+    await settleWebKitReclaim();
+  }
 }
 
 // ─── process-lifecycle ──────────────────────────────────────────────────────
@@ -780,6 +800,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
 const SUITES: Record<string, () => Promise<Record<string, number>>> = {
   "syscall-io": runSyscallIo,
   "stdin-throughput": runStdinThroughput,
+  "input-delivery": runInputDelivery,
   "process-lifecycle": runProcessLifecycle,
   "spawn-scratch": runSpawnScratch,
   "go-runtime": runGoRuntime,
