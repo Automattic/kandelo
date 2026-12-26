@@ -45,22 +45,37 @@
 //! them, so they are on the list too. WHY one rule: this list once kept `GOT.mem __dso_handle`,
 //! which every C++ side module imports and the loader never binds, so the
 //! check would have failed every correct program that loads one.
+//!
+//! A weak import is not on the list: the loader leaves it unbound when the
+//! program does not have it, and the library tests for that. The GL driver
+//! refers to libgbm and libwayland-egl this way, which only programs that
+//! open such windows link.
 use std::collections::BTreeSet;
 use wasm_posix_shared::program_extensions::loader_v2;
 use std::path::Path;
-use wasmparser::{Parser, Payload, TypeRef};
+use wasmparser::{Dylink0Subsection, KnownCustom, Parser, Payload, SymbolFlags, TypeRef};
 
 /// What a program must export for `bytes` (a side module) to load.
 pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut needed = BTreeSet::new();
     let mut exported = BTreeSet::new();
+    let mut weak = BTreeSet::new();
     let mut side_module = false;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|error| error.to_string())? {
             Payload::Version { encoding, .. } if encoding != wasmparser::Encoding::Module => {
                 return Err("expected a core WebAssembly module".into());
             }
-            Payload::CustomSection(section) if section.name() == "dylink.0" => side_module = true,
+            Payload::CustomSection(section) if section.name() == "dylink.0" => {
+                side_module = true;
+                let KnownCustom::Dylink0(subsections) = section.as_known() else { continue };
+                for subsection in subsections {
+                    if let Dylink0Subsection::ImportInfo(imports) = subsection.map_err(|error| error.to_string())? {
+                        weak.extend(imports.iter().filter(|import| import.flags.contains(SymbolFlags::BINDING_WEAK))
+                            .map(|import| import.field.to_string()));
+                    }
+                }
+            }
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import.map_err(|error| error.to_string())?;
@@ -84,7 +99,7 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
     if !side_module {
         return Err("not a side module (no dylink.0 section)".into());
     }
-    Ok(needed.difference(&exported).cloned().collect())
+    Ok(needed.into_iter().filter(|symbol| !exported.contains(symbol) && !weak.contains(symbol)).collect())
 }
 
 /// The list file's text: one symbol per line, in byte order.
@@ -283,6 +298,21 @@ mod tests {
         assert_eq!(program_symbols(&bytes).unwrap(), ["calloc", "free", "stderr"]);
         let program = wat::parse_str("(module)").unwrap();
         assert!(program_symbols(&program).unwrap_err().contains("not a side module"));
+    }
+
+    #[test]
+    fn a_weak_import_is_not_required() {
+        // WASM_DYLINK_IMPORT_INFO (4): `env.gbm_hook` with binding=weak and
+        // `env.malloc` with none.
+        let bytes = wat::parse_str(
+            r#"(module
+                (@custom "dylink.0" "\04\1b\02\03env\08gbm_hook\11\03env\06malloc\10")
+                (import "env" "gbm_hook" (func))
+                (import "GOT.func" "gbm_hook" (global (mut i32)))
+                (import "env" "malloc" (func (param i32) (result i32))))"#,
+        )
+        .unwrap();
+        assert_eq!(program_symbols(&bytes).unwrap(), ["malloc"]);
     }
 
     /// A C++ side module imports its own DSO handle (`GOT.mem
