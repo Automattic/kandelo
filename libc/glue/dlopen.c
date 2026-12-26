@@ -417,7 +417,7 @@ static const struct { const char *name; void (*function)(void); } private_functi
  * in a program that uses stdin. In a program that can load modules, a module
  * may bring the part in later. References to a symbol that only the real part
  * defines link the parts that a module can bring in. Threads are not among
- * them: a program is built for threads or without them when it is linked. The
+ * them: the linker keeps them in a program linked with -pthread or -ldl. The
  * loader itself is here too, because libc.so does not have it. */
 void __stack_chk_fail(void);
 void __stdio_exit_needed(void);

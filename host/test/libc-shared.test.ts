@@ -39,6 +39,8 @@ describe("a library that needs libc functions the program lacks", () => {
     files = {
       "/usr/bin/host": build("host", "host.c"),
       "/usr/bin/host-threads": build("host-threads", "host.c", "-DTHREADS"),
+      "/usr/bin/host-pthread": build("host-pthread", "host.c", "-pthread"),
+      "/usr/bin/host-ldl": build("host-ldl", "host.c", "-ldl"),
       "/usr/lib/library.so": build("library.so", "library.c", "-shared", "-fPIC"),
       "/usr/lib/library-threads.so": build("library-threads.so", "library.c", "-DTHREADS", "-shared", "-fPIC"),
     };
@@ -58,8 +60,12 @@ describe("a library that needs libc functions the program lacks", () => {
     });
   });
 
-  it("can start threads only in a program that has them", { timeout: 30_000 }, async () => {
+  it("can start threads in a program linked with -pthread or -ldl", { timeout: 30_000 }, async () => {
     machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
+    for (const program of ["host-pthread", "host-ldl"])
+      expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-threads.so"]), program).toEqual({
+        exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
+      });
     expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-threads.so"])).toMatchObject({
       exitCode: 1, stdout: "", stderr: expect.stringContaining("pthread_create"),
     });
