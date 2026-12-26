@@ -1,0 +1,1 @@
+**Programs start faster on Node, Firefox and Safari.** Each launch asked the kernel for something a moment too early, was refused, and tried again a turn of the event loop later. A command run from the shell takes about 0.6 ms less on Node.
