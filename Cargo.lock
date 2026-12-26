@@ -819,6 +819,7 @@ dependencies = [
  "anyhow",
  "runtime-core",
  "rustix",
+ "sha2",
  "wasm-posix-shared",
  "wasmtime",
 ]

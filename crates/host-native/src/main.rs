@@ -3,6 +3,7 @@
 //! smoke fixture and short, single-process build commands, which may have
 //! threads (`tasks`). Reaching any unimplemented import fails the run.
 
+mod deferred;
 mod directories;
 mod tasks;
 
@@ -12,6 +13,7 @@ use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
 use runtime_core::vfsi_container::{self, ContainerSections};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
@@ -53,7 +55,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -64,9 +66,24 @@ fn main() -> Result<()> {
             writer
                 .create_file(writer.root(), b"probe", 0o644, Content::Bytes(b"kandelo\n"))
                 .map_err(|e| anyhow::anyhow!("write smoke image: {e:?}"))?;
+            let text = b"not in the image\n";
+            let digest = Sha256::digest(text);
+            writer
+                .create_deferred_file(
+                    writer.root(),
+                    b"deferred",
+                    0o644,
+                    text.len() as u64,
+                    0,
+                    b"",
+                    b"deferred.txt",
+                    &digest,
+                    b"",
+                )
+                .map_err(|e| anyhow::anyhow!("name a deferred file: {e:?}"))?;
             writer
                 .declare_deferred_section()
-                .map_err(|e| anyhow::anyhow!("mark smoke image without deferred files: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("mark the deferred files of the smoke image: {e:?}"))?;
             let body = writer
                 .finish()
                 .and_then(|image| image.to_vec(&NoContent))
@@ -128,6 +145,7 @@ struct Startup {
     mounts: Vec<(String, PathBuf)>,
     /// The SHA-256 digest the image must have, as little-endian words.
     image_sha256: Option<[u32; 8]>,
+    deferred: deferred::Source,
 }
 
 impl Startup {
@@ -140,6 +158,7 @@ impl Startup {
         let mut env = Vec::new();
         let mut mounts = Vec::new();
         let mut image_sha256 = None;
+        let mut deferred = deferred::Source::default();
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -163,6 +182,12 @@ impl Startup {
                     }
                     image_sha256 = Some(words);
                 }
+                Some("--deferred-files") => {
+                    let directory = args.next().transpose()?;
+                    let directory = directory.context("missing --deferred-files value")?;
+                    deferred.directory = Some(PathBuf::from(directory));
+                }
+                Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
                     let (path, directory) = entry
@@ -198,7 +223,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, mounts, image_sha256 })
+        Ok(Self { argv, env, mounts, image_sha256, deferred })
     }
 }
 
@@ -262,6 +287,7 @@ struct KernelHost {
     program: Vec<u8>,
     image: Vec<u8>,
     directories: directories::Directories,
+    deferred: deferred::Deferred,
     process: u32,
     clock_start: Instant,
     /// By thread id.
@@ -360,6 +386,7 @@ fn link_kernel(
     )?;
     link_program_file(&mut linker)?;
     directories::link(&mut linker)?;
+    deferred::link(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_clock_gettime",
@@ -572,6 +599,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             program: guest_bytes,
             image: image.to_vec(),
             directories: Default::default(),
+            deferred: deferred::Deferred::new(startup.deferred.clone()),
             process: 0,
             clock_start: Instant::now(),
             task_cpu: BTreeMap::new(),
@@ -734,7 +762,15 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let get_exit_status =
         kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
     let deadline = Instant::now() + LIMIT;
+    let retry_token =
+        kernel.get_typed_func::<(u32, u32, u32), i64>(&mut store, "kernel_blocking_retry_token")?;
+    let release_retry =
+        kernel.get_typed_func::<(u32, u32, i64), i32>(&mut store, "kernel_blocking_retry_release")?;
     let mut parked = 0;
+    // Threads whose call needs a deferred file, with the token that names what
+    // the call works on: those still waiting, and those to try again.
+    let mut waiting: Vec<(u32, i64)> = Vec::new();
+    let mut again = Vec::new();
     let scalar_io = [
         Syscall::Read,
         Syscall::Write,
@@ -743,6 +779,9 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     ]
     .map(|call| call as u32);
     loop {
+        if deferred::run(&mut store, &kernel, scratch)? {
+            again.append(&mut waiting);
+        }
         // What the last kernel entry finished for any thread.
         loop {
             let found = check(
@@ -799,7 +838,17 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             Ok(due) => left.min(Duration::from_nanos(due)),
             Err(_) => left,
         };
-        let event = tasks.events().recv_timeout(timeout);
+        let timeout = store
+            .data()
+            .deferred
+            .alarm()
+            .map_or(timeout, |due| timeout.min(due));
+        let retry = again.pop();
+        let event = match retry {
+            Some((tid, _)) => Ok(Event::Request(tid)),
+            None => tasks.events().recv_timeout(timeout),
+        };
+        let token = retry.map_or(0, |(_, token)| token);
         let tid = match event {
             Ok(Event::Request(tid)) => tid,
             Ok(Event::Ended(tid, result)) => {
@@ -876,9 +925,9 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             if is_record {
                 record.call(&mut store, (scratch, length, pid))?;
             } else if via_guest_io {
-                guest_io.call(&mut store, (scratch, length, pid, 0))?;
+                guest_io.call(&mut store, (scratch, length, pid, token))?;
             } else {
-                raw.call(&mut store, (scratch, length, pid, 0))?;
+                raw.call(&mut store, (scratch, length, pid, token))?;
             }
             let result = read(&kernel_mem, u64::from(scratch), MIN_CHANNEL_SIZE)?;
             let value = i64_at(&result, RETURN_OFFSET);
@@ -895,6 +944,22 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                     },
                 )?;
                 continue;
+            }
+            if errno == Errno::EAGAIN as u32 && !is_record && store.data().deferred.busy {
+                let token = match token {
+                    0 => retry_token.call(&mut store, (pid, tid, number))?,
+                    known => known,
+                };
+                ensure!(token >= 0, "syscall {number} cannot be tried again: {token}");
+                cpu(&mut store, tid).leave_kernel(Instant::now());
+                waiting.push((tid, token));
+                continue;
+            }
+            if token > 0 {
+                check(
+                    "release retry",
+                    release_retry.call(&mut store, (pid, tid, token))?,
+                )?;
             }
             // The kernel gave out addresses. Those that the guest used before
             // still have their old bytes.

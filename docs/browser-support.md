@@ -732,20 +732,19 @@ pipe pair.
   the 64 MiB kernel ceiling on Node and all three browser engines. This does
   not measure whole-process peak memory or prove compressed random-read
   performance. Persistent deferred downloads now stream into disposable OPFS
-  byte storage, with one download active and at most 64 KiB per storage call.
+  byte storage, at most 64 KiB per storage call.
   Node uses an unlinked temporary file. Browser ownership locks preserve live
   caches while later opens reclaim abandoned stores after worker termination;
   shutdown cancels pending downloads before draining admitted process creators
   and removes its cache. This lets blocked lazy exec work release its creator
   token before the normal dirty-file sync. Every deferred transfer, persistent
   or not, fails with `ETIMEDOUT` after 30 seconds without received bytes;
-  empty chunks and retries do not renew that deadline. Transport preparation
-  (Node's repository path resolution) runs before that deadline starts, under
-  its own 10-minute ceiling. Inspection, prepared exec, and spawn wait for a
+  empty chunks and retries do not renew that deadline. Node's repository path
+  resolution runs before that deadline starts, under its own 10-minute ceiling.
+  The kernel keeps both for every host. Inspection, prepared exec, and spawn wait for a
   fetch in flight to settle rather than timing it themselves, so healthy
   downloads and preparations longer than 30 seconds succeed. Cancellation
-  releases the queue even if a custom fetcher ignores
-  its signal; late responses cannot write or become readable. It cannot force
+  works even if a custom fetcher ignores its signal; late responses cannot write or become readable. It cannot force
   that fetcher to release resources it owns or interrupt synchronous work.
   The 96 MiB fixture
   now uses a streaming server instead of a whole-file closed asset. Cached
@@ -4511,7 +4510,7 @@ cause, and a byte-bound failure ends the transfer with `EFBIG`. No oversized
 bytes reach the kernel. Because an oversized response may be an earlier build
 held in the browser's HTTP cache (lazy URLs carry no version), the kernel
 resolves it once more with `cache: "reload"`; if that response is oversized
-too, the failure is terminal for that machine's transport slot.
+too, the failure is final for that machine.
 
 If one prefix retains a stale worker, unregister only that exact registration
 from a page on the same origin, then reload that prefix:

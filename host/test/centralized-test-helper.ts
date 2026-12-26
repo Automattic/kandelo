@@ -26,7 +26,7 @@ import {
 } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
-import { imageReadFromContainer } from "../src/vfs/rootfs-lazy-archives";
+import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
 import {
   ensureDirRecursive,

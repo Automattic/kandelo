@@ -80,6 +80,7 @@ host/test/cxx-runtime-guest.test.ts	prepared-product
 host/test/cxx-terminate.test.ts	prepared-product
 host/test/datagram-wakeup.test.ts	source-only
 host/test/dbus-smoke.test.ts	prepared-product
+host/test/deferred-fetch.test.ts	source-only
 host/test/deferred-worker-start.test.ts	source-only
 host/test/demo-login-image.test.ts	source-only
 host/test/descriptor-fence-contract.test.ts	source-only
@@ -345,7 +346,6 @@ host/test/killed-busy-worker.test.ts	prepared-product
 host/test/klogctl.test.ts	prepared-product
 host/test/kmsg-poll.test.ts	prepared-product
 host/test/labwc-smoke.test.ts	prepared-product
-host/test/lazy-fetch-bytes.test.ts	source-only
 host/test/lazy-url.test.ts	source-only
 host/test/libevdev-smoke.test.ts	prepared-product
 host/test/libevent.test.ts	prepared-product
@@ -532,7 +532,6 @@ host/test/rootfs-artifact-selection.test.ts	prepared-product
 host/test/rootfs-etc-overlay.test.ts	prepared-product
 host/test/rootfs-image-load.test.ts	prepared-product
 host/test/rootfs-inspection-admission.test.ts	prepared-product
-host/test/rootfs-lazy-archives.test.ts	source-only
 host/test/rootfs-overlay-foreign-mounts.test.ts	prepared-product
 host/test/rootfs-resolution-entry.test.ts	source-only
 host/test/rootfs-resolution-transport.test.ts	source-only

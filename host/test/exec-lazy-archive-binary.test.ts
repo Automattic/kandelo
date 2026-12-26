@@ -35,7 +35,7 @@ import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 // either fails outright or "succeeds" without ever touching the lazy
 // archive). To make that failure mode loud rather than a false green, the
 // archive is served from a real local HTTP server and the test counts
-// requests to it. The overlay's archive provider (`rootfs-lazy-archives.ts`)
+// requests to it. The overlay's archive provider (`deferred-fetch.ts`)
 // is the ONLY code path that ever fetches this URL — a live kernel worker
 // runs in a separate `node:worker_threads` isolate, so there is no shared
 // JS reference to spy on directly; counting genuine inbound HTTP requests
@@ -149,7 +149,7 @@ describe.skipIf(!available)(
           // The stale-kernel guard: the archive's one real HTTP transport
           // must have been hit at least once. If a kernel silently no-ops the
           // overlay for this path, the deferred provider
-          // (rootfs-lazy-archives.ts) is never invoked, no fetch runs, and this
+          // (deferred-fetch.ts) is never invoked, no fetch runs, and this
           // stays at 0 — this assertion is what turns that into a truthful
           // failure instead of a false green. It also now proves the ADDRESS
           // survived the round trip through the image: the kernel could only

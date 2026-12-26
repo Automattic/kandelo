@@ -260,7 +260,7 @@ host_close(handle) → 0
 host_fstatat(dir_handle, name, flags, buf) → 0
 host_fstat(handle, buf) → 0
 host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
-host_resolve_resource(request, uri, size, reload) → 0 | -errno (start resolving a file the image only names)
+host_resolve_resource(request, uri, size, reload) → ms | -errno (try once to resolve a file the image only names)
 host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
 host_getrandom(buf, len) → bytes
 host_connect(addr, port) → handle
@@ -357,7 +357,7 @@ Key host components:
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
 | HostDirectories | `vfs/host-directories.ts` | Native directories the kernel mounts, one entry of an open directory at a time. Node only |
 | NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
-| Image transport | `vfs/vfs-image-transport.ts`, `vfs/rootfs-lazy-archives.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
+| Image transport | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
 | SharedPipeBuffer | `shared-pipe-buffer.ts` | Cross-worker pipe ring buffers via SharedArrayBuffer |
 | SharedIpcTable | `shared-ipc-table.ts` | SysV IPC (msg queues, semaphores, shm) |
@@ -3747,7 +3747,7 @@ every file the guest creates in its own memory. Unmodified file content stays
 in the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
 onto the bytes the worker entry holds (`imageReadFromContainer` in
-`host/src/vfs/rootfs-lazy-archives.ts`). Writing to an image-backed file
+`host/src/vfs/deferred-fetch.ts`). Writing to an image-backed file
 copies it into kernel memory first unless experimental fixed-overwrite or
 resizable persistence is enabled.
 
@@ -4962,48 +4962,41 @@ an unavailable deferred source after reboot, and consume separate physical
 storage quota. Transport storage preserves `ENOSPC`, `ENOMEM`, and `EROFS`
 rather than reporting every failure as `EIO`.
 
-Every deferred `/` fetch, with or without a spool, follows one timing policy
-on both hosts (`withLazyResponse` in `host/src/vfs/lazy-fetch-bytes.ts`). A
-fetch has two phases with separate deadlines:
+The kernel decides how a deferred file is fetched
+(`crates/runtime-core/src/resolved.rs`). A host makes one try per request
+(`host/src/vfs/deferred-fetch.ts`): it hands over each piece with
+`kernel_resolve_data` and reports the outcome with `kernel_resolve_end`.
 
-- **Preparation** is local work a transport must finish before it can request
-  an address. Node uses it for repository-served images: the first lazy read
-  resolves every lazy asset in the image in one batch, which can regenerate
-  the program index. Preparation moves no bytes, so it has no inactivity
-  deadline. It has a 10-minute ceiling so that a wedged resolver fails rather
-  than hangs. It runs once and is not retried.
-- **Transfer** (the request, its retries, and the body) has a 30-second
-  inactivity deadline that starts when preparation ends. Only positive
-  received bytes renew it, after the spool, if any, has staged them. Empty
-  chunks, response headers, observer notifications, and retry attempts do not.
+- **Tries.** A broken connection, a timeout, or a busy source (HTTP 408, 429
+  and 5xx, which a host reports as `EAGAIN`) gets up to three tries, 250 ms
+  and then 500 ms apart. A `Retry-After` replaces the pause, up to 5 seconds.
+  Any other failure is final.
+- **Silence.** A source that delivers no byte for 30 seconds fails with
+  `ETIMEDOUT`. New tries, response headers and empty pieces do not extend
+  that time.
+- **Local work.** `host_resolve_resource` returns how many milliseconds of
+  local work may come first; the 30 seconds start when an empty piece says it
+  is done. Node uses this for repository-served images, where the first lazy
+  read resolves every lazy asset in one batch and may regenerate the program
+  index. It allows 10 minutes, and does not repeat work that failed.
 
-Either deadline reports `ETIMEDOUT`; with a spool, expiry also releases the
-serialized queue. Preparation, fetch, read, retry-delay, and cleanup waits are
-abortable, even if a custom fetcher or preparation ignores its signal or
-cancellation never settles. Late responses are discarded and cannot publish or
-modify staged bytes after cancellation. This cannot force a custom fetcher to
-release its own resources, nor interrupt synchronous work that blocks the
-worker's event loop.
+For the next try and for silence the kernel asks its host for a background
+step at a given time (`host_kernel_alarm`). A cancelled try cannot publish or
+change bytes, even when a custom fetcher ignores its signal. The kernel cannot
+make that fetcher release its own resources, nor interrupt synchronous work
+that blocks the worker's event loop.
 
-Because the transport bounds every fetch in flight, host-side readers that
-retry `EAGAIN` keep no clock of their own while one is in flight. That covers
-inspection, prepared exec, and spawn. They wait for the next settlement and
-read again. Their 30-second budgets count only `EAGAIN` with no deferred fetch
-in flight, which the deferred pipe does not produce. A reader clock that also
-ran during a fetch could only misjudge a slow but healthy fetch as stuck, such
-as a long preparation or a large download.
-Deferred readers share one settlement signal per active cohort. An untimed
-wait holds one promise reaction until that settlement. Timed waits
-(`waitForDeferredFetch`) register admitted, removable listeners rather than
-adding another reaction to every pending fetch. Timeout or settlement removes
-the listener and clears its timer; settlement releases the signal's retained
-metadata.
+Every resolution therefore ends, and host-side readers that retry `EAGAIN`
+keep no clock while one is under way. That covers inspection, prepared exec
+and spawn: `deferredFetchSettled` resolves at the kernel's next settlement
+(`host_kernel_wake` bit 2), and they read again. Their 30-second budgets count
+only `EAGAIN` with nothing under way.
 Shutdown closes creator admission and cancels deferred work before waiting for
 admitted creators to drain; otherwise a blocked lazy exec could prevent the
-normal dirty-file sync from running before forced worker termination. Transfer
-cancellation leaves completed spool sources readable through final mapping
-publication and dirty-file sync. Only final storage retirement closes those
-sources and releases their metadata; late transfers cannot republish entries.
+normal dirty-file sync from running before forced worker termination.
+Cancellation leaves completed files readable through final mapping
+publication and dirty-file sync. Only final storage retirement closes the
+scratch store.
 
 Each kernel worker has one shared host storage-metadata admission ledger,
 limited to the smaller of 16 MiB and one eighth of its configured kernel
@@ -5271,7 +5264,7 @@ closed-asset buffers are not covered by that kernel ceiling.
 
 If native length or digest validation rejects a deferred body, the kernel
 does not materialize it. It forgets those bytes and tells the host
-(`host_resolution_rejected`), which changes the download's progress from
+(`host_resolution_failed` with errno 0), which changes the download's progress from
 complete to error and emits a `vfs-integrity` host diagnostic (also visible
 on the console). A rejected body that may have come from a host cache is
 resolved once more with `cache: "reload"`, and the reader waits for that
@@ -5287,8 +5280,7 @@ belongs to Rust's size/digest checks, not the service worker.
 
 Transfer failures preserve their underlying transport cause in the shared
 Node/browser progress event rather than flattening HTTP, native size-bound
-and network failures into missing bytes. Terminal transport slots keep their
-existing bounded EIO policy. The UI retains unresolved errors ahead of active
+and network failures into missing bytes. The UI retains unresolved errors ahead of active
 transfers, including after remount, while successful transfers may fade. A
 dismissal acknowledges one observed event sequence; a later failure must be
 acknowledged again even if its URL and wall-clock timestamp are unchanged.

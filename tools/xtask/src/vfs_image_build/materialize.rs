@@ -159,7 +159,7 @@ impl Transport<'_> {
                 .ok()
                 .and_then(|path| fs::File::open(path).ok());
             let Some(mut file) = file else {
-                let _ = resolved::end(self, request, -(Errno::EIO as i32));
+                let _ = resolved::end(self, request, -(Errno::EIO as i32), None);
                 continue;
             };
             let mut chunk = vec![0; 1 << 20];
@@ -177,7 +177,7 @@ impl Transport<'_> {
                 }
             };
             if let Some(status) = status {
-                let _ = resolved::end(self, request, status);
+                let _ = resolved::end(self, request, status, None);
             }
         }
         while resolved::step(self) & resolved::STEP_MORE != 0 {}
@@ -218,17 +218,19 @@ impl ResolutionPorts for Transport<'_> {
         uri: &[u8],
         _size: u64,
         _reload: bool,
-    ) -> Result<(), Errno> {
+    ) -> Result<u32, Errno> {
         // The mirror has no cache to bypass; a reload reads it again.
         self.pending.push((request, uri.to_vec()));
-        Ok(())
+        Ok(0)
     }
     fn cancel(&mut self, request: u32) {
         self.pending.retain(|(pending, _)| *pending != request);
     }
-    fn rejected(&mut self, uri: &[u8]) {
-        self.refused
-            .insert(String::from_utf8_lossy(uri).into_owned());
+    fn failed(&mut self, uri: &[u8], error: Option<Errno>) {
+        if error.is_none() {
+            self.refused
+                .insert(String::from_utf8_lossy(uri).into_owned());
+        }
     }
     fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
         self.store
@@ -243,6 +245,11 @@ impl ResolutionPorts for Transport<'_> {
         Ok(src.len())
     }
     fn wake(&mut self, _events: i32) {}
+    // Every resolution ends before the next step: no time passes.
+    fn now_ms(&mut self) -> u64 {
+        0
+    }
+    fn alarm(&mut self, _ms: u64) {}
 }
 
 /// Make every deferred file of the loaded base resident in its own inode.

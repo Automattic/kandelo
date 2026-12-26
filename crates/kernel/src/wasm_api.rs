@@ -105,10 +105,12 @@ unsafe extern "C" {
     // has (network, cache, a local or bundled file): the kernel names the
     // reference its image recorded, the most bytes it may have (`size`, split
     // into 32-bit words) and whether an earlier result was refused
-    // (`reload`, nonzero: bypass caches). Returns 0 once started or a negated
-    // errno. The host then hands every byte to `kernel_resolve_data`, in
-    // order, and reports the outcome through `kernel_resolve_end`; storage,
-    // checking and readiness are the kernel's (`runtime_core::resolved`).
+    // (`reload`, nonzero: bypass caches). Returns how many milliseconds of
+    // local work the host may do before it starts, usually 0, or a negated
+    // errno. The host then tries once: it hands every byte to
+    // `kernel_resolve_data`, in order, and reports the outcome through
+    // `kernel_resolve_end`. Trying again, giving up, storage, checking and
+    // readiness are the kernel's (`runtime_core::resolved`).
     // Resolving bytes and checking them are separate: checking runs in the
     // kernel's own background steps (see `host_kernel_wake`).
     fn host_resolve_resource(
@@ -121,9 +123,10 @@ unsafe extern "C" {
     ) -> i32;
     // Stop delivering a resolution the kernel no longer wants.
     fn host_resolve_cancel(request: u32);
-    // Resolved bytes failed their check; the host reports it to the
-    // operator. The failed read still returns EIO.
-    fn host_resolution_rejected(uri_ptr: *const u8, uri_len: u32);
+    // A resource could not be resolved, for the operator: `errno`, or 0 when
+    // its bytes failed their check. The kernel may still resolve the latter
+    // once more, bypassing caches.
+    fn host_resolution_failed(uri_ptr: *const u8, uri_len: u32, errno: u32);
     // The scratch store resolved bytes are kept in: plain positioned storage
     // the host provides and discards with its transport. The kernel decides
     // its layout. Returns the bytes transferred or a negated errno.
@@ -133,9 +136,13 @@ unsafe extern "C" {
     // pending, so the host runs `kernel_background_step` on its task queue,
     // yielding between steps, until a step no longer reports bit 1. Bit 2:
     // something a parked reader waits on settled, so readers should retry.
+    // Bit 4: nothing is left that a reader could wait for.
     // The host only records the events here and must not call into the
     // kernel before this import returns.
     fn host_kernel_wake(events: u32);
+    // Run `kernel_background_step` once, `milliseconds` from now, in place of
+    // an earlier alarm. While one is set, a reader may be waiting.
+    fn host_kernel_alarm(milliseconds: u32);
     fn host_resolve_export_lazy_url(
         uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
     ) -> i32;
@@ -440,21 +447,22 @@ fn checked_host_transfer_result(result: i32, capacity: usize) -> Result<usize, E
 struct ImportResolutionPorts;
 
 impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
-    fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<(), Errno> {
+    fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<u32, Errno> {
         let uri_len = u32::try_from(uri.len()).map_err(|_| Errno::EIO)?;
         let result = unsafe {
             host_resolve_resource(request, uri.as_ptr(), uri_len, size as u32, (size >> 32) as u32, u32::from(reload))
         };
-        checked_host_transfer_result(result, 0).map(|_| ())
+        i32_to_result(result.min(0))?;
+        Ok(result as u32)
     }
 
     fn cancel(&mut self, request: u32) {
         unsafe { host_resolve_cancel(request) };
     }
 
-    fn rejected(&mut self, uri: &[u8]) {
+    fn failed(&mut self, uri: &[u8], error: Option<Errno>) {
         if let Ok(len) = u32::try_from(uri.len()) {
-            unsafe { host_resolution_rejected(uri.as_ptr(), len) };
+            unsafe { host_resolution_failed(uri.as_ptr(), len, error.map_or(0, |error| error as u32)) };
         }
     }
 
@@ -472,6 +480,17 @@ impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
 
     fn wake(&mut self, events: i32) {
         unsafe { host_kernel_wake(events as u32) };
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        let (seconds, nanoseconds) = HostIO::host_clock_gettime(
+            &mut WasmHostIO, wasm_posix_shared::clock::CLOCK_MONOTONIC,
+        ).unwrap_or((0, 0));
+        seconds as u64 * 1000 + nanoseconds as u64 / 1_000_000
+    }
+
+    fn alarm(&mut self, ms: u64) {
+        unsafe { host_kernel_alarm(u32::try_from(ms).unwrap_or(u32::MAX)) };
     }
 }
 
@@ -1974,7 +1993,7 @@ pub extern "C" fn kernel_transfer_scratch_cancel(token: i64) -> i32 {
 }
 
 /// The next resolved bytes of `request` (see `host_resolve_resource`), in
-/// order. The kernel stores them; checking hashes stored bytes separately, in
+/// order; none say that the host's local work is done. The kernel stores them; checking hashes stored bytes separately, in
 /// the kernel's own background steps. Returns 0, or a negated errno when the
 /// resolution has failed (it exceeded its declared size, or the store refused
 /// it) and the host should stop it.
@@ -1993,20 +2012,14 @@ pub extern "C" fn kernel_resolve_data(request: u32, bytes_ptr: *const u8, bytes_
     }
 }
 
-/// The host retries `request` from its first byte.
+/// The host's try `request` ended: `status` 0 delivered every byte, a negated
+/// errno failed. `EAGAIN`, `ECONNRESET` and `ETIMEDOUT` may pass; then the
+/// kernel asks again, after `retry_after_ms` if the source named a time and it
+/// is not `u32::MAX`. Returns 0 or a negated errno.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_resolve_restart(request: u32) -> i32 {
-    match crate::resolved::restart(request) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// `request` ended: `status` 0 delivered every byte, or a negated errno.
-/// Returns 0 or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
-    match crate::resolved::end(&mut ImportResolutionPorts, request, status) {
+pub extern "C" fn kernel_resolve_end(request: u32, status: i32, retry_after_ms: u32) -> i32 {
+    let retry_after = (retry_after_ms != u32::MAX).then_some(retry_after_ms);
+    match crate::resolved::end(&mut ImportResolutionPorts, request, status, retry_after) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -2015,8 +2028,9 @@ pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
 /// Run one bounded step of the kernel's background work, which today is
 /// checking stored resources (at most `resolved::STEP_BYTES` per step).
 /// Returns the `host_kernel_wake` bits: 1, more work is pending; 2,
-/// something readers may be waiting on settled. The host runs steps on its
-/// task queue, yielding between them, while 1 is set.
+/// something readers may be waiting on settled; 4, nothing is left to wait
+/// for. The host runs steps on its task queue, yielding between them, while 1
+/// is set, and once when a `host_kernel_alarm` rings.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_background_step() -> i32 {
     // A memory group's last member retires through host-called exports, with

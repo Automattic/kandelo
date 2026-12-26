@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { resolveLazyUrl } from "../src/vfs/lazy-url";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createBaseImageFromContainer } from "../../images/vfs/lib/module-base-image";
-import { imageReadFromContainer } from "../src/vfs/rootfs-lazy-archives";
+import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 
 /**
  * An internals test passes whenever the implementation is self-consistent —
@@ -177,20 +177,21 @@ describe("a module-backed base image", () => {
     // manifest -- the kernel parses its own section -- so the observable result
     // is that asking for the archive's ADDRESS starts a fetch, and starts it at
     // the rebased URL rather than the raw one the image recorded.
-    const { buildRootfsResolution } =
-      await import("../src/vfs/rootfs-lazy-archives");
+    const { deferredFetches } =
+      await import("../src/vfs/deferred-fetch");
     const fetched: string[] = [];
     // The resolution takes no archive list: it resolves the address the
     // kernel names. What this still shows is that the address the reader
     // produced is the one a fetch goes to, rebased and all.
-    const { resolution } = buildRootfsResolution(async (url) => {
-      fetched.push(url);
-      return 0;
-    }, () => ({ resolveData: async () => 0, resolveRestart: async () => 0, resolveEnd: async () => 0 }));
-    // 0: a resolution began. Asserting the address that was FETCHED is what
-    // makes this a test — any address starts a resolution, so the return
-    // value alone would pass without the reconstruction being right.
-    expect(resolution.resolve(1, "/kandelo/archives/tool.zip", 4242, false)).toBe(0);
+    const ended = new Promise<number>((resolveEnded) => {
+      const { resolution } = deferredFetches(async (url) => {
+        fetched.push(url);
+        return new Response(new Uint8Array(4242));
+      }, () => ({ resolveData: async () => 0, resolveEnd: async (_request, status) => { resolveEnded(status); return 0; } }));
+      // 0: no local work comes first.
+      expect(resolution.resolve(1, "/kandelo/archives/tool.zip", 4242, false)).toBe(0);
+    });
+    expect(await ended).toBe(0);
     expect(fetched).toEqual(["/kandelo/archives/tool.zip"]);
   });
 

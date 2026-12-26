@@ -1234,7 +1234,7 @@ caused the download. The test is to open a file, restart the computer offline
 and open it again, in all three browsers.
 
 **Files:** `apps/browser-demos/public/service-worker.js`,
-`crates/runtime-core/src/kifs_v3/`, `host/src/vfs/lazy-fetch-bytes.ts`,
+`crates/runtime-core/src/kifs_v3/`, `host/src/vfs/deferred-fetch.ts`,
 `images/vfs/manifests/shell/shell.kandelo-manifest`
 
 ### Investigate the WebKit fbDOOM WAD-drop failure

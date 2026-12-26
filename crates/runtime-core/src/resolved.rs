@@ -10,8 +10,10 @@
 //! where the bytes are kept, when they are checked, when they become
 //! readable and what happens when they are wrong.
 //!
-//! The host hands over each resolved piece ([`data`]) and says when the
-//! resolution ended ([`end`]). This module writes the pieces into a scratch
+//! The host tries once per request: it hands over each resolved piece
+//! ([`data`]) and says how the try ended ([`end`]). How often to try, how long
+//! to wait between tries and how long a source may stay silent are decided
+//! here, for every host. This module writes the pieces into a scratch
 //! store the host provides as plain positioned storage, and describes what
 //! storage holds to [`check`], which hashes stored bytes in bounded steps of
 //! background work ([`step`]). Moving bytes and checking them are separate
@@ -25,8 +27,10 @@
 //! The kernel tells the host when it needs attention through
 //! [`ResolutionPorts::wake`]: [`STEP_MORE`] when background work became
 //! pending, so the host runs [`step`] on its task queue until a step no
-//! longer reports more, and [`STEP_SETTLED`] when something a parked reader
-//! waits on settled.
+//! longer reports more, [`STEP_SETTLED`] when something a parked reader
+//! waits on settled, and [`STEP_QUIET`] when nothing is left that a reader
+//! could wait for. For what only time brings (the next try, a source gone
+//! silent) it asks for a step at a given time ([`ResolutionPorts::alarm`]).
 //!
 //! Each URI owns one extent of its declared size, reserved when its first
 //! byte arrives and reused by a retried or refused resolution. Extents never
@@ -51,23 +55,41 @@ pub const STEP_MORE: i32 = 1;
 /// [`step`] or wake flag: a resource became ready or failed, so readers
 /// waiting on it should retry.
 pub const STEP_SETTLED: i32 = 2;
+/// [`step`] or wake flag: no resolution or check is under way.
+pub const STEP_QUIET: i32 = 4;
+
+/// Tries of one resolution, while its failures may pass.
+const MAX_TRIES: u32 = 3;
+/// The pause before the second try; it doubles for each further one.
+const RETRY_MS: u64 = 250;
+/// The longest pause, also when the source asks for a longer one.
+const MAX_RETRY_MS: u64 = 5_000;
+/// How long a source may stay without delivering a byte, over all its tries.
+const SILENCE_MS: u64 = 30_000;
 
 /// What the kernel needs from its host to resolve resources.
 pub trait ResolutionPorts {
-    /// Start resolving `uri` (at most `size` bytes) as `request`. `reload`
-    /// asks the host to bypass caches: an earlier result was refused.
-    fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<(), Errno>;
+    /// Try once to resolve `uri` (at most `size` bytes) as `request`. `reload`
+    /// asks the host to bypass caches: an earlier result was refused. Returns
+    /// how many milliseconds of local work, such as building the file, the
+    /// host may do before it starts; 0 for none. An empty [`data`] then says
+    /// that this work is done.
+    fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<u32, Errno>;
     /// Stop delivering `request`.
     fn cancel(&mut self, request: u32);
-    /// Resolved bytes failed their check; for the operator's diagnostics.
-    fn rejected(&mut self, uri: &[u8]);
+    /// `uri` could not be resolved, for the operator's diagnostics: `None`
+    /// when its bytes failed their check.
+    fn failed(&mut self, uri: &[u8], error: Option<Errno>);
     /// Positioned reads and writes of the scratch store.
     fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno>;
     fn store_write(&mut self, offset: u64, src: &[u8]) -> Result<usize, Errno>;
-    /// The kernel needs the host's attention: [`STEP_MORE`], [`STEP_SETTLED`]
-    /// or both. The host only records it; it must not call into the kernel
-    /// from here.
+    /// The kernel needs the host's attention: `STEP_*` flags. The host only
+    /// records it; it must not call into the kernel from here.
     fn wake(&mut self, events: i32);
+    /// Milliseconds on a clock that does not go back.
+    fn now_ms(&mut self) -> u64;
+    /// Run [`step`] once, `ms` from now. Replaces the alarm set before.
+    fn alarm(&mut self, ms: u64);
 }
 
 enum State {
@@ -132,11 +154,23 @@ fn check_parts(resource: &mut Resource) -> (&mut Check, Stored) {
     (&mut resource.check, stored)
 }
 
+/// The resolution of one resource, over all its tries.
+struct Transfer {
+    uri: Vec<u8>,
+    /// Tries started.
+    tries: u32,
+    /// When the source has been silent for too long.
+    silent_at: u64,
+    /// When to try again, once a try failed.
+    retry_at: Option<u64>,
+}
+
 struct Resolver {
     next_request: u32,
     end: u64,
     resources: BTreeMap<Vec<u8>, Resource>,
-    requests: BTreeMap<u32, Vec<u8>>,
+    /// By the request of the last try.
+    transfers: BTreeMap<u32, Transfer>,
     checker: Checker,
 }
 
@@ -144,31 +178,78 @@ static RESOLVER: Mutex<Resolver> = Mutex::new(Resolver {
     next_request: 1,
     end: 0,
     resources: BTreeMap::new(),
-    requests: BTreeMap::new(),
+    transfers: BTreeMap::new(),
     checker: Checker::new(),
 });
 
 impl Resolver {
     fn start(&mut self, ports: &mut impl ResolutionPorts, uri: &[u8]) -> Result<(), Errno> {
+        let silent_at = ports.now_ms().saturating_add(SILENCE_MS);
+        let resource = self.resources.get_mut(uri).ok_or(Errno::EIO)?;
+        resource.reloading = core::mem::take(&mut resource.reload);
+        self.attempt(ports, Transfer { uri: owned(uri)?, tries: 0, silent_at, retry_at: None })?;
+        self.set_alarm(ports);
+        Ok(())
+    }
+
+    fn attempt(&mut self, ports: &mut impl ResolutionPorts, mut transfer: Transfer) -> Result<(), Errno> {
         // Requests are positive `i32`s, so a host can pass one through any
-        // JavaScript integer path.
+        // JavaScript integer path. Each try has its own, so that nothing a
+        // host still says about an earlier one is taken for this one.
         let request = self.next_request;
         self.next_request = if request >= i32::MAX as u32 { 1 } else { request + 1 };
-        let resource = self.resources.get_mut(uri).ok_or(Errno::EIO)?;
-        let (size, reload) = (resource.size, resource.reload);
-        resource.reload = false;
-        resource.reloading = reload;
+        let resource = self.resources.get_mut(&transfer.uri).ok_or(Errno::EIO)?;
         resource.rewrite();
         resource.state = State::Resolving { request };
-        self.requests.insert(request, owned(uri)?);
-        if let Err(error) = ports.resolve(request, uri, size, reload) {
-            self.requests.remove(&request);
-            if let Some(resource) = self.resources.get_mut(uri) {
-                resource.state = State::Failed(error);
+        match ports.resolve(request, &transfer.uri, resource.size, resource.reloading) {
+            Ok(work_ms) => {
+                transfer.tries += 1;
+                transfer.retry_at = None;
+                transfer.silent_at = transfer.silent_at.saturating_add(u64::from(work_ms));
+                self.transfers.insert(request, transfer);
+                Ok(())
             }
-            return Err(error);
+            Err(error) => {
+                resource.state = State::Failed(error);
+                Err(error)
+            }
         }
-        Ok(())
+    }
+
+    /// Do what is due by now: start the next tries, and give up on sources
+    /// that went silent.
+    fn pass_time(&mut self, ports: &mut impl ResolutionPorts) {
+        if self.transfers.is_empty() {
+            return;
+        }
+        let now = ports.now_ms();
+        while let Some(request) = self.transfers.iter()
+            .find(|(_, transfer)| transfer.next_event() <= now).map(|(&request, _)| request)
+        {
+            let Some(transfer) = self.transfers.remove(&request) else { break };
+            if transfer.silent_at <= now {
+                if transfer.retry_at.is_none() {
+                    ports.cancel(request);
+                }
+                fail(ports, self, &transfer.uri, Errno::ETIMEDOUT);
+            } else {
+                let uri = transfer.uri.clone();
+                if let Err(error) = self.attempt(ports, transfer) {
+                    fail(ports, self, &uri, error);
+                }
+            }
+        }
+    }
+
+    fn set_alarm(&self, ports: &mut impl ResolutionPorts) {
+        if let Some(at) = self.transfers.values().map(Transfer::next_event).min() {
+            let now = ports.now_ms();
+            ports.alarm(at.saturating_sub(now));
+        }
+    }
+
+    fn quiet(&self) -> bool {
+        self.transfers.is_empty() && self.checker.is_idle()
     }
 
     /// Give `uri` its extent, if it has none: its whole declared size, at
@@ -187,6 +268,12 @@ impl Resolver {
             self.end = end.checked_add(resource.size).ok_or(Errno::EFBIG)?;
         }
         Ok(resource.offset)
+    }
+}
+
+impl Transfer {
+    fn next_event(&self) -> u64 {
+        self.retry_at.map_or(self.silent_at, |at| at.min(self.silent_at))
     }
 }
 
@@ -295,7 +382,7 @@ pub fn forget(uri: &[u8]) -> Option<u32> {
     resource.reload = true;
     resource.rewrite();
     if let Some(request) = cancelled {
-        resolver.requests.remove(&request);
+        resolver.transfers.remove(&request);
     }
     cancelled
 }
@@ -305,22 +392,28 @@ pub fn forget(uri: &[u8]) -> Option<u32> {
 pub fn discard(ports: &mut impl ResolutionPorts, uri: &[u8]) {
     if let Some(request) = forget(uri) {
         ports.cancel(request);
+        if RESOLVER.lock().quiet() {
+            ports.wake(STEP_QUIET);
+        }
     }
-    ports.rejected(uri);
+    ports.failed(uri, None);
 }
 
 /// The next resolved bytes of `request`, in order. Fails when the
 /// resolution would exceed the declared size or the store refuses them; the
-/// host then stops this resolution, which has failed.
+/// host then stops this resolution, which has failed. No bytes say that the
+/// source is alive.
 pub fn data(ports: &mut impl ResolutionPorts, request: u32, bytes: &[u8]) -> Result<(), Errno> {
     let mut guard = RESOLVER.lock();
     let resolver = &mut *guard;
-    let uri = resolver.requests.get(&request).ok_or(Errno::ENOENT)?.clone();
-    let resource = resolver.resources.get(&uri).ok_or(Errno::EIO)?;
-    if !matches!(resource.state, State::Resolving { .. }) {
-        return Err(Errno::ENOENT);
+    let transfer = resolver.transfers.get_mut(&request).filter(|transfer| transfer.retry_at.is_none())
+        .ok_or(Errno::ENOENT)?;
+    transfer.silent_at = ports.now_ms().saturating_add(SILENCE_MS);
+    if bytes.is_empty() {
+        return Ok(());
     }
-    let stored = resource.stored;
+    let uri = transfer.uri.clone();
+    let stored = resolver.resources.get(&uri).ok_or(Errno::EIO)?.stored;
     let result = stored.checked_add(bytes.len() as u64).ok_or(Errno::EFBIG).and_then(|needed| {
         let offset = resolver.reserve(&uri, needed)?;
         write_all(ports, offset + stored, bytes)?;
@@ -328,7 +421,7 @@ pub fn data(ports: &mut impl ResolutionPorts, request: u32, bytes: &[u8]) -> Res
         observe(ports, resolver, &uri)
     });
     if let Err(error) = result {
-        resolver.requests.remove(&request);
+        resolver.transfers.remove(&request);
         fail(ports, resolver, &uri, error);
     }
     result
@@ -351,49 +444,66 @@ fn fail(ports: &mut impl ResolutionPorts, resolver: &mut Resolver, uri: &[u8], e
             resource.reload = true;
         } else {
             resource.state = State::Failed(error);
+            ports.failed(uri, Some(error));
         }
         resource.rewrite();
     }
-    ports.wake(STEP_SETTLED);
+    ports.wake(STEP_SETTLED | if resolver.quiet() { STEP_QUIET } else { 0 });
 }
 
-/// The host restarts `request` from its first byte (a transient failure).
-pub fn restart(request: u32) -> Result<(), Errno> {
-    let mut resolver = RESOLVER.lock();
-    let uri = resolver.requests.get(&request).ok_or(Errno::ENOENT)?.clone();
-    let resource = resolver.resources.get_mut(&uri).ok_or(Errno::ENOENT)?;
-    if !matches!(resource.state, State::Resolving { .. }) {
-        return Err(Errno::ENOENT);
-    }
-    resource.rewrite();
-    Ok(())
+/// Whether a try that failed with `error` may work later: the source is busy,
+/// or the connection broke.
+fn may_pass(error: Errno) -> bool {
+    matches!(error, Errno::EAGAIN | Errno::ECONNRESET | Errno::ETIMEDOUT)
 }
 
-/// `request` ended: `status` 0 delivered every byte, a negated errno failed.
-pub fn end(ports: &mut impl ResolutionPorts, request: u32, status: i32) -> Result<(), Errno> {
+/// The try `request` ended: `status` 0 delivered every byte, a negated errno
+/// failed. `EAGAIN` (the source is busy), `ECONNRESET` and `ETIMEDOUT` may
+/// pass, so the kernel tries again, after `retry_after_ms` if the source asked
+/// for a time.
+pub fn end(
+    ports: &mut impl ResolutionPorts,
+    request: u32,
+    status: i32,
+    retry_after_ms: Option<u32>,
+) -> Result<(), Errno> {
     let mut guard = RESOLVER.lock();
     let resolver = &mut *guard;
-    let uri = resolver.requests.remove(&request).ok_or(Errno::ENOENT)?;
-    let resource = resolver.resources.get_mut(&uri).ok_or(Errno::EIO)?;
-    if !matches!(resource.state, State::Resolving { .. }) {
-        return Err(Errno::ENOENT);
-    }
+    let transfer = resolver.transfers.get_mut(&request).filter(|transfer| transfer.retry_at.is_none())
+        .ok_or(Errno::ENOENT)?;
     if status < 0 {
-        fail(ports, resolver, &uri, Errno::from_u32(status.unsigned_abs()).unwrap_or(Errno::EIO));
+        let error = Errno::from_u32(status.unsigned_abs()).unwrap_or(Errno::EIO);
+        if may_pass(error) && transfer.tries < MAX_TRIES {
+            let pause = retry_after_ms.map_or(RETRY_MS << (transfer.tries - 1), u64::from);
+            transfer.retry_at = Some(ports.now_ms().saturating_add(pause.min(MAX_RETRY_MS)));
+            resolver.set_alarm(ports);
+            return Ok(());
+        }
+        let uri = resolver.transfers.remove(&request).ok_or(Errno::ENOENT)?.uri;
+        // To a reader `EAGAIN` means that the bytes are still coming.
+        let error = if matches!(error, Errno::EAGAIN | Errno::ECONNRESET) { Errno::EIO } else { error };
+        fail(ports, resolver, &uri, error);
         return Ok(());
     }
-    resource.state = State::Complete;
+    let uri = resolver.transfers.remove(&request).ok_or(Errno::ENOENT)?.uri;
+    resolver.resources.get_mut(&uri).ok_or(Errno::EIO)?.state = State::Complete;
     observe(ports, resolver, &uri).inspect_err(|&error| fail(ports, resolver, &uri, error))
 }
 
-/// One bounded step of background work: [`Checker::step`]. Returns
-/// [`STEP_MORE`] while work remains and [`STEP_SETTLED`] when a resource's
-/// check finished.
+/// One bounded step of background work: what is due by now, then
+/// [`Checker::step`]. Returns [`STEP_MORE`] while work remains,
+/// [`STEP_SETTLED`] when a resource's check finished and [`STEP_QUIET`] when
+/// nothing is under way.
 pub fn step(ports: &mut impl ResolutionPorts) -> i32 {
     let mut guard = RESOLVER.lock();
     let resolver = &mut *guard;
+    resolver.pass_time(ports);
     let result = resolver.checker.step(&mut resolver.resources, check_parts, &mut |offset, dst| read_exact(ports, offset, dst));
-    (if result.more { STEP_MORE } else { 0 }) | (if result.settled { STEP_SETTLED } else { 0 })
+    // An alarm may be what brought the host here, and it rings once.
+    resolver.set_alarm(ports);
+    (if result.more { STEP_MORE } else { 0 })
+        | (if result.settled { STEP_SETTLED } else { 0 })
+        | (if resolver.quiet() { STEP_QUIET } else { 0 })
 }
 
 fn owned(uri: &[u8]) -> Result<Vec<u8>, Errno> {
@@ -409,7 +519,7 @@ fn owned(uri: &[u8]) -> Result<Vec<u8>, Errno> {
 pub(crate) fn reset() {
     let mut resolver = RESOLVER.lock();
     resolver.resources.clear();
-    resolver.requests.clear();
+    resolver.transfers.clear();
     resolver.end = 0;
     resolver.checker = Checker::new();
 }
@@ -458,20 +568,34 @@ mod tests {
         resolves: Vec<(u32, Vec<u8>, u64, bool)>,
         cancels: Vec<u32>,
         rejections: usize,
+        failures: Vec<Errno>,
         refuse: Option<Errno>,
         wakes: Vec<i32>,
+        now: u64,
+        /// When the host was last asked for a step.
+        alarm: Option<u64>,
+        /// What the last wake or step said about waiting.
+        quiet: bool,
+        /// How long the host says it works before it starts.
+        work_ms: u32,
         /// The largest single store read, which is what one step hashes.
         largest_read: usize,
     }
 
     impl ResolutionPorts for FakeHost {
-        fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<(), Errno> {
+        fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<u32, Errno> {
             if let Some(error) = self.refuse { return Err(error); }
             self.resolves.push((request, uri.to_vec(), size, reload));
-            Ok(())
+            self.quiet = false;
+            Ok(self.work_ms)
         }
         fn cancel(&mut self, request: u32) { self.cancels.push(request); }
-        fn rejected(&mut self, _uri: &[u8]) { self.rejections += 1; }
+        fn failed(&mut self, _uri: &[u8], error: Option<Errno>) {
+            match error {
+                None => self.rejections += 1,
+                Some(error) => self.failures.push(error),
+            }
+        }
         fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
             let start = offset as usize;
             let count = dst.len().min(self.store.len().saturating_sub(start));
@@ -485,7 +609,30 @@ mod tests {
             self.store[offset as usize..end].copy_from_slice(src);
             Ok(src.len())
         }
-        fn wake(&mut self, events: i32) { self.wakes.push(events); }
+        fn wake(&mut self, events: i32) {
+            self.quiet = events & STEP_QUIET != 0;
+            self.wakes.push(events & !STEP_QUIET);
+        }
+        fn now_ms(&mut self) -> u64 { self.now }
+        fn alarm(&mut self, ms: u64) { self.alarm = Some(self.now + ms); }
+    }
+
+    fn step(host: &mut FakeHost) -> i32 {
+        let flags = super::step(host);
+        host.quiet = flags & STEP_QUIET != 0;
+        flags & !STEP_QUIET
+    }
+
+    fn end(host: &mut FakeHost, request: u32, status: i32) -> Result<(), Errno> {
+        super::end(host, request, status, None)
+    }
+
+    /// Let time pass until the kernel asked for a step, and run it.
+    fn ring(host: &mut FakeHost) -> u64 {
+        let before = host.now;
+        host.now = host.alarm.take().expect("an alarm");
+        step(host);
+        host.now - before
     }
 
     fn uri(name: &str) -> Vec<u8> {
@@ -636,7 +783,10 @@ mod tests {
         let request = host.resolves[0].0;
         data(&mut host, request, &first).unwrap();
         assert_eq!(step(&mut host), STEP_MORE, "part of the first attempt is hashed");
-        restart(request).unwrap();
+        end(&mut host, request, -(Errno::ECONNRESET as i32)).unwrap();
+        assert_eq!(data(&mut host, request, b"late"), Err(Errno::ENOENT));
+        ring(&mut host);
+        let request = host.resolves.pop().unwrap().0;
         let second: Vec<u8> = vec![b'y'; STEP_BYTES + 2];
         data(&mut host, request, &second).unwrap();
         end(&mut host, request, 0).unwrap();
@@ -676,12 +826,100 @@ mod tests {
         assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EFBIG));
         assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::EAGAIN));
         let request = host.resolves[2].0;
-        assert_eq!(end(&mut host, request, -(Errno::ETIMEDOUT as i32)), Ok(()));
+        assert_eq!(end(&mut host, request, -(Errno::ENOSPC as i32)), Ok(()));
         assert_eq!(host.wakes, [STEP_SETTLED; 3]);
-        assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::ETIMEDOUT), "a failure is retained");
+        assert!(host.quiet);
+        assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::ENOSPC), "a failure is retained");
         assert_eq!(host.resolves.len(), 3, "and does not start an unbounded new resolution");
         host.refuse = Some(Errno::EIO);
         assert_eq!(read(&mut host, &refused, 2, 0, &mut [0]), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn a_busy_source_is_tried_three_times_with_growing_or_requested_pauses() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let busy = -(Errno::EAGAIN as i32);
+        assert_eq!(read(&mut host, &uri("busy"), 2, 0, &mut [0]), Err(Errno::EAGAIN));
+        let mut pauses = Vec::new();
+        for _ in 0..2 {
+            let request = host.resolves.last().unwrap().0;
+            end(&mut host, request, busy).unwrap();
+            assert_eq!(read(&mut host, &uri("busy"), 2, 0, &mut [0]), Err(Errno::EAGAIN), "readers wait on");
+            assert!(!host.quiet);
+            pauses.push(ring(&mut host));
+        }
+        assert_eq!((pauses, host.resolves.len()), (vec![250, 500], 3));
+        assert!(host.wakes.is_empty());
+        let request = host.resolves[2].0;
+        end(&mut host, request, busy).unwrap();
+        assert_eq!(read(&mut host, &uri("busy"), 2, 0, &mut [0]), Err(Errno::EIO));
+        assert!(host.quiet && host.resolves.len() == 3);
+        assert_eq!(host.failures, [Errno::EIO], "reported once, not for each try");
+
+        for (asked, pause) in [(0, 0), (1_200, 1_200), (60_000, MAX_RETRY_MS)] {
+            let name = uri(&alloc::format!("asked-{asked}"));
+            assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+            let request = host.resolves.last().unwrap().0;
+            super::end(&mut host, request, busy, Some(asked)).unwrap();
+            assert_eq!(ring(&mut host), pause);
+            let request = host.resolves.last().unwrap().0;
+            data(&mut host, request, b"ok").unwrap();
+            end(&mut host, request, 0).unwrap();
+            drain(&mut host);
+            assert_eq!(read(&mut host, &name, 2, 0, &mut [0; 2]), Ok(2));
+        }
+    }
+
+    #[test]
+    fn a_silent_source_times_out_and_each_byte_gives_it_more_time() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let name = uri("silent");
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[0].0;
+        assert_eq!(host.alarm, Some(SILENCE_MS));
+        host.now = SILENCE_MS - 1;
+        data(&mut host, request, b"ab").unwrap();
+        assert_eq!(ring(&mut host), 1, "an early alarm only sets the next one");
+        assert_eq!(host.alarm, Some(2 * SILENCE_MS - 1));
+        assert!(host.cancels.is_empty());
+        ring(&mut host);
+        assert_eq!(host.cancels, [request]);
+        assert_eq!(data(&mut host, request, b"cd"), Err(Errno::ENOENT));
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::ETIMEDOUT));
+        assert!(host.quiet && host.alarm.is_none());
+
+        // The silence spans the tries of one resolution.
+        let name = uri("breaking");
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::EAGAIN));
+        let started = host.now;
+        host.now += SILENCE_MS - 100;
+        let request = host.resolves[1].0;
+        end(&mut host, request, -(Errno::ECONNRESET as i32)).unwrap();
+        ring(&mut host);
+        assert_eq!(host.now, started + SILENCE_MS);
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::ETIMEDOUT));
+        assert_eq!((host.resolves.len(), host.cancels.len()), (2, 1), "nothing was under way to stop");
+    }
+
+    #[test]
+    fn local_work_before_a_try_has_its_own_time() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost { work_ms: 600_000, ..Default::default() };
+        let name = uri("built");
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[0].0;
+        assert_eq!(host.alarm, Some(600_000 + SILENCE_MS));
+        host.now = 500_000;
+        data(&mut host, request, b"").unwrap();
+        step(&mut host);
+        assert_eq!(host.alarm, Some(500_000 + SILENCE_MS), "the work is done");
+        ring(&mut host);
+        assert_eq!(read(&mut host, &name, 4, 0, &mut [0]), Err(Errno::ETIMEDOUT));
     }
 
     #[test]

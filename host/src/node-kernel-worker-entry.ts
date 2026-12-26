@@ -75,8 +75,8 @@ import {
   NodeTimeProvider,
 } from "./vfs";
 import type { LazyFetch } from "./vfs/lazy-download-event";
-import type { LazyPrepare } from "./vfs/lazy-fetch-bytes";
-import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
+import type { LazyPrepare } from "./vfs/deferred-fetch";
+import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { NodeImageReader } from "./vfs/node-image-reader";
 import { copySessionSeedTrees } from "./vfs/session-seed";
 import {
@@ -949,7 +949,6 @@ async function handleInit(msg: InitMessage) {
 
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them.
-  let finalizeRootfsTransport: ((standalone?: boolean) => Map<string, number>) | undefined;
   if (v3Identity !== undefined) {
     const path = msg.rootfsImageFile!;
     persistentOverlayLock = await acquireRootfsStorageLock(path);
@@ -966,7 +965,7 @@ async function handleInit(msg: InitMessage) {
       if (sessionDir === null) throw new Error("Persistent rootfs byte storage requires a session directory");
       resolvedStore = openNodeDeferredByteStorage(sessionDir!);
     }
-    finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
+    configureRootfsOverlayFromImage(kernelWorker, {
       ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
         imageRead: reader === null
           ? imageReadFromContainer(rootfsContainer!)
@@ -1015,19 +1014,18 @@ async function handleInit(msg: InitMessage) {
       (pid, status) => { post({ type: "exit", pid, status }); ownedJobs.detached(pid); },
       (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
   }
-  const finishTransport = (standalone = false) => {
-    const rootfsResourceLimits = finalizeRootfsTransport?.(standalone);
-    if (finalizeRootfsTransport !== undefined && msg.rootfsLazyAssets === undefined && msg.rootfsLazyAssetSources === undefined) {
-      // Read metadata after native validation, outside a Wasm import callback.
-      // Freshness checking still starts only on the first lazy read, off-thread.
-      repoLazyAssetResolver = new NodeLazyAssetResolver(
-        [...(rootfsResourceLimits?.keys() ?? [])].filter(
-          (url) => !/^[a-z][a-z0-9+.-]*:/i.test(url),
-        ),
-      );
-    }
+  /** A volume's own names are resolved one by one, as they are read. */
+  const findRepositoryFiles = (volume: boolean) => {
+    if (rootfsLazyPrepare === undefined) return;
+    // Read metadata after native validation, outside a Wasm import callback.
+    // Freshness checking still starts only on the first lazy read, off-thread.
+    const names = volume ? undefined : kernelWorker.rootfsLazyResourceLimits();
+    repoLazyAssetResolver = new NodeLazyAssetResolver(
+      [...(names?.keys() ?? [])].filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)),
+    );
+    names?.dispose();
   };
-  if (msg.experimentalResizablePersistencePath === undefined) finishTransport();
+  if (msg.experimentalResizablePersistencePath === undefined) findRepositoryFiles(v3Identity !== undefined);
 
   const pcmTransport = kernelWorker.claimPcmTransport(false);
   pcmDriver = new NodePcmDriver({
@@ -1095,12 +1093,12 @@ async function handleInit(msg: InitMessage) {
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => finishTransport(), msg.journalEnabled,
+        msg.kifsUpgradeProfile, () => findRepositoryFiles(false), msg.journalEnabled,
       );
       if ("volume" in boot) {
         persistentOverlay = boot.volume;
         persistentOverlayIndex = boot.redo ?? null;
-        finishTransport(true);
+        findRepositoryFiles(true);
         liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
           persistentOverlay = volume;
           persistentOverlayIndex = redo ?? null;

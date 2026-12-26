@@ -1007,7 +1007,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_reset_tcp_connection",
   "kernel_resolve_data",
   "kernel_resolve_end",
-  "kernel_resolve_restart",
   "kernel_retirement_checks_module32_len",
   "kernel_retirement_checks_module32_ptr",
   "kernel_rootfs_check_image",

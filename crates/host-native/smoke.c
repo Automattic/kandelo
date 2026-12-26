@@ -90,6 +90,14 @@ int main(int argc, char **argv)
             return 5;
         return 7;
     }
+    if (argc == 1 && !strcmp(argv[0], "deferred-guest")) {
+        char text[32];
+        int fd = open("/deferred", O_RDONLY);
+        ssize_t count = read(fd, text, sizeof text);
+        if (count < 0)
+            return errno == EIO ? 41 : 42;
+        return write(STDOUT_FILENO, text, count) == count ? 0 : 43;
+    }
     if (argc == 1 && !strcmp(argv[0], "directory-guest"))
         return use_shared_directory();
     char buffer[8];

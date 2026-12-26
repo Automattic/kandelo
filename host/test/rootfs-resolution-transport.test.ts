@@ -1,25 +1,12 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openNodeDeferredByteStorage } from "../src/vfs/node-deferred-byte-storage";
 import { openOpfsDeferredByteStorage } from "../src/vfs/opfs-deferred-byte-storage";
-import { MAX_RESOLVED_STORE_IO_BYTES } from "../src/vfs/resolved-store";
-import { streamLazyResourceBytes, type LazyTransferOptions } from "../src/vfs/lazy-fetch-bytes";
-import {
-  buildRootfsResolution,
-  type ResolutionKernel,
-  type ResolutionSink,
-  type RootfsResolution,
-} from "../src/vfs/rootfs-lazy-archives";
-import { StorageMemoryBudget } from "../src/vfs/storage-memory-budget";
+import type { ResolutionKernel, RootfsResolution } from "../src/vfs/deferred-fetch";
 import { configureRootfsOverlayFromImage, readNamespaceFileRangeWithRetry, readRootfsFileWithRetry } from "../src/process-lifecycle";
 import { resolveExecRequest, type PreparedExecKernel } from "../src/exec-target";
 
 /**
- * The host transport behind deferred-resource resolution: transfer deadlines,
- * streaming into the kernel, address mapping, the read-retry backstops, and
- * the OPFS scratch store's ownership. Storage layout and checking are the
+ * The host's part in reading deferred files: address mapping, waiting for
+ * them, the read-retry backstops, and the OPFS scratch store's ownership. Storage layout and checking are the
  * kernel's (`runtime-core::resolved`).
  */
 
@@ -28,22 +15,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const discard: ResolutionSink = { reset() {}, async write() {} };
-
-function stream(response: () => Promise<Response>, maxBytes: number, options: LazyTransferOptions, onProgress?: () => void) {
-  return streamLazyResourceBytes(response, "resource", maxBytes, discard, onProgress, options);
-}
-
 /** A native kernel stand-in with just enough of a resolver to answer reads:
  * the first read starts a resolution, and the bytes become readable when it
  * ends, which wakes parked readers as the kernel's settle event does. */
 function fakeNativeKernel(limits: Map<string, number>) {
   let resolution!: RootfsResolution;
-  let inFlight!: () => boolean;
   let settlement: { promise: Promise<void>; wake: () => void } | null = null;
   const settle = () => { const current = settlement; settlement = null; current?.wake(); };
   const settled = (): Promise<void> | null => {
-    if (!inFlight()) return null;
+    if (![...resources.values()].some(({ state }) => state === "resolving")) return null;
     if (settlement === null) {
       let wake!: () => void;
       const promise = new Promise<void>(resolve => { wake = resolve; });
@@ -56,11 +36,10 @@ function fakeNativeKernel(limits: Map<string, number>) {
   let next = 1;
   const resolutionKernel: ResolutionKernel = {
     // Any later turn will do for this stand-in; each call being its own kernel
-    // entry on its own task is tested in rootfs-lazy-archives.test.ts. A
+    // entry on its own task is tested in rootfs-resolution-entry.test.ts. A
     // microtask keeps fake-timer tests from waiting on a timer they never
     // advance.
     resolveData: async (request, bytes) => { resources.get(requests.get(request)!)!.bytes.push(...bytes); return 0; },
-    resolveRestart: async (request) => { resources.get(requests.get(request)!)!.bytes = []; return 0; },
     resolveEnd: async (request, status) => {
       resources.get(requests.get(request)!)!.state = status === 0 ? "ready" : "failed";
       settle();
@@ -69,12 +48,9 @@ function fakeNativeKernel(limits: Map<string, number>) {
   };
   const native = {
     configureRootfsOverlay: (
-      value: RootfsResolution, _store: unknown, _nosuid: boolean,
-      _length: number, _read: unknown, transfers: () => boolean,
-    ) => { resolution = value; inFlight = transfers; },
+      value: RootfsResolution,
+    ) => { resolution = value; },
     setRootfsExportLazyResolver: () => {},
-    rootfsLazyResourceLimits: () => limits,
-    rootfsTransportMetadataBudget: () => new StorageMemoryBudget(),
     rootfsResolutionKernel: () => resolutionKernel,
   } as unknown as Parameters<typeof configureRootfsOverlayFromImage>[0];
   const read = (uri: string, destination: Uint8Array): number => {
@@ -96,118 +72,6 @@ function fakeNativeKernel(limits: Map<string, number>) {
 }
 
 describe("deferred resolution transport", () => {
-  it.each(["body", "HTTP error cleanup"])("times out a stalled %s even when stream cancellation never settles", async kind => {
-    vi.useFakeTimers();
-    let begin!: () => void;
-    const started = new Promise<void>(resolve => { begin = resolve; });
-    const cancel = vi.fn(() => new Promise<void>(() => {}));
-    let failure: unknown;
-    const stalled = stream(async () => new Response(new ReadableStream({
-      pull() { begin(); },
-      cancel,
-    }), { status: kind === "body" ? 200 : 503 }), 1, { idleTimeoutMs: 100 }).catch(error => { failure = error; });
-    await started;
-    await vi.advanceTimersByTimeAsync(100);
-    expect(failure).toMatchObject({ name: "TimeoutError", code: "ETIMEDOUT" });
-    await stalled;
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("renews the inactivity deadline only for received bytes, not total transfer duration", async () => {
-    vi.useFakeTimers();
-    let controller!: ReadableStreamDefaultController<Uint8Array>;
-    let begin!: () => void;
-    const started = new Promise<void>(resolve => { begin = resolve; });
-    let progressed: (() => void) | undefined;
-    const result = stream(async () => new Response(new ReadableStream({
-      start(value) { controller = value; begin(); },
-    })), 4, { idleTimeoutMs: 100 }, () => progressed?.());
-    await started;
-    for (const value of [1, 2, 3, 4]) {
-      const observed = new Promise<void>(resolve => { progressed = resolve; });
-      controller.enqueue(new Uint8Array([value]));
-      await observed;
-      await vi.advanceTimersByTimeAsync(80);
-    }
-    controller.close();
-    expect(await result).toBe(4);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each(["interval", "eager"])("does not let %s empty chunks keep a dead transfer alive", async kind => {
-    vi.useFakeTimers();
-    let begin!: () => void;
-    const started = new Promise<void>(resolve => { begin = resolve; });
-    let timer: ReturnType<typeof setInterval> | undefined;
-    let failure: unknown;
-    const stalled = stream(async () => new Response(new ReadableStream({
-      start(controller) {
-        if (kind === "interval") timer = setInterval(() => controller.enqueue(new Uint8Array()), 10);
-        begin();
-      },
-      pull(controller) { if (kind === "eager") controller.enqueue(new Uint8Array()); },
-      cancel() { clearInterval(timer); },
-    })), 1, { idleTimeoutMs: 100 }).catch(error => { failure = error; });
-    try {
-      await started;
-      await vi.advanceTimersByTimeAsync(100);
-      expect(failure).toMatchObject({ name: "TimeoutError", code: "ETIMEDOUT" });
-      await stalled;
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      clearInterval(timer!);
-    }
-  });
-
-  it("streams a 96 MiB resolution into the kernel in store-sized pieces without a whole-resource read", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "kandelo-resolved-store-test-"));
-    const store = openNodeDeferredByteStorage(directory);
-    let pieces = 0;
-    let largest = 0;
-    let written = 0;
-    let ended!: (status: number) => void;
-    const done = new Promise<number>((resolve) => { ended = resolve; });
-    const kernel: ResolutionKernel = {
-      resolveData: async (_request, bytes) => {
-        pieces++;
-        largest = Math.max(largest, bytes.byteLength);
-        written += store.writeAt(written, bytes);
-        return 0;
-      },
-      resolveRestart: async () => 0,
-      resolveEnd: async (_request, status) => { ended(status); return 0; },
-    };
-    const size = 96 * 1024 * 1024;
-    let sent = 0;
-    const response = new Response(new ReadableStream({
-      pull(controller) {
-        if (sent === size) return controller.close();
-        // Network chunks larger than a store write.
-        const bytes = new Uint8Array(3 * MAX_RESOLVED_STORE_IO_BYTES).fill(86);
-        sent += bytes.byteLength;
-        controller.enqueue(bytes);
-      },
-    }));
-    const arrayBuffer = vi.spyOn(response, "arrayBuffer").mockRejectedValue(new Error("whole resource read"));
-    try {
-      const { resolution } = buildRootfsResolution((uri, limit, _reload, sink, progress, signal) =>
-        streamLazyResourceBytes(async () => response, uri, limit, sink, progress, { signal }), () => kernel);
-      expect(resolution.resolve(1, "large", size, false)).toBe(0);
-      expect(await done).toBe(0);
-      expect(arrayBuffer).not.toHaveBeenCalled();
-      expect(readdirSync(directory)).toEqual([]);
-      expect(written).toBe(size);
-      expect(pieces).toBe(size / MAX_RESOLVED_STORE_IO_BYTES);
-      expect(largest).toBe(MAX_RESOLVED_STORE_IO_BYTES);
-      const tail = new Uint8Array(7);
-      expect(store.readAt(size - 7, tail)).toBe(7);
-      expect(tail.every(byte => byte === 86)).toBe(true);
-    } finally {
-      store.close();
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
   it.each(["inspection", "ranged inspection", "prepared exec"])("waits out a long in-flight fetch in a %s read despite wall-clock changes", async kind => {
     vi.useFakeTimers();
     let available = false;
@@ -223,7 +87,7 @@ describe("deferred resolution transport", () => {
         return new Uint8Array([7]);
       }),
       execRequestResolve: () => available ? 31 : -11,
-      // The transport bounds a fetch in flight, so the reader keeps no clock.
+      // The kernel bounds a fetch in flight, so the reader keeps no clock.
       deferredFetchSettled: () => pending,
     };
     let failure: unknown;
@@ -286,7 +150,7 @@ describe("deferred resolution transport", () => {
       lazyFetcher: fetcher,
       lazyPrepare: prepare,
       lazyUrlMap: { "programs/slow.wasm": "repo/programs/slow.wasm" },
-    })();
+    });
     const readThrough = (destination: Uint8Array): number => read("programs/slow.wasm", destination);
     const kernel = {
       rootfsReadFile: () => {
@@ -325,7 +189,7 @@ describe("deferred resolution transport", () => {
       nosuid: true,
       lazyFetcher: fetcher,
       lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
-    })();
+    });
     const target = new Uint8Array(8);
     expect(read("first", target)).toBe(-11);
     await settled();

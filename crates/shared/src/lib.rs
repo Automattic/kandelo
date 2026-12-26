@@ -3374,7 +3374,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
-        HostAdapterKernelExport::required("kernel_resolve_restart"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),

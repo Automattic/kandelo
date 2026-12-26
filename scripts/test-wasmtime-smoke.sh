@@ -15,6 +15,7 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
 trap 'rm -rf -- "$work/shared"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
@@ -58,6 +59,27 @@ if [ "$status" -ne 143 ] || "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$wo
 fi
 echo "Wasmtime kernel checked the image's digest"
 mkdir "$work/shared"
+deferred() {
+    status=0
+    "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+        --deferred-files "$work/shared" --break-first-try -- deferred-guest \
+        > "$work/stdout" 2> "$work/stderr" || status=$?
+}
+echo 'not in the image' > "$work/shared/deferred.txt"
+deferred
+if [ "$status" -ne 0 ] || [ "$(cat "$work/stdout")" != 'not in the image' ]; then
+    echo "Wasmtime guest could not read a file the image only names (status $status)" >&2
+    cat "$work/stderr" >&2
+    exit 1
+fi
+echo 'some other text!' > "$work/shared/deferred.txt"
+deferred
+if [ "$status" -ne 41 ] || ! grep -q 'not those the image names' "$work/stderr"; then
+    echo "Wasmtime guest read bytes the image does not name (status $status)" >&2
+    exit 1
+fi
+rm "$work/shared/deferred.txt"
+echo "Wasmtime kernel tried again for a deferred file, and refused wrong bytes"
 echo host > "$work/shared/from-host"
 echo outside > "$work/probe-outside"
 ln -s ../probe-outside "$work/shared/escape"
