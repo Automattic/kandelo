@@ -22,7 +22,10 @@ describe("normal kernel native-comparison fallback", () => {
     const kernel = createWasmPosixKernelTestHarness({
       config: { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true },
       io: new VirtualPlatformIO([], new NodeTimeProvider()),
-      callbacks: { getProcessMemory: () => processMemory },
+      callbacks: {
+        getProcessMemory: () => processMemory,
+        growProcessMemory: () => processMemory.buffer.byteLength,
+      },
       engine: {
         compile: bytes => WebAssembly.compile(bytes),
         instantiate: async (module, imports) => {

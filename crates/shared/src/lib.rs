@@ -3103,7 +3103,9 @@ pub mod abi {
     ///     lays it out (`kernel_exec_target_layout`).
     /// 86: the kernel decides when a program gets memory
     ///     (`crate::program_control`, `MEMORY_WANTED`).
-    pub const HOST_ADAPTER_VERSION: u32 = 86;
+    /// 87: the kernel grows, clears and moves within a process's memory before
+    ///     it hands out addresses (`host_proc_grow_memory`).
+    pub const HOST_ADAPTER_VERSION: u32 = 87;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

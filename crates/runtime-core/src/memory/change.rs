@@ -379,7 +379,9 @@ impl MemoryManager {
                     && self.overlaps_reserved_prefix(hint, len) { return Err(Errno::EINVAL); }
                 let addr = self.try_mmap_anonymous(hint, len, prot, flags).map_err(|error| match error {
                     MmapRefusal::Invalid => Errno::EINVAL,
-                    MmapRefusal::AddressSpaceExhausted | MmapRefusal::KernelMemoryExhausted => Errno::ENOMEM,
+                    MmapRefusal::AddressSpaceExhausted
+                    | MmapRefusal::KernelMemoryExhausted
+                    | MmapRefusal::HostMemoryExhausted => Errno::ENOMEM,
                 })?;
                 if let Some(linear) = self.grouped_linear.as_deref_mut() { linear.replace(addr, addr + len, None)?; }
                 Ok(MemoryChangeEffect::Map { addr, len, prot, flags })

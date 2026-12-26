@@ -3960,6 +3960,7 @@ export class CentralizedKernelWorker {
         const source = this.processes.get(pid)?.source;
         if (source) this.#noteGuestMayRun(source);
       },
+      growProcessMemory: (pid: number, end: number): number => this.#growProcessMemory(pid, end),
       onProcessMemoryTarget: (
         memory: WebAssembly.Memory,
         target: object,
@@ -8626,11 +8627,9 @@ export class CentralizedKernelWorker {
       );
       const args = [address, length, packet.getUint32(88, true), packet.getUint32(92, true)];
       // WHY: Rust has reserved the exact interval but has not replaced old
-      // mappings. Capacity and writeback failure can still roll back safely,
-      // including MAP_FIXED; zeroing here would destroy the old writer.
-      let errno = this.ensureFixedMmapProcessMemoryCapacity(channel, args, entry)
-        ? 0 : ENOMEM;
-      if (errno === 0 && (args[3]! & MAP_FIXED) !== 0) {
+      // mappings, so a writeback failure can still roll back.
+      let errno = 0;
+      if ((args[3]! & MAP_FIXED) !== 0) {
         const flushStatus = this.flushSharedMappings(
           channel, [address, alignWasmPageLength(length)], entry,
         );
@@ -8696,7 +8695,9 @@ export class CentralizedKernelWorker {
       if ((args[3]! & MAP_FIXED) !== 0) {
         this.cleanupSharedMappings(channel.pid, address, alignWasmPageLength(length), entry);
       }
-      this.ensureProcessMemoryCovers(channel.pid, channel.memory, channel.source, SYS_MMAP, address, args, entry);
+      if (channel.source instanceof GroupProcessAddressSpace) {
+        fillProcessBytes(channel.source, address, alignWasmPageLength(length), 0);
+      }
       // WHY: finishing and zeroing stay in this one serialized entry.
       // A lost guest reply can only recover a sealed receipt; it never repeats
       // these memory effects over later writes or a replacement at this address.
@@ -17662,25 +17663,15 @@ export class CentralizedKernelWorker {
           && (remapFlags & MREMAP_MAYMOVE) !== 0
           && fixedDestination % WASM_PAGE_SIZE === 0
         ) {
-          // MREMAP_FIXED replaces its destination as MAP_FIXED does: make the
-          // process memory large enough to hold it and publish any shared
-          // mapping there while its bytes are intact. The kernel still
-          // validates the request; a refusal leaves only the memory growth.
+          // MREMAP_FIXED replaces its destination as MAP_FIXED does: publish
+          // any shared mapping there while its bytes are intact.
           const destination = [fixedDestination, alignWasmPageLength(origArgs[2]!)];
-          let destinationError = this.ensureFixedMmapProcessMemoryCapacity(
-            channel,
-            destination,
-            entry,
-          ) ? 0 : ENOMEM;
-          if (destinationError === 0) {
-            const flushStatus = this.flushSharedMappings(channel, destination, entry);
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
-            if (flushStatus < 0) destinationError = -flushStatus;
-          }
-          if (destinationError !== 0) {
+          const flushStatus = this.flushSharedMappings(channel, destination, entry);
+          if (this.hostReaped?.has(channel.pid)) return;
+          if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
+          if (flushStatus < 0) {
             this.completeChannel(channel, syscallNr, origArgs, undefined,
-              -1, destinationError, [], undefined, entry);
+              -1, -flushStatus, [], undefined, entry);
             return;
           }
         }
@@ -17688,31 +17679,6 @@ export class CentralizedKernelWorker {
 
       try {
         if (syscallNr === SYS_MMAP && (origArgs[3] & MAP_FIXED) !== 0) {
-          if (!this.ensureFixedMmapProcessMemoryCapacity(
-            channel,
-            origArgs,
-            entry,
-          )) {
-            if (fileSharedMmapPreparation?.kind === "prepared") {
-              this.releasePreparedSharedMmap(
-                fileSharedMmapPreparation.context,
-                entry,
-              );
-              fileSharedMmapPreparation = null;
-            }
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              ENOMEM,
-              [],
-              undefined,
-              entry,
-            );
-            return;
-          }
           // Flush the replaced mapping while its kernel interval and process
           // bytes are both still intact.
           const flushedReplacement = this.flushSharedMappings(
@@ -18056,65 +18022,6 @@ export class CentralizedKernelWorker {
           entry,
         );
         if (this.hostReaped?.has(channel.pid)) return;
-      }
-
-      // --- Process memory growth for brk/mmap/mremap ---
-      // The kernel only assigns addresses. Grow the process's own
-      // WebAssembly.Memory here so that it can use them.
-      if (
-        retVal > 0
-        && (
-          syscallNr === SYS_BRK
-          || syscallNr === SYS_MMAP
-          || syscallNr === SYS_MREMAP
-        )
-      ) {
-        try {
-          this.ensureProcessMemoryCovers(
-            channel.pid,
-            channel.memory,
-            channel.source,
-            syscallNr,
-            retVal,
-            origArgs,
-            entry,
-          );
-        } catch (err) {
-          this.#rethrowKernelEntryFatal(err);
-          if (fileSharedMmapPreparation?.kind === "prepared") {
-            this.releasePreparedSharedMmap(
-              fileSharedMmapPreparation.context,
-              entry,
-            );
-            fileSharedMmapPreparation = null;
-          }
-          if (syscallNr === SYS_MMAP && (origArgs[3] & MAP_FIXED) === 0) {
-            let rollback: { retVal: number; errVal: number };
-            try {
-              rollback = this.runSyntheticMemorySyscall(channel, SYS_MUNMAP,
-                [retVal, alignWasmPageLength(origArgs[1])], entry);
-            } catch (rollbackError) {
-              this.#rethrowKernelEntryFatal(rollbackError);
-              this.#failKernelInstance(new Error("Unable to roll back mmap after process-memory setup failed", { cause: rollbackError }));
-              return;
-            }
-            if (this.hostReaped?.has(channel.pid)) return;
-            if (rollback.retVal !== 0 || rollback.errVal !== 0) {
-              this.#failKernelInstance(new Error(`Kernel rejected mmap rollback after process-memory setup failed: errno ${rollback.errVal}`));
-              return;
-            }
-            fileSharedMmapPreparation = null;
-            if (err instanceof RangeError && processMemoryByteLength(channel.source) < retVal + origArgs[1]) {
-              retVal = -1;
-              publicationRetVal = -1;
-              errVal = ENOMEM;
-            } else {
-              throw err;
-            }
-          } else {
-            throw err;
-          }
-        }
       }
 
       // --- mmap backing: populate files and register shared-memory intervals ---
@@ -27454,226 +27361,25 @@ export class CentralizedKernelWorker {
     return true;
   }
 
-  // -----------------------------------------------------------------------
-  // Process memory management
-  //
-  // The kernel assigns addresses, but a process runs in a
-  // WebAssembly.Memory of its own. After brk/mmap/mremap syscalls, we must
-  // grow that memory to cover the returned addresses — otherwise the process
-  // gets "memory access out of bounds".
-  // -----------------------------------------------------------------------
-
-  private ensureFixedMmapProcessMemoryCapacity(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const addr = origArgs[0];
-    const len = origArgs[1];
-    if (
-      !Number.isSafeInteger(addr)
-      || addr < 0
-      || !Number.isSafeInteger(len)
-      || len < 0
-    ) return false;
-    const end = addr + len;
-    if (!Number.isSafeInteger(end) || end < addr) return false;
-    const before = processMemoryByteLength(channel.source);
-    if (end <= before) return true;
-    // A group's physical extent includes other images and control pages. It
-    // cannot grow a virtual root. Fail capacity preflight until the mapping
-    // transaction owns virtual page allocation and publication.
-    if (channel.source instanceof GroupProcessAddressSpace) return false;
+  /**
+   * Make a process's memory reach `end` for the kernel, which is handing out
+   * addresses there. Returns its size from before, or a negated errno.
+   */
+  #growProcessMemory(pid: number, end: number): number {
+    const registration = this.processes.get(pid);
+    if (registration === undefined || registration.source instanceof GroupProcessAddressSpace) return -ENOSYS;
+    const { memory, ptrWidth } = registration;
+    const before = memory.buffer.byteLength;
+    if (end <= before) return before;
     try {
-      const ptrWidth = this.processes.get(channel.pid)?.ptrWidth ?? 4;
-      growMemoryToCover(channel.memory, end, ptrWidth);
-      if (channel.memory.buffer.byteLength < end) return false;
-      const grownBuffer = channel.memory.buffer;
-      entry.deferObserverEffect(() => {
-        this.observeProcessMemoryTarget(channel.memory, grownBuffer);
-        return undefined;
-      });
-      // Growth appends zero pages and does not overwrite the MAP_FIXED target.
-      // Rebind only consumers whose cached view was detached by memory.grow.
-      this.#kernel.framebuffers.rebindMemory(channel.pid);
-      return true;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      // Memory.grow itself is irreversible if a later step fails, but it never
-      // mutates the old fixed interval. Capacity failure stays pre-kernel.
-      return false;
+      growMemoryToCover(memory, end, ptrWidth);
+    } catch {
+      return -ENOMEM;
     }
-  }
-
-  private ensureProcessMemoryCovers(
-    pid: number,
-    processMemory: WebAssembly.Memory,
-    source: ProcessMemorySource,
-    syscallNr: number,
-    retVal: number,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!Number.isSafeInteger(retVal) || retVal < 0) {
-      throw new KernelScratchError(
-        `syscall ${syscallNr} returned an invalid process address`,
-        EOVERFLOW,
-      );
-    }
-    const ptrWidth = this.processes.get(pid)?.ptrWidth ?? 4;
-    if (syscallNr === SYS_MREMAP && !(source instanceof GroupProcessAddressSpace)) {
-      // The old bytes are a host copy source when a mapping moves. Prove that
-      // complete caller range before memory.grow or zero-fill mutates the new
-      // destination.
-      checkedMemoryRange(
-        processMemory,
-        origArgs[0],
-        origArgs[1],
-        ptrWidth,
-        "mremap source range",
-      );
-    }
-    let endAddr = 0;
-    let mmapAddr = 0;
-    let mmapLen = 0;
-
-    // MAP_FAILED is -1 (all bits set). For wasm64 processes retVal could be
-    // a large positive number when interpreted as unsigned, but the kernel
-    // returns -1 (sign-extended) which JS sees as -1.  Use a simple < 0
-    // check instead of comparing to a fixed 32-bit constant.
-    if (syscallNr === SYS_BRK) {
-      // retVal is the new program break address
-      if (retVal >= 0) endAddr = retVal;
-    } else if (syscallNr === SYS_MMAP) {
-      // retVal is the mapped address, origArgs[1] is the length
-      if (retVal >= 0) {
-        mmapAddr = retVal;
-        mmapLen = origArgs[1];
-        endAddr = mmapAddr + mmapLen;
-      }
-    } else if (syscallNr === SYS_MREMAP) {
-      // retVal is the new address, origArgs[2] is the new length
-      if (retVal >= 0) {
-        mmapAddr = retVal;
-        mmapLen = origArgs[2];
-        endAddr = mmapAddr + mmapLen;
-      }
-    }
-    if (
-      !Number.isSafeInteger(mmapLen)
-      || mmapLen < 0
-      || !Number.isSafeInteger(endAddr)
-      || endAddr < mmapAddr
-    ) {
-      throw new KernelScratchError(
-        `syscall ${syscallNr} process range overflows`,
-        EOVERFLOW,
-      );
-    }
-
-    const currentBytes = processMemoryByteLength(source);
-    // Read before zeroing the destination: even discontiguous guest spans
-    // may alias physical pages. Keep the prefix owned across every store.
-    const movedPrefix = source instanceof GroupProcessAddressSpace
-      && syscallNr === SYS_MREMAP && retVal !== origArgs[0]
-      && origArgs[0] !== 0 && origArgs[1] > 0
-      ? readProcessBytes(source, origArgs[0], Math.min(alignWasmPageLength(origArgs[1]), alignWasmPageLength(mmapLen)))
-      : undefined;
-
-    if (endAddr > 0 && endAddr > currentBytes) {
-      if (source instanceof GroupProcessAddressSpace) {
-        throw new RangeError("Grouped mapping exceeds its published virtual extent");
-      }
-      growMemoryToCover(processMemory, endAddr, ptrWidth);
-      const grownBuffer = processMemory.buffer;
-      entry.deferObserverEffect(() => {
-        this.observeProcessMemoryTarget(processMemory, grownBuffer);
-        return undefined;
-      });
-      // Memory.grow detaches any TypedArray bound to the previous SAB.
-      // Any cached framebuffer view on this pid is now invalid; the
-      // renderer must rebuild it on the next frame from the new
-      // Memory.buffer. Idempotent for pids without a binding.
-      this.#kernel.framebuffers.rebindMemory(pid);
-    }
-
-    // Zero the mmap'd region. Anonymous mmap must return zeroed pages (like
-    // Linux). The kernel allocates whole pages, so zero the full page-aligned
-    // region, not just the requested length. On Linux, bytes beyond the
-    // requested length up to the page boundary are also zeroed. Without this,
-    // reused addresses contain stale data from previous allocations,
-    // corrupting musl's malloc metadata (infinite loops / heap corruption).
-    //
-    // For mremap, the existing prefix [old_addr, old_addr + old_len) MUST be
-    // preserved (mremap is content-preserving — that's the contract mallocng's
-    // realloc relies on). Only zero the *new tail* [old_len, new_len) when the
-    // mapping grew in place (retVal === old_addr); the move case is handled
-    // by the memcpy below, which copies the prefix from the old buffer.
-    if (mmapLen > 0) {
-      const PAGE_SIZE = 65536; // Wasm page size
-      const alignedLen = Math.ceil(mmapLen / PAGE_SIZE) * PAGE_SIZE;
-      const newBytes = processMemoryByteLength(source);
-      let zeroStart = mmapAddr;
-      const zeroEnd = Math.min(mmapAddr + alignedLen, newBytes);
-      if (syscallNr === SYS_MREMAP) {
-        const oldAddr = origArgs[0];
-        const oldLen = origArgs[1];
-        if (mmapAddr === oldAddr && oldLen > 0) {
-          // In-place grow: prefix [oldAddr, oldAddr + oldLen) must remain
-          // untouched. Only the new tail [oldAddr + oldLen, ...) needs to be
-          // zeroed. Page-align the start so we don't tear partial-page bytes
-          // either way.
-          const oldEndPageAligned = Math.ceil((oldAddr + oldLen) / PAGE_SIZE) * PAGE_SIZE;
-          zeroStart = Math.max(zeroStart, oldEndPageAligned);
-        }
-        // Move case (mmapAddr !== oldAddr): the new region's prefix gets
-        // overwritten by the memcpy below; zeroing first is harmless and
-        // matches anonymous-mmap semantics for any tail bytes the memcpy
-        // doesn't touch.
-      }
-      if (zeroStart < zeroEnd) {
-        fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
-      }
-    }
-
-    // For a *moving* mremap, restore the user's bytes from old_addr → new_addr.
-    // The kernel runs in its own Wasm linear memory, so it can't memcpy across
-    // the process's address space; mallocng's realloc and any other libc
-    // caller relies on mremap being content-preserving (Linux remaps physical
-    // pages — same effect, different mechanism). Without this copy, every
-    // mallocng allocation that crosses MMAP_THRESHOLD (131,052 bytes) on
-    // grow loses its prefix because mmap_anonymous returns a zeroed region.
-    //
-    // Runs after the zero-fill above, so the prefix is overwritten back to
-    // its original bytes; the tail (new_len > old_len) stays zeroed, matching
-    // anonymous-mmap semantics. The kernel's munmap of old_addr is metadata
-    // only — the underlying bytes are still in the process memory and safe
-    // to read here.
-    if (
-      syscallNr === SYS_MREMAP &&
-      retVal >= 0 &&
-      retVal !== origArgs[0] &&
-      origArgs[0] !== 0 &&
-      origArgs[1] > 0
-    ) {
-      const oldAddr = origArgs[0];
-      const newAddr = retVal;
-      // Move whole pages while retaining the exact source for paged images.
-      const copyLen = Math.min(
-        alignWasmPageLength(origArgs[1]),
-        alignWasmPageLength(origArgs[2]),
-      );
-      if (copyLen > 0 && movedPrefix) {
-        writeProcessBytes(source, newAddr, movedPrefix);
-      } else if (copyLen > 0) {
-        const buf = processMemory.buffer;
-        const totalBytes = buf.byteLength;
-        if (oldAddr + copyLen <= totalBytes && newAddr + copyLen <= totalBytes) {
-          const src = new Uint8Array(buf, oldAddr, copyLen);
-          new Uint8Array(buf, newAddr, copyLen).set(src);
-        }
-      }
-    }
+    this.observeProcessMemoryTarget(memory, memory.buffer);
+    // Growing detaches the view that a framebuffer of this process keeps.
+    this.#kernel.framebuffers.rebindMemory(pid);
+    return before;
   }
 
   /** Have the kernel keep a new anonymous `MAP_SHARED` region coherent. */
@@ -34941,15 +34647,6 @@ export class CentralizedKernelWorker {
       // without leaving non-authoritative state behind.
       const kernelAllocatedAddr = this.toKernelPtr(allocatedAddr);
 
-      this.ensureProcessMemoryCovers(
-        channel.pid,
-        channel.memory,
-        channel.source,
-        SYS_MMAP,
-        allocatedAddr,
-        [checkedShmaddr, size, prot, 0x22, -1, 0],
-        entry,
-      );
       let mappedRangeValid = false;
       try {
         this.checkedProcessRange(

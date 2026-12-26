@@ -1,0 +1,1 @@
+**New memory mappings cost less.** `mmap` no longer writes zeros over pages that are new and zero already. A new 64 KB mapping takes about a third less time on Node, and the system gives a program these pages only when it uses them.

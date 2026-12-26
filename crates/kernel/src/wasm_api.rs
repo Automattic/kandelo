@@ -398,6 +398,13 @@ unsafe extern "C" {
     fn host_publish_wait_completion(pid: i32, channel_addr: u64, ret: i64, errno: u32) -> i32;
     fn host_proc_read_bytes(pid: i32, addr: u64, dst_ptr: *mut u8, len: u32) -> i32;
     fn host_proc_validate_range(pid: i32, addr: u64, len: u32, access: u32) -> i32;
+    /// Make the memory of process `pid` reach `end`. Returns its size in
+    /// bytes from before, or a negated errno.
+    fn host_proc_grow_memory(pid: i32, end: u64) -> i64;
+    /// Zero a range of process `pid`'s memory. 0 or a negated errno.
+    fn host_proc_clear_memory(pid: i32, addr: u64, len: u64) -> i32;
+    /// Copy `len` bytes within process `pid`'s memory. 0 or a negated errno.
+    fn host_proc_copy_memory(pid: i32, from: u64, to: u64, len: u64) -> i32;
     /// Compare a complete process range against a live initialized Rust
     /// snapshot. 0 is equal, 1 differs, and a negative value is an errno.
     /// The host may read but never mutate or retain the snapshot allocation.
@@ -1326,6 +1333,28 @@ impl HostIO for WasmHostIO {
 
     fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<runtime_core::IoBuffer<u8>, Errno> {
         crate::memory::SharedMappingIo::read_process_owned(&mut WasmSharedMappingIo::new(), pid, addr, len)
+    }
+
+    fn proc_grow_memory(&mut self, pid: i32, end: u64) -> Result<u64, Errno> {
+        if direct::in_process_worker() {
+            return direct::memory_reaches(pid, end);
+        }
+        let size = unsafe { host_proc_grow_memory(pid, end) };
+        u64::try_from(size).map_err(|_| Errno::ENOMEM)
+    }
+
+    fn proc_clear_memory(&mut self, pid: i32, addr: u64, len: u64) -> i32 {
+        crate::memory::note_kernel_process_write(pid as u32, addr, len);
+        if direct::in_process_worker() {
+            direct::clear_later(addr, len);
+            return 0;
+        }
+        unsafe { host_proc_clear_memory(pid, addr, len) }
+    }
+
+    fn proc_copy_memory(&mut self, pid: i32, from: u64, to: u64, len: u64) -> i32 {
+        crate::memory::note_kernel_process_write(pid as u32, to, len);
+        unsafe { host_proc_copy_memory(pid, from, to, len) }
     }
 
     fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
@@ -13719,12 +13748,11 @@ pub fn kernel_munmap(addr: usize, len: usize) -> i32 {
     result
 }
 
-/// brk. Returns the current or new program break. The host grows the
-/// process's memory to cover it.
+/// brk. Returns the current or new program break.
 pub fn kernel_brk(addr: usize) -> usize {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = syscalls::sys_brk(proc, addr);
     let mut host = WasmHostIO;
+    let result = syscalls::sys_brk(proc, &mut host, addr);
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

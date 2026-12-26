@@ -1716,37 +1716,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     expectScratchTailUntouched(harness);
   });
 
-  it("rolls back an unpublished mmap when process memory cannot grow and returns ENOMEM", () => {
-    const harness = makeScratchHarness(4);
-    prepareGenericSyscallHarness(harness, 4);
-    const address = harness.processBytes.byteLength;
-    const original = harness.processBytes.slice(0, 32);
-    const calls: number[] = [];
-    harness.handleChannel.mockImplementation((pointer: number | bigint) => {
-      const channel = new DataView(harness.kernelMemory.buffer, Number(pointer));
-      const syscall = channel.getUint32(CH_SYSCALL, true);
-      calls.push(syscall);
-      if (syscall === ABI_SYSCALLS.Mmap) {
-        channel.setBigInt64(CH_RETURN, BigInt(address), true);
-      } else {
-        expect(syscall).toBe(ABI_SYSCALLS.Munmap);
-        expect(channel.getBigInt64(CH_ARGS, true)).toBe(BigInt(address));
-        expect(channel.getBigInt64(CH_ARGS + CH_ARG_SIZE, true)).toBe(65536n);
-        channel.setBigInt64(CH_RETURN, 0n, true);
-      }
-      channel.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    writeChannelSyscall(harness, ABI_SYSCALLS.Mmap, [0n, 65536n, 3n, 0x22n, -1n, 0n]);
-    dispatchScratchBoundarySyscall(harness);
-    expect(calls).toEqual([ABI_SYSCALLS.Mmap, ABI_SYSCALLS.Munmap]);
-    expect(harness.completeChannel).toHaveBeenCalledTimes(1);
-    expect(harness.completeChannel.mock.calls[0].slice(4, 6)).toEqual([-1, ENOMEM]);
-    expect(harness.channel.memory.buffer.byteLength).toBe(address);
-    expect(harness.processBytes.slice(0, 32)).toEqual(original);
-    expectScratchTailUntouched(harness);
-  });
-
   it("lends the complete getgroups capacity and copies back only returned groups", () => {
     const harness = makeScratchHarness(8);
     prepareGenericSyscallHarness(harness, 8);
