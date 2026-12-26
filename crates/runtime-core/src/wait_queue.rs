@@ -143,6 +143,9 @@ pub enum WakeSource {
     KgpuSeqno { device: u32, context: u32, seqno: u64 },
     /// An object in the address-independent process-shared table.
     PSync { token: u64 },
+    /// The program with this number started, or will not start
+    /// (`crate::program_control`).
+    Launch(u64),
 }
 
 impl WakeSource {
@@ -190,6 +193,8 @@ pub enum WaitKind {
     StoppedPublication,
     /// A `kandelo.kgpu.v2` wait for a sequence number to retire.
     Kgpu,
+    /// `posix_spawn`, until its program starts.
+    Launch,
 }
 
 /// One parked task.

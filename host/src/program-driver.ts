@@ -1,6 +1,6 @@
 /**
  * Performs what the kernel decides about programs that end and the memories
- * of all programs.
+ * of all programs, and hands on what it decides about those that start.
  *
  * The kernel owns every decision: what to stop first, how long to wait, when
  * a program's memory may be given up (`runtime_core::program_control`). This
@@ -20,6 +20,7 @@ import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { ProcessMemories, type ProcessMemoriesOptions } from "./process-memories";
 import type { ProcessGenerationOwnership } from "./process-lifecycle";
+import { encodeProgramRecords, type ProgramRecord } from "./program-records";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import {
   hostProcessFailureCause, hostProcessFailureCode, type HostProcessFailureCause, type WasmIndirectCallTrap,
@@ -34,49 +35,6 @@ import {
 
 const { facts: FACT, effects: EFFECT, reasons: REASON, fences: FENCE, detached: DETACHED } =
   PROGRAM_CONTROL;
-const { fields: FIELD, record_bytes: RECORD_BYTES } = PROGRAM_CONTROL;
-
-/** One fact or effect; `shared::program_control::Record`. */
-interface ProgramRecord {
-  kind: number;
-  program: number;
-  task: number;
-  a: number;
-  b: number;
-  c: number;
-}
-
-function encode(records: readonly Partial<ProgramRecord>[]): Uint8Array {
-  const bytes = new Uint8Array(records.length * RECORD_BYTES);
-  const view = new DataView(bytes.buffer);
-  records.forEach((record, index) => {
-    const at = index * RECORD_BYTES;
-    view.setUint32(at + FIELD.kind, record.kind ?? 0, true);
-    view.setUint32(at + FIELD.task, record.task ?? 0, true);
-    view.setBigUint64(at + FIELD.program, BigInt(record.program ?? 0), true);
-    // An exit status can be negative; the kernel hands the same bits back.
-    view.setInt32(at + FIELD.a, (record.a ?? 0) | 0, true);
-    view.setInt32(at + FIELD.b, (record.b ?? 0) | 0, true);
-    view.setInt32(at + FIELD.c, (record.c ?? 0) | 0, true);
-  });
-  return bytes;
-}
-
-function decode(bytes: Uint8Array): ProgramRecord[] {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const records: ProgramRecord[] = [];
-  for (let at = 0; at < bytes.byteLength; at += RECORD_BYTES) {
-    records.push({
-      kind: view.getUint32(at + FIELD.kind, true),
-      task: view.getUint32(at + FIELD.task, true),
-      program: Number(view.getBigUint64(at + FIELD.program, true)),
-      a: view.getInt32(at + FIELD.a, true),
-      b: view.getInt32(at + FIELD.b, true),
-      c: view.getInt32(at + FIELD.c, true),
-    });
-  }
-  return records;
-}
 
 /** A Worker of a program, as far as ending it goes. */
 export type ProgramWorker = ProcessWorkerRetirement & { startupPermit?: Int32Array };
@@ -147,6 +105,8 @@ export interface ProgramDriverHost<Info extends ProgramImage> {
   /** Nothing of `pid` is left in this host. */
   onDetached(pid: number): void;
   onShutdownProgress(gone: number, total: number, forced: boolean): void;
+  /** Do one step of a launch; see program-launcher.ts. */
+  launch(effect: ProgramRecord): void;
   readonly observations: ProcessGenerationObservations;
   reportDiagnostic(diagnostic: HostDiagnostic): void;
 }
@@ -201,7 +161,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       get alive() { return alive(); },
       nextId: () => this.#nextId++,
       tell: (fact) => this.#report([fact]),
-      told: () => this.#answered(),
+      told: () => this.answered(),
     }, options);
   }
 
@@ -209,6 +169,16 @@ export class ProgramDriver<Info extends ProgramImage> {
   closeMemories(): void {
     this.#memories?.close();
     for (const id of [...this.#timers.keys()]) this.#clearTimer(id);
+  }
+
+  /** Tell the kernel how a step of a launch went. */
+  launchFact(fact: Partial<ProgramRecord>): void {
+    this.#report([fact]);
+  }
+
+  /** The kernel has something to do about its programs. */
+  poll(): void {
+    this.#report([]);
   }
 
   /** The images whose processes are ending; not those that exec replaced. */
@@ -454,7 +424,7 @@ export class ProgramDriver<Info extends ProgramImage> {
   }
 
   #report(facts: readonly Partial<ProgramRecord>[]): void {
-    this.#reports.push(encode(facts));
+    this.#reports.push(encodeProgramRecords(facts));
     this.#deliver();
   }
 
@@ -470,7 +440,7 @@ export class ProgramDriver<Info extends ProgramImage> {
         this.#unanswered -= 1;
         this.#performing = true;
         try {
-          for (const effect of decode(effects)) this.#perform(effect);
+          for (const effect of effects) this.#perform(effect);
         } finally {
           this.#performing = false;
         }
@@ -484,12 +454,14 @@ export class ProgramDriver<Info extends ProgramImage> {
    * Resolves once the kernel has answered every report, so that nothing of
    * this driver keeps it busy.
    */
-  #answered(): Promise<void> {
+  answered(): Promise<void> {
     if (this.#unanswered === 0 && !this.#performing) return Promise.resolve();
     return new Promise((resolve) => { this.#whenAnswered.push(resolve); });
   }
 
-  #perform({ kind, program, task, a, b, c }: ProgramRecord): void {
+  #perform(effect: ProgramRecord): void {
+    const { kind, program, task, a, b, c } = effect;
+    if (program >= PROGRAM_CONTROL.kernel_programs) return this.#host.launch(effect);
     // The machine as a whole.
     if (program === 0) {
       if (kind === EFFECT.wake) this.#wake(program, a, this.#host.kernel().beginKernelTeardown());
@@ -549,7 +521,7 @@ export class ProgramDriver<Info extends ProgramImage> {
         ending.releaseFailed = !this.#try(pid, "process memory retirement", () => image.memoryLease.release());
         break;
       case EFFECT.reap:
-        ending.reaped = this.#enterKernel(() =>
+        ending.reaped = this.enterKernel(() =>
           this.#host.kernel().reapHostOwnedExitedProcess(pid),
         ).then(() => {}, (error) => this.#diagnose(pid, "host-owned process reap", error));
         break;
@@ -594,7 +566,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       // Another entry may own the kernel on this turn (an HTTP pump, a
       // process Worker holding the in-thread kernel's lock). The memory
       // keeps the call about this image, whichever runs as `pid` by then.
-      ending.superseded ??= !await this.#enterKernel(() =>
+      ending.superseded ??= !await this.enterKernel(() =>
         keepProcess ? kernel.deactivateProcess(pid, memory) : kernel.unregisterProcess(pid, memory));
       await kernel.settleRetiredChannelListeners(pid, memory);
       a = ending.superseded ? DETACHED.superseded : DETACHED.done;
@@ -643,8 +615,8 @@ export class ProgramDriver<Info extends ProgramImage> {
    * before the entry that answered with them is over, and what they report
    * comes next. Until then it would be refused and lose a turn.
    */
-  async #enterKernel<T>(operation: () => T): Promise<T> {
-    await this.#answered();
+  async enterKernel<T>(operation: () => T): Promise<T> {
+    await this.answered();
     return retryKernelEntryResult(operation);
   }
 

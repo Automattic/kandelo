@@ -23,10 +23,4 @@ describe("spawn host parity", () => {
       ).toContain("forkCopy: this.options.forkCopy,");
     }
   });
-
-  it("CentralizedKernelCallbacks declares onSpawn and no spawn preflight", () => {
-    const src = readFileSync(join(repoRoot, "host", "src", "kernel-worker.ts"), "utf8");
-    expect(src).toMatch(/onSpawn\?:\s*\(\s*parentPid:\s*number,\s*childPid:\s*number,/s);
-    expect(src).not.toMatch(/onResolveSpawn/);
-  });
 });

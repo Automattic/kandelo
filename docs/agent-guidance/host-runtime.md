@@ -282,8 +282,9 @@ into a filesystem of its own.
 `docs/abi-versioning.md` ("ABI 49") lists the import set.
 
 The kernel decides what an exec or `posix_spawn` runs; the host instantiates
-it. `kernel_spawn_process` reads the spawn request from the caller's memory
-and refuses a target a launch could not run before any file action;
+it. `kernel_launch_spawn` reads the spawn request from the caller's memory
+and runs the whole launch: the host compiles, makes the memory and starts the
+Worker when `kernel_program_report` says so;
 `kernel_exec_request_begin` reads and checks the arguments of `execve` and
 `execveat`; `kernel_exec_request_resolve` finds and reads the program, follows
 a `#!` script to its interpreter, and says whether it can run under this ABI;

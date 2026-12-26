@@ -8,7 +8,7 @@
  * immediate kernel entry inside the spawn's protocol transaction once failed
  * with `KernelReentrantEntryError`, surfacing as `posix_spawn` -> EIO and
  * breaking PHP-FPM/nginx/WordPress worker spawning. The kernel now resolves
- * the target itself, inside `kernel_spawn_process`.
+ * the target itself, inside `kernel_launch_spawn`.
  *
  * This boots the real Node kernel worker (the path that wires the overlay) and
  * stages BOTH the spawner and its child as overlay-resident programs. The child

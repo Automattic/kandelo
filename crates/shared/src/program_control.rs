@@ -7,11 +7,16 @@
 //! rules are in `runtime_core::program_control`.
 //!
 //! A program is named by a number the host chooses and never reuses, because
-//! exec gives a process a new image under the same pid. A Worker is named by
+//! exec gives a process a new image under the same pid. The kernel names the
+//! ones it starts itself, from [`KERNEL_PROGRAMS`] on. A Worker is named by
 //! its program and the task that runs on it: the pid for the main one. A
 //! memory has a number of its own, in `program`, from the same row.
 
 use crate::Errno;
+
+/// The first number the kernel gives a program. A host's own stay below, and
+/// both fit the integers a JavaScript number can hold.
+pub const KERNEL_PROGRAMS: u64 = 1 << 40;
 
 /// A fact or an effect on the wire: little-endian words.
 pub const RECORD_BYTES: usize = 32;
@@ -123,6 +128,17 @@ pub mod fact {
     /// host can tell.
     pub const MEMORY_ENDED: u32 = 18;
     pub const MEMORY_COLLECTED: u32 = 19;
+    /// The bytes of `AWAIT_CONTENT` may be here. `a` is 1 if they were on
+    /// their way, 0 if the host only waited a moment. `b` is the errno, if
+    /// they will not come.
+    pub const CONTENT: u32 = 20;
+    /// `TRY_IMAGE` was done. `a` is the errno, if it failed. That there is no
+    /// such build is no failure.
+    pub const IMAGE_TRIED: u32 = 21;
+    /// `PREPARE` was done. `a` is the errno, if it failed.
+    pub const PREPARED: u32 = 22;
+    /// `START` for a memory group was done. `a` is the errno, if it failed.
+    pub const STARTED: u32 = 23;
 }
 
 /// Effects, kernel to host.
@@ -169,6 +185,27 @@ pub mod effect {
     pub const MAKE_MEMORY: u32 = 16;
     /// The memory that was wanted cannot be had: `a` is the errno.
     pub const REFUSE_MEMORY: u32 = 17;
+    /// A program that starts needs bytes that are not here. Answer with
+    /// `CONTENT` when that may have changed.
+    pub const AWAIT_CONTENT: u32 = 18;
+    /// The kernel made process `task` for a program that starts. `a` is its
+    /// parent. `START` or `DROP` follows.
+    pub const CHILD: u32 = 19;
+    /// Look for a build of the exec target `a` that can run in a memory group,
+    /// for the exec request `b`, and bind it. Answer with `IMAGE_TRIED`.
+    pub const TRY_IMAGE: u32 = 20;
+    /// Compile the exec target `a`, for the exec request `b` of process
+    /// `task`, and make its memory. `c` is the memory group it will run in, or
+    /// 0. Answer with `PREPARED`.
+    pub const PREPARE: u32 = 21;
+    /// Process `task` runs the program of `PREPARE` now. Start its Worker. `a`
+    /// is the memory group, or 0. `b` is 1 if the program runs with more
+    /// rights than its caller has (`AT_SECURE`). For a memory group, answer
+    /// with `STARTED`; what goes wrong otherwise ends the process.
+    pub const START: u32 = 22;
+    /// The program will not start. Give up what `PREPARE` made. `a` is 1 if
+    /// the kernel has removed process `task`.
+    pub const DROP: u32 = 23;
 }
 
 /// Why a program ends.

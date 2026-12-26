@@ -1270,7 +1270,7 @@ impl ChannelStatus {
 }
 
 /// Standard POSIX errno values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum Errno {
     EPERM = 1,
@@ -3109,7 +3109,9 @@ pub mod abi {
     ///     it hands out addresses (`host_proc_grow_memory`).
     /// 88: the kernel fills private file mappings, attaches SysV segments and
     ///     makes thread slots ready itself.
-    pub const HOST_ADAPTER_VERSION: u32 = 88;
+    /// 89: the kernel runs `posix_spawn` (`kernel_launch_spawn`): it finds the
+    ///     program, says what a host has to do, and answers the caller.
+    pub const HOST_ADAPTER_VERSION: u32 = 89;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3250,7 +3252,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_entropy_read_step"),
         HostAdapterKernelExport::required("kernel_exchange_activate"),
         HostAdapterKernelExport::required("kernel_exchange_add_entry"),
-        HostAdapterKernelExport::required("kernel_exchange_agent_failed"),
         HostAdapterKernelExport::required("kernel_exchange_begin"),
         HostAdapterKernelExport::required("kernel_exchange_cancel"),
         HostAdapterKernelExport::required("kernel_exchange_commit"),
@@ -3272,7 +3273,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_request_begin"),
         HostAdapterKernelExport::required("kernel_exec_request_end"),
         HostAdapterKernelExport::required("kernel_exec_request_first"),
-        HostAdapterKernelExport::required("kernel_exec_request_of_spawn"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
@@ -3332,6 +3332,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
+        HostAdapterKernelExport::required("kernel_launch_spawn"),
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
@@ -3366,7 +3367,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
         HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
-        HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
@@ -3406,9 +3406,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_commit"),
-        HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),
-        HostAdapterKernelExport::required("kernel_spawn_process"),
         HostAdapterKernelExport::required("kernel_syscall_history"),
         HostAdapterKernelExport::required("kernel_syscall_history_forget"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
@@ -4053,7 +4050,7 @@ pub mod abi {
     /// change and requires bumping [`crate::ABI_VERSION`].
     pub mod host_intercepted {
         /// Non-forking `posix_spawn` (this kernel's invention; no Linux
-        /// equivalent). Host calls `kernel_spawn_process`. See
+        /// equivalent). Host calls `kernel_launch_spawn`. See
         /// `docs/plans/2026-05-04-non-forking-posix-spawn-design.md`.
         ///
         /// Numbered 500 to sit clear of every Linux syscall numbering

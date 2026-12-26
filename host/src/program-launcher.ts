@@ -9,24 +9,26 @@
  */
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch } from "./memory-group-root-launch";
-import type { GroupedSessionRuntime } from "./grouped-session-runtime";
+import { GroupedLaunchRefusal, type GroupedSessionRuntime } from "./grouped-session-runtime";
 import { isWasmModuleBytes, WASM_PAGE_SIZE } from "./constants";
 import { DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
-import { PreparedExecTargetError, ProgramRefusedError, type PreparedExecLaunchPlan, type PreparedExecLaunchRequest } from "./exec-target";
+import {
+  PreparedExecTargetError, ProgramRefusedError, type PreparedExecLaunchPlan, type PreparedExecLaunchRequest,
+  type PreparedProgram,
+} from "./exec-target";
 import type { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import type { ForkExternrefGeneration } from "./fork-reference-broker";
 import { ForkReplayGateCoordinator, ForkReplayWorkerStartupError, observeForkReplayWorker, waitForForkReplayRetirement } from "./fork-replay-gate";
-import { PROCESS_FORK_MODE_VFORK, type ProcessForkMode } from "./generated/abi";
+import { PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, type ProcessForkMode } from "./generated/abi";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import {
   CAPTURED_STDIO, TERMINAL_STDIO,
   type CentralizedKernelWorker, type ForkBorrowedReplayWorkspace, type ForkContinuationContext,
-  type ResolvedSpawnProgram,
 } from "./kernel-worker";
 import type { LibraryImage } from "./library-image";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
-import { createFreshProcessMemory, processMemoryRefusal, type FreshProcessMemory, type ProcessMemories, type ProcessMemoryLease } from "./process-memories";
+import { createFreshProcessMemory, processMemoryRefusal, ProcessMemoryRefusedError, type FreshProcessMemory, type ProcessMemories, type ProcessMemoryLease } from "./process-memories";
 import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { prepareChannel } from "./process-memory-views";
@@ -34,6 +36,7 @@ import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import type { createProcessLifecycle, ProcessGenerationOwnership, VforkWorkspaceOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
+import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus, signalExitStatus } from "./trap-signals";
 import { VforkAddressSpaceBusyError, type VforkLifetime, type VforkLifetimeCoordinator, type VforkLifetimeDisposition } from "./vfork-lifetime";
@@ -43,6 +46,7 @@ import type { CentralizedWorkerInitMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 
 const ESRCH = 3;
+const EIO = 5;
 const EAGAIN = 11;
 const EOPNOTSUPP = 95;
 
@@ -129,6 +133,13 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   withdraw(pid: number, image: Image): void;
   listen(worker: WorkerHandle, pid: number): void;
   failStart(pid: number, worker: DeferredWorkerHandle, source: string, error: unknown): boolean;
+  /** Keep the machine from shutting down until the result is called. Throws
+   * once it does. */
+  admit(operation: string): () => void;
+  /** A child whose program the kernel committed. */
+  childStarts(parentPid: number, childPid: number): void;
+  /** The kernel has removed a child that did not start. */
+  childTakenBack(childPid: number): void;
   /** `pid` ended with `status`. */
   exited(pid: number, status: number): void;
   /** The kernel can no longer be trusted. */
@@ -148,6 +159,16 @@ const START_FAULTS: Partial<Record<StartKind, readonly [variable: string, messag
   exec: ["KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE", "injected exec Worker construction failure"],
   vfork: ["KANDELO_TEST_VFORK_WORKER_START_FAILURE", "injected vfork Worker constructor failure"],
 };
+
+/** The errno of a step that failed. Only an unexpected failure is news. */
+function launchErrno(error: unknown): number {
+  if (error instanceof PreparedExecTargetError || error instanceof ProcessMemoryRefusedError) return error.errno;
+  if (error instanceof GroupedLaunchRefusal) return error.errno;
+  if (!isProcessMemoryCreatorAdmissionClosed(error)) {
+    console.error(`[kernel-worker] a launch failed: ${formatHostErrorDiagnostic(error)}`);
+  }
+  return EIO;
+}
 
 /** What a new Worker runs, and where. */
 interface Start {
@@ -189,8 +210,21 @@ interface Prepared<Image> {
   readonly hostImports: ForkHostImportOwnerWorker;
 }
 
+/** A child that the kernel launches. */
+interface KernelLaunch {
+  readonly parentPid: number;
+  readonly pid: number;
+  program?: PreparedProgram;
+  /** Its memory, unless it runs in a memory group. */
+  fresh?: FreshProcessMemory;
+  /** Lets the machine shut down again. */
+  release?: () => void;
+}
+
 export class ProgramLauncher<Image extends LaunchedImage> {
   readonly #host: ProgramLauncherHost<Image>;
+  /** By the number the kernel gave the program. */
+  readonly #launches = new Map<number, KernelLaunch>();
   readonly #failedStarts = new Set<string>();
 
   constructor(host: ProgramLauncherHost<Image>) {
@@ -484,64 +518,134 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     return layout;
   }
 
-  // ── posix_spawn ───────────────────────────────────────────────────────────
+  // ── Programs that the kernel launches ─────────────────────────────────────
 
-  /** Start the child of a `posix_spawn`, whose program the kernel committed. */
-  async spawn(childPid: number, program: ResolvedSpawnProgram, env: ProcessMetadataEntry[]): Promise<number> {
+  /**
+   * Do one step of a launch that the kernel makes: `posix_spawn`, or a program
+   * the kernel starts by itself (`shared::program_control`). The kernel
+   * decides what comes next. Nothing here may throw.
+   */
+  launch({ kind, program: id, task: pid, a, b, c }: ProgramRecord): void {
+    const { effects: EFFECT, facts: FACT } = PROGRAM_CONTROL;
+    const { programs } = this.#host;
+    /** Do `step` once the kernel is free, and report the errno it fails with. */
+    const answer = (fact: number, step: () => Promise<void>): void => {
+      void programs.answered().then(step).then(() => 0, launchErrno).then((a) => programs.launchFact({ kind: fact, program: id, a }));
+    };
+    if (kind === EFFECT.awaitContent) {
+      void programs.answered().then(() => this.#kernel.awaitContent())
+        .catch((error) => ({ onTheWay: true, errno: launchErrno(error) }))
+        .then(({ onTheWay, errno }) =>
+          programs.launchFact({ kind: FACT.content, program: id, a: onTheWay ? 1 : 0, b: errno }));
+      return;
+    }
+    if (kind === EFFECT.child) {
+      this.#launches.set(id, { pid, parentPid: a });
+      programs.launching(pid);
+      return;
+    }
+    const launch = this.#launches.get(id);
+    if (launch === undefined) throw new Error(`Effect ${kind} for unknown launch ${id}`);
+    if (kind === EFFECT.tryImage) {
+      answer(FACT.imageTried, () => this.#kernel.bindMemoryGroupProgram(pid, b, a));
+    } else if (kind === EFFECT.prepare) {
+      answer(FACT.prepared, () => this.#prepareLaunch(launch, b, a, c !== 0));
+    } else if (kind === EFFECT.start && a !== 0) {
+      answer(FACT.started, async () => {
+        await this.#joinLaunch(launch, a, b === 1);
+        this.#launches.delete(id);
+      });
+    } else if (kind === EFFECT.start) {
+      this.#launches.delete(id);
+      void this.#startLaunch(launch, b === 1);
+    } else if (kind === EFFECT.drop) {
+      this.#launches.delete(id);
+      void this.#dropLaunch(launch, a === 1);
+    } else {
+      throw new Error(`Unknown effect ${kind} for launch ${id}`);
+    }
+  }
+
+  async #prepareLaunch(launch: KernelLaunch, request: number, target: number, grouped: boolean): Promise<void> {
+    const host = this.#host;
+    const { pid } = launch;
+    launch.release = host.admit("a process that the kernel launches");
+    const program = launch.program = await this.#kernel.prepareProgram(pid, request, target, grouped);
+    if (grouped) return;
+    await host.startDelay();
+    launch.fresh = await this.#makeMemory(pid, "posix_spawn", program.layout, program.argv);
+  }
+
+  /** The kernel committed the program, and its parent knows of it. What goes
+   * wrong from here on ends the process. */
+  async #startLaunch(launch: KernelLaunch, secureExec: boolean): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
-    host.programs.launching(childPid);
-    const secureExec = kernel.takeCommittedExecSecureExec(childPid);
-    const { programBytes, programModule, argv, memoryGroup } = program;
-    const grouped = host.grouped();
-    if (memoryGroup !== undefined && grouped) {
-      // The grouped session owns this child's launch and its exit.
-      host.programs.launched(childPid);
-      await grouped.launch(childPid, memoryGroup, programBytes, programModule, argv, env, kernel.processLimits, secureExec, true);
-      return 0;
-    }
-    let fresh: FreshProcessMemory;
-    try {
-      await host.startDelay();
-      fresh = await this.#makeMemory(childPid, "posix_spawn", program.layout, argv);
-    } catch (error) {
-      return processMemoryRefusal(error);
-    }
-    const { memory, memoryLease, layout } = fresh;
+    const { pid, parentPid } = launch;
+    const { targetBytes: programBytes, targetModule: programModule, argv, envp: env } = launch.program!;
+    const { memory, memoryLease, layout } = launch.fresh!;
     const { ptrWidth, channelOffset } = layout;
-    // Waiting for the memory yielded, and the child may have been killed.
-    if (!await this.#mayLaunch(childPid)) {
-      memoryLease.release();
-      return 0;
-    }
     let externrefs: ForkExternrefGeneration | undefined;
     let prepared: Prepared<Image> | undefined;
     let ended = false;
     try {
-      await retryKernelEntryResult(() => kernel.registerProcess(childPid, memory, [channelOffset], { ptrWidth }));
-      externrefs = host.externrefs.startGeneration(childPid);
+      host.childStarts(parentPid, pid);
+      await host.programs.enterKernel(() => kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth }));
+      externrefs = host.externrefs.startGeneration(pid);
       const { image, worker } = prepared = this.#prepare({
-        kind: "spawn", pid: childPid, programBytes, programModule, memoryLease, layout, channelOffset, secureExec, argv, externrefs,
+        kind: "spawn", pid, programBytes, programModule, memoryLease, layout, channelOffset, secureExec, argv, externrefs,
         libraries: kernel.sharedLibraries.forProgram(programModule),
         init: { argv, env },
       });
-      host.publish(childPid, image);
-      host.listen(worker, childPid);
-      const outcome = await this.#run(childPid, prepared, {
-        // posix_spawn already returned this pid to the parent, so a refused
-        // start ends the child, which the parent reaps (SIGKILL).
-        failed: (error) => host.failStart(childPid, worker, "posix_spawn Worker start", error),
+      host.publish(pid, image);
+      host.listen(worker, pid);
+      const outcome = await this.#run(pid, prepared, {
+        failed: (error) => host.failStart(pid, worker, "posix_spawn Worker start", error),
       });
-      if (outcome === "dead") {
-        ended = true;
-        await this.#endedUnstarted(childPid, image);
-      }
-      return 0;
+      ended = outcome === "dead";
+      if (ended) await this.#endedUnstarted(pid, image);
     } catch (error) {
-      if (ended) throw error;
+      console.error(`[kernel-worker] starting pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
+      if (ended) return;
       prepared?.hostImports.close();
-      await host.programs.abandoned(childPid, prepared?.image ?? { memory, memoryLease });
+      await host.programs.abandoned(pid, prepared?.image ?? { memory, memoryLease });
       if (externrefs) host.externrefs.releaseGeneration(externrefs);
-      throw error;
+      host.programs.launching(pid);
+      kernel.processCouldNotStart(pid);
+    } finally {
+      launch.release?.();
+    }
+  }
+
+  /** Put a committed program into its memory group, which can refuse it. */
+  async #joinLaunch(launch: KernelLaunch, group: number, secureExec: boolean): Promise<void> {
+    const host = this.#host;
+    const { pid, parentPid } = launch;
+    const { targetBytes, targetModule, argv, envp } = launch.program!;
+    // The grouped session owns this child's launch and its exit.
+    host.programs.launched(pid);
+    host.childStarts(parentPid, pid);
+    await host.grouped()!.launch(
+      pid, group, targetBytes, targetModule, argv, envp, this.#kernel.processLimits, secureExec, true);
+    launch.release?.();
+  }
+
+  /** The program will not start. Its process is gone if `removed`; otherwise it
+   * ended, and its parent waits for it. */
+  async #dropLaunch({ pid, parentPid, fresh, release }: KernelLaunch, removed: boolean): Promise<void> {
+    const host = this.#host, kernel = this.#kernel;
+    try {
+      fresh?.memoryLease.release();
+      if (removed) {
+        await host.programs.enterKernel(() => kernel.deactivateProcess(pid));
+        host.childTakenBack(pid);
+      } else {
+        host.childStarts(parentPid, pid);
+        await host.programs.enterKernel(() => kernel.finalizePendingChildTermination(pid));
+      }
+    } catch (error) {
+      console.error(`[kernel-worker] giving up pid ${pid} failed: ${formatHostErrorDiagnostic(error)}`);
+    } finally {
+      release?.();
     }
   }
 

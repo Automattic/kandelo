@@ -1,7 +1,6 @@
 import { vi } from "vitest";
 
-/** Exports of a kernel double whose exec request 5, by an exec or for a spawn
- * child, finds target 31: a program that can run and holds `program`. */
+/** Exports of a kernel double whose exec request 5 finds target 31: a program that can run and holds `program`. */
 export function preparedExecExports(
   memory: WebAssembly.Memory,
   program: Uint8Array,
@@ -11,7 +10,6 @@ export function preparedExecExports(
   const entries = [argv, envp];
   return {
     kernel_exec_request_begin: vi.fn(() => 5),
-    kernel_exec_request_of_spawn: vi.fn(() => 5),
     kernel_exec_request_resolve: vi.fn(() => 31),
     kernel_exec_request_read: vi.fn((
       _pid: number, _request: number, kind: number, index: number, out: number,

@@ -14,11 +14,12 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/rootfs.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
+wasm32posix-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -64,3 +65,11 @@ if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest mapped, moved, grew and reused memory"
+"$runner" image "$work/spawn.kandelo-disk" "$work/spawn.wasm"
+"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" -- spawn > "$work/stdout"
+if [ "$(cat "$work/stdout")" != spawned ]; then
+    echo "Wasmtime guest could not spawn other programs" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest spawned programs and waited for them"

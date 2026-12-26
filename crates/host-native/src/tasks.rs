@@ -1,7 +1,7 @@
-//! The guest's threads, as the kernel pump sees them.
+//! The guests' threads, as the kernel pump sees them.
 //!
 //! Each runs on an operating-system thread of its own and has a syscall
-//! channel in the guest's memory. The kernel decides everything about them
+//! channel in its program's memory. The kernel decides everything about them
 //! (`runtime_core::thread_create`, `runtime_core::thread_slots`); this only
 //! starts and ends them, as `host/src/thread-workers.ts` does for JavaScript.
 
@@ -15,7 +15,7 @@ use wasm_posix_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
 use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
-use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Start, atomic_status, u64_at};
+use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Startup, atomic_status, u64_at};
 use std::sync::atomic::Ordering;
 
 /// What a guest thread tells the pump. The number is its thread id.
@@ -32,7 +32,22 @@ pub struct Parked {
     pub data: Option<Vec<u8>>,
 }
 
+/// Where a thread starts.
+pub enum Start {
+    Main(Startup),
+    Thread {
+        /// An index into the program's function table.
+        function: u32,
+        argument: u32,
+        stack: u32,
+        tls: u32,
+        thread_pointer: u32,
+    },
+}
+
 struct Task {
+    pid: u32,
+    memory: SharedMemory,
     channel: u64,
     /// The kernel's id of its slot. The main thread has none.
     slot: Option<u32>,
@@ -83,17 +98,15 @@ impl Launch {
 }
 
 pub struct Tasks {
-    guest: Guest,
     events: Receiver<Event>,
     send: Sender<Event>,
     tasks: BTreeMap<u32, Task>,
 }
 
 impl Tasks {
-    pub fn new(guest: Guest) -> Self {
+    pub fn new() -> Self {
         let (send, events) = channel();
         Self {
-            guest,
             events,
             send,
             tasks: BTreeMap::new(),
@@ -104,22 +117,32 @@ impl Tasks {
         &self.events
     }
 
-    pub fn channel(&self, tid: u32) -> Result<u64> {
-        Ok(self
-            .tasks
-            .get(&tid)
-            .with_context(|| format!("no guest thread {tid}"))?
-            .channel)
+    fn task(&self, tid: u32) -> Result<&Task> {
+        self.tasks.get(&tid).with_context(|| format!("no guest thread {tid}"))
     }
 
-    pub fn start_main(&mut self, pid: u32, channel: u64, startup: crate::Startup) -> Result<()> {
-        self.start(pid, channel, None, Start::Main(startup))
+    /// The process a thread is of.
+    pub fn process(&self, tid: u32) -> Result<u32> {
+        Ok(self.task(tid)?.pid)
+    }
+
+    /// The memory of a thread's program, and where its channel is there.
+    pub fn channel(&self, tid: u32) -> Result<(SharedMemory, u64)> {
+        let task = self.task(tid)?;
+        Ok((task.memory.clone(), task.channel))
+    }
+
+    /// Whether any thread of process `pid` is left.
+    pub fn any_of(&self, pid: u32) -> bool {
+        self.tasks.values().any(|task| task.pid == pid)
     }
 
     /// Start the thread that `clone` asked for.
-    pub fn start_thread(&mut self, launch: &Launch) -> Result<()> {
+    pub fn start_thread(&mut self, pid: u32, guest: &Guest, launch: &Launch) -> Result<()> {
         self.start(
+            pid,
             launch.tid,
+            guest,
             launch.channel(),
             Some(launch.slot),
             Start::Thread {
@@ -132,8 +155,11 @@ impl Tasks {
         )
     }
 
-    fn start(&mut self, tid: u32, channel: u64, slot: Option<u32>, start: Start) -> Result<()> {
-        let (guest, send) = (self.guest.clone(), self.send.clone());
+    pub fn start(
+        &mut self, pid: u32, tid: u32, guest: &Guest, channel: u64, slot: Option<u32>, start: Start,
+    ) -> Result<()> {
+        let memory = guest.memory.clone();
+        let (guest, send) = (guest.clone(), self.send.clone());
         let thread = thread::Builder::new()
             .name(format!("guest {tid}"))
             .stack_size(GUEST_THREAD_STACK)
@@ -142,13 +168,15 @@ impl Tasks {
                 let _ = send.send(Event::Ended(tid, result));
             })?;
         let (answered, wait) = std::sync::mpsc::channel();
-        let (memory, send) = (self.guest.memory.clone(), self.send.clone());
+        let (shared, send) = (memory.clone(), self.send.clone());
         let listener = thread::Builder::new()
             .name(format!("channel {tid}"))
-            .spawn(move || listen(&memory, channel, tid, &send, &wait))?;
+            .spawn(move || listen(&shared, channel, tid, &send, &wait))?;
         self.tasks.insert(
             tid,
             Task {
+                pid,
+                memory,
                 channel,
                 slot,
                 parked: None,
@@ -181,15 +209,9 @@ impl Tasks {
 
     /// Let the guest see the answer that is in the channel.
     pub fn answer(&self, tid: u32) -> Result<()> {
-        let task = self.tasks.get(&tid).context("an answer without a thread")?;
-        self.publish(task.channel, ChannelStatus::Complete)?;
+        let task = self.task(tid)?;
+        task.publish(ChannelStatus::Complete)?;
         let _ = task.answered.send(());
-        Ok(())
-    }
-
-    fn publish(&self, channel: u64, status: ChannelStatus) -> Result<()> {
-        atomic_status(&self.guest.memory, channel).store(status as u32, Ordering::Release);
-        self.guest.memory.atomic_notify(channel, u32::MAX)?;
         Ok(())
     }
 
@@ -200,7 +222,7 @@ impl Tasks {
             .tasks
             .remove(&tid)
             .context("an unknown guest thread ended")?;
-        self.publish(task.channel, ChannelStatus::Teardown)?;
+        task.publish(ChannelStatus::Teardown)?;
         drop(task.answered);
         for thread in [task.thread, task.listener] {
             thread
@@ -210,15 +232,20 @@ impl Tasks {
         Ok(task.slot)
     }
 
-    /// The process has ended: make every thread that waits leave the guest.
-    pub fn tear_down(&self) -> Result<()> {
+    /// Process `pid` has ended: make every thread that waits leave the guest.
+    pub fn tear_down(&self, pid: u32) -> Result<()> {
         self.tasks
             .values()
-            .try_for_each(|task| self.publish(task.channel, ChannelStatus::Teardown))
+            .filter(|task| task.pid == pid)
+            .try_for_each(|task| task.publish(ChannelStatus::Teardown))
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
+impl Task {
+    fn publish(&self, status: ChannelStatus) -> Result<()> {
+        atomic_status(&self.memory, self.channel).store(status as u32, Ordering::Release);
+        self.memory.atomic_notify(self.channel, u32::MAX)?;
+        Ok(())
     }
 }
 

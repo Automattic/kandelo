@@ -143,7 +143,11 @@ import {
   type HostOwnedProcessReapResult,
 } from "./host-owned-process-reap";
 import {
+  awaitContent,
+  copyPreparedExecTarget,
   launchPreparedExecTarget,
+  prepareProgram,
+  type PreparedProgram,
   prepareSdkGroupImage,
   PreparedExecTargetError,
   type ExecLaunchCallback,
@@ -153,11 +157,11 @@ import {
   type PreparedExecBackend,
   type PreparedExecLaunchRequest,
 } from "./exec-target";
+import { decodeProgramRecords, type ProgramRecord } from "./program-records";
 import {
   DeferredFetchSignal,
   type ResolutionKernel,
   type RootfsResolution,
-  waitForDeferredFetch,
 } from "./vfs/rootfs-lazy-archives";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
@@ -292,7 +296,6 @@ import {
   SELECT_RETRY_BITMAP_BUDGET_BYTES,
   SIGNAL_ACTION_RESTART,
   SIGNAL_MASK_BYTES,
-  SPAWN_WIRE_MAX_BYTES,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
@@ -470,7 +473,6 @@ const FORK_BUF_SIZE = FORK_SAVE_BUFFER_SIZE;
 /** Errno values */
 const E2BIG = 7;
 const ESRCH = 3;
-const ECHILD = 10;
 const EAGAIN = 11;
 const EPIPE = 32;
 const ECONNRESET = 104;
@@ -507,7 +509,6 @@ const MISSING_SHARED_MAPPING_EXPORT =
 const KERNEL_SHARED_MAPPING_SYNC_COMPLETION = 0;
 const KERNEL_SHARED_MAPPING_SYNC_FORCED = 1;
 const KERNEL_SHARED_MAPPING_SYNC_ENTRY = 3;
-const ETIMEDOUT = 110;
 const EHOSTUNREACH = 113;
 const EALREADY = 114;
 const EINPROGRESS = 115;
@@ -939,13 +940,6 @@ function isValidMemoryRange(
  * each list's terminating null pointer. This matches the advertised 4 MiB
  * _SC_ARG_MAX boundary without imposing a separate argument-count ceiling.
  */
-/**
- * Budget for a spawn retrying EAGAIN while no deferred fetch is in flight. A
- * fetch in flight is bounded by the transport's own deadlines
- * (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), so waiting on one is not
- * charged here; a clock that was could fail a slow but healthy fetch.
- */
-const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
 /** `host_kernel_wake` and `kernel_background_step` bits. */
 const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
@@ -2196,17 +2190,6 @@ export interface GroupedForkLaunchRequest {
   readonly continuation: ForkContinuationContext;
 }
 
-export interface ResolvedSpawnProgram {
-  programBytes: SharedArrayBuffer;
-  programModule: WebAssembly.Module;
-  argv: ProcessMetadataEntry[];
-  /** The memory to make for an ordinary child. */
-  layout?: ProcessLayout;
-  /** The memory group the kernel decided this child runs in, or undefined
-   * for an ordinary child. */
-  memoryGroup?: number;
-}
-
 const threadChannelAttachmentBrand: unique symbol = Symbol(
   "ThreadChannelAttachment",
 );
@@ -2560,26 +2543,9 @@ export interface CentralizedKernelCallbacks {
   /** Explicit disposable-Worker grouped embedding; ordinary launch is separate. */
   onGroupedExec?: ExecLaunchCallback;
 
-  /**
-   * Launch a worker for the spawned child with bytes and module derived from
-   * its exact committed target. The kernel has constructed and
-   * committed the child Process under `childPid` by the time this is called.
-   * The callback instantiates a fresh Worker and attaches its channels to that
-   * existing Process.
-   *
-   * Returns 0 on success, negative errno on failure. On non-zero return
-   * the kernel descriptor is rolled back via `kernel_remove_process`.
-   *
-   * Distinct from `onExec` (which replaces the calling worker) and
-   * `onFork` (which clones the parent's Memory): `onSpawn` always
-   * creates a fresh Memory and runs the new program from `_start`.
-  */
-  onSpawn?: (
-    parentPid: number,
-    childPid: number,
-    program: ResolvedSpawnProgram,
-    envp: ProcessMetadataEntry[],
-  ) => Promise<number>;
+  /** The kernel began to launch a program, for `posix_spawn` or by itself.
+   * It answers the host's next program report with what there is to do. */
+  onLaunch?: () => void;
 
   /**
    * A failed fork/spawn child has been removed from Rust's process table.
@@ -12587,15 +12553,6 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** The request the kernel made for the program of a `posix_spawn` child. */
-  #execRequestOfSpawn(parentPid: number, childPid: number): number {
-    return this.#execRequestEntry("of spawn", childPid, (entry) => {
-      const find = this.#kernelInstanceForEntry(entry).exports
-        .kernel_exec_request_of_spawn as (parentPid: number, childPid: number) => number;
-      return find(parentPid, childPid);
-    });
-  }
-
   execRequestResolve(pid: number, request: number): number {
     const abi = this.getKernelAbiVersion();
     return this.#execRequestEntry("resolve", pid, (entry) => {
@@ -12709,55 +12666,6 @@ export class CentralizedKernelWorker {
     if (deferred || !completed) {
       throw new KernelReentrantEntryError("kernel attach program");
     }
-    return result;
-  }
-
-  spawnHostExecTargetPrepare(
-    parentPid: number,
-    childPid: number,
-    program: { readonly bytes: Uint8Array; readonly name: string },
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const source = intrinsicUint8ArrayView(program.bytes, "trusted host program");
-    if (!(source.buffer instanceof ArrayBuffer)) return -EINVAL;
-    if (source.byteLength > MAX_REPORTABLE_TRANSFER_BYTES) return -ERRNO.EFBIG;
-    const encoded = new TextEncoder().encode(program.name);
-    const region = this.#requireMainScratchRegion();
-    if (encoded.byteLength > POSIX_PATH_MAX_BYTES || encoded.byteLength > region.capacity) return -ENAMETOOLONG;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(`kernel host spawn target child=${childPid}`, (entry) => {
-      let bytes: Uint8Array;
-      try { bytes = new KernelEntryIntrinsicUint8Array(source); }
-      catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-        result = -ENOMEM;
-        completed = true;
-        return undefined;
-      }
-      const previousPid = this.currentHandlePid;
-      this.currentHandlePid = childPid;
-      try {
-        result = region.withLease((lease) => {
-          lease.copyFrom(encoded);
-          const pointer = lease.exportPointer(0, encoded.byteLength);
-          const handle = this.#kernel.registerProgramImage(bytes);
-          let handedOff = false;
-          try {
-            return lease.invokeKernelExportScoped(entry.scope,
-              "kernel_spawn_exec_target_prepare_handle",
-              [parentPid, childPid, handle, pointer, encoded.byteLength],
-              () => { handedOff = true; });
-          } catch (error) {
-            if (!handedOff) this.#kernel.discardUnclaimedProgramImage(handle);
-            throw error;
-          }
-        });
-        completed = true;
-      } finally { this.currentHandlePid = previousPid; }
-      return undefined;
-    });
-    if (!completed) throw new KernelReentrantEntryError("kernel host spawn target");
     return result;
   }
 
@@ -13238,121 +13146,6 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  /** Commit one exact target for a child that has not launched yet. */
-  kernelSpawnExecCommit(
-    parentPid: number,
-    childPid: number,
-    target: number,
-    expectedSize?: number,
-    markTargetConsumed: () => void = () => {},
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("kernel spawn exec commit");
-    }
-    this.committedExecTransitions.delete(childPid);
-    this.committedExecSecureExec.delete(childPid);
-    let result = 0;
-    let secureExec: boolean | undefined;
-    let completed = false;
-    let missingExportError: Error | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `kernel spawn exec commit child=${childPid} target=${target}`,
-      (entry) => {
-        const commit = this.#kernelInstanceForEntry(entry).exports
-          .kernel_spawn_exec_commit as
-          ((parentPid: number, childPid: number, target: number) => number)
-            | undefined;
-        if (!commit) {
-          missingExportError = new Error(
-            "Kernel missing required kernel_spawn_exec_commit export",
-          );
-          return undefined;
-        }
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = childPid;
-        let prunePlan: ExecFdMirrorPrunePlan | null = null;
-        try {
-          const listenerWakeSnapshot =
-            this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(
-              childPid,
-              entry,
-            );
-          let leaseSizeMatches = true;
-          if (expectedSize !== undefined) {
-            const size = this.#kernelInstanceForEntry(entry).exports
-              .kernel_exec_target_size as
-              ((ownerPid: number, target: number) => bigint) | undefined;
-            if (!size) {
-              missingExportError = new Error(
-                "Kernel missing required kernel_exec_target_size export",
-              );
-              return undefined;
-            }
-            const currentSize = size(childPid, target);
-            if (currentSize !== BigInt(expectedSize)) {
-              leaseSizeMatches = false;
-              const cancel = this.#kernelInstanceForEntry(entry).exports
-                .kernel_exec_target_cancel as
-                ((ownerPid: number, target: number) => number) | undefined;
-              if (!cancel) {
-                missingExportError = new Error(
-                  "Kernel missing required kernel_exec_target_cancel export",
-                );
-                return undefined;
-              }
-              markTargetConsumed();
-              const cancelled = cancel(childPid, target);
-              result = currentSize < 0n
-                ? Number(currentSize)
-                : cancelled < 0 ? cancelled : -EIO;
-              completed = true;
-            }
-          }
-          if (leaseSizeMatches) {
-            markTargetConsumed();
-            result = commit(parentPid, childPid, target);
-            completed = true;
-            if (result === 0) {
-              secureExec = this.#processSecureExecWithinKernelEntry(
-                childPid,
-                entry,
-              );
-              prunePlan = this.#prepareExecFdMirrorPruneWithinKernelEntry(
-                childPid,
-                listenerWakeSnapshot,
-                entry,
-              );
-            }
-          }
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        if (prunePlan !== null) {
-          entry.deferProtocolEffect(() => {
-            this.#publishExecFdMirrorPrune(prunePlan);
-            return undefined;
-          });
-        }
-        return undefined;
-      },
-    );
-    if (missingExportError !== undefined) throw missingExportError;
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("kernel spawn exec commit");
-    }
-    if (result === 0) {
-      if (secureExec === undefined) {
-        throw new Error(
-          `spawn exec commit omitted secure-exec state for pid=${childPid}`,
-        );
-      }
-      this.committedExecSecureExec.set(childPid, secureExec);
-    }
-    return result;
-  }
-
   /** Consume the post-commit state without opening another kernel entry. */
   takeCommittedExecTransition(
     pid: number,
@@ -13539,13 +13332,6 @@ export class CentralizedKernelWorker {
     }
     // Epoll registrations need no host copy: the kernel carries epoll
     // instances into the child with the rest of its fork state.
-  }
-
-  #rollbackChildHostRegistrationWithinKernelEntry(
-    childPid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.#deactivateProcessWithinKernelEntry(childPid, entry);
   }
 
   /**
@@ -14743,7 +14529,7 @@ export class CentralizedKernelWorker {
         // A Worker the engine refused to start is one process's resource
         // failure, never the machine's. Without a launch-specific handler,
         // end the process as the deferred path below does.
-        this.#endProcessWhoseWorkerCouldNotStart(pid);
+        this.processCouldNotStart(pid);
       }
       return undefined;
     });
@@ -14759,7 +14545,7 @@ export class CentralizedKernelWorker {
    * WHY TypeScript: only the JavaScript host observes a Worker start
    * failure. It reports the cause; Rust decides the signal.
    */
-  #endProcessWhoseWorkerCouldNotStart(pid: number): void {
+  processCouldNotStart(pid: number): void {
     // WHY: the transaction-start callback that observed the failure owns no
     // kernel authority. Queue a new root that records signal death before its
     // own detached onExit.
@@ -19283,7 +19069,7 @@ export class CentralizedKernelWorker {
               /* best-effort */
             }
           }
-          this.#endProcessWhoseWorkerCouldNotStart(pid);
+          this.processCouldNotStart(pid);
           return;
         }
       }
@@ -25133,105 +24919,32 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle SYS_SPAWN (path, path_len, blob, blob_len, pid_out, 0). The kernel
-   * reads the request from the caller's memory, refuses a target a launch
-   * could not run, and builds the child with its file actions applied once;
-   * the host then launches the child's committed target. The child pid is
-   * written to `pid_out`, so a negative result is always a kernel error.
+   * Handle SYS_SPAWN (path, path_len, blob, blob_len, pid_out). The kernel does
+   * it, and ends the caller's wait once the child's program is committed. What
+   * only a host can do comes as the effects of a program report.
    */
-  #handleSpawn(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-    waitedMs = 0,
-  ): void {
-    const parentPid = channel.pid;
-    const callerTid = this.guestTidForChannel(channel);
-    const [pathPtr, pathLen, blobPtr, blobLen, pidOutPtr] = origArgs;
-    if (!this.callbacks.onSpawn) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, ENOSYS, entry);
+  #handleSpawn(channel: ChannelInfo, origArgs: number[], entry: KernelWorkerEntryContext): void {
+    const [path, pathLength, blob, blobLength, pidOut] = origArgs.map((value) => BigInt(value));
+    const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_spawn as (
+      ...args: [number, number, bigint, bigint, bigint, bigint, bigint]
+    ) => bigint;
+    const result = Number(launch(
+      channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut,
+    ));
+    if (result < 0) {
+      this.completeChannel(channel, SYS_SPAWN, origArgs, undefined, -1, -result, [], undefined, entry);
       return;
     }
-    if (![pathPtr, pathLen, blobPtr, blobLen].every((v) => Number.isSafeInteger(v) && v >= 0)) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EINVAL, entry);
-      return;
-    }
-    if (blobLen > SPAWN_WIRE_MAX_BYTES) {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, E2BIG, entry);
-      return;
-    }
-    let checkedPidOutPtr = pidOutPtr;
-    try {
-      if (pidOutPtr !== 0) {
-        checkedPidOutPtr = this.checkedProcessRange(channel, pidOutPtr, 4, "spawn pid output")
-          .pointer;
-        checkProcessWriteRange(channel.source, checkedPidOutPtr, 4);
-      }
-    } catch {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EFAULT, entry);
-      return;
-    }
-    const spawn = this.#kernelInstanceForEntry(entry).exports.kernel_spawn_process as
-      | ((...args: [number, number, bigint, number, bigint, number]) => number)
-      | undefined;
-    if (typeof spawn !== "function") {
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EIO, entry);
-      return;
-    }
-    let result: number;
-    try {
-      result = spawn(
-        parentPid,
-        callerTid,
-        BigInt(pathPtr),
-        Math.min(pathLen, 0xffff_ffff),
-        BigInt(blobPtr),
-        blobLen,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, EIO, entry);
-      return;
-    }
-    if (result === -EAGAIN) {
-      // A lazily fetched target is still arriving and nothing has changed;
-      // retry once the fetch settles. Only EAGAIN with nothing in flight is
-      // charged against the timeout.
-      const inFlight = this.deferredFetchSettled();
-      if (inFlight === null && waitedMs >= SPAWN_EAGAIN_MAX_WAIT_MS) {
-        this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, ETIMEDOUT, entry);
-        return;
-      }
-      const started = Date.now();
-      entry.deferProtocolTransactionStart(() => {
-        // Poll, so a spawner that dies meanwhile is dropped promptly.
-        this.#continuePromise(waitForDeferredFetch(inFlight, 10), () => {
-          this.#runOrDeferChannelKernelEntry(channel, "spawn retry", (retryEntry) => {
-            if (this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, retryEntry)) {
-              const charged = inFlight === null ? Date.now() - started : 0;
-              this.#handleSpawn(channel, origArgs, retryEntry, waitedMs + charged);
-            }
-            return undefined;
-          });
-        });
-        return undefined;
-      });
-      return;
-    }
-    if (result <= 0) {
-      const errno = result < 0 ? (-result) >>> 0 : EIO;
-      this.#completeSpawnWithinKernelEntry(channel, origArgs, -1, errno, entry);
-      return;
-    }
-    const childPid = result >>> 0;
-    this.#launchSpawnedChild(
-      channel,
-      origArgs,
-      parentPid,
-      childPid,
-      checkedPidOutPtr,
-      entry,
-    );
+    channel.kernelWaitGeneration = result;
+    this.#observeSyscallBlocked(channel, SYS_SPAWN, origArgs[0], "kernel", entry);
+    // The kernel may have found at once that there is nothing to run.
+    this.#settleKernelWaitsWithinKernelEntry(entry);
+    this.#launchBeganWithinKernelEntry(entry);
+  }
+
+  /** The kernel has something for the host to do about its programs. */
+  #launchBeganWithinKernelEntry(entry: KernelWorkerEntryContext): void {
+    entry.deferProtocolEffect(() => { this.callbacks.onLaunch?.(); return undefined; });
   }
 
   /** Every entry that `exportName` has for `selector`, in order. */
@@ -25259,377 +24972,6 @@ export class CentralizedKernelWorker {
       if (result === -EINVAL) return entries;
       if (result < 0) throw new KernelScratchError(`${exportName} failed`, -result);
     }
-  }
-
-  #completeSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    retVal: number,
-    errno: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.completeChannel(
-      channel,
-      SYS_SPAWN,
-      origArgs,
-      undefined,
-      retVal,
-      errno,
-      [],
-      undefined,
-      entry,
-    );
-  }
-
-  #completeSuccessfulSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    pidOutPtr: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (!this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, entry)) {
-      if (this.#getProcessExitSignal(childPid, entry) === -ESRCH) {
-        // The detached completion still runs after parent transport teardown.
-        // If Rust also says the exact child is absent, only host mirrors may
-        // remain; issuing a second numeric removal would invent ownership.
-        this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-        // Publish any wait the kernel re-decided after the child vanished.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return;
-      }
-      // The parent has no live channel on which the spawn PID/result can be
-      // published. Retire the still-hidden child through the ordinary exact
-      // rollback seam instead of leaking an unreachable Process/PID.
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        ECHILD,
-        undefined,
-        entry,
-      );
-      return;
-    }
-    try { if (pidOutPtr !== 0) checkProcessWriteRange(channel.source, pidOutPtr, 4); }
-    catch (error) {
-      this.#rollbackSpawnWithinKernelEntry(channel, origArgs, parentPid, childPid,
-        EFAULT, error, entry);
-      return;
-    }
-    const publishSpawnChild = this.#kernelInstanceForEntry(entry).exports
-      .kernel_publish_spawn_child as
-        ((parentPid: number, childPid: number) => number) | undefined;
-    if (typeof publishSpawnChild !== "function") {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        "kernel spawn publication export is unavailable",
-        entry,
-      );
-      return;
-    }
-    const disposition = publishSpawnChild(parentPid, childPid);
-    if (disposition === -ESRCH) {
-      // The exact child is already absent, so a second numeric removal would
-      // target no transaction and could conceal a double-reap. Retire any
-      // surviving host registration and report the authoritative absence.
-      this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-      this.#completeSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        -1,
-        ESRCH,
-        entry,
-      );
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-    if (disposition === -ECHILD) {
-      // Rust still owns the exact unpublished child, but its bound parent no
-      // longer exists. The ordinary rollback consumes that remaining child;
-      // ESRCH above deliberately skips numeric removal because it means the
-      // child itself is already absent.
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        ECHILD,
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (!Number.isSafeInteger(disposition) || disposition < -1) {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        `kernel rejected spawn child ${childPid} publication: ${disposition}`,
-        entry,
-      );
-      return;
-    }
-    if (pidOutPtr !== 0) {
-      processDataView(channel.source, pidOutPtr, 4).setInt32(0, childPid, true);
-    }
-    // Publish the spawn result before a waiter can consume the newly visible
-    // status. Both writes occur within this serialized kernel entry.
-    this.#completeSpawnWithinKernelEntry(channel, origArgs, 0, 0, entry);
-    if (disposition >= 0) {
-      this.notifyParentOfExitedProcess(childPid, entry, parentPid);
-    } else {
-      // Publication makes the child's status waitable; the kernel re-polls a
-      // parked wait4/waitid on the next drain.
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    }
-  }
-
-  /**
-   * Complete one detached pending-child transaction even if the parent Worker
-   * and its mailbox registration disappeared while target work was awaiting.
-   * Parent memory is consulted only later by the liveness-gated publication
-   * seam; this ingress exists solely so exact child cleanup cannot be dropped.
-   */
-  #runOrDeferPendingChildCompletionKernelEntry(
-    childPid: number,
-    label: string,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-  ): void {
-    this.#kernelEntryGate.runOrDeferVoidIngress(
-      `${label} child=${childPid}`,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
-    );
-  }
-
-  #rollbackSpawnWithinKernelEntry(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    errno: number,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    // Destroy closing process-creator admission is an expected terminal
-    // refusal, as for fork and clone: the rollback below still runs and the
-    // parent still gets its error. Only the gate's private brand qualifies;
-    // copied message text and every other launch failure stay loud.
-    if (cause !== undefined && !isProcessMemoryCreatorAdmissionClosed(cause)) {
-      entry.deferObserverEffect(() => {
-        console.error(`[kernel] spawn error for parent ${parentPid}:`, cause);
-        return undefined;
-      });
-    }
-    try {
-      this.#rollbackChildHostRegistrationWithinKernelEntry(childPid, entry);
-    } catch (hostRollbackError) {
-      this.#rethrowKernelEntryFatal(hostRollbackError);
-      entry.deferObserverEffect(() => {
-        console.error(
-          `[kernel-worker] spawn child ${childPid} host rollback failed:`,
-          hostRollbackError,
-        );
-        return undefined;
-      });
-    }
-    try {
-      this.#removeFromKernelProcessTableWithinKernelEntry(childPid, entry);
-    } catch (rollbackError) {
-      this.#rethrowKernelEntryFatal(rollbackError);
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel,
-        `could not roll back spawn child ${childPid}: ${
-          rollbackError instanceof Error
-            ? rollbackError.message
-            : String(rollbackError)
-        }`,
-        entry,
-      );
-      return;
-    }
-    entry.deferProtocolEffect(() => {
-      this.callbacks.onChildLaunchRolledBack?.(childPid);
-      return undefined;
-    });
-    // A sibling wait may have parked because the unpublished child was a real
-    // matching relationship. Removal makes the kernel resolve it to ECHILD.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    if (
-      this.#isAsyncChannelProcessActiveWithinKernelEntry(channel, entry)
-    ) {
-      this.#completeSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        -1,
-        errno,
-        entry,
-      );
-    }
-  }
-
-  #launchSpawnedChild(
-    channel: ChannelInfo,
-    origArgs: number[],
-    parentPid: number,
-    childPid: number,
-    pidOutPtr: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    // posix_spawn clones listener sockets after applying fd actions. Install
-    // those mirrors before async Worker launch so parent exec cannot close the
-    // shared backend.
-    try {
-      this.inheritHostFdMirrors(parentPid, childPid, entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.#rollbackSpawnWithinKernelEntry(
-        channel,
-        origArgs,
-        parentPid,
-        childPid,
-        EIO,
-        err,
-        entry,
-      );
-      return;
-    }
-
-    // Prepared-target materialization, exact-byte validation, compilation,
-    // commit, and Worker launch form one detached pending-child transaction.
-    // Its continuation opens a new exact channel entry before consulting
-    // kernel liveness, rolling back, or publishing success.
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number>;
-      try {
-        launch = this.#resolvePromise(
-          this.#launchPreparedSpawn(
-            parentPid,
-            childPid,
-          ),
-        );
-      } catch (cause) {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch failure",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal > 0 || exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#rollbackSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              EIO,
-              cause,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-        return undefined;
-      }
-      this.#continuePromise(launch, (rc) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch completion",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            if (rc < 0 && exitSignal <= 0) {
-              this.#rollbackSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                (-rc) >>> 0,
-                undefined,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#completeSuccessfulSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              pidOutPtr,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-      }, (cause) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(
-          childPid,
-          "spawn launch rejection",
-          (completionEntry) => {
-            const exitSignal =
-              this.#finalizePendingChildTerminationWithinKernelEntry(
-                childPid,
-                completionEntry,
-              );
-            if (exitSignal > 0 || exitSignal < -1) {
-              this.#completeSuccessfulSpawnWithinKernelEntry(
-                channel,
-                origArgs,
-                parentPid,
-                childPid,
-                pidOutPtr,
-                completionEntry,
-              );
-              return undefined;
-            }
-            this.#rollbackSpawnWithinKernelEntry(
-              channel,
-              origArgs,
-              parentPid,
-              childPid,
-              EIO,
-              cause,
-              completionEntry,
-            );
-            return undefined;
-          },
-        );
-      });
-      return undefined;
-    });
   }
 
   /** Complete a failed async exec only if the exact old image remains live. */
@@ -25680,6 +25022,23 @@ export class CentralizedKernelWorker {
     }, callback);
   }
 
+  /** Wait for bytes that a launch needs; see `awaitContent`. */
+  awaitContent(): Promise<{ onTheWay: boolean; errno: number }> {
+    return awaitContent(this);
+  }
+
+  /** Bind the build of `target` that can run in a memory group, if the
+   * machine has one. */
+  async bindMemoryGroupProgram(pid: number, request: number, target: number): Promise<void> {
+    const { buffer } = await copyPreparedExecTarget(this, pid, target);
+    await this.#prepareMemoryGroupProgram(pid, request, target, buffer);
+  }
+
+  /** Compile the program that a launch found. */
+  prepareProgram(pid: number, request: number, target: number, grouped: boolean): Promise<PreparedProgram> {
+    return prepareProgram(this.#execLaunchOptions(pid, request, false), target, grouped);
+  }
+
   /** What every launch of a program needs from this host. */
   #execLaunchOptions(pid: number, request: number, mayUseGroup: boolean) {
     return {
@@ -25699,54 +25058,6 @@ export class CentralizedKernelWorker {
       sharedImageOf: (contentId: KernelExecContentIdentity, byteLength: number) =>
         this.wasmModules.sharedImageOf(contentId, byteLength),
     };
-  }
-
-  async #launchPreparedSpawn(
-    parentPid: number,
-    childPid: number,
-  ): Promise<number> {
-    const callback = this.callbacks.onSpawn;
-    if (!callback) return -ENOSYS;
-    // The kernel answers nothing while the step that started this runs. Asking
-    // then would be refused, and each program would start a turn later.
-    await Promise.resolve();
-    try {
-      // The kernel names the child's group: its inherited exec memory group,
-      // or its parent's group. This host reads no registration to choose one.
-      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(childPid));
-      const request = await retryKernelEntryResult(() => this.#execRequestOfSpawn(parentPid, childPid));
-      if (request < 0) return request;
-      return await launchPreparedExecTarget({
-        ...this.#execLaunchOptions(childPid, request, group !== undefined),
-        commitTarget: (target, expectedSize, markTargetConsumed) =>
-          this.kernelSpawnExecCommit(
-            parentPid,
-            childPid,
-            target,
-            expectedSize,
-            markTargetConsumed,
-          ),
-      }, async (request) => ({
-        // onSpawn owns no replacement image before commit. If a future host
-        // adds staged resources, they must remain bounded to this hook.
-        onCommitFailure: () => {},
-        startAfterCommit: () => callback(
-          parentPid,
-          childPid,
-          {
-            programBytes: request.targetBytes,
-            programModule: request.targetModule,
-            argv: request.argv,
-            ...(request.layout ? { layout: request.layout } : {}),
-            ...(request.memoryGroup === undefined ? {} : { memoryGroup: request.memoryGroup }),
-          },
-          request.envp,
-        ),
-      }));
-    } catch (error) {
-      if (error instanceof PreparedExecTargetError) return -error.errno;
-      throw error;
-    }
   }
 
   async #launchPreparedExec(
@@ -31696,94 +31007,14 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Ask the kernel to decide about activation now. The kernel creates the
-   * agent's process record when it decides to activate; the host launches
-   * it through the same exec-target and Worker path as a posix_spawn child,
-   * with init as the parent.
+   * Ask the kernel to decide about activation now. It launches the agent as
+   * it does a posix_spawn child, with init as the parent.
    */
   #activateExchangeAgentWithinKernelEntry(entry: KernelWorkerEntryContext): void {
     const activate = entry.instance.exports.kernel_exchange_activate as
       (nowLo: number, nowHi: number) => number;
     const now = Date.now();
-    const pid = activate(now >>> 0, Math.floor(now / 0x1_0000_0000));
-    if (pid > 0) this.#launchExchangeAgent(pid, entry);
-  }
-
-  #launchExchangeAgent(pid: number, entry: KernelWorkerEntryContext): void {
-    // Like a posix_spawn child: target preparation, validation, compilation,
-    // commit, and Worker launch form one detached pending-child transaction
-    // whose every outcome re-enters through the pending-spawn completion.
-    entry.deferProtocolTransactionStart(() => {
-      let launch: Promise<number>;
-      try {
-        launch = this.#resolvePromise(this.#launchPreparedSpawn(
-          SYNTHETIC_INIT_PID,
-          pid,
-        ));
-      } catch (cause) {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch failure", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, -EIO, cause, completion);
-          return undefined;
-        });
-        return undefined;
-      }
-      this.#continuePromise(launch, (rc) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch completion", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, rc, undefined, completion);
-          return undefined;
-        });
-      }, (cause) => {
-        this.#runOrDeferPendingChildCompletionKernelEntry(pid, "exchange agent launch rejection", (completion) => {
-          this.#finishExchangeAgentLaunchWithinKernelEntry(pid, -EIO, cause, completion);
-          return undefined;
-        });
-      });
-      return undefined;
-    });
-  }
-
-  #finishExchangeAgentLaunchWithinKernelEntry(
-    pid: number,
-    rc: number,
-    cause: unknown,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const exitSignal = this.#finalizePendingChildTerminationWithinKernelEntry(pid, entry);
-    const launched = exitSignal < -1 || exitSignal > 0 || rc >= 0;
-    if (!launched) {
-      // Exec failed (ENOENT, EACCES, ENOEXEC, an ABI mismatch): retire the
-      // hidden child and report the errno as an activation failure.
-      if (cause !== undefined) {
-        entry.deferObserverEffect(() => {
-          console.error("[kernel] exchange agent launch failed:", cause);
-          return undefined;
-        });
-      }
-      try {
-        this.#rollbackChildHostRegistrationWithinKernelEntry(pid, entry);
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-      }
-      this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
-      const failed = entry.instance.exports.kernel_exchange_agent_failed as
-        (pid: number, errno: number) => number;
-      failed(pid, (-rc) >>> 0);
-      this.#drainExchangeIfPendingWithinKernelEntry(entry);
-      return;
-    }
-    if (exitSignal < -1) {
-      // The child is already gone; nothing remains to publish.
-      this.#rollbackChildHostRegistrationWithinKernelEntry(pid, entry);
-      this.#drainExchangeIfPendingWithinKernelEntry(entry);
-      return;
-    }
-    const publish = entry.instance.exports.kernel_publish_spawn_child as
-      (parentPid: number, childPid: number) => number;
-    // Init reaps its children, so an agent that already exited goes now.
-    if (publish(SYNTHETIC_INIT_PID, pid) >= 0) {
-      this.notifyParentOfExitedProcess(pid, entry, SYNTHETIC_INIT_PID);
-    }
-    this.#drainExchangeIfPendingWithinKernelEntry(entry);
+    if (activate(now >>> 0, Math.floor(now / 0x1_0000_0000)) > 0) this.#launchBeganWithinKernelEntry(entry);
   }
 
   /**
@@ -32324,7 +31555,7 @@ export class CentralizedKernelWorker {
    * kernel again. After a fatal kernel failure nothing is reported: the host
    * then ends every Worker itself.
    */
-  programReport(facts: Uint8Array, perform: (effects: Uint8Array) => void): void {
+  programReport(facts: Uint8Array, perform: (effects: ProgramRecord[]) => void): void {
     if (this.#kernelFatalError !== null) return;
     this.#runOrDeferKernelEntry("program report", (entry) => {
       const region = this.#requireMainScratchRegion();
@@ -32344,11 +31575,27 @@ export class CentralizedKernelWorker {
           return lease.copyOut(outAt, written);
         }));
       }
-      const answer = new Uint8Array(effects.reduce((total, part) => total + part.byteLength, 0));
-      effects.reduce((at, part) => { answer.set(part, at); return at + part.byteLength; }, 0);
+      const answer = effects.flatMap(decodeProgramRecords);
+      if ([...answer, ...decodeProgramRecords(facts)].some(({ program }) => program >= PROGRAM_CONTROL.kernel_programs)) {
+        for (const effect of answer) this.#launchedDescriptorsWithinKernelEntry(effect, entry);
+        // A launch ends its caller's wait, and can end others'.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      }
       entry.deferProtocolEffect(() => { perform(answer); return undefined; });
       return undefined;
     });
+  }
+
+  /** Keep what this host has for descriptors in step with a child the kernel
+   * launches: the child shares its parent's, and its program closes some. */
+  #launchedDescriptorsWithinKernelEntry({ kind, task: pid, a: parentPid }: ProgramRecord, entry: KernelWorkerEntryContext): void {
+    const { child, start } = PROGRAM_CONTROL.effects;
+    if (kind === child) this.inheritHostFdMirrors(parentPid, pid, entry);
+    if (kind !== start) return;
+    const wakes = this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(pid, entry);
+    const plan = this.#prepareExecFdMirrorPruneWithinKernelEntry(pid, wakes, entry);
+    if (plan === null) return;
+    entry.deferProtocolEffect(() => { this.#publishExecFdMirrorPrune(plan); return undefined; });
   }
 
   /** Reap one exited top-level process through the serialized kernel entry. */
