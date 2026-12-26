@@ -25845,6 +25845,9 @@ export class CentralizedKernelWorker {
   ): Promise<number> {
     const callback = this.callbacks.onSpawn;
     if (!callback) return -ENOSYS;
+    // The kernel answers nothing while the step that started this runs. Asking
+    // then would be refused, and each program would start a turn later.
+    await Promise.resolve();
     try {
       // The kernel names the child's group: its inherited exec memory group,
       // or its parent's group. This host reads no registration to choose one.
