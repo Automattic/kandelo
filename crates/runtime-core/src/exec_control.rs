@@ -832,8 +832,7 @@ pub(crate) mod tests {
             fn host_clock_gettime(c: u32) -> Result<(i64, i64), Errno>;
             fn host_ftruncate(h: i64, l: i64) -> Result<(), Errno>;
             fn host_fsync(h: i64) -> Result<(), Errno>;
-            fn host_fchmod(h: i64, m: u32) -> Result<(), Errno>;
-            fn host_fchown(h: i64, u: u32, g: u32) -> Result<(), Errno>;
+            fn host_fchmod(h: i64, m: u32) -> Result<bool, Errno>;
             fn host_set_alarm(s: u32) -> Result<(), Errno>;
             fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
             fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;

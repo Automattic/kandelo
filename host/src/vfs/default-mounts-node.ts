@@ -86,15 +86,12 @@ async function resolveValidatedForNode(
     } else {
       const hostDir = join(sessionDir, m.path);
       const backend = new HostFileSystem(hostDir);
-      if (m.mode !== undefined) backend.chmod("/", m.mode);
-      if (m.uid !== undefined || m.gid !== undefined) {
-        backend.chown("/", m.uid ?? 0, m.gid ?? 0);
-      }
       out.push({
         mountPoint: m.path,
         backend,
         readonly: m.readonly,
         nosuid: m.nosuid,
+        rootAttributes: { mode: m.mode ?? 0o755, uid: m.uid ?? 0, gid: m.gid ?? 0 },
       });
     }
   }

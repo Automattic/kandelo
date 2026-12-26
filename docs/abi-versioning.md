@@ -4814,3 +4814,14 @@ it wrote. `host_openat` gets `O_CREAT` only together with `O_EXCL`, and never
 still writes where it is told.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 104
+
+The kernel keeps the mode, owner and times guests give host files.
+`host_fchown` and `host_fchownat` are gone. `host_fchmod` and `host_fchmodat`
+return 0 when the file's native change time is now that of the change and 1
+when it is not. `host_utimensat` always gets two explicit times.
+`kernel_set_mount_root_attributes(handle, mode, uid, gid)` sets what guests see
+on a mounted directory itself.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
