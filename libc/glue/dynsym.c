@@ -144,6 +144,30 @@ int __kandelo_loader_find_symbol(const unsigned char *base, size_t size, const c
     return 0;
 }
 
+const char *__kandelo_loader_find_address(const unsigned char *base, size_t size, uint32_t kind,
+                                          uintptr_t address, uintptr_t *symbol)
+{
+    if (!size) {
+        base = __start_kandelo_dynsym;
+        size = (uintptr_t)__stop_kandelo_dynsym - (uintptr_t)__start_kandelo_dynsym;
+    }
+    struct dynsym_header header;
+    size_t string_start = read_header(base, size, &header);
+    const char *found = 0;
+    for (size_t i = 0; string_start && i < header.count; ++i) {
+        struct dynsym_entry entry;
+        memcpy(&entry, base + sizeof(header) + i * sizeof(entry), sizeof(entry));
+        if ((entry.kind & ~ROW_LIBC) != kind || entry.value > address ||
+            (kind == 1 && entry.value != address) || (found && entry.value <= *symbol) ||
+            entry.name < string_start || entry.name >= size ||
+            !memchr(base + entry.name, 0, size - entry.name))
+            continue;
+        found = (const char *)base + entry.name;
+        *symbol = entry.value;
+    }
+    return found;
+}
+
 static int find_executable_row(const char *name, uintptr_t *address, uint32_t *kind,
                                const char **definition)
 {
