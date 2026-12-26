@@ -153,7 +153,7 @@ wait for a Worker's fence, and whether its memory counts as exactly released.
 A host reports facts through `ProgramDriver` (`host/src/program-driver.ts`)
 and performs the effects it gets back. Do not end a Worker, release a lease or
 detach a process beside it. What one engine does differently belongs in that
-host's `ProgramDriverHost` record. When you change a rule, extend the test
+host's `ProgramPlatform` record (`host/src/program-runtime.ts`). When you change a rule, extend the test
 that runs the machine through every order of events (`tests.rs` there).
 
 If a deferred Worker factory throws before returning its backing handle,
@@ -182,6 +182,8 @@ concurrent launches with a requested working directory on both hosts.
 | Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` |
 | Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
 | Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
+| Starting programs | shared `host/src/program-launcher.ts` | shared `host/src/program-launcher.ts` |
+| What an entry runs programs with | shared `host/src/program-runtime.ts` | shared `host/src/program-runtime.ts` |
 | Ending programs | shared `host/src/program-driver.ts` | shared `host/src/program-driver.ts` |
 | Events of a program's main Worker | shared `host/src/program-worker-events.ts` | shared `host/src/program-worker-events.ts` |
 | Launching and ending pthread Workers | shared `host/src/thread-workers.ts` | shared `host/src/thread-workers.ts` |

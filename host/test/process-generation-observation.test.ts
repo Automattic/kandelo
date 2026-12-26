@@ -1,10 +1,9 @@
-import { DeferredWorkerHandle } from "../src/deferred-worker-handle";
 import { describe, expect, it, vi } from "vitest";
 import { deliverProcessGenerationEvent, ProcessGenerationObservations, type ProcessGenerationEventData as ProcessGenerationEvent } from "../src/process-generation-observation";
 import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { programWorkerEvents } from "../src/program-worker-events";
 import { MockWorkerHandle } from "../src/worker-adapter";
-import { createWorkerQuiescence, runWithProcessWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence } from "../src/worker-quiescence";
+import { createWorkerQuiescence, runWithProcessWorkerQuiescence } from "../src/worker-quiescence";
 
 function setup() {
   const owner = new ForkExternrefProcessOwner();
@@ -156,7 +155,6 @@ describe("real process generation observation", () => {
 });
 
 import { readFileSync } from "node:fs";
-import ts from "typescript";
 
 function mainListener(process: object, worker: MockWorkerHandle, observations: ProcessGenerationObservations): void {
   programWorkerEvents<any>({
@@ -191,59 +189,10 @@ it("the main listener records the exact worker's terminal message", () => {
   expect(retired(r.events)[0]).toMatchObject({ executionId: 2, mainFence: "acknowledged" });
 });
 
-for (const host of ["node", "browser"] as const) {
-  it(`${host} all real admissions and retirement funnels use the shared observer`, () => {
-    const source = readFileSync(new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url), "utf8");
-    // One normal registration operation stays inside the authenticating wrapper;
-    // all root/vfork/fork/exec/posix_spawn ProcessInfo registrations use it,
-    // as does the exec that takes a memory-group member back to an ordinary
-    // image.
-    expect(source.match(/processes\.set\(/g)).toHaveLength(1);
-    expect(source.match(/registerObservedProcess\(/g)).toHaveLength(7);
-    expect(source).toContain("externrefProcessOwner.generationId(info.externrefGeneration)");
-    // Exits and retirements are observed once, by the shared driver.
-    expect(source).toContain("observations: generationObservations,");
-    expect(source).not.toMatch(/generationObservations\.(?:exited|retired)\(/);
-  });
-}
-
-for (const peer of ["node", "browser"] as const) {
-  it(`${peer} actual registration is silent without the normal init subscription`, () => {
-    const source = ts.createSourceFile("entry.ts", readFileSync(new URL(`../src/${peer}-kernel-worker-entry.ts`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-    const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === "registerObservedProcess");
-    expect(declaration).toBeDefined();
-    const code = ts.transpileModule(declaration!.getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const build = new Function("processes", "observeProcessGenerations", "externrefProcessOwner", "generationObservations", "prepareProcessWorkerAbsence", "programs", `${code}\nreturn registerObservedProcess;`);
-    for (const enabled of [false, true]) {
-      const owner = new ForkExternrefProcessOwner(), token = owner.startGeneration(41);
-      const authenticate = vi.spyOn(owner, "generationId");
-      const emitted = vi.fn(), observations = new ProcessGenerationObservations(emitted);
-      if (enabled) observations.enable();
-      const info = { externrefGeneration: token,
-        worker: new DeferredWorkerHandle(() => {throw Error("sealed main must never start");}),
-        workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence() }, current = new Map();
-      // Registration ends a fork/spawn child's unlaunched state.
-      const programs = { launched: vi.fn() };
-      const register = build(current, enabled, owner, observations, prepareProcessWorkerAbsence, programs);
-      register(41, info);
-      expect(current.get(41)).toBe(info);
-      expect(programs.launched).toHaveBeenCalledExactlyOnceWith(41);
-      expect(sealProcessWorkerAbsence(info)).toBe(true);
-      expect(info.workerQuiescence.settled).toBe(false);
-      expect(authenticate).toHaveBeenCalledTimes(enabled ? 1 : 0);
-      expect(emitted).toHaveBeenCalledTimes(enabled ? 1 : 0);
-      if (enabled) expect(emitted).toHaveBeenCalledWith({ kind: "admitted", pid: 41, executionId: token.id });
-    }
-    expect(source.text).toContain("observeProcessGenerations = msg.observeProcessGenerations === true");
-    expect(source.text).toContain("if (observeProcessGenerations) generationObservations.enable()");
-    const host = readFileSync(new URL(`../src/${peer}-kernel-host.ts`, import.meta.url), "utf8");
-    expect(host).toContain('observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function"');
-  });
-}
-
+it.each(["node", "browser"])("the %s host subscribes only for an embedder that listens", (peer) => {
+  const host = readFileSync(new URL(`../src/${peer}-kernel-host.ts`, import.meta.url), "utf8");
+  expect(host).toContain('observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function"');
+});
 
 it("records sealed absence separately, without counting unknown, duplicate or late ACKs", async () => {
   const r = setup(), absent = {}, acknowledged = {}, unknown = {};

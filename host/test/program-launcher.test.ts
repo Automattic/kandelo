@@ -1,0 +1,255 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PreparedExecLaunchPlan } from "../src/exec-target";
+import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
+import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
+import { MockWorkerHandle } from "../src/worker-adapter";
+import { CHILD, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+const spawned = { type: "proc_event", kind: "spawn", pid: CHILD, ppid: PARENT };
+
+describe.each(["spawn", "fork"] as const)("the child of a %s", (kind) => {
+  it("runs once its memory is there and the kernel lets it", async () => {
+    const h = await programRuntimeFixture();
+    const launch = h[kind]();
+    await h.startAsked;
+    if (kind === "fork") h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
+    await launch;
+    expect(h.log.filter((line) => !line.startsWith("inherit") && !line.startsWith("lives?")))
+      .toEqual([`register ${CHILD}`, `start? ${CHILD}`, "worker"]);
+    expect(h.log.indexOf(`lives? ${CHILD}`)).toBeLessThan(h.log.indexOf(`register ${CHILD}`));
+    expect(h.messages).toEqual([spawned]);
+    expect(h.child!.memory).not.toBe(h.parent.memory);
+    expect(h.workers[0].init).toMatchObject({ pid: CHILD, memory: h.child!.memory });
+    expect(h.workers[0].init).not.toHaveProperty("ppid");
+  });
+
+  it("is not started when it ended while its memory was made, and its end is published", async () => {
+    const h = await programRuntimeFixture();
+    h.answers.lives = false;
+    const launch = h[kind]();
+    // The kernel reports the exit of a child that no image runs as yet.
+    h.callbacks.onExit!(CHILD, 137);
+    await launch;
+    expect(h.exits).toEqual([[CHILD, 137]]);
+    expect(h.workers).toEqual([]);
+    expect(h.child).toBeUndefined();
+    expect(h.memories.live.memories).toBe(1);
+  });
+
+  it("ends once, by the driver, when it ended before its Worker started", async () => {
+    const h = await programRuntimeFixture();
+    h.answers.start = "dead";
+    h.answers.exitSignal = 9;
+    await h[kind]();
+    expect(h.exits).toEqual([[CHILD, 137]]);
+    expect(h.workers).toEqual([]);
+    expect(h.child).toBeUndefined();
+    expect(h.memories.live.memories).toBe(1);
+  });
+
+  it("is taken back when another image took its pid", async () => {
+    const h = await programRuntimeFixture();
+    h.answers.start = "stale";
+    await expect(h[kind]()).rejects.toThrow("changed generation");
+    expect(h.memories.live.memories).toBe(1);
+    expect(h.exits).toEqual([]);
+    // Nothing of it is in the way of another child.
+    await expect(h[kind]()).rejects.toThrow("changed generation");
+  });
+
+  it("belongs to no job and is not announced once the machine shuts down", async () => {
+    const h = await programRuntimeFixture();
+    const inherit = vi.spyOn(h.runtime.jobs, "inherit");
+    void h.runtime.creators.closeAndWait();
+    await expect(h[kind]()).rejects.toThrow("is being destroyed");
+    if (kind === "fork") expect(inherit).not.toHaveBeenCalled();
+    expect(h.messages).toEqual([]);
+    expect(h.workers).toEqual([]);
+  });
+});
+
+describe("fork", () => {
+  it("returns to the parent only when the child stands where it forked", async () => {
+    const h = await programRuntimeFixture();
+    let returned = false;
+    const launch = h.fork().then((channels) => { returned = true; return channels; });
+    await h.startAsked;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(returned).toBe(false);
+    h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
+    expect(await launch).toEqual([h.child!.channelOffset]);
+  });
+
+  it("does not copy a memory that the parent no longer runs in", async () => {
+    const h = await programRuntimeFixture();
+    vi.spyOn(h.memories, "forkClone").mockImplementation(async (_memory, _width, _pages, check) => {
+      // Another thread's exec, while the fork waited for room.
+      h.runtime.images.set(PARENT, { ...h.parent });
+      check!();
+      throw new Error("copied");
+    });
+    await expect(h.fork()).rejects.toThrow("replaced its image while it forked");
+    expect(h.workers).toEqual([]);
+  });
+
+  it("fails as a whole when the engine refuses the Worker", async () => {
+    let refuse = false;
+    const h = await programRuntimeFixture({ worker: () => {
+      if (refuse) throw new Error("out of memory");
+      return new MockWorkerHandle();
+    } });
+    refuse = true;
+    await expect(h.fork()).rejects.toThrow("Worker could not start: out of memory");
+    expect(h.log).not.toContain(`kernel ends ${CHILD}`);
+    expect(h.child).toBeUndefined();
+  });
+
+  it("is over, with no child to return, when the child ends before it stands there", async () => {
+    const h = await programRuntimeFixture();
+    const launch = h.fork();
+    await h.startAsked;
+    h.quiesce(h.child!);
+    void h.runtime.programs.exited(CHILD, 137);
+    expect(await launch).toEqual([]);
+    expect(h.exits).toEqual([[CHILD, 137]]);
+    expect(h.memories.live.memories).toBe(1);
+  });
+
+  it("gives the child its own authority over host values, and takes it back", async () => {
+    const release = vi.spyOn(ForkExternrefProcessOwner.prototype, "releaseGeneration");
+    const h = await programRuntimeFixture();
+    h.answers.start = "stale";
+    await expect(h.fork()).rejects.toThrow();
+    const { generation } = h.forkExternrefs.mock.results[0].value;
+    expect(generation).not.toBe(h.parent.externrefGeneration);
+    expect(release).toHaveBeenCalledWith(generation);
+    expect(release).not.toHaveBeenCalledWith(h.parent.externrefGeneration);
+  });
+});
+
+describe("a memory that cannot be made", () => {
+  it.each(["a shutdown", "the same words from elsewhere", "the engine", "nothing"])("because of %s", async (cause) => {
+    const h = await programRuntimeFixture();
+    const { creators } = h.runtime;
+    const closed = new ProcessMemoryCreatorGate();
+    await closed.closeAndWait();
+    const cancellation = closed.closedAdmissionCancellation("pending memory construction");
+    const error = cause === "a shutdown" ? cancellation
+      : cause === "nothing" ? undefined
+        : new Error(cause === "the engine" ? "out of memory" : cancellation.message);
+    vi.spyOn(h.memories, "fresh").mockRejectedValue(error);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(h.spawn()).rejects.toBe(error);
+    if (cause === "a shutdown") return expect(log).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0][0]).toBe("[kernel-worker] process memory allocation failed");
+    expect(JSON.parse(log.mock.calls[0][1])).toMatchObject({
+      operation: "posix_spawn", pid: CHILD, programs: [{ pid: PARENT, currentPages: 4, maximumPages: 4 }],
+    });
+    creators.assertOpen("another program");
+  });
+});
+
+describe("vfork", () => {
+  it("keeps the parent waiting until the child ended, and gives the slot back", async () => {
+    const h = await programRuntimeFixture();
+    let returned = false;
+    const launch = h.vfork().then(() => { returned = true; });
+    await h.startAsked;
+    h.mock.simulateMessage({ type: "fork_replay_ready", pid: CHILD });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const child = h.child!;
+    expect(child.memory).toBe(h.parent.memory);
+    expect(returned).toBe(false);
+    h.quiesce(child);
+    await h.runtime.programs.exited(CHILD, 0);
+    await launch;
+    expect(h.log).toContain("slot 1 back");
+    expect(h.runtime.images.get(PARENT)).toBe(h.parent);
+  });
+});
+
+describe("exec", () => {
+  const plan = async (h: Awaited<ReturnType<typeof programRuntimeFixture>>) => await h.exec() as PreparedExecLaunchPlan;
+
+  it("replaces the image after the kernel committed it", async () => {
+    const h = await programRuntimeFixture();
+    const replace = vi.spyOn(ForkExternrefProcessOwner.prototype, "replaceGeneration");
+    const { startAfterCommit } = await plan(h);
+    expect(h.log).toEqual([`active? ${PARENT}`, `publish ${PARENT}`]);
+    expect(replace).not.toHaveBeenCalled();
+    h.log.length = 0;
+    const started = startAfterCommit();
+    // On the commit's own turn: nothing of the old image may be heard first.
+    expect(h.log.slice(0, 2)).toEqual([`transition ${PARENT}`, `retire ${PARENT}`]);
+    expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
+    h.quiesce(h.parent);
+    expect(await started).toBe(0);
+    const next = h.runtime.images.get(PARENT)!;
+    expect(next).not.toBe(h.parent);
+    expect(next.externrefGeneration).toBe(replace.mock.results[0].value);
+    expect(h.log.slice(2, 6)).toEqual(
+      [`register ${PARENT}`, `start? ${PARENT}`, "worker", `handed over ${PARENT}`]);
+    expect(h.messages.at(-1)).toEqual({ type: "proc_event", kind: "exec", pid: PARENT });
+    expect(h.memories.live.memories).toBe(1);
+  });
+
+  it("leaves the old image alone when the kernel does not commit", async () => {
+    const h = await programRuntimeFixture();
+    const { onCommitFailure, startAfterCommit } = await plan(h);
+    expect(h.memories.live.memories).toBe(2);
+    await onCommitFailure(-7);
+    expect(h.memories.live.memories).toBe(1);
+    expect(h.runtime.images.get(PARENT)).toBe(h.parent);
+    await expect(startAfterCommit()).rejects.toThrow("already consumed");
+  });
+
+  it.each([["ended", { lives: false }], ["execs on another thread", { handoff: true }]])(
+    "is refused when the process %s meanwhile", async (_name, answer) => {
+      const h = await programRuntimeFixture();
+      Object.assign(h.answers, answer);
+      expect(await h.exec()).toBe(-3);
+      expect(h.memories.live.memories).toBe(1);
+      expect(h.log).not.toContain(`publish ${PARENT}`);
+    });
+
+  it("starts nothing when a signal ended the process with the commit", async () => {
+    const h = await programRuntimeFixture();
+    const { startAfterCommit } = await plan(h);
+    h.answers.exitSignal = 15;
+    const started = startAfterCommit();
+    h.quiesce(h.parent);
+    expect(await started).toBe(0);
+    expect(h.exits).toEqual([[PARENT, 143]]);
+    expect(h.workers).toEqual([]);
+    expect(h.memories.live.memories).toBe(0);
+  });
+
+  it("ends the process when the new image cannot be started", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await programRuntimeFixture();
+    const { startAfterCommit } = await plan(h);
+    h.answers.start = "stale";
+    const started = startAfterCommit();
+    h.quiesce(h.parent);
+    expect(await started).toBe(0);
+    await vi.waitFor(() => expect(h.exits).toEqual([[PARENT, 139]]));
+    expect(h.workers).toEqual([]);
+    expect(h.messages).toContainEqual(expect.objectContaining({
+      type: "host_diagnostic", pid: PARENT, source: "exec post-commit transition",
+    }));
+  });
+});
+
+it("reports starts and ends of images only when asked to", async () => {
+  for (const observed of [false, true]) {
+    const h = await programRuntimeFixture();
+    if (observed) h.runtime.observe();
+    await h.spawn();
+    expect(h.messages.filter(({ type }) => type === "process_generation_event")).toEqual(observed
+      ? [{ type: "process_generation_event", event: { kind: "admitted", pid: CHILD, executionId: h.child!.externrefGeneration.id } }]
+      : []);
+  }
+});

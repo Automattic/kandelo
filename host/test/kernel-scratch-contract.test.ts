@@ -1530,14 +1530,20 @@ const auditAllowances: AuditAllowance[] = [
   ...nodeNativeSourceMemoryAllowances,
   // In-thread kernel: direct syscalls in process Workers (direct-entry kernels).
   {
-    key: "host/src/browser-kernel-worker-entry.ts::handleExec.startAfterCommit::kernel-memory-escape::Object.defineProperty( initialPostFailureData, \"__kandeloTestInitialPostFailure\", { enumerable: true, get: () => { throw new Error(\"injected exec Worker construction failure\"); }, }, )",
+    key: "host/src/program-launcher.ts::ProgramLauncher.#prepare::kernel-memory-escape::host.createWorker(this.#withStartFault(kind, init))",
     disposition: "kernel-control",
-    why: "A test-only copy of the exec start data that throws on structured clone, to inject a Worker construction failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
+    why: "Launches a process Worker. Its init carries the DirectKernelAttachment, with the shared kernel Memory for the Worker's own kernel instance, when direct syscalls are enabled. The guest program receives the syscall trampoline, never the Memory.",
   },
   {
-    key: "host/src/browser-kernel-worker-entry.ts::handlePosixSpawn::kernel-memory-escape::Object.defineProperty(refusedInitData, \"__kandeloTestInitialPostFailure\", { enumerable: true, get: () => { throw new Error(\"injected posix_spawn Worker start failure\"); }, })",
+    key: "host/src/program-launcher.ts::ProgramLauncher.#withStartFault::kernel-memory-return::init",
     disposition: "kernel-control",
-    why: "A test-only copy of the posix_spawn start data that throws on structured clone, to inject a Worker start failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
+    count: 2,
+    why: "Returns the init of a process Worker to #prepare unchanged when no test asked for its start to fail.",
+  },
+  {
+    key: "host/src/program-launcher.ts::ProgramLauncher.#withStartFault::kernel-memory-escape::Object.defineProperty({ ...init }, \"__kandeloTestStartFault\", { enumerable: true, get() { throw new Error(message); }, })",
+    disposition: "kernel-control",
+    why: "A test-only copy of the start data that throws on structured clone, to inject a Worker start failure. It carries the same DirectKernelAttachment as the real start data and never reaches a Worker, because its clone fails.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::attachDirectKernel::wasm-instance-authority::new WebAssembly.Instance(trampoline(), { h: { first } })",
@@ -2046,11 +2052,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.#sendPreparation::kernel-memory-escape::this.#port.postMessage({ type: \"prepare\", preparation })",
     disposition: "kernel-control",
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
-  },
-  {
-    key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.createWorker::kernel-memory-escape::channel.port1.postMessage(workerData)",
-    disposition: "kernel-control",
-    why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It posts a process or thread init, which may carry the in-thread kernel's shared Memory, by structured clone on the Worker's own channel from the kernel Worker; the supervisor only hands the channel's other end to the Worker (KernelPortMessage), so the init reaches the Worker as it did when the kernel Worker owned it (worker-entry.ts, worker-entry-browser.ts) and the supervisor never receives it. The guest program receives the syscall trampoline, never the Memory.",
   },
   {
     key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",

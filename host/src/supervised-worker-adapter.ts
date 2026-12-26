@@ -52,7 +52,6 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
   #nextId = 0;
   #preparation: (() => DirectKernelPreparation | undefined) | undefined;
   #preparedKernelId: number | undefined;
-  #injectedVforkStartFailure = false;
   #disposal: Promise<void> | undefined;
   #disposed: (() => void) | undefined;
 
@@ -76,18 +75,6 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
   }
 
   createWorker(workerData: unknown): WorkerHandle {
-    // Test-only fault boundary at the adapter the kernel Worker calls: the
-    // one-shot throw occurs exactly where Worker creation can fail
-    // synchronously after vfork has crossed child_may_access_memory.
-    if (
-      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-        ?.KANDELO_TEST_VFORK_WORKER_START_FAILURE === "once"
-      && !this.#injectedVforkStartFailure
-      && (workerData as { forkMode?: unknown } | null)?.forkMode === 1
-    ) {
-      this.#injectedVforkStartFailure = true;
-      throw new Error("injected vfork Worker constructor failure");
-    }
     this.#sendPreparation();
     const id = ++this.#nextId;
     const direct = supervisedDirect(workerData);

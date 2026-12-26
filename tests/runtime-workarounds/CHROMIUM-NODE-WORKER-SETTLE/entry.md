@@ -12,8 +12,8 @@ caused the trap.
 ## Workaround and its cost
 
 Commit `538caa863b5` added a two-second browser delay after Node guest
-Worker termination. This delay also held subsequent browser process launches
-in the teardown queue. The fallback applies when main or thread retirement
+Worker termination. Until the delay is over no other program starts
+(`startDelay` in the browser's kernel Worker). The fallback applies when main or thread retirement
 is unproven. Exact retirement releases the delay. The independent memory
 ownership proof still governs retirement of every process backing.
 

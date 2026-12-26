@@ -1,11 +1,8 @@
 import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
-import { createFreshProcessMemory } from "../src/process-memories";
 import { grantedMemories } from "./support/granted-memories";
 import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 
 class AllocationWorker {
   static instances: AllocationWorker[] = [];
@@ -330,56 +327,5 @@ describe("browser process memory allocation realm", () => {
     await expect(factory.allocate(request)).rejects.toThrow(/cannot clone request/);
     expect(AllocationWorker.instances[0].terminate).toHaveBeenCalledOnce();
     factory.dispose();
-  });
-});
-
-// Exercise the production allocation catch without starting a whole kernel
-// realm. Only the allocator rejection and diagnostic context are supplied;
-// cancellation identity comes from the real closed creator gate.
-function rejectedAllocation(error: unknown): () => Promise<unknown> {
-  const path = new URL("../src/browser-kernel-worker-entry.ts", import.meta.url);
-  const source = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "allocateProgramMemory");
-  if (!declaration) throw new Error("missing production process allocation function");
-  const code = ts.transpileModule(declaration.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  }).outputText;
-  const layout = { ptrWidth: 4 as const, initialPages: 1, maximumPages: 4, channelOffset: 0 };
-  const invoke = new Function("processMemories", "createFreshProcessMemory",
-    "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
-    code + "\nreturn allocateProgramMemory;")(
-      { fresh: () => Promise.reject(error) }, createFreshProcessMemory,
-      () => ({ operation: "controlled allocation" }), isProcessMemoryCreatorAdmissionClosed,
-      (reason: unknown) => reason instanceof Error ? reason.message : String(reason),
-    );
-  return () => invoke(100, layout, { operation: "spawn" });
-}
-
-describe("browser process allocation diagnostics", () => {
-  it("does not report a privately canceled allocation as a construction failure", async () => {
-    const gate = new ProcessMemoryCreatorGate();
-    await gate.closeAndWait();
-    const cancellation = gate.closedAdmissionCancellation("pending memory construction");
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(rejectedAllocation(cancellation)()).rejects.toBe(cancellation);
-    expect(log).not.toHaveBeenCalled();
-  });
-
-  it.each(["genuine failure", "copied cancellation text", "undefined rejection"])("retains %s diagnostics after admission closes", async kind => {
-    const gate = new ProcessMemoryCreatorGate();
-    await gate.closeAndWait();
-    const cancellation = gate.closedAdmissionCancellation("pending memory construction");
-    const error = kind === "undefined rejection" ? undefined
-      : new Error(kind === "copied cancellation text" ? cancellation.message : "constructor refused storage");
-    expect(isProcessMemoryCreatorAdmissionClosed(error)).toBe(false);
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(rejectedAllocation(error)()).rejects.toBe(error);
-    expect(log).toHaveBeenCalledOnce();
-    expect(log.mock.calls[0][0]).toBe("[kernel-worker] process memory allocation failed");
-    expect(JSON.parse(log.mock.calls[0][1] as string)).toEqual({
-      operation: "controlled allocation",
-      error: error instanceof Error ? error.message : String(error),
-    });
   });
 });

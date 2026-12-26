@@ -2358,9 +2358,8 @@ caller now take.
    Any prepare, read, policy, compile, or commit failure cancels the exact
    target and removes the pending child and its host mirrors without replaying
    file actions or mutating the parent.
-6. Only after exact commit does the host's `onSpawn` callback (Node:
-   `host/src/node-kernel-worker-entry.ts::handlePosixSpawn`; Browser:
-   `host/src/browser-kernel-worker-entry.ts::handlePosixSpawn`)
+6. Only after exact commit does the host's `onSpawn` callback
+   (`ProgramLauncher.spawn` in `host/src/program-launcher.ts`, on both hosts)
    receive the target-derived bytes and module and instantiate a fresh Worker
    for the child. Until that callback succeeds, the kernel marks the child as
    an unpublished spawn transaction: it remains signalable and retains real
