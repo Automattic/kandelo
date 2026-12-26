@@ -13,11 +13,14 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 bash "$REPO_ROOT/scripts/build-musl.sh" --arch wasm32posix --shared-objects "$WORK_DIR"
 cd "$WORK_DIR"
 
-# What only the program can have: its start and exit, the loader, fork, and the
-# records that belong to a thread or to the process.
+# What only the program can have: its start and exit, the loader, fork and its
+# callers, and the records that belong to a thread or to the process. klogctl()
+# needs a host interface that the program has to import. Files are named one by
+# one, so that a new one is not left out unnoticed.
 exclude='
 env/__init_tls env/__libc_start_main env/__main_void env/__main_void_adapter env/__wasm_tp
-exit/exit ldso/* ldso/wasm32posix/* linux/clone linux/klogctl process/_Fork process/vfork process/wasm32posix/fork
+exit/exit ldso/__dlsym ldso/dlclose ldso/dlerror ldso/dlinfo ldso/dlopen
+ldso/dlsym ldso/tlsdesc linux/clone linux/klogctl process/_Fork process/vfork process/wasm32posix/fork
 process/wasm32posix/post_fork_child signal/wasm32posix/stack_bounds
 signal/wasm32posix/stack_overflow thread/wasm32posix/__set_thread_area
 thread/wasm32posix/__wasm_thread_init thread/wasm32posix/clone thread/wasm32posix/kandelo_psync

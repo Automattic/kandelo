@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <locale.h>
 #include <regex.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@ static void *thread(void *argument)
 #endif
 
 static int compare(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int count(struct dl_phdr_info *info, size_t size, void *data) { return ++*(int *)data, 0; }
 static void at_exit(void) { puts("atexit"); }
 
 int run(void)
@@ -30,6 +32,10 @@ int run(void)
     void *program = dlopen(0, RTLD_NOW);
     if (!program || !dlsym(program, "getenv") || dlclose(program)) return 5;
     if (dlopen("/nonexistent.so", RTLD_NOW) || !dlerror()) return 6;
+    Dl_info info;
+    int objects = 0;
+    if (!dladdr((void *)run, &info) || strncmp(info.dli_fname, "/usr/bin/host", 13)) return 7;
+    if (dl_iterate_phdr(count, &objects) || !objects) return 8;
 
     int numbers[] = {3, 1, 2};
     qsort(numbers, 3, sizeof *numbers, compare);
