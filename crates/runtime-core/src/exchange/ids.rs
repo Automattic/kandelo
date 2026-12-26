@@ -1,7 +1,7 @@
 //! Exchange item IDs: kernel-issued UUIDs that can be validated without
 //! storing anything per ID.
 //!
-//! Every exchange item (a batch, an entry inside a batch, a published output)
+//! Every exchange item (a batch, an entry inside a batch, an output)
 //! carries one, as the read-only xattr `user.kandelo.id`. The layout is custom,
 //! so the version is 8 (RFC 9562 §5.8). Fields are big-endian, so sorting the
 //! canonical text form sorts by issue order:

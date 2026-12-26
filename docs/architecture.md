@@ -6588,8 +6588,10 @@ to do with. It is independent of drag and drop; the design is
   without a host output listener, `EBUSY` while anything has the file open or
   mapped, `EEXIST` for a name already in `outbox/`, `ENOSPC` beyond 64
   outputs (or beyond 8 unfinished streams), and `EPERM` for directories and
-  symlinks. A published output is frozen (`EPERM` on any change) and gets its
-  own `user.kandelo.id`; its `user.kandelo.derived_from` lists the input IDs
+  symlinks. A published output is frozen (`EPERM` on any change). Its
+  `user.kandelo.id` can be read from the staged file already, and a publisher
+  that wants it reads it there: once published, the host may take and remove
+  the output at any time. Its `user.kandelo.derived_from` lists the input IDs
   it came from. Unlinking it withdraws it.
 - **Streamed outputs.** A FIFO published from a session is read by the host
   once, as it is written. Its writer opens it only after publishing; the
