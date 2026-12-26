@@ -683,8 +683,9 @@ mode switch.
 
 - The resume map is the largest on-demand overhead after code; see
   [Size and memory](#size-and-memory) for its composition and the plan.
-- Each generated module repeats the program's whole type section; trim it
-  to the types the continuations use if compile time shows it.
+- A generated module repeated the program's whole type section, most of a
+  typical module's bytes and compile time. Since 2026-12-25 it declares only
+  the types its continuations use.
 - Per-call `try_table` landings are new; their steady-state cost must be
   measured against today's single function-wide handler (expected zero-cost
   on all engines, not yet measured).

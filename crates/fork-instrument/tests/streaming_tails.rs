@@ -125,6 +125,7 @@ fn artifact(wide: bool) -> Vec<u8> {
                     boundary: None,
                     on_demand: false,
                     in_place_type: None,
+                    capture_end: None,
                 },
             );
             plans.insert(function, plan);

@@ -283,8 +283,12 @@ pub struct ActivationEmission {
     /// Emit no replay code: the activation is resumed by generated code that
     /// reads the returned [`ActivationResumeRecord`].
     pub on_demand: bool,
-    /// On demand: the type `() -> results` the frame calls its in-place
-    /// resume entry through when frame storage runs out at it.
+    /// On demand: the `() -> results` helper that leaves a saved activation
+    /// (`ActivationSupportCatalog::capture_end`). A sink has none, nor does a
+    /// program that cannot fork.
+    pub capture_end: Option<u32>,
+    /// An on-demand sink: the type `() -> results` it calls its in-place
+    /// resume entry through.
     pub in_place_type: Option<u32>,
 }
 
@@ -340,7 +344,8 @@ pub struct ActivationResumeRecord {
 /// Modern/legacy control types and tail routes must be bound before emission.
 /// Legacy arms lower around their existing source continuation sequences.
 ///
-/// The dispatcher sits inside seven labels, outside-to-inside:
+/// On-demand output has its own, smaller wrapper ([`emit_on_demand`]). In
+/// replay output the dispatcher sits inside seven labels, outside-to-inside:
 /// `normal_exit -> escaping_exception -> outer_try -> restart_loop ->
 /// postamble -> private_catch -> private_try`. Source returns cross all seven
 /// to the typed normal exit, where scratch storage is released. The private
@@ -417,8 +422,10 @@ where
         );
         // Only a fork capture can run out of storage or end at a sink.
         let forks = runtime.combined.is_none_or(|combined| combined.forks);
+        let sink = emission.boundary.is_some();
         ensure!(
-            emission.in_place_type.is_some()
+            emission.in_place_type.is_some() == sink
+                && emission.capture_end.is_some() == (forks && !sink)
                 && runtime.resume_in_place.is_some() == forks
                 && runtime.in_place_global.is_some() == forks,
             "on-demand activations need the in-place resume entities"
@@ -428,37 +435,32 @@ where
             "on-demand resume does not support legacy exception handling on the fork path; use --resume=replay"
         );
     }
-    let mut output = layout.new_function();
     if emission.on_demand {
-        // Generated resume code restores the frame; normal entry only
-        // reserves scratch.
-        if layout.scratch.is_some() {
-            layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
-        }
-    } else {
-        output.instruction(&Instruction::GlobalGet(runtime.state_global));
-        output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
-        output.instruction(&Instruction::I32GeU);
-        output.instruction(&Instruction::If(BlockType::Empty));
-        // Replay restores the scratch base saved at capture and leaves the stack
-        // pointer at its restored fork-time value; only a normal entry reserves.
-        restore_scalars(plan, emission, &mut output, limits.output_bytes)?;
-        if let Some(io) = &plan.reference_io {
-            io.emit_restore(
-                &continuation.references,
-                layout,
-                plan.environment,
-                runtime,
-                &mut output,
-                limits.output_bytes,
-            )?;
-        }
-        if layout.scratch.is_some() {
-            output.instruction(&Instruction::Else);
-            layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
-        }
-        output.instruction(&Instruction::End);
+        return emit_on_demand(body, plan, emission, hooks, limits, record);
     }
+    let mut output = layout.new_function();
+    output.instruction(&Instruction::GlobalGet(runtime.state_global));
+    output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
+    output.instruction(&Instruction::I32GeU);
+    output.instruction(&Instruction::If(BlockType::Empty));
+    // Replay restores the scratch base saved at capture and leaves the stack
+    // pointer at its restored fork-time value; only a normal entry reserves.
+    restore_scalars(plan, emission, &mut output, limits.output_bytes)?;
+    if let Some(io) = &plan.reference_io {
+        io.emit_restore(
+            &continuation.references,
+            layout,
+            plan.environment,
+            runtime,
+            &mut output,
+            limits.output_bytes,
+        )?;
+    }
+    if layout.scratch.is_some() {
+        output.instruction(&Instruction::Else);
+        layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
+    }
+    output.instruction(&Instruction::End);
     output.instruction(&Instruction::Block(emission.result_block)); // common normal exit
     if layout.scratch.is_some() {
         output.instruction(&Instruction::Block(BlockType::Result(ValType::EXNREF)));
@@ -471,13 +473,7 @@ where
         output.instruction(&Instruction::Block(BlockType::Empty));
         output.instruction(&Instruction::Block(BlockType::Empty));
     }
-    // Live abort/boundary restart. An on-demand activation never restarts, but
-    // keeps the label so every depth below stays the same.
-    output.instruction(&if emission.on_demand {
-        Instruction::Block(BlockType::Empty)
-    } else {
-        Instruction::Loop(BlockType::Empty)
-    });
+    output.instruction(&Instruction::Loop(BlockType::Empty)); // live abort/boundary restart
     layout.emit_scratch_reseed(runtime.state_global, &mut output, limits.output_bytes)?;
     output.instruction(&Instruction::Block(BlockType::Empty)); // selected postamble
     output.instruction(&Instruction::Block(BlockType::Empty)); // private catch landing
@@ -509,7 +505,7 @@ where
         },
         limits,
         plan.split_loop,
-        record,
+        None,
     )?;
     output.instruction(&Instruction::Br(6)); // source fallthrough returns through cleanup
     output.instruction(&Instruction::End);
@@ -518,56 +514,12 @@ where
     emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
         layout.emit_scratch_reseed(runtime.state_global, output, limits.output_bytes)
     })?;
-    if let Some(selector) = plan.call_selector {
-        layout.emit_get(selector, &mut output, limits.output_bytes)?;
-    } else {
-        output.instruction(&Instruction::I32Const(0));
-    }
-    output.instruction(&ptr_const(plan.environment.pointer, i64::from(layout.size)));
-    output.instruction(&Instruction::Call(emission.frame_select));
+    select_frame(plan, emission, &mut output, limits.output_bytes)?;
     output.instruction(&Instruction::BrIf(0));
-    if emission.on_demand {
-        // On-demand frame storage keeps room for one more frame of any size
-        // and never refuses one; running out is signalled after the save
-        // below instead.
-        output.instruction(&Instruction::Unreachable);
-    } else {
-        output.instruction(&Instruction::Br(1));
-    }
+    output.instruction(&Instruction::Br(1));
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
-    if let (true, Some(ty), Some(resume_in_place)) = (
-        emission.on_demand,
-        emission.in_place_type,
-        runtime.resume_in_place,
-    ) {
-        // The capture ends at this frame when storage ran out here, or always
-        // at a sink, whose callers never unwind. Resume this frame and the
-        // frames below it in place, where the fork returns its result (the
-        // child's pid, or -ENOMEM when storage ran out), and return what this
-        // function returns. The host ends the capture and puts the entry in
-        // the in-place table; calling it from here keeps a JavaScript frame
-        // off the stack. Labels: restart 0, outer try 1, escaping exception
-        // 2, normal exit 3, plus the `if` outside a sink.
-        let sink = emission.boundary.is_some();
-        if !sink {
-            output.instruction(&Instruction::GlobalGet(runtime.in_place_global.unwrap()));
-            output.instruction(&Instruction::If(BlockType::Empty));
-        }
-        output.instruction(&Instruction::Call(resume_in_place));
-        output.instruction(&Instruction::I32Const(0));
-        output.instruction(&Instruction::CallIndirect {
-            type_index: ty,
-            table_index: runtime.resume_table,
-        });
-        output.instruction(&Instruction::Br(if sink { 3 } else { 4 }));
-        if !sink {
-            output.instruction(&Instruction::End);
-        }
-    }
-    if emission.on_demand && emission.boundary.is_some() {
-        // The sink returned above.
-    } else if let Some(boundary) = emission.boundary {
+    if let Some(boundary) = emission.boundary {
         if let Some(combined) = runtime.combined {
             // A sink boundary ends only a fork capture; a local capture
             // saves the frame like any other and continues. Analysis keeps
@@ -610,6 +562,173 @@ where
         "native activation exceeds output budget"
     );
     Ok(output)
+}
+
+/// The wrapper of an activation that generated code resumes. Nothing re-enters
+/// it, so it has only the labels the capture itself uses. Without scratch
+/// storage:
+///
+/// ```text
+/// block $captured
+///   try_table (results) (catch $unwind $captured)
+///     <source>
+///   end
+///   return
+/// end
+/// <save the frame and leave>
+/// ```
+///
+/// Source returns stay returns. With scratch storage every way out has to
+/// release it, so returns branch to an outer typed block instead, and
+/// `$escaping` catches what the function throws:
+///
+/// ```text
+/// <reserve>
+/// block $exit (results)
+///   block $escaping (exnref)
+///     try_table (catch_all_ref $escaping)
+///       <the code above, with `br $exit` for `return`>
+///     end
+///     unreachable
+///   end
+///   <release>
+///   throw_ref
+/// end
+/// <release>
+/// ```
+///
+/// A function without scratch does not catch what it does not handle: engines
+/// pay for each handler and each throw, and Firefox searches every handler in
+/// the module, in order, for each frame an exception reaches.
+///
+/// The resume generator copies this wrapper around the code after a saved call
+/// (`crates/fork-resume/src/peel.rs`) and needs nothing here but a try_table
+/// that catches the unwind outside the source.
+fn emit_on_demand<T: ContinuationHooks>(
+    body: &FunctionIr<'_>,
+    plan: &NativeActivationPlan,
+    emission: ActivationEmission,
+    hooks: &mut T,
+    limits: DispatchLimits,
+    record: Option<&mut crate::streaming::DispatchRecord>,
+) -> Result<Function>
+where
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
+    let layout = &plan.continuation.frame;
+    let runtime = emission.runtime;
+    let scratch = layout.scratch.is_some();
+    let mut output = layout.new_function();
+    if scratch {
+        layout.emit_scratch_reserve(&mut output, limits.output_bytes)?;
+        output.instruction(&Instruction::Block(emission.result_block));
+        output.instruction(&Instruction::Block(BlockType::Result(ValType::EXNREF)));
+        output.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            Cow::Owned(vec![Catch::AllRef { label: 0 }]),
+        ));
+    }
+    output.instruction(&Instruction::Block(BlockType::Empty));
+    output.instruction(&Instruction::TryTable(
+        emission.result_block,
+        Cow::Owned(vec![Catch::One {
+            tag: runtime.unwind_tag,
+            label: 0,
+        }]),
+    ));
+    emit_dispatch(
+        body,
+        &plan.continuation,
+        Some((&plan.legacy, runtime.unwind_tag)),
+        &mut CaptureHooks {
+            hooks,
+            selector: plan.call_selector,
+            tails: plan.tail_transfers.as_ref(),
+            catches: &plan.catches,
+            runtime,
+        },
+        &mut output,
+        DispatchEnvironment {
+            state_global: runtime.state_global,
+            call_index_global: runtime.call_index_global,
+            enclosing_blocks: if scratch { 5 } else { 2 },
+            function_exit_block: scratch.then_some(0),
+        },
+        limits,
+        plan.split_loop,
+        record,
+    )?;
+    output.instruction(&Instruction::End);
+    // Inside `$captured`: `$exit` is three labels out.
+    output.instruction(&if scratch {
+        Instruction::Br(3)
+    } else {
+        Instruction::Return
+    });
+    output.instruction(&Instruction::End);
+    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+        layout.emit_scratch_reseed(runtime.state_global, output, limits.output_bytes)
+    })?;
+    select_frame(plan, emission, &mut output, limits.output_bytes)?;
+    save_frame(plan, emission, &mut output, limits.output_bytes)?;
+    let returns = if let (Some(ty), Some(resume_in_place)) =
+        (emission.in_place_type, runtime.resume_in_place)
+    {
+        // A sink's callers never unwind, so its capture always ends here: see
+        // `FrozenActivationSupport::capture_end`, which does this for a frame
+        // at which storage ran out.
+        output.instruction(&Instruction::Call(resume_in_place));
+        output.instruction(&Instruction::I32Const(0));
+        output.instruction(&Instruction::CallIndirect {
+            type_index: ty,
+            table_index: runtime.resume_table,
+        });
+        true
+    } else if let Some(capture_end) = emission.capture_end {
+        output.instruction(&Instruction::Call(capture_end));
+        true
+    } else {
+        output.instruction(&Instruction::Throw(runtime.unwind_tag));
+        false
+    };
+    if scratch {
+        if returns {
+            output.instruction(&Instruction::Br(2)); // `$exit`
+        }
+        output.instruction(&Instruction::End);
+        output.instruction(&Instruction::Unreachable);
+        output.instruction(&Instruction::End);
+        emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+            layout.emit_scratch_release(output, limits.output_bytes)
+        })?;
+        output.instruction(&Instruction::ThrowRef);
+        output.instruction(&Instruction::End);
+        layout.emit_scratch_release(&mut output, limits.output_bytes)?;
+    }
+    output.instruction(&Instruction::End);
+    ensure!(
+        output.byte_len() <= limits.output_bytes,
+        "native activation exceeds output budget"
+    );
+    Ok(output)
+}
+
+/// Reserve storage for this activation's frame and record its call in it.
+fn select_frame(
+    plan: &NativeActivationPlan,
+    emission: ActivationEmission,
+    output: &mut Function,
+    limit: usize,
+) -> Result<()> {
+    let layout = &plan.continuation.frame;
+    if let Some(selector) = plan.call_selector {
+        layout.emit_get(selector, output, limit)?;
+    } else {
+        output.instruction(&Instruction::I32Const(0));
+    }
+    output.instruction(&ptr_const(plan.environment.pointer, i64::from(layout.size)));
+    output.instruction(&Instruction::Call(emission.frame_select));
+    Ok(())
 }
 
 fn emit_scratch_cleanup_outside_local_capture(

@@ -31,24 +31,30 @@ const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0
 let generator: WebAssembly.Module;
 let retirementChecks: WebAssembly.Module;
 let program: ForkResumeClientProgram;
-let cleanup: (() => void) | undefined;
+/** One whose `main` forks in a loop. */
+let looping: ForkResumeClientProgram;
+const cleanups: (() => void)[] = [];
+
+/** Build a C source under the repository as an on-demand program. */
+function onDemandProgram(key: string, source: string): ForkResumeClientProgram {
+  const fixture = compileSdkFixture(new URL(`../../${source}`, import.meta.url), [], {
+    forkInstrument: true, forkInstrumentArgs: ON_DEMAND, timeout: BUILD_TIMEOUT_MS,
+  });
+  cleanups.push(fixture.cleanup);
+  const bytes = new Uint8Array(readFileSync(fixture.programPath));
+  const module = new WebAssembly.Module(bytes);
+  expect(forkResumesOnDemand(module)).toBe(true);
+  return { key, module, bytes };
+}
 
 beforeAll(async () => {
   generator = await kernelForkResumeModule();
   retirementChecks = await kernelRetirementChecksModule();
-  const fixture = compileSdkFixture(
-    new URL("../../programs/p_01_fork_main_thread.c", import.meta.url),
-    [],
-    { forkInstrument: true, forkInstrumentArgs: ON_DEMAND, timeout: BUILD_TIMEOUT_MS },
-  );
-  cleanup = fixture.cleanup;
-  const bytes = new Uint8Array(readFileSync(fixture.programPath));
-  const module = new WebAssembly.Module(bytes);
-  expect(forkResumesOnDemand(module)).toBe(true);
-  program = { key: "p01", module, bytes };
-}, BUILD_TIMEOUT_MS + 30_000);
+  program = onDemandProgram("p01", "programs/p_01_fork_main_thread.c");
+  looping = onDemandProgram("churn", "host/test/fixtures/fork-churn.c");
+}, 2 * BUILD_TIMEOUT_MS + 30_000);
 
-afterAll(() => cleanup?.());
+afterAll(() => cleanups.forEach((cleanup) => cleanup()));
 
 /** A host whose generator Workers the test can see; null for none. */
 function host(create: (() => ForkResumeServiceWorker) | null = createNodeForkResumeServiceWorker) {
@@ -73,7 +79,7 @@ function client(service: ForkResumeServiceHost, window?: number): ForkResumeServ
   );
 }
 
-// The outermost activation's first call: every on-demand program has one.
+// The first activation's first call: every on-demand program has one.
 const STACK = () => ({ programs: [program], sites: [{ program: 0, ordinal: 0, call: 0 }] });
 
 describe("fork resume generator Worker", () => {
@@ -121,18 +127,24 @@ describe("fork resume generator Worker", () => {
     const service = new ForkResumeServiceHost(
       createNodeForkResumeServiceWorker, () => generator, () => retirementChecks,
     );
+    // `main` and the two libc functions under it. The checks go in `main`'s
+    // loop: code with no loop or unknown call gets none.
+    const stack = () => ({
+      programs: [looping],
+      sites: [2, 1, 0].map((ordinal) => ({ program: 0, ordinal, call: 0 })),
+    });
     const imported = (bytes: Uint8Array<ArrayBuffer>) =>
       WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map((entry) => entry.module);
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     try {
       const plain = client(service);
-      const unchecked = plain.generate(STACK(), "test");
+      const unchecked = plain.generate(stack(), "test");
       expect(imported(unchecked)).not.toContain(RETIREMENT_IMPORT_MODULE);
       useRetirementChecks(retirementChecks, 0, 4, memory);
-      const checked = client(service).generate(STACK(), "test");
+      const checked = client(service).generate(stack(), "test");
       expect(imported(checked)).toContain(RETIREMENT_IMPORT_MODULE);
       useRetirementChecks(undefined, 0, 4, memory);
-      expect(plain.generate(STACK(), "test")).toEqual(unchecked);
+      expect(plain.generate(stack(), "test")).toEqual(unchecked);
     } finally {
       useRetirementChecks(undefined, 0, 4, memory);
       service.terminate();
