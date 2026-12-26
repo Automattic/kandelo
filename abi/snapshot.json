@@ -2614,7 +2614,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 98,
+      "required_host_adapter_version": 99,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2981,7 +2981,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 98,
+    "version": 99,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -3097,7 +3097,7 @@
     }
   ],
   "host_input_wire": {
-    "headerBytes": 16,
+    "headerBytes": 24,
     "keyFlags": {
       "alt": 16,
       "capsLockOff": 128,
@@ -3111,13 +3111,28 @@
       "shift": 8
     },
     "kinds": {
+      "evdev": 8,
+      "evdevRange": 9,
       "key": 1,
       "keyboardLost": 4,
       "modifiers": 2,
-      "pasteEnd": 3
+      "pasteEnd": 3,
+      "pointer": 5,
+      "pointerLost": 6,
+      "wheel": 7
     },
     "maxTextBytes": 32,
-    "pasteDone": 1
+    "pasteDone": 1,
+    "pointerFlags": {
+      "anyButton": 8,
+      "down": 16,
+      "left": 1,
+      "middle": 4,
+      "outside": 64,
+      "relative": 32,
+      "right": 2
+    },
+    "wheelLines": 1
   },
   "host_intercepted_syscalls": [
     {
@@ -5076,16 +5091,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_inject_mouse_event",
-      "signature": "(i32,i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_input_event",
-      "signature": "(i32,i32,i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
       "name": "kernel_input_report",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5863,11 +5868,6 @@
       "kind": "func",
       "name": "kernel_set_image_build_determinism",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_set_input_canvas_dims",
-      "signature": "(i32,i32) -> ()"
     },
     {
       "kind": "func",

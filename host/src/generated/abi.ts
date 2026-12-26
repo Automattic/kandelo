@@ -572,7 +572,7 @@ export const WAKEUP_SETTLED_STOPPED = 1073741824 as const;
 
 export const DEVICE_NOTICE_WIRE = {"kinds":{"clipboardGuestText":2,"clipboardOffer":1},"offsets":{"id":4,"kind":0,"status":8},"record_size":12} as const;
 
-export const HOST_INPUT_WIRE = {"headerBytes":16,"keyFlags":{"alt":16,"capsLockOff":128,"ctrl":4,"down":1,"meta":32,"modifiersKnown":64,"outside":256,"pasteChord":512,"repeat":2,"shift":8},"kinds":{"key":1,"keyboardLost":4,"modifiers":2,"pasteEnd":3},"maxTextBytes":32,"pasteDone":1} as const;
+export const HOST_INPUT_WIRE = {"headerBytes":24,"keyFlags":{"alt":16,"capsLockOff":128,"ctrl":4,"down":1,"meta":32,"modifiersKnown":64,"outside":256,"pasteChord":512,"repeat":2,"shift":8},"kinds":{"evdev":8,"evdevRange":9,"key":1,"keyboardLost":4,"modifiers":2,"pasteEnd":3,"pointer":5,"pointerLost":6,"wheel":7},"maxTextBytes":32,"pasteDone":1,"pointerFlags":{"anyButton":8,"down":16,"left":1,"middle":4,"outside":64,"relative":32,"right":2},"wheelLines":1} as const;
 
 export const WAIT_COMPLETION_RECORD_BYTES = 24 as const;
 export const KERNEL_WAIT_PARKED_ERRNO = 65536 as const;
@@ -875,7 +875,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 98 as const;
+export const HOST_ADAPTER_VERSION = 99 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it

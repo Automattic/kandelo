@@ -95,8 +95,7 @@ import {
   type GuestClipboardResult,
 } from "./clipboard";
 import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
-import type { InputEvent, InputSource } from "./input/input-source";
-import { batchBySynReport } from "./input/input-batch";
+import type { InputSource } from "./input/input-source";
 import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import {
@@ -1024,78 +1023,19 @@ export class NodeKernelHost {
     this.sendToWorker({ type: "kms_attach_stats", crtcId, stats });
   }
 
-  /**
-   * Push one evdev record into the kernel's `/dev/input/event{0,1}`
-   * ring. Mirrors `BrowserKernel.injectInputEvent`. The Node host
-   * doesn't have a DOM source; tests drive evdev traffic directly
-   * via this entry point.
-   */
-  injectInputEvent(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void {
-    this.sendToWorker({
-      type: "input_event_inject",
-      device,
-      ev_type,
-      code,
-      value,
-    });
-  }
-
-  /**
-   * Push a whole `SYN_REPORT` frame of evdev records to the worker in one
-   * message, so the worker runs a single kernel entry and wake scan for
-   * the frame. Mirrors `BrowserKernel.injectInputEventBatch`.
-   */
-  injectInputEventBatch(records: InputEvent[]): void {
-    if (records.length === 0) return;
-    this.sendToWorker({ type: "input_event_batch_inject", records });
-  }
-
-  /** Pass events at the host's keyboard to the kernel (`input/host-input.ts`). */
+  /** Pass events at the host's keyboard and pointer to the kernel
+   *  (`input/host-input.ts`). */
   reportInput(records: Uint8Array): void {
     this.sendToWorker({ type: "input_report", records });
   }
 
-  /**
-   * Set the absolute input producer's coordinate extent so EVIOCGABS
-   * on `/dev/input/event1` reports the right `ABS_X.maximum` /
-   * `ABS_Y.maximum`. The default extent is 65536×65536; display setup,
-   * pane resizing, and guest modesets never overwrite producer bounds.
-   * Mirrors `BrowserKernel.setInputCanvasDims`.
-   */
-  setInputCanvasDims(width: number, height: number): void {
-    this.sendToWorker({ type: "set_input_canvas_dims", width, height });
-  }
-
-  /**
-   * Wire an `InputSource` into the kernel: sets canvas dims, then
-   * starts the source with a dispatch callback that funnels each
-   * emitted record through `injectInputEvent`. Mirrors
-   * `BrowserKernel.attachInputSource` — dual-host parity per
-   * CLAUDE.md §"Two hosts".
-   *
-   * Node has no source of its own; tests also call `injectInputEvent`
-   * directly.
-   */
   private attachedInputSource: InputSource | null = null;
 
-  attachInputSource(
-    source: InputSource,
-    dims: { width: number; height: number },
-  ): void {
-    // Stop and replace any previously attached source (dual-host parity with
-    // BrowserKernel).
+  /** Let `source` feed this machine, in place of the one before. */
+  attachInputSource(source: InputSource): void {
     this.attachedInputSource?.stop();
     this.attachedInputSource = source;
-    this.setInputCanvasDims(dims.width, dims.height);
-    source.start(
-      batchBySynReport((records) => this.injectInputEventBatch(records)),
-      (records) => this.reportInput(records),
-    );
+    source.start((records) => this.reportInput(records));
   }
 
   /**

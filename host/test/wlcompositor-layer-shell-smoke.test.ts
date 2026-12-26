@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clientBin = tryResolveBinary("programs/wlclient-test.wasm");
@@ -150,7 +151,7 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
@@ -223,15 +224,15 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.injectInputEvent(0, EV_KEY, code, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, code, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
@@ -303,15 +304,15 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.injectInputEvent(0, EV_KEY, code, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, code, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
@@ -332,13 +333,13 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
         // keyboard back to it, but the launcher's grab is exclusive, and
         // wlr-layer-shell-v1 makes that focus unconditional so a lock screen
         // cannot be clicked past.
-        host.injectInputEvent(1, EV_ABS, ABS_X, WINDOW_POINT_X);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, WINDOW_POINT_Y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 0);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, WINDOW_POINT_X]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, WINDOW_POINT_Y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         // The keystroke still filters the launcher's list rather than
         // reaching the window under the cursor.
@@ -368,7 +369,7 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
@@ -383,13 +384,13 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
         // Click-to-focus raises whatever surface_at() returns, and that
         // includes the bar — the path a user takes when they press one of the
         // bar's workspace buttons.
-        host.injectInputEvent(1, EV_ABS, ABS_X, BAR_POINT_X);
-        host.injectInputEvent(1, EV_ABS, ABS_Y, BAR_POINT_Y);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(1, EV_KEY, BTN_LEFT, 0);
-        host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, BAR_POINT_X]));
+        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, BAR_POINT_Y]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
 
         // The next window re-tiles, which is when a bar that had slipped into
         // the window stack would claim a tile of its own.

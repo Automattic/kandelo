@@ -136,7 +136,6 @@ import type {
 } from "./vfs/closed-lazy-assets";
 import type { MountSpec } from "./vfs/default-mounts";
 import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
-import type { InputEvent } from "./input/input-source";
 
 export type { HttpRequest, HttpResponse };
 export type { HostDiagnostic } from "./host-diagnostic";
@@ -323,46 +322,10 @@ export interface KmsSetDisplaySizeMessage {
   requestId: number;
 }
 
-/**
- * Main-thread → kernel-worker evdev injection. Mirrors the Browser-side
- * `InputEventInjectMessage`. Under Node there is no DOM, so production
- * traffic on this channel comes from tests / headless drivers. Routes to
- * `CentralizedKernelWorker.injectInputEvent`.
- */
-export interface InputEventInjectMessage {
-  type: "input_event_inject";
-  device: 0 | 1;
-  ev_type: number;
-  code: number;
-  value: number;
-}
-
-/**
- * Main-thread → kernel-worker batched evdev injection. Mirrors the
- * Browser-side `InputEventBatchInjectMessage`: one `SYN_REPORT` frame per
- * message, so the worker runs a single kernel entry and wake scan for the
- * whole frame. Routes to `CentralizedKernelWorker.injectInputEventBatch`.
- */
-export interface InputEventBatchInjectMessage {
-  type: "input_event_batch_inject";
-  records: InputEvent[];
-}
-
-/** Events at the host's keyboard, as `input/host-input.ts` encodes them. */
+/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
 export interface InputReportMessage {
   type: "input_report";
   records: Uint8Array;
-}
-
-/**
- * Main-thread → kernel-worker canvas-dims update. Mirrors the
- * Browser-side `SetInputCanvasDimsMessage`. Sets `ABS_X.maximum` /
- * `ABS_Y.maximum` reported by EVIOCGABS on `/dev/input/event1`.
- */
-export interface SetInputCanvasDimsMessage {
-  type: "set_input_canvas_dims";
-  width: number;
-  height: number;
 }
 
 /**
@@ -449,10 +412,7 @@ export type MainToKernelMessage =
   | HttpRequestMessage
   | KmsAttachStatsMessage
   | KmsSetDisplaySizeMessage
-  | InputEventInjectMessage
-  | InputEventBatchInjectMessage
-  | InputReportMessage
-  | SetInputCanvasDimsMessage;
+  | InputReportMessage;
 
 // ── Kernel Worker → Main Thread ──
 

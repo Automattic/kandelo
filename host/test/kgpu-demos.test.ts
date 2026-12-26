@@ -33,6 +33,7 @@ import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { resolvePackagePrefix } from './package-prefix';
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
+import { evdevRecords } from "../src/input/host-input";
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
@@ -241,10 +242,8 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
       expect(m.stdout()).toContain('sdl2: SDL_Init OK (video=KMSDRM');
       // ESC on the evdev keyboard ends the playground cleanly.
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      m.host.reportInput(evdevRecords([0, EV_KEY, KEY_ESC, 1], [0, EV_SYN, SYN_REPORT, 0]));
+      m.host.reportInput(evdevRecords([0, EV_KEY, KEY_ESC, 0], [0, EV_SYN, SYN_REPORT, 0]));
       expect(await within(exit, 60_000, 'sdl2 exit after ESC'), detail()).toBe(0);
       expect(m.stdout()).toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
       expect(m.diagnostics).toEqual([]);
@@ -315,10 +314,8 @@ describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
       expect(m.stderr(), detail()).not.toMatch(/kandelo-gl: |love: SDL2/);
       // Escape on the evdev keyboard reaches love.keypressed, which quits.
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      m.host.reportInput(evdevRecords([0, EV_KEY, KEY_ESC, 1], [0, EV_SYN, SYN_REPORT, 0]));
+      m.host.reportInput(evdevRecords([0, EV_KEY, KEY_ESC, 0], [0, EV_SYN, SYN_REPORT, 0]));
       expect(await within(exit, 60_000, 'love exit after Escape'), detail()).toBe(0);
       expect(m.stdout()).toContain('LOVE_KEYGAME_KEY escape');
       expect(m.diagnostics).toEqual([]);
@@ -343,12 +340,10 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
    * the frame it began in is never seen. Frames stop when the key ends
    * the program, so `ended` also releases it. */
   async function press(m: Machine, code: number, ended: () => boolean) {
-    m.host.injectInputEventBatch([
-      { device: 0, ev_type: EV_KEY, code, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+    m.host.reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
     const held = Atomics.load(m.stats, COMMITS);
     await until(() => Atomics.load(m.stats, COMMITS) >= held + 3 || ended(), 60_000, () => `key ${code} held for no frames`);
-    m.host.injectInputEventBatch([
-      { device: 0, ev_type: EV_KEY, code, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+    m.host.reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
   }
   const contexts = (m: Machine) => [...m.stdout().matchAll(RAYLIB_ES3_VERSION)].length;
   /** What the WebGL 2 double traces of window storage: each multisampled
@@ -551,10 +546,8 @@ describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
         expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
         await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
         const KEY_Q = 16;
-        m.host.injectInputEventBatch([
-          { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-        m.host.injectInputEventBatch([
-          { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        m.host.reportInput(evdevRecords([0, EV_KEY, KEY_Q, 1], [0, EV_SYN, SYN_REPORT, 0]));
+        m.host.reportInput(evdevRecords([0, EV_KEY, KEY_Q, 0], [0, EV_SYN, SYN_REPORT, 0]));
         expect(await within(exit, 60_000, 'ffplay exit after q'), detail()).toBe(0);
       } finally {
         await m.host.destroy();

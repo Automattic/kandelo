@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserInputSource } from "../src/input/browser-input-source.js";
 import { demoSurfaceCaptureGate } from "../src/input/demo-surface-gate.js";
-import type { InputEvent } from "../src/input/input-source.js";
+import { HOST_INPUT_WIRE } from "../src/generated/abi.js";
 
 /** Minimal EventTarget stub (mirrors browser-input-source.test.ts). */
 class FakeTarget implements EventTarget {
@@ -29,7 +29,7 @@ class FakeTarget implements EventTarget {
 
 describe("BrowserInputSource — shouldCapture gate", () => {
   let target: FakeTarget;
-  let recorded: Array<InputEvent | Uint8Array>;
+  let recorded: Uint8Array[];
   let src: BrowserInputSource;
 
   beforeEach(() => {
@@ -48,7 +48,7 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("when shouldCapture returns false, keydown does not preventDefault and emits nothing", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
+    src.start((record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).not.toHaveBeenCalled();
@@ -57,23 +57,27 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("when shouldCapture returns false, wheel does not preventDefault and emits nothing", () => {
     src = new BrowserInputSource(target, { wheel: true, shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
+    src.start((record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("wheel", { deltaY: 120, deltaX: 0, deltaMode: 0, preventDefault });
     expect(preventDefault).not.toHaveBeenCalled();
     expect(recorded).toEqual([]);
   });
 
-  it("when shouldCapture returns false, pointer motion emits nothing", () => {
+  it("when shouldCapture returns false, pointer motion says it is outside", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => false });
-    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
-    target.fire("pointermove", { clientX: 10, clientY: 10 });
-    expect(recorded).toEqual([]);
+    src.start((record) => recorded.push(record));
+    vi.stubGlobal("window", { innerWidth: 640, innerHeight: 400 });
+    target.fire("pointermove", { type: "pointermove", buttons: 0, clientX: 10, clientY: 10 });
+    const { kinds, pointerFlags } = HOST_INPUT_WIRE;
+    expect(recorded).toHaveLength(1);
+    const header = new DataView(recorded[0].buffer);
+    expect([header.getUint32(0, true), header.getUint32(4, true)]).toEqual([kinds.pointer, pointerFlags.outside]);
   });
 
   it("when shouldCapture returns true, keydown behaves normally (preventDefault + emit)", () => {
     src = new BrowserInputSource(target, { shouldCapture: () => true });
-    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
+    src.start((record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(1);
@@ -82,7 +86,7 @@ describe("BrowserInputSource — shouldCapture gate", () => {
 
   it("defaults to capturing when no shouldCapture is supplied (unchanged behavior)", () => {
     src = new BrowserInputSource(target);
-    src.start((ev) => recorded.push(ev), (record) => recorded.push(record));
+    src.start((record) => recorded.push(record));
     const preventDefault = vi.fn();
     target.fire("keydown", { code: "KeyA", repeat: false, preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(1);

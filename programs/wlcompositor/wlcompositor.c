@@ -6123,12 +6123,9 @@ static int setup_input(void) {
     libinput_path_add_device(g.li, "/dev/input/event1");  /* pointer  */
     libinput_dispatch(g.li);
     /* Drain the initial DEVICE_ADDED events. While at it, force the flat
-     * acceleration profile at speed 0 (gain 1.0) on every pointer: the
-     * browser host feeds absolute positions EMULATED as relative deltas
-     * (a huge negative peg to (0,0) followed by one +x/+y jump, see
-     * kandelo-session sendPointerAbs), and the default adaptive accel
-     * curve multiplies those jumps so the cursor lands nowhere near the
-     * target. Flat/0 makes REL deltas pixel-exact. */
+     * acceleration profile at speed 0 (gain 1.0) on every pointer, so that
+     * a relative motion moves the cursor by exactly that many pixels. The
+     * default adaptive profile would multiply it. */
     struct libinput_event *ev;
     while ((ev = libinput_get_event(g.li)) != NULL) {
         if (libinput_event_get_type(ev) == LIBINPUT_EVENT_DEVICE_ADDED) {

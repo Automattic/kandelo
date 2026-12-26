@@ -1,5 +1,5 @@
 // Framebuffer pane — paints whatever process is bound to /dev/fb0 and forwards
-// pointer-lock mouse input to /dev/input/mice. PCM output is machine-level.
+// pointer-lock mouse input. PCM output is machine-level.
 //
 // Painting: host.attachFramebuffer(canvas) returns a FramebufferHandle; the
 // host owns the requestAnimationFrame loop and BGRA→RGBA swizzle (see
@@ -105,11 +105,7 @@ export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onD
 
     const mouse = attachPointerLockMouse(
       canvas,
-      {
-        injectMouseEvent: (dx, dy, buttons) => {
-          handleRef.current?.sendMouseEvent(dx, dy, buttons);
-        },
-      },
+      (records) => handleRef.current?.sendPointer(records),
       {
         requestPointerLockOnClick: false,
         getEnabled: () => handleRef.current?.getBoundPid() !== null,

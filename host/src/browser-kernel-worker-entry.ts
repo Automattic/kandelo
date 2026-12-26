@@ -1374,11 +1374,6 @@ function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" 
   kernelWorker.ptySetWinsize(ptyIdx, msg.rows, msg.cols);
 }
 
-function handleMouseInject(msg: Extract<MainToKernelMessage, { type: "mouse_inject" }>) {
-  if ("packets" in msg) kernelWorker.injectMouseEventBatch(msg.packets);
-  else kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
-}
-
 /**
  * Drain up to `maxBytes` from the kernel's `/dev/dsp` ring and post the
  * bytes back to the main thread. The main thread's AudioContext
@@ -1656,7 +1651,6 @@ sw.onmessage = (e: MessageEvent) => {
         error => respondError(msg.requestId, formatError(error)),
       );
       break;
-    case "mouse_inject": handleMouseInject(msg); break;
     case "audio_snapshot":
       try {
         respond(msg.requestId, snapshotPcmTransport(kernelWorker.claimPcmTransport(true)));
@@ -1713,17 +1707,8 @@ sw.onmessage = (e: MessageEvent) => {
         error => respondError(msg.requestId, formatError(error)),
       );
       break;
-    case "input_event_inject":
-      kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);
-      break;
     case "input_report":
       kernelWorker.reportInput(msg.records);
-      break;
-    case "input_event_batch_inject":
-      kernelWorker.injectInputEventBatch(msg.records);
-      break;
-    case "set_input_canvas_dims":
-      kernelWorker.setInputCanvasDims(msg.width, msg.height);
       break;
     default: {
       // Every typed MainToKernelMessage must have a case above. Browser

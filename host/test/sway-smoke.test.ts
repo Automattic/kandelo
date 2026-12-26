@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INCONSOLATA = join(__dirname, "../../third_party/Inconsolata-Regular.ttf");
@@ -177,19 +178,19 @@ async function startSway(config: string) {
     throw new Error(`Timed out waiting for ${what}.\n${dump()}`);
   };
   const press = (code: number) => {
-    host.injectInputEvent(0, EV_KEY, code, 1);
-    host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-    host.injectInputEvent(0, EV_KEY, code, 0);
-    host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+    host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
+    host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+    host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
+    host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
   };
   const click = (x: number, y: number) => {
-    host.injectInputEvent(1, EV_ABS, ABS_X, x);
-    host.injectInputEvent(1, EV_ABS, ABS_Y, y);
-    host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-    host.injectInputEvent(1, EV_KEY, BTN_LEFT, 1);
-    host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
-    host.injectInputEvent(1, EV_KEY, BTN_LEFT, 0);
-    host.injectInputEvent(1, EV_SYN, SYN_REPORT, 0);
+    host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+    host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+    host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+    host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
   };
 
   checkpoint("host-init-start");
@@ -198,7 +199,7 @@ async function startSway(config: string) {
   const offSyscalls = process.env.KANDELO_SWAY_TRACE === "1" ? host.subscribeSyscalls(event => {
     syscalls.push(event); if (syscalls.length > 256) syscalls.shift();
   }) : undefined;
-  host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+  host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
   checkpoint("sway-spawn-start");
   const { exit: exited } = await host.spawnFromVfs("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
   const exitCode = () => {

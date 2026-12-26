@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
+import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
 const clientBin = tryResolveBinary("programs/wlclient-test.wasm");
@@ -172,7 +173,7 @@ describe.skip("wlcompositor — theme system", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [
@@ -261,7 +262,7 @@ describe.skip("wlcompositor — theme system", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [
@@ -325,7 +326,7 @@ describe.skip("wlcompositor — theme system", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${root}`],
@@ -388,7 +389,7 @@ describe.skip("wlcompositor — theme system", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [
@@ -438,7 +439,7 @@ describe.skip("wlcompositor — theme system", () => {
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${themeDir}`],
@@ -475,15 +476,15 @@ describe.skip("wlcompositor — theme system", () => {
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.injectInputEvent(0, EV_KEY, code, 1);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
-        host.injectInputEvent(0, EV_KEY, code, 0);
-        host.injectInputEvent(0, EV_SYN, SYN_REPORT, 0);
+        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.init();
-        host.setInputCanvasDims(CANVAS_W, CANVAS_H);
+        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`, `WLC_THEME_DIR=${themeDir}`],

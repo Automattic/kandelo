@@ -297,19 +297,12 @@ function signatures(
       ],
       result: i32,
     },
-    kernel_inject_mouse_event: {
-      parameters: [i32, i32, i32],
-      // The production export is void. Returning an ignored i32 keeps this
-      // compact fixture's one-result encoder simple while still exercising a
-      // genuine Wasm function and the exact gated export lookup.
-      result: i32,
-    },
     kernel_give_back_thread_slot: {
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_input_event: {
-      parameters: [i32, i32, i32, i32],
+    kernel_input_report: {
+      parameters: [pointer, i32],
       result: i32,
     },
     kernel_ioctl: {
@@ -518,10 +511,6 @@ function signatures(
       result: i32,
     },
     kernel_set_current_tid: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_set_input_canvas_dims: {
       parameters: [i32, i32],
       result: i32,
     },

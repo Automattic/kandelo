@@ -1,6 +1,5 @@
 import type { GpuDeviceState } from "./gpu-device-state";
-import { hostKeyRecord } from "../../../host/src/input/host-input.js";
-import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
+import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
 import { memoryGroupShellCommand, memoryGroupShellPrefix } from "./machine-display";
@@ -317,34 +316,9 @@ export interface KernelLike {
    * round-trip.
    */
   writeFileToVfs?(path: string, bytes: Uint8Array, mode?: number): Promise<void>;
-  /** Pass events at the host's keyboard to the kernel
+  /** Pass events at the host's keyboard and pointer to the kernel
    *  (`host/src/input/host-input.ts`). */
   reportInput?(records: Uint8Array): void;
-  /**
-   * Inject one PS/2 mouse event into `/dev/input/mice`. Deltas use the
-   * device convention: positive X is right, positive Y is up; buttons are
-   * bit0=left, bit1=right, bit2=middle.
-   */
-  injectMouseEvent?(dx: number, dy: number, buttons: number): void;
-  injectMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
-  /**
-   * Inject one evdev record into `/dev/input/event{0,1}`. `device` is
-   * 0 for the keyboard, 1 for the pointer; the remaining fields mirror
-   * Linux `struct input_event` (`ev_type`, `code`, `value`). Used to
-   * feed absolute-position pointer events to programs that read evdev
-   * (e.g. SDL2's KMSDRM backend on `/dev/input/event1`) rather than
-   * the PS/2 `/dev/input/mice` node `injectMouseEvent` targets.
-   */
-  injectInputEvent?(
-    device: 0 | 1,
-    ev_type: number,
-    code: number,
-    value: number,
-  ): void;
-  /** Deliver one complete ordered evdev frame, including its SYN_REPORT,
-   * through the existing Node/browser batch transport. Optional adapters that
-   * only expose injectInputEvent retain the same per-record fallback. */
-  injectInputEventBatch?(records: InputEvent[]): void;
   /**
    * Report the CRTC canvas's display size in device pixels. The GPU
    * worker's presenter draws at that size, so the scanout is GPU-scaled
@@ -674,11 +648,9 @@ export interface FramebufferHandle {
   /** Press or release a key of the machine's keyboard, named by its position
    *  (`KeyboardEvent.code`). For controls the page draws itself. */
   sendKey(code: string, down: boolean): void;
-  /**
-   * Send one mouse event to `/dev/input/mice`. No-op if no framebuffer
-   * process is bound or the wrapped kernel lacks mouse injection support.
-   */
-  sendMouseEvent(dx: number, dy: number, buttons: number): void;
+  /** Pass on records of a mouse locked to the canvas
+   *  (`host/src/framebuffer/browser-controls.ts`). */
+  sendPointer(records: Uint8Array): void;
   /**
    * Return a compatibility handle for the machine-level PCM output.
    *
@@ -800,32 +772,24 @@ export interface KmsDisplayHandle {
   readonly crtcId: number;
   /** Int32Array view over the stats SAB. Slots above. */
   readonly stats: Int32Array;
-  /** Inject one PS/2-style mouse event into the kernel's
-   *  `/dev/input/mice`. The renderer (e.g. modeset.c → Pavel's fluid sim)
-   *  reads cursor + button state from there. Deltas use the same
-   *  convention as `KernelHost.injectMouseEvent` (positive X right,
-   *  positive Y up). `buttons` uses PS/2 bits: bit0=left, bit1=right,
-   *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
-  sendMouseEvent(dx: number, dy: number, buttons: number): void;
-  /** Send every legacy packet of one relative motion in the original order. */
-  sendMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
-  /** Inject an absolute-position pointer update into evdev
-   *  `/dev/input/event1`. `x`/`y` are pixels of the scanout mode (origin
-   *  top-left; `kmsClientToModePixel` maps a page point to one); `buttons` uses the
-   *  same bitmask as `sendMouseEvent` (bit0=left, bit1=right,
-   *  bit2=middle). This is the path SDL2's KMSDRM/evdev backend reads —
-   *  `sendMouseEvent` only feeds the PS/2 `/dev/input/mice` node, which
-   *  evdev consumers like SDL2 ignore. The handle tracks button state
-   *  internally so callers can pass the full bitmask every call and
-   *  only press/release transitions are emitted. No-op when the wrapped
-   *  kernel lacks evdev injection or no scanout has been published yet.
-   *  Positions are confined to the scanout's valid pixel indices. */
-  sendPointerAbs(x: number, y: number, buttons: number): void;
+  /**
+   * Report a pointer event at pixel `x`, `y` of the scanout mode (origin
+   * top-left; `kmsClientToModePixel` maps a page point to one), or with
+   * `relative` a motion of a locked pointer in the same unit. The kernel moves
+   * the absolute pointer `/dev/input/event1` and the PS/2 mouse
+   * `/dev/input/mice`, and presses and releases buttons by the event's
+   * snapshot. Does nothing before the first frame: layout can send
+   * pointerenter by then, and a guessed position outside the window makes
+   * SDL's direct-display backend lose mouse focus and hide its cursor.
+   */
+  sendPointer(event: { type: string; buttons: number }, x: number, y: number, relative?: boolean): void;
+  /** The page lost the pointer in the middle of a gesture. */
+  releasePointer(): void;
   /** The geometry a page point maps through to a mode pixel, or null
    *  before the first frame: the shown frame's own (`onFrameShown`), so a
    *  pointer lands where the user sees the mode, even while a resized
-   *  frame is still on its way. `sendPointerAbs` scales into the same
-   *  geometry's mode. */
+   *  frame is still on its way. `sendPointer` uses the same geometry's
+   *  mode. */
   pointerGeometry(): KmsPointerGeometry | null;
   /** Call `listener` with the frame the canvas shows, in the task that
    *  shows it, and whenever `settled` changes. Returns the unsubscribe. */
@@ -3584,10 +3548,9 @@ export class LiveKernelHost implements KernelHost {
     };
 
     return {
-      sendKey: (code, down) => kernel.reportInput?.(hostKeyRecord(code, down)),
-      sendMouseEvent: (dx, dy, buttons) => {
-        if (ensureStillBound() === null) return;
-        kernel.injectMouseEvent?.(dx, dy, buttons);
+      sendKey: (code, down) => kernel.reportInput?.(hostKeyPress(code, down)),
+      sendPointer: (records) => {
+        if (ensureStillBound() !== null) kernel.reportInput?.(records);
       },
       startAudio: async () => {
         if (!kernel.resumeAudio) return null;
@@ -4023,11 +3986,6 @@ export class LiveKernelHost implements KernelHost {
       this.kmsResizeObservers.set(canvas, resizeObserver);
       this.kmsObservedCanvases.add(canvas);
     }
-    // evdev codes for the pointer path (struct input_event).
-    const EV_SYN = 0x00, EV_KEY = 0x01, EV_ABS = 0x03;
-    const SYN_REPORT = 0x00, ABS_X = 0x00, ABS_Y = 0x01;
-    const BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112;
-    let prevButtons = 0;
     // Slice 7 round 4: pointers mapped through the stats slots, which the
     // GPU worker writes when it relays a frame, a few ms before the sink
     // shows it; during a resize a click was aimed through the next frame's
@@ -4050,73 +4008,11 @@ export class LiveKernelHost implements KernelHost {
         if (current) listener(current);
         return () => { shown.listeners.delete(listener); };
       },
-      sendMouseEvent: (dx, dy, buttons) => {
-        kernel.injectMouseEvent?.(dx, dy, buttons);
+      sendPointer: (event, x, y, relative = false) => {
+        const mode = pointerGeometry()?.mode;
+        if (mode) kernel.reportInput?.(hostPointerRecord(event, { x, y, ...mode, relative }));
       },
-      sendMouseEventBatch: packets => {
-        if (kernel.injectMouseEventBatch) kernel.injectMouseEventBatch(packets);
-        else for (const { dx, dy, buttons } of packets) kernel.injectMouseEvent?.(dx, dy, buttons);
-      },
-      sendPointerAbs: (x, y, buttons) => {
-        const inject = kernel.injectInputEvent;
-        const injectBatch = kernel.injectInputEventBatch;
-        if (!injectBatch && !inject) return;
-        // The device range spans the mode, which on a kgpu display machine
-        // is not the display-sized frame (Rust's letterbox), and is the
-        // mode of the frame the caller mapped the point through.
-        const geometry = pointerGeometry();
-        if (!geometry || !Number.isFinite(x) || !Number.isFinite(y)) return;
-        const { width, height } = geometry.mode;
-        // Layout can send pointerenter before the first scanout. Never
-        // inject guessed coordinates: an out-of-window event makes SDL's
-        // direct-display backend lose mouse focus and hide its cursor.
-        const rx = absolutePointerValue(x, width);
-        const ry = absolutePointerValue(y, height);
-        const sendFrame = (records: InputEvent[]): void => {
-          if (injectBatch) {
-            injectBatch.call(kernel, records);
-          } else {
-            for (const record of records) {
-              inject!.call(kernel, record.device, record.ev_type, record.code, record.value);
-            }
-          }
-        };
-        // The position, then the buttons, in that order: a consumer
-        // flushes motion on the SYN, so the cursor is already at (rx, ry)
-        // when a press arrives in the next frame.
-        //
-        // `/dev/input/event1` is an absolute pointer, so this states the
-        // position directly. It used to advertise REL_X and REL_Y as well,
-        // which made SDL classify it as a relative mouse and discard these
-        // records; the host compensated by driving the cursor to the
-        // origin with an over-large negative delta before every event, and
-        // any click that landed before the corrective frame registered at
-        // (0, 0). Device values are normalized to a fixed 0..65535 range,
-        // so clients that cache absinfo still work after a display modeset.
-        // Keep complete frames together through the generic transport; the
-        // worker injects every record in order before scheduling its wake.
-        sendFrame([
-          { device: 1, ev_type: EV_ABS, code: ABS_X, value: rx },
-          { device: 1, ev_type: EV_ABS, code: ABS_Y, value: ry },
-          { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
-        ]);
-        const changed = buttons ^ prevButtons;
-        if (changed) {
-          const records: InputEvent[] = [];
-          // A full snapshot may repair a missed release alongside a new
-          // press. End the old gesture before beginning the next one.
-          for (const value of [0, 1]) {
-            for (const [bit, code] of [[1, BTN_LEFT], [2, BTN_RIGHT], [4, BTN_MIDDLE]] as const) {
-              if ((changed & bit) && Number(Boolean(buttons & bit)) === value) {
-                records.push({ device: 1, ev_type: EV_KEY, code, value });
-              }
-            }
-          }
-          records.push({ device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 });
-          sendFrame(records);
-          prevButtons = buttons;
-        }
-      },
+      releasePointer: () => kernel.reportInput?.(hostPointerLost()),
       close: () => {
         // The worker auto-stops the pump tick for unused CRTCs on the
         // next teardown; there's no explicit detach API yet. Closing the

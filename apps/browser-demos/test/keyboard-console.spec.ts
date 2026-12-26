@@ -45,7 +45,7 @@ for (const [name, mode, bytes] of [
         kernelWasm: await (await fetch("/__keyboard_kernel")).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch("/__keyboard_image")).arrayBuffer()),
       });
-      kernel.attachInputSource(new BrowserInputSource(window), { width: 640, height: 400 });
+      kernel.attachInputSource(new BrowserInputSource(window));
       const child = await kernel.spawnFromVfs("/bin/keyboard-console",
         ["keyboard-console", String(mode), String(count)], { pty: true });
       kernel.onPtyOutput(child.pid, (data: Uint8Array) => { state.output += new TextDecoder().decode(data); });

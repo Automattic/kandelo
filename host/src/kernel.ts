@@ -86,7 +86,6 @@ import {
 } from "./kernel-scratch";
 import {
   createKernelEntryGatedInstance,
-  createKernelEntryScopedInstance,
   KernelEntryGate,
 } from "./kernel-entry-gate";
 
@@ -1370,31 +1369,6 @@ export class WasmPosixKernel {
         });
     recordComparisonMemoryShape(memory, pointerWidth, true, maximumPages);
     return memory;
-  }
-
-  /**
-   * Push one PS/2 mouse packet into the kernel's `/dev/input/mice`
-   * queue. Silently dropped if the kernel module hasn't been
-   * instantiated yet — a canvas can fire `mousemove` before the program
-   * registers the device. `dy` is in PS/2 sense (positive-up); the
-   * caller must invert browser deltaY before calling.
-   */
-  injectMouseEvent(dx: number, dy: number, buttons: number): void {
-    this.#kernelEntryGate.runOrDeferVoidIngress(
-      "mouse input",
-      (scope) => {
-        if (!this.#instance) return;
-        const scoped = createKernelEntryScopedInstance(
-          this.#instance,
-          scope,
-        );
-        const inject = scoped.exports.kernel_inject_mouse_event as
-          | ((dx: number, dy: number, buttons: number) => void)
-          | undefined;
-        if (!inject) return;
-        inject(dx, dy, buttons);
-      },
-    );
   }
 
   // ---------------------------------------------------------------------------
