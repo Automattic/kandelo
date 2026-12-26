@@ -1431,12 +1431,72 @@ const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 /// do not schedule it.
 pub const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
 
+/// At the size levels, inline a function into its only caller just when it is
+/// small enough to inline anywhere (Binaryen's own limit for that is 20).
+///
+/// WHY: Binaryen inlines such a function at any size. That hardly makes a
+/// program smaller, but the merged code compresses worse and can grow to
+/// frames that overflow WebKit's stack. For the guest rustfmt, `-Os` with the
+/// limit is 0.8% larger unpacked and 7% smaller as a download, and its
+/// largest function is less than half the size.
+pub const SMALL_ONE_CALLER_INLINING: &str = "--one-caller-inline-max-function-size=20";
+
+/// The linker option that asks a link to keep function names, for a program
+/// that reads its own call stack. The driver makes its post-link wasm-opt
+/// keep both the names and the calls. The Rust SDK passes it.
+///
+/// WHY no inlining: Binaryen does not know `#[inline(never)]`. Its inlining
+/// takes frames out of Rust backtraces, among them the two that mark where
+/// std's short panic backtraces begin and end. LLVM has already inlined what
+/// is worth it: without Binaryen's, the guest rustfmt is 0.6% larger.
+pub const KEEP_NAMES: &str = "-Wl,--keep-section=name";
+
 /// The post-link wasm-opt job the driver runs for a module that does not
-/// fork: clang's scheduled job, plus `SKIP_CONSTRAINT_ANALYSIS`.
-pub fn post_link_wasm_opt_job(job: &[String]) -> Vec<String> {
+/// fork: clang's scheduled job, plus Kandelo's pass settings.
+pub fn post_link_wasm_opt_job(job: &[String], keep_names: bool) -> Vec<String> {
     let mut job = job.to_vec();
+    let for_size = job.iter().any(|arg| arg == "-Os" || arg == "-Oz");
+    if keep_names {
+        // `-g` keeps names and DWARF. Binaryen cannot keep DWARF right while
+        // it optimizes, so remove that before the first pass.
+        job.splice(1..1, ["--strip-dwarf", "-g", "--no-inline=*"].map(String::from));
+    }
     job.push(SKIP_CONSTRAINT_ANALYSIS.into());
+    if for_size && !keep_names {
+        job.push(SMALL_ONE_CALLER_INLINING.into());
+    }
     job
+}
+
+/// Is this a package recipe's build, whose output `install_local_binary`
+/// installs without its DWARF?
+fn is_package_build() -> bool {
+    absolute_env("WASM_POSIX_DEP_OUT_DIR").is_some()
+}
+
+/// The optimization level of a link that names none, for the program's
+/// post-link wasm-opt: `-Os` when the command only links, `None` otherwise.
+///
+/// WHY: clang schedules that wasm-opt only for a link with an `-O` option,
+/// which many build systems pass just to compiles. Their programs shipped
+/// as wasm-ld wrote them. A command that also compiles means `-O0` when it
+/// names no level, and `-g` asks for a program to debug, so both keep what
+/// they say. So does an explicit `-O0`. In a package build `-g` changes
+/// nothing: installing a package discards its DWARF, and Redis, for one,
+/// links with `-g` what it compiled with `-O2`.
+pub fn default_link_optimization(
+    parsed: &ParsedArgs,
+    user_args: &[String],
+    package_build: bool,
+) -> Option<&'static str> {
+    let has = |test: &dyn Fn(&str) -> bool| user_args.iter().any(|arg| test(arg));
+    let links_program = needs_linking(parsed)
+        && parsed.source_files.is_empty()
+        && !parsed.shared
+        && !has(&|arg| matches!(arg, "-r" | "-Wl,-r" | "-Wl,--relocatable" | "-x" | "-"));
+    let names_level = has(&|arg| arg.starts_with("-O"));
+    let debugs = !package_build && has(&|arg| arg.starts_with("-g") && arg != "-g0");
+    (links_program && !names_level && !debugs).then_some("-Os")
 }
 
 fn without_one(args: &[String], value: &str) -> Vec<String> {
@@ -1583,7 +1643,7 @@ pub fn run_compiler_driver(
     abi_contract: Option<&[u8; 32]>,
     target: LinkTarget,
 ) -> Result<i32> {
-    run_compiler_link(compiler, args, linking, abi_contract, false, target)
+    run_compiler_link(compiler, args, linking, abi_contract, false, false, target)
 }
 
 fn run_compiler_link(
@@ -1592,6 +1652,7 @@ fn run_compiler_link(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
     spill_roots: bool,
+    optimized_by_default: bool,
     target: LinkTarget,
 ) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
@@ -1676,7 +1737,43 @@ fn run_compiler_link(
     }
 
     // No readable output (e.g. -o /dev/null on some hosts): nothing to inspect.
-    let module = std::fs::read(&output).ok();
+    let mut module = std::fs::read(&output).ok();
+    // Nobody asked for this level, so it must not cost a program compiled
+    // with -g its source lines.
+    let keeps_lines = optimized_by_default
+        && !is_package_build()
+        && match module.as_deref().filter(|m| is_wasm_module(m)) {
+            Some(module) => without_custom_section(module, ".debug_info")?.is_some(),
+            None => false,
+        };
+    let keep_names = args.iter().any(|arg| arg == KEEP_NAMES);
+    // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
+    let wasm_opt = wasm_opt
+        .first()
+        .filter(|_| !keeps_lines)
+        .map(|job| post_link_wasm_opt_job(job, keep_names))
+        .map(|mut job| {
+            if optimized_by_default && !keep_names {
+                // Binaryen inlines and merges less in a module with DWARF.
+                job.insert(1, "--strip-dwarf".into());
+            }
+            job
+        });
+    // A program that maps modules is prepared for its plugins below, and
+    // that must stay the last change to its code: the map it carries names
+    // code offsets. Optimize one that cannot fork first.
+    if let (Some(job), Some(linked), LinkTarget::Guest { .. }) = (&wasm_opt, &module, target) {
+        if is_wasm_module(linked) && is_plain_module_host(linked)? {
+            if let Some(stripped) = without_custom_section(linked, CALLTYPES_SECTION)? {
+                write_output(&output, &stripped)?;
+            }
+            let exit_code = run_passthrough(&job[0], &job[1..]);
+            if exit_code != 0 {
+                return Ok(exit_code);
+            }
+            module = std::fs::read(&output).ok();
+        }
+    }
     if let Some(module) = module.as_deref().filter(|m| is_wasm_module(m)) {
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
         if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {
@@ -1737,9 +1834,7 @@ fn run_compiler_link(
     // into the start function, which wasm-fork-instrument then cannot take
     // apart, and the library's addresses are wrong in every other thread.
     let binds_itself = args.iter().any(|arg| arg == "-Wl,--Bsymbolic");
-    if let Some(job) = wasm_opt.first().filter(|_| !binds_itself) {
-        // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
-        let job = post_link_wasm_opt_job(job);
+    if let Some(job) = wasm_opt.filter(|_| !binds_itself) {
         let exit_code = run_passthrough(&job[0], &job[1..]);
         if exit_code != 0 {
             return Ok(exit_code);
@@ -1751,6 +1846,21 @@ fn run_compiler_link(
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
+}
+
+/// Does this program map modules, without being able to fork or using
+/// guest-local continuations? Then nothing needs its code as wasm-ld wrote it.
+fn is_plain_module_host(module: &[u8]) -> Result<bool> {
+    use wasm_posix_program_abi::program_extensions::is_process_loader_import;
+    let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
+    Ok(!facts.is_relocatable
+        && !facts.is_relocatable_object
+        && facts
+            .function_import_entries
+            .iter()
+            .any(|entry| is_process_loader_import(&entry.module, &entry.name))
+        && !is_fork_capable(module)?
+        && !has_local_continuations(module)?)
 }
 
 /// Prepare plugins and their hosts at link time when linking for a Kandelo
@@ -2031,7 +2141,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         .as_ref()
         .map(|_| read_abi_contract_digest(&toolchain.glue_dir))
         .transpose()?;
-    let args = build_clang_args(
+    let mut args = build_clang_args(
         user_args,
         &toolchain,
         arch,
@@ -2040,6 +2150,11 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         glue.as_ref().map(|(objects, _)| objects),
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
+    // Only an executable link has glue.
+    let default_optimization = glue
+        .as_ref()
+        .and_then(|_| default_link_optimization(&parsed, user_args, is_package_build()));
+    args.extend(default_optimization.map(String::from));
     let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
     let result = run_compiler_link(
         &compiler,
@@ -2047,6 +2162,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         linking,
         abi_contract.as_ref(),
         spill_roots,
+        default_optimization.is_some(),
         LinkTarget::from_environment()?,
     );
     drop(glue);

@@ -7,7 +7,15 @@ use std::fs;
 use std::io::Write;
 use std::time::Instant;
 
+#[inline(never)]
+fn fail() {
+    panic!("asked to panic");
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("panic") {
+        fail();
+    }
     println!("std::println works on Kandelo");
 
     let args: Vec<String> = std::env::args().collect();
