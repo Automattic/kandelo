@@ -252,10 +252,10 @@ fn inherit_binding_owner<T: HasBindingOwners>(
     }
 }
 
-#[cfg_attr(test, derive(Clone))]
-#[derive(Debug, PartialEq, Eq)]
 struct UdpBinding {
     owners: crate::IoBuffer<BindingOwner>,
+    /// The one live socket that every owner names.
+    socket: SocketTransfer,
     addr: [u8; 4],
     port: u16,
     reuse_addr: bool,
@@ -334,9 +334,10 @@ pub fn udp_can_bind(pid: u32, sock_idx: usize, addr: [u8; 4], port: u16, reuse_a
     true
 }
 
-pub fn udp_register(
+pub(crate) fn udp_register(
     pid: u32,
     sock_idx: usize,
+    socket: SocketTransfer,
     addr: [u8; 4],
     port: u16,
     reuse_addr: bool,
@@ -363,6 +364,7 @@ pub fn udp_register(
     remove_binding_owner(udp_bindings(), pid, sock_idx);
     udp_bindings().push(UdpBinding {
         owners,
+        socket,
         addr,
         port,
         reuse_addr,
@@ -383,12 +385,6 @@ pub struct UdpEndpoints {
     port: u16,
     binding_index: usize,
     owner_index: usize,
-}
-
-impl UdpEndpoints {
-    pub(crate) fn iter(&self) -> Self {
-        Self { addr: self.addr, port: self.port, binding_index: self.binding_index, owner_index: self.owner_index }
-    }
 }
 
 impl Iterator for UdpEndpoints {
@@ -412,6 +408,15 @@ impl Iterator for UdpEndpoints {
 
 pub fn udp_endpoints(dst_addr: [u8; 4], dst_port: u16) -> UdpEndpoints {
     UdpEndpoints { addr: dst_addr, port: dst_port, binding_index: 0, owner_index: 0 }
+}
+
+/// The live sockets, in any process, bound where a datagram to this address
+/// goes. A socket that several processes share appears once.
+pub(crate) fn udp_sockets(dst_addr: [u8; 4], dst_port: u16) -> impl Iterator<Item = SocketEndpoint> {
+    (0..)
+        .map_while(|index| udp_bindings().get(index))
+        .filter(move |binding| binding.port == dst_port && udp_addr_matches(binding.addr, dst_addr))
+        .filter_map(|binding| binding.socket.retain().ok())
 }
 
 #[cfg(test)]
@@ -441,10 +446,10 @@ pub struct Udp6Endpoint {
     pub reuse_addr: bool,
 }
 
-#[cfg_attr(test, derive(Clone))]
-#[derive(Debug, PartialEq, Eq)]
 struct Udp6Binding {
     owners: crate::IoBuffer<BindingOwner>,
+    /// The one live socket that every owner names.
+    socket: SocketTransfer,
     addr: [u8; 16],
     port: u16,
     reuse_addr: bool,
@@ -474,7 +479,6 @@ fn udp6_addr_conflicts(a: [u8; 16], b: [u8; 16]) -> bool {
     a == [0; 16] || b == [0; 16] || a == b
 }
 
-#[cfg(test)]
 fn udp6_addr_matches(bound: [u8; 16], dst: [u8; 16]) -> bool {
     bound == [0; 16] || bound == dst
 }
@@ -498,9 +502,10 @@ pub fn udp6_can_bind(
     })
 }
 
-pub fn udp6_register(
+pub(crate) fn udp6_register(
     pid: u32,
     sock_idx: usize,
+    socket: SocketTransfer,
     addr: [u8; 16],
     port: u16,
     reuse_addr: bool,
@@ -527,6 +532,7 @@ pub fn udp6_register(
     remove_binding_owner(udp6_bindings(), pid, sock_idx);
     udp6_bindings().push(Udp6Binding {
         owners,
+        socket,
         addr,
         port,
         reuse_addr,
@@ -540,6 +546,14 @@ pub fn udp6_unregister(pid: u32, sock_idx: usize) {
 
 pub fn udp6_cleanup_process(pid: u32) {
     cleanup_binding_owner_pid(udp6_bindings(), pid);
+}
+
+/// The IPv6 form of [`udp_sockets`].
+pub(crate) fn udp6_sockets(dst_addr: [u8; 16], dst_port: u16) -> impl Iterator<Item = SocketEndpoint> {
+    (0..)
+        .map_while(|index| udp6_bindings().get(index))
+        .filter(move |binding| binding.port == dst_port && udp6_addr_matches(binding.addr, dst_addr))
+        .filter_map(|binding| binding.socket.retain().ok())
 }
 
 #[cfg(test)]
@@ -1219,7 +1233,8 @@ struct SocketEndpointState {
 /// A reference to the one live state shared by a socket's descriptors.
 pub(crate) struct SocketEndpoint(crate::io_owner::IoRc<SocketEndpointState>);
 
-/// Validated identity of a live socket before SCM_RIGHTS admits the message.
+/// A reference that names a socket without keeping it open: a queued
+/// SCM_RIGHTS message before it is admitted, or a UDP port's binding.
 #[derive(Clone)]
 pub(crate) struct SocketTransfer(crate::io_owner::IoWeak<SocketEndpointState>);
 
@@ -1572,6 +1587,12 @@ impl SocketTable {
         if endpoint.0.unix_registration.endpoint_id.get().is_none() {
             return Err(Errno::EOPNOTSUPP);
         }
+        Ok(SocketTransfer(endpoint.0.downgrade()))
+    }
+
+    /// Name the socket at `idx` without keeping it open.
+    pub(crate) fn downgrade(&self, idx: usize) -> Result<SocketTransfer, Errno> {
+        let endpoint = self.entries.get(idx).and_then(Option::as_ref).ok_or(Errno::EBADF)?;
         Ok(SocketTransfer(endpoint.0.downgrade()))
     }
 
@@ -2089,15 +2110,23 @@ mod tests {
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
     }
 
+    /// The binding tables name a live socket; these tests need only one.
+    fn one_udp_socket() -> SocketTable {
+        let mut sockets = SocketTable::new();
+        sockets.alloc(SocketInfo::new(SocketDomain::Inet, SocketType::Dgram, 0));
+        sockets
+    }
+
     #[test]
     fn binding_refusal_preserves_old_endpoint_and_unpublished_child() {
         const PARENT: u32 = 920_010;
         const CHILD: u32 = 920_011;
-        udp_register(PARENT, 1, [127, 0, 0, 1], 59001, false).unwrap();
+        let sockets = one_udp_socket();
+        udp_register(PARENT, 1, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], 59001, false).unwrap();
         {
             let held = crate::io_buffer::IO_MEMORY.usage().0;
             let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(udp_register(PARENT, 1, [127, 0, 0, 1], 59002, false), Err(Errno::ENOMEM));
+            assert_eq!(udp_register(PARENT, 1, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], 59002, false), Err(Errno::ENOMEM));
             assert_eq!(prepare_inet_binding_owners(PARENT, CHILD, 1), Err(Errno::ENOMEM));
             let mut endpoints = udp_endpoints([127, 0, 0, 1], 59001);
             assert_eq!(endpoints.next().map(|endpoint| (endpoint.pid, endpoint.sock_idx)), Some((PARENT, 1)));
@@ -2278,8 +2307,9 @@ mod tests {
             tcp6_cleanup_process(pid);
         }
 
-        udp_register(PARENT, UDP4_IDX, [127, 0, 0, 1], UDP4_PORT, false).unwrap();
-        udp6_register(PARENT, UDP6_IDX, LOOPBACK6, UDP6_PORT, false).unwrap();
+        let sockets = one_udp_socket();
+        udp_register(PARENT, UDP4_IDX, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], UDP4_PORT, false).unwrap();
+        udp6_register(PARENT, UDP6_IDX, sockets.downgrade(0).unwrap(), LOOPBACK6, UDP6_PORT, false).unwrap();
         // A dual-stack wildcard listener reserves the same socket identity in
         // both protocol-family tables.
         tcp6_register(PARENT, DUAL_STACK_TCP_IDX, [0; 16], TCP_PORT).unwrap();
@@ -2364,8 +2394,9 @@ mod tests {
 
         udp_cleanup_process(PARENT);
         udp_cleanup_process(CHILD);
-        udp_register(PARENT, FIRST_IDX, [0, 0, 0, 0], PORT, true).unwrap();
-        udp_register(PARENT, SECOND_IDX, [0, 0, 0, 0], PORT, true).unwrap();
+        let sockets = one_udp_socket();
+        udp_register(PARENT, FIRST_IDX, sockets.downgrade(0).unwrap(), [0, 0, 0, 0], PORT, true).unwrap();
+        udp_register(PARENT, SECOND_IDX, sockets.downgrade(0).unwrap(), [0, 0, 0, 0], PORT, true).unwrap();
 
         inherit_inet_binding_owners(PARENT, CHILD, FIRST_IDX);
         let targets = udp_lookup([127, 0, 0, 1], PORT);

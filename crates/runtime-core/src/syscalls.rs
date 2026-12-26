@@ -13915,7 +13915,9 @@ fn udp_bind_socket(
     } else {
         port
     };
-    crate::socket::udp_register(proc.pid, sock_idx, addr, assigned_port, reuse_addr)?;
+    crate::socket::udp_register(
+        proc.pid, sock_idx, proc.sockets.downgrade(sock_idx)?, addr, assigned_port, reuse_addr,
+    )?;
     if !is_loopback_addr(addr) {
         if let Err(e) = host.host_udp_bind(sock_idx as i32, &addr, assigned_port) {
             crate::socket::udp_unregister(proc.pid, sock_idx);
@@ -14265,6 +14267,55 @@ fn ipv4_send_route(
     Ok(Ipv4SendRoute { source, interface })
 }
 
+/// Queue an IPv4 datagram on the socket of this machine that it is addressed
+/// to, whichever process owns that socket: the first bound socket that accepts
+/// the sender, or, for multicast sent through `multicast_interface`, every
+/// subscribed socket. Reports whether any socket accepted it.
+///
+/// A full receive queue still counts as delivery: UDP drops the datagram
+/// without telling the sender. The caller must hold no borrow of a socket.
+fn deliver_local_udp(
+    proc: &Process,
+    data: &[u8],
+    (dst_addr, dst_port): ([u8; 4], u16),
+    (src_addr, src_port): ([u8; 4], u16),
+    multicast_interface: Option<[u8; 4]>,
+) -> bool {
+    let mut delivered = false;
+    for endpoint in crate::socket::udp_sockets(dst_addr, dst_port) {
+        let mut target = endpoint.borrow_mut();
+        let accepts = match multicast_interface {
+            Some(interface) => {
+                udp_socket_accepts_multicast_datagram(&target, dst_addr, src_addr, src_port, interface)
+            }
+            None => udp_socket_accepts_datagram(&target, src_addr, src_port),
+        };
+        if !accepts {
+            continue;
+        }
+        udp_queue_datagram(&mut target, || Ok(crate::socket::Datagram {
+            data: crate::IoBuffer::copy_from(data)?,
+            src_addr,
+            src_addr6: [0; 16],
+            dst_addr,
+            dst_addr6: [0; 16],
+            src_port,
+            src_endpoint_id: 0,
+            src_unix_name: None,
+            ipv6_tclass: 0,
+            src_pid: proc.pid,
+            src_uid: proc.real_uid(),
+            src_gid: proc.real_gid(),
+            ancillary_fds: crate::pipe::AncillaryFds::new(),
+        }));
+        delivered = true;
+        if multicast_interface.is_none() {
+            break;
+        }
+    }
+    delivered
+}
+
 fn udp_send_datagram(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -14274,7 +14325,7 @@ fn udp_send_datagram(
     dst_port: u16,
     control: crate::socket::Ipv4DatagramSendControl,
 ) -> Result<usize, Errno> {
-    use crate::socket::{Datagram, SocketState};
+    use crate::socket::SocketState;
 
     let dst_addr = udp_canonical_dst_addr(dst_addr);
     let route = ipv4_send_route(host, dst_addr, control)?;
@@ -14327,7 +14378,6 @@ fn udp_send_datagram(
     } else {
         src_addr
     };
-    let (src_pid, src_uid, src_gid) = (proc.pid, proc.real_uid(), proc.real_gid());
     if is_ipv4_multicast_addr(dst_addr) {
         use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP};
 
@@ -14347,46 +14397,7 @@ fn udp_send_datagram(
         if !loop_enabled {
             return Ok(buf.len());
         }
-        let endpoints = crate::socket::udp_endpoints(dst_addr, dst_port);
-        for endpoint in endpoints {
-            if endpoint.pid != proc.pid {
-                continue;
-            }
-            let accepts = proc
-                .sockets
-                .get(endpoint.sock_idx)
-                .as_ref()
-                .map(|sock| {
-                    udp_socket_accepts_multicast_datagram(
-                        sock,
-                        dst_addr,
-                        src_addr,
-                        src_port,
-                        outgoing_interface,
-                    )
-                })
-                .unwrap_or(false);
-            if !accepts {
-                continue;
-            }
-            if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
-                udp_queue_datagram(&mut target, || Ok(Datagram {
-                    data: crate::IoBuffer::copy_from(buf)?,
-                    src_addr,
-                    src_addr6: [0; 16],
-                    dst_addr,
-                    dst_addr6: [0; 16],
-                    src_port,
-                    src_endpoint_id: 0,
-                    src_unix_name: None,
-                    ipv6_tclass: 0,
-                    src_pid,
-                    src_uid,
-                    src_gid,
-                    ancillary_fds: crate::pipe::AncillaryFds::new(),
-                }));
-            }
-        }
+        deliver_local_udp(proc, buf, (dst_addr, dst_port), (src_addr, src_port), Some(outgoing_interface));
         return Ok(buf.len());
     }
     if !is_loopback_addr(dst_addr) {
@@ -14402,41 +14413,7 @@ fn udp_send_datagram(
             Err(e) => Err(e),
         };
     }
-    let mut delivered = false;
-    let endpoints = crate::socket::udp_endpoints(dst_addr, dst_port);
-    for endpoint in endpoints {
-        if endpoint.pid != proc.pid {
-            continue;
-        }
-        let accepts = proc
-            .sockets
-            .get(endpoint.sock_idx)
-            .as_ref()
-            .map(|sock| udp_socket_accepts_datagram(sock, src_addr, src_port))
-            .unwrap_or(false);
-        if !accepts {
-            continue;
-        }
-        if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
-            udp_queue_datagram(&mut target, || Ok(Datagram {
-                data: crate::IoBuffer::copy_from(buf)?,
-                src_addr,
-                src_addr6: [0; 16],
-                dst_addr,
-                dst_addr6: [0; 16],
-                src_port,
-                src_endpoint_id: 0,
-                src_unix_name: None,
-                ipv6_tclass: 0,
-                src_pid,
-                src_uid,
-                src_gid,
-                ancillary_fds: crate::pipe::AncillaryFds::new(),
-            }));
-            delivered = true;
-            break;
-        }
-    }
+    let delivered = deliver_local_udp(proc, buf, (dst_addr, dst_port), (src_addr, src_port), None);
 
     if !delivered && state == SocketState::Connected {
         if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
@@ -14567,7 +14544,9 @@ fn udp6_bind_socket(
     } else {
         port
     };
-    crate::socket::udp6_register(proc.pid, sock_idx, addr, assigned_port, reuse_addr)?;
+    crate::socket::udp6_register(
+        proc.pid, sock_idx, proc.sockets.downgrade(sock_idx)?, addr, assigned_port, reuse_addr,
+    )?;
 
     let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.bind_addr6 = addr;
@@ -14664,7 +14643,7 @@ fn udp6_send_datagram(
     dst_port: u16,
     control: crate::socket::Ipv6DatagramSendControl,
 ) -> Result<usize, Errno> {
-    use crate::socket::{Datagram, SocketDomain, SocketState, SocketType};
+    use crate::socket::{Datagram, SocketState};
 
     let dst_addr = if is_unspecified_addr6(dst_addr) {
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
@@ -14715,45 +14694,30 @@ fn udp6_send_datagram(
     let src_addr = control.source.unwrap_or_else(|| {
         if is_unspecified_addr6(src_addr) { loopback } else { src_addr }
     });
-    let (src_pid, src_uid, src_gid) = (proc.pid, proc.real_uid(), proc.real_gid());
-
+    // As for IPv4 (`deliver_local_udp`), the receiver may be any process's.
     let mut delivered = false;
-    let sock_count = proc.sockets.len();
-    for idx in 0..sock_count {
-        let accepts = proc
-            .sockets
-            .get(idx)
-            .as_ref()
-            .map(|sock| {
-                sock.domain == SocketDomain::Inet6
-                    && sock.sock_type == SocketType::Dgram
-                    && sock.bind_port == dst_port
-                    && (is_unspecified_addr6(sock.bind_addr6) || sock.bind_addr6 == dst_addr)
-                    && udp6_socket_accepts_datagram(sock, src_addr, src_port)
-            })
-            .unwrap_or(false);
-        if !accepts {
+    for endpoint in crate::socket::udp6_sockets(dst_addr, dst_port) {
+        let mut target = endpoint.borrow_mut();
+        if !udp6_socket_accepts_datagram(&target, src_addr, src_port) {
             continue;
         }
-        if let Some(mut target) = proc.sockets.get_mut(idx) {
-            udp_queue_datagram(&mut target, || Ok(Datagram {
-                data: crate::IoBuffer::copy_from(buf)?,
-                src_addr: [0; 4],
-                src_addr6: src_addr,
-                dst_addr: [0; 4],
-                dst_addr6: dst_addr,
-                src_port,
-                src_endpoint_id: 0,
-                src_unix_name: None,
-                ipv6_tclass: traffic_class,
-                src_pid,
-                src_uid,
-                src_gid,
-                ancillary_fds: crate::pipe::AncillaryFds::new(),
-            }));
-            delivered = true;
-            break;
-        }
+        udp_queue_datagram(&mut target, || Ok(Datagram {
+            data: crate::IoBuffer::copy_from(buf)?,
+            src_addr: [0; 4],
+            src_addr6: src_addr,
+            dst_addr: [0; 4],
+            dst_addr6: dst_addr,
+            src_port,
+            src_endpoint_id: 0,
+            src_unix_name: None,
+            ipv6_tclass: traffic_class,
+            src_pid: proc.pid,
+            src_uid: proc.real_uid(),
+            src_gid: proc.real_gid(),
+            ancillary_fds: crate::pipe::AncillaryFds::new(),
+        }));
+        delivered = true;
+        break;
     }
 
     if !delivered && state == SocketState::Connected {
@@ -14831,182 +14795,6 @@ pub fn inject_udp_datagram_into(
     } else {
         -(Errno::ECONNREFUSED as i32)
     }
-}
-
-/// Owned routing facts captured after a successful process-local UDP send.
-///
-/// The exported Wasm wrappers finish using their borrowed [`Process`] before
-/// re-entering the machine-wide process table to complete cross-process
-/// loopback delivery. Keeping only scalar identity and address data across
-/// that boundary prevents two mutable references to the same process state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CrossProcessLoopbackUdpRoute {
-    sender_pid: u32,
-    sender_sock_idx: usize,
-    sender_uid: u32,
-    sender_gid: u32,
-    connected: bool,
-    multicast_interface: Option<[u8; 4]>,
-    dst_addr: [u8; 4],
-    dst_port: u16,
-    src_addr: [u8; 4],
-    src_port: u16,
-}
-
-/// Capture an IPv4 loopback or multicast route after `send`, `sendto`, or `sendmsg` has
-/// completed its process-local work.
-pub fn cross_process_loopback_udp_route(
-    proc: &Process,
-    host: &mut dyn HostIO,
-    fd: i32,
-    addr: Option<&[u8]>,
-    control: crate::socket::Ipv4DatagramSendControl,
-) -> Option<CrossProcessLoopbackUdpRoute> {
-    use crate::socket::{SocketDomain, SocketState, SocketType};
-
-    let ofd_idx = resolve_io_ofd(proc, fd).ok()?;
-    let ofd = proc.ofd_table.get(ofd_idx)?;
-    if ofd.file_type != FileType::Socket {
-        return None;
-    }
-    let sender_sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sender_sock_idx)?;
-    if sock.domain != SocketDomain::Inet || sock.sock_type != SocketType::Dgram {
-        return None;
-    }
-
-    let (dst_addr, dst_port) = match addr.filter(|addr| !addr.is_empty()) {
-        Some(addr) => parse_sockaddr_in(addr).ok()?,
-        None if sock.state == SocketState::Connected => (sock.peer_addr, sock.peer_port),
-        None => return None,
-    };
-    let dst_addr = udp_canonical_dst_addr(dst_addr);
-    let multicast = is_ipv4_multicast_addr(dst_addr);
-    if !is_loopback_addr(dst_addr) && !multicast {
-        return None;
-    }
-    // The send already succeeded, so its IP_PKTINFO routed.
-    let route = ipv4_send_route(host, dst_addr, control).ok()?;
-    let multicast_interface = if multicast {
-        use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP};
-        if sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) == 0 {
-            return None;
-        }
-        Some(route.interface.unwrap_or_else(|| udp_multicast_interface(&sock, host)))
-    } else {
-        None
-    };
-    let src_addr = if let Some(source) = route.source {
-        source
-    } else if sock.bind_addr == [0; 4] {
-        multicast_interface.unwrap_or_else(|| udp_route_local_addr(dst_addr))
-    } else {
-        sock.bind_addr
-    };
-
-    Some(CrossProcessLoopbackUdpRoute {
-        sender_pid: proc.pid,
-        sender_sock_idx,
-        sender_uid: proc.real_uid(),
-        sender_gid: proc.real_gid(),
-        connected: sock.state == SocketState::Connected,
-        multicast_interface,
-        dst_addr,
-        dst_port,
-        src_addr,
-        src_port: sock.bind_port,
-    })
-}
-
-/// Deliver one successful IPv4 loopback send to an accepting foreign socket,
-/// or a multicast send to every matching foreign socket on this machine.
-///
-/// Process-local UDP delivery already chooses one accepting endpoint. If the
-/// sender owns such an endpoint, it has already received the datagram and this
-/// function must not duplicate it into an inherited or `SO_REUSEADDR` peer.
-/// Multicast instead fans out to all matching foreign sockets. For unicast,
-/// choose the first accepting foreign endpoint by the same registry
-/// order. A full UDP queue still counts as delivery because UDP drops incoming
-/// datagrams rather than reporting receiver backpressure to the sender.
-pub fn deliver_cross_process_loopback_udp(
-    table: &mut crate::process_table::ProcessTable,
-    route: CrossProcessLoopbackUdpRoute,
-    data: &[u8],
-) -> bool {
-    use crate::socket::Datagram;
-
-    let endpoints = crate::socket::udp_endpoints(route.dst_addr, route.dst_port);
-    let sender_already_received = table.get(route.sender_pid).is_some_and(|sender| {
-        endpoints.iter().any(|endpoint| {
-            endpoint.pid == route.sender_pid
-                && sender.sockets.get(endpoint.sock_idx).is_some_and(|sock| {
-                    udp_socket_accepts_datagram(&sock, route.src_addr, route.src_port)
-                })
-        })
-    });
-    if sender_already_received && route.multicast_interface.is_none() {
-        return false;
-    }
-
-    let mut delivered = false;
-    for endpoint in endpoints {
-        if endpoint.pid == route.sender_pid {
-            continue;
-        }
-        let Some(target) = table.get_mut(endpoint.pid) else {
-            continue;
-        };
-        let accepts = target.sockets.get(endpoint.sock_idx).is_some_and(|sock| {
-            if let Some(interface) = route.multicast_interface {
-                udp_socket_accepts_multicast_datagram(
-                    &sock,
-                    route.dst_addr,
-                    route.src_addr,
-                    route.src_port,
-                    interface,
-                )
-            } else {
-                udp_socket_accepts_datagram(&sock, route.src_addr, route.src_port)
-            }
-        });
-        if !accepts {
-            continue;
-        }
-        let Some(mut socket) = target.sockets.get_mut(endpoint.sock_idx) else {
-            continue;
-        };
-        udp_queue_datagram(&mut socket, || Ok(Datagram {
-            data: crate::IoBuffer::copy_from(data)?,
-            src_addr: route.src_addr,
-            src_addr6: [0; 16],
-            dst_addr: route.dst_addr,
-            dst_addr6: [0; 16],
-            src_port: route.src_port,
-            src_endpoint_id: 0,
-            src_unix_name: None,
-            ipv6_tclass: 0,
-            src_pid: route.sender_pid,
-            src_uid: route.sender_uid,
-            src_gid: route.sender_gid,
-            ancillary_fds: crate::pipe::AncillaryFds::new(),
-        }));
-        delivered = true;
-        if route.multicast_interface.is_none() {
-            break;
-        }
-    }
-
-    if delivered && route.connected {
-        // The process-local send records ECONNREFUSED when it cannot see a
-        // receiver in its own socket arena. Cross-process delivery proves that
-        // provisional error false for this send.
-        if let Some(sender) = table.get_mut(route.sender_pid) {
-            if let Some(mut socket) = sender.sockets.get_mut(route.sender_sock_idx) {
-                socket.connect_error = 0;
-            }
-        }
-    }
-    delivered
 }
 
 #[cfg(test)]
@@ -48049,7 +47837,7 @@ impl HostIO for NetMock {
             sys_socket(sender, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap()
         };
 
-        let route = {
+        {
             let sender = table.get_mut(sender_pid).unwrap();
             assert_eq!(
                 sys_sendto(
@@ -48063,13 +47851,7 @@ impl HostIO for NetMock {
                 .unwrap(),
                 20,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, Some(&destination), Default::default()).unwrap()
-        };
-        assert!(deliver_cross_process_loopback_udp(
-            &mut table,
-            route,
-            b"cross-process sendto",
-        ));
+        }
 
         let mut payload = [0u8; 64];
         let mut source = [0u8; 16];
@@ -48090,23 +47872,16 @@ impl HostIO for NetMock {
             assert_ne!(u16::from_be_bytes([source[2], source[3]]), 0);
         }
 
-        // Connected UDP initially records ECONNREFUSED when its process-local
-        // arena has no receiver. Successful machine-wide delivery must clear
-        // that provisional error so the next send does not fail spuriously.
-        let route = {
+        // A receiver in another process is not a refused connection, and
+        // `write()` reaches it as `send()` does.
+        {
             let sender = table.get_mut(sender_pid).unwrap();
             sys_connect(sender, &mut host, send_fd, &destination).unwrap();
             assert_eq!(
                 sys_send(sender, &mut host, send_fd, b"connected one", 0).unwrap(),
                 13,
             );
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
-        };
-        assert!(deliver_cross_process_loopback_udp(
-            &mut table,
-            route,
-            b"connected one",
-        ));
+        }
         {
             let sender = table.get_mut(sender_pid).unwrap();
             assert_eq!(
@@ -48114,20 +47889,11 @@ impl HostIO for NetMock {
                 0,
             );
             assert_eq!(
-                sys_send(sender, &mut host, send_fd, b"connected two", 0).unwrap(),
+                sys_write(sender, &mut host, send_fd, b"connected two").unwrap(),
                 13,
             );
         }
 
-        let route = {
-            let sender = table.get(sender_pid).unwrap();
-            cross_process_loopback_udp_route(sender, &mut host, send_fd, None, Default::default()).unwrap()
-        };
-        assert!(deliver_cross_process_loopback_udp(
-            &mut table,
-            route,
-            b"connected two",
-        ));
         {
             let receiver = table.get_mut(receiver_pid).unwrap();
             for expected in [b"connected one".as_slice(), b"connected two".as_slice()] {
@@ -48146,6 +47912,67 @@ impl HostIO for NetMock {
         }
         let sender = table.get_mut(sender_pid).unwrap();
         sys_close(sender, &mut host, send_fd).unwrap();
+    }
+
+    #[test]
+    fn test_udp6_loopback_cross_process() {
+        use wasm_posix_shared::socket::*;
+
+        struct Udp6ProcessCleanup([u32; 2]);
+        impl Drop for Udp6ProcessCleanup {
+            fn drop(&mut self) {
+                for pid in self.0 {
+                    crate::socket::udp6_cleanup_process(pid);
+                }
+            }
+        }
+
+        let mut table = crate::process_table::ProcessTable::new();
+        let [client_pid, server_pid] = [(); 2].map(|()| table.create_process().unwrap());
+        let _cleanup = Udp6ProcessCleanup([client_pid, server_pid]);
+        let mut host = MockHostIO::new();
+        let mut loopback = [0u8; 28];
+        loopback[0] = AF_INET6 as u8;
+        loopback[23] = 1;
+
+        let server = table.get_mut(server_pid).unwrap();
+        let server_fd = sys_socket(server, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
+        sys_bind(server, &mut host, server_fd, &loopback).unwrap();
+        let mut destination = [0u8; 28];
+        sys_getsockname(server, server_fd, &mut destination).unwrap();
+
+        // Connect, so that a missing receiver would be reported as an error.
+        let client = table.get_mut(client_pid).unwrap();
+        let client_fd = sys_socket(client, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
+        sys_connect(client, &mut host, client_fd, &destination).unwrap();
+        assert_eq!(sys_send(client, &mut host, client_fd, b"send", 0), Ok(4));
+        assert_eq!(sys_write(client, &mut host, client_fd, b"write"), Ok(5));
+        assert_eq!(sys_getsockopt(client, client_fd, SOL_SOCKET, SO_ERROR), Ok(0));
+
+        let server = table.get_mut(server_pid).unwrap();
+        let mut payload = [0u8; 16];
+        let mut source = [0u8; 28];
+        for expected in [b"send".as_slice(), b"write"] {
+            let (length, _) =
+                sys_recvfrom(server, &mut host, server_fd, &mut payload, 0, &mut source).unwrap();
+            assert_eq!(&payload[..length], expected);
+        }
+        assert_eq!(sys_sendto(server, &mut host, server_fd, b"reply", 0, &source), Ok(5));
+
+        let client = table.get_mut(client_pid).unwrap();
+        let length = sys_read(client, &mut host, client_fd, &mut payload).unwrap();
+        assert_eq!(&payload[..length], b"reply");
+
+        // With the server gone, the next exchange is refused.
+        let server = table.get_mut(server_pid).unwrap();
+        sys_close(server, &mut host, server_fd).unwrap();
+        let client = table.get_mut(client_pid).unwrap();
+        assert_eq!(sys_send(client, &mut host, client_fd, b"gone", 0), Ok(4));
+        assert_eq!(
+            sys_getsockopt(client, client_fd, SOL_SOCKET, SO_ERROR),
+            Ok(Errno::ECONNREFUSED as u32),
+        );
+        sys_close(client, &mut host, client_fd).unwrap();
     }
 
     /// Cross-process AF_UNIX datagram routing: a datagram socket bound in one
@@ -49737,11 +49564,6 @@ impl HostIO for NetMock {
         let mut destination = bind;
         destination[4..8].copy_from_slice(&group);
         sys_sendto(sender, &mut host, fd, b"all", 0, &destination).unwrap();
-        let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
-        assert!(deliver_cross_process_loopback_udp(
-            &mut table, route, b"all"
-        ));
         for (pid, receiver) in &receivers {
             let proc = table.get_mut(*pid).unwrap();
             let idx = test_socket_idx(proc, *receiver);
@@ -49764,13 +49586,6 @@ impl HostIO for NetMock {
         .unwrap();
         let sender = table.get_mut(pids[0]).unwrap();
         sys_sendto(sender, &mut host, fd, b"remaining", 0, &destination).unwrap();
-        let route =
-            cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).unwrap();
-        assert!(deliver_cross_process_loopback_udp(
-            &mut table,
-            route,
-            b"remaining"
-        ));
         let receiver = table.get_mut(pids[2]).unwrap();
         assert!(receiver
             .sockets
@@ -49781,7 +49596,11 @@ impl HostIO for NetMock {
         let sender = table.get_mut(pids[0]).unwrap();
         sys_setsockopt(sender, fd, IPPROTO_IP, IP_MULTICAST_LOOP, 0).unwrap();
         sys_sendto(sender, &mut host, fd, b"no-loop", 0, &destination).unwrap();
-        assert!(cross_process_loopback_udp_route(sender, &mut host, fd, Some(&destination), Default::default()).is_none());
+        for (pid, receiver) in &receivers {
+            let proc = table.get_mut(*pid).unwrap();
+            let idx = test_socket_idx(proc, *receiver);
+            assert!(proc.sockets.get(idx).unwrap().dgram_queue.iter().all(|queued| queued.data != b"no-loop"));
+        }
         for pid in pids {
             crate::socket::udp_cleanup_process(pid);
         }
