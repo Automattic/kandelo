@@ -1,5 +1,6 @@
 /**
- * Performs what the kernel decides about programs that end.
+ * Performs what the kernel decides about programs that end and the memories
+ * of all programs.
  *
  * The kernel owns every decision: what to stop first, how long to wait, when
  * a program's memory may be given up (`runtime_core::program_control`). This
@@ -17,6 +18,7 @@ import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnosti
 import { PROGRAM_CONTROL } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker } from "./kernel-worker";
+import { ProcessMemories, type ProcessMemoriesOptions } from "./process-memories";
 import type { ProcessGenerationOwnership } from "./process-lifecycle";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import {
@@ -180,12 +182,33 @@ export class ProgramDriver<Info extends ProgramImage> {
   readonly #timers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Reports made while effects are being performed. */
   readonly #reports: Uint8Array[] = [];
+  /** Reports that the kernel has not answered. */
+  #unanswered = 0;
+  readonly #whenAnswered: (() => void)[] = [];
   #performing = false;
   #nextId = 1;
   #shutdown?: (retained: number) => void;
+  #memories?: ProcessMemories;
 
   constructor(host: ProgramDriverHost<Info>) {
     this.#host = host;
+  }
+
+  /** Tell the kernel what the machine has for programs, and serve them. */
+  openMemories(options: ProcessMemoriesOptions): ProcessMemories {
+    const alive = (): boolean => this.#host.kernel().canReportPrograms;
+    return this.#memories = new ProcessMemories({
+      get alive() { return alive(); },
+      nextId: () => this.#nextId++,
+      tell: (fact) => this.#report([fact]),
+      told: () => this.#answered(),
+    }, options);
+  }
+
+  /** The kernel goes next. Throws if a memory is still in use. */
+  closeMemories(): void {
+    this.#memories?.close();
+    for (const id of [...this.#timers.keys()]) this.#clearTimer(id);
   }
 
   /** The images whose processes are ending; not those that exec replaced. */
@@ -438,9 +461,13 @@ export class ProgramDriver<Info extends ProgramImage> {
   #deliver(): void {
     if (this.#performing) return;
     for (let report = this.#reports.shift(); report !== undefined; report = this.#reports.shift()) {
+      // Nothing answers any more, and nothing may wait for it.
+      if (!this.#host.kernel().canReportPrograms) continue;
       // The kernel answers at once, or once whoever is using it is done. It
       // takes reports in the order they were made either way.
+      this.#unanswered += 1;
       this.#host.kernel().programReport(report, (effects) => {
+        this.#unanswered -= 1;
         this.#performing = true;
         try {
           for (const effect of decode(effects)) this.#perform(effect);
@@ -448,8 +475,18 @@ export class ProgramDriver<Info extends ProgramImage> {
           this.#performing = false;
         }
         this.#deliver();
+        if (this.#unanswered === 0) for (const answered of this.#whenAnswered.splice(0)) answered();
       });
     }
+  }
+
+  /**
+   * Resolves once the kernel has answered every report, so that nothing of
+   * this driver keeps it busy.
+   */
+  #answered(): Promise<void> {
+    if (this.#unanswered === 0 && !this.#performing) return Promise.resolve();
+    return new Promise((resolve) => { this.#whenAnswered.push(resolve); });
   }
 
   #perform({ kind, program, task, a, b, c }: ProgramRecord): void {
@@ -463,6 +500,8 @@ export class ProgramDriver<Info extends ProgramImage> {
       else throw new Error(`Unknown effect ${kind} for the machine`);
       return;
     }
+    if (kind === EFFECT.setTimer) return this.#setTimer(program, a, b);
+    if (this.#memories?.perform(kind, program, a)) return this.#clearTimer(program);
     const ending = this.#endings.get(program);
     if (ending === undefined) throw new Error(`Effect ${kind} for unknown program ${program}`);
     const { pid, image } = ending;
@@ -482,9 +521,6 @@ export class ProgramDriver<Info extends ProgramImage> {
         break;
       case EFFECT.wake:
         this.#wake(program, a, this.#host.kernel().killBlockedProcessForTeardown(pid, image.memory));
-        break;
-      case EFFECT.setTimer:
-        this.#setTimer(program, a, b);
         break;
       case EFFECT.clearTimer:
         this.#clearTimer(program);
@@ -510,10 +546,7 @@ export class ProgramDriver<Info extends ProgramImage> {
         break;
       case EFFECT.releaseMemory:
         ending.exact = a === 1;
-        ending.releaseFailed = !this.#try(pid, "process memory retirement", () => {
-          if (ending.exact) image.memoryLease.release();
-          else image.memoryLease.releaseAfterForcedTermination();
-        });
+        ending.releaseFailed = !this.#try(pid, "process memory retirement", () => image.memoryLease.release());
         break;
       case EFFECT.reap:
         ending.reaped = this.#enterKernel(() =>
@@ -607,11 +640,11 @@ export class ProgramDriver<Info extends ProgramImage> {
 
   /**
    * Make an immediate kernel entry that an effect asks for. Effects run
-   * before the entry that answered with them is over, so it would be refused
-   * now and only retried on a later host turn; a microtask is late enough.
+   * before the entry that answered with them is over, and what they report
+   * comes next. Until then it would be refused and lose a turn.
    */
   async #enterKernel<T>(operation: () => T): Promise<T> {
-    await Promise.resolve();
+    await this.#answered();
     return retryKernelEntryResult(operation);
   }
 

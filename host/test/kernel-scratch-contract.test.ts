@@ -458,11 +458,11 @@ const ownershipSeeds: OwnershipSeed[] = [
   },
   {
     declaration:
-      "host/src/process-memory.ts::ProcessMemoryAllocator.createMemory",
+      "host/src/process-memory.ts::constructProcessMemory",
     target: "return",
     owner: "process-memory",
     form: "memory",
-    why: "The exact-ownership allocator creates and records only caller process memory, never kernel scratch.",
+    why: "It makes only the memories of programs, never kernel scratch.",
   },
   {
     declaration: "host/src/kernel-worker.ts::ChannelInfo.memory",
@@ -2378,10 +2378,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "Only known constructor sites record exact frozen scalar descriptors under a weak Memory key. Values contain no Memory, buffer, Instance or function, so the record does not strongly own a process generation.",
   },
   {
-    key: 'host/src/browser-process-memory-factory.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory(request.ptrWidth === 8 ? { initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor : { initial: request.initialPages, maximum: request.maximumPages, shared: true, })',
+    key: 'host/src/process-memory.ts::constructProcessMemory::wasm-memory-authority::new WebAssembly.Memory(request.ptrWidth === 8 ? { initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor : { initial: request.initialPages, maximum: request.maximumPages, shared: true, })',
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "This self-contained constructor creates only the admitted guest address space, normally in a disposable realm and once in its owner after native constructor exhaustion. It has no kernel imports or kernel memory; the allocator validates and records fresh process ownership before exposing it.",
+    why: "This self-contained constructor makes only the memories of programs, in the kernel Worker or in a Worker made only for that. It has no kernel imports or kernel memory.",
   },
   ...reviewedScalarKernelExportCalls,
   {
@@ -2586,18 +2586,6 @@ const auditAllowances: AuditAllowance[] = [
     authorityOwner: "process-memory",
     count: 2,
     why: "These two standalone measurement allocations are the disposable parent and child process memories used to compare full and sparse cloning RSS.",
-  },
-  {
-    key: 'host/src/process-memory.ts::ProcessMemoryAllocator.createMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: BigInt(request.initialPages), maximum: BigInt(request.maximumPages), shared: true, address: "i64", } as unknown as WebAssembly.MemoryDescriptor)',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The memory64 branch creates one allocator-owned process generation and immediately records its exact ownership and byte charge.",
-  },
-  {
-    key: "host/src/process-memory.ts::ProcessMemoryAllocator.createMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: request.initialPages, maximum: request.maximumPages, shared: true, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The memory32 branch creates one allocator-owned process generation and immediately records its exact ownership and byte charge.",
   },
   {
     key: "images/vfs/lib/kandelo-image-fs.ts::KandeloImageFs.create::wasm-instance-authority::new WebAssembly.Instance( new WebAssembly.Module( moduleBytes.buffer.slice( moduleBytes.byteOffset, moduleBytes.byteOffset + moduleBytes.byteLength, ) as ArrayBuffer, ), )",

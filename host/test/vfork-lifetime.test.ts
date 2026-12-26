@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/constants";
-import {
-  acquireForkMemoryClone,
-  ProcessMemoryAllocator,
-} from "../src/process-memory";
+import { grantedMemories } from "./support/granted-memories";
 import {
   VforkAddressSpaceBusyError,
   VforkLifetimeCoordinator,
@@ -38,11 +35,8 @@ async function expectPending(promise: Promise<unknown>): Promise<void> {
 
 describe("shared vfork lifetime coordinator", () => {
   it("borrows the exact parent Memory without a full child allocation", async () => {
-    const allocator = new ProcessMemoryAllocator({
-      maxMemories: 2,
-      maxTotalBytes: 4 * WASM_PAGE_SIZE,
-    });
-    const parentLease = allocator.acquire({
+    const { memories } = grantedMemories();
+    const parentLease = await memories.fresh({
       ptrWidth: 4,
       initialPages: 2,
       maximumPages: 2,
@@ -51,7 +45,7 @@ describe("shared vfork lifetime coordinator", () => {
     const parentMemory = parentLease.memory;
     const childMemory = childLease.memory;
     const fullProcessMemoryCreations =
-      allocator.getRetirementStats().liveMemories - 1;
+      memories.live.memories - 1;
     const coordinator = new VforkLifetimeCoordinator<Generation>();
     const parent = generation("parent", parentMemory);
     const child = generation("child", childMemory);
@@ -81,17 +75,12 @@ describe("shared vfork lifetime coordinator", () => {
     expect(events).toContain("parent-resumed-after-release");
 
     childLease.release();
-    const ordinaryForkLease = acquireForkMemoryClone(
-      allocator,
-      parentMemory,
-      4,
-      2,
-    );
+    const ordinaryForkLease = await memories.forkClone(parentMemory, 4, 2, () => {});
     expect(ordinaryForkLease.memory).not.toBe(parentMemory);
-    expect(allocator.getRetirementStats().liveMemories - 1).toBe(1);
+    expect(memories.live.memories - 1).toBe(1);
     ordinaryForkLease.release();
     parentLease.release();
-    allocator.clear();
+    memories.close();
   });
 
   it("requires an exact Shared Memory alias and distinct process identities", () => {

@@ -1,28 +1,17 @@
 import { BrowserProcessMemoryFactory } from "../../../../host/src/browser-process-memory-factory";
-import { ProcessMemoryAllocator } from "../../../../host/src/process-memory";
+import { grantedMemories } from "../../../../host/test/support/granted-memories";
 
-self.onmessage = async (event: MessageEvent<4 | 8 | "refusal" | "allocator-refusal">) => {
+self.onmessage = async (event: MessageEvent<4 | 8 | "refusal" | "reported-refusal">) => {
   const factory = new BrowserProcessMemoryFactory();
-  const allocator = new ProcessMemoryAllocator({
-    maxMemories: 2,
-    maxTotalBytes: 3 * 65536,
-    createMemoryAsync: request => factory.allocate(request),
-  });
+  const { memories } = grantedMemories({ createMemoryAsync: request => factory.allocate(request) });
   try {
-    if (event.data === "allocator-refusal") {
-      const failing = new ProcessMemoryAllocator({
-        maxMemories: 1, maxTotalBytes: 65536,
+    if (event.data === "reported-refusal") {
+      const { memories, facts } = grantedMemories({
         createMemoryAsync: () => factory.allocate({ ptrWidth: 4, initialPages: 2, maximumPages: 1 }),
       });
-      let failure: { name?: string; errno?: number } | undefined;
-      try {
-        await failing.acquireWhenAvailable({ ptrWidth: 4, initialPages: 1, maximumPages: 4 });
-      } catch (error) {
-        failure = error as { name?: string; errno?: number };
-      }
-      const result = { name: failure?.name, errno: failure?.errno, chargedBytes: failing.getRetirementStats().chargedBytes };
-      failing.clear();
-      self.postMessage(result);
+      void memories.fresh({ ptrWidth: 4, initialPages: 1, maximumPages: 4 });
+      while (facts.at(-1)?.kind === "memoryWanted") await new Promise(resolve => setTimeout(resolve, 5));
+      self.postMessage({ kind: facts.at(-1)?.kind, live: memories.live.memories });
       return;
     }
     if (event.data === "refusal") {
@@ -37,11 +26,11 @@ self.onmessage = async (event: MessageEvent<4 | 8 | "refusal" | "allocator-refus
       self.postMessage({ errorName, healthyBytes: memory.buffer.byteLength });
       return;
     }
-    const parent = await allocator.acquireWhenAvailable({
+    const parent = await memories.fresh({
       ptrWidth: event.data, initialPages: 1, maximumPages: 4,
     });
     new Uint8Array(parent.memory.buffer).fill(79);
-    const cloned = allocator.acquireForkClone(parent.memory, event.data, 4);
+    const cloned = memories.forkClone(parent.memory, event.data, 4, () => {});
     new Uint8Array(parent.memory.buffer).fill(33);
     parent.release();
     const child = await cloned;
@@ -49,7 +38,7 @@ self.onmessage = async (event: MessageEvent<4 | 8 | "refusal" | "allocator-refus
     const oldPages = child.memory.grow(event.data === 8 ? 1n as unknown as number : 1);
     const bytes = child.memory.buffer.byteLength;
     child.release();
-    allocator.clear();
+    memories.close();
     self.postMessage({ captured, oldPages: Number(oldPages), bytes });
   } catch (error) {
     self.postMessage({ error: String(error) });

@@ -1,28 +1,12 @@
 import { recordComparisonMemoryShape } from "./process-snapshot-comparator";
 import {
+  constructProcessMemory,
   isEngineMemoryRefusal,
   type ProcessMemoryAllocationRequest,
 } from "./process-memory";
 
-// Both realms use the same admitted descriptor. Keep this function independent
-// of modules and retained generations so its source can enter the worker blob.
-function createProcessMemory(request: ProcessMemoryAllocationRequest): WebAssembly.Memory {
-  return new WebAssembly.Memory(request.ptrWidth === 8
-    ? {
-        initial: BigInt(request.initialPages),
-        maximum: BigInt(request.maximumPages),
-        shared: true,
-        address: "i64",
-      } as unknown as WebAssembly.MemoryDescriptor
-    : {
-        initial: request.initialPages,
-        maximum: request.maximumPages,
-        shared: true,
-      });
-}
-
 // This function runs in a fresh realm with the constructor supplied as source.
-function allocateMemoryWorkerMain(construct: typeof createProcessMemory): void {
+function allocateMemoryWorkerMain(construct: typeof constructProcessMemory): void {
   self.onmessage = (event: MessageEvent<ProcessMemoryAllocationRequest>) => {
     let memory: WebAssembly.Memory;
     try {
@@ -45,7 +29,7 @@ function allocateMemoryWorkerMain(construct: typeof createProcessMemory): void {
  * WebKit's synchronous Wasm-memory collection can stall the long-lived
  * kernel realm. Construct each fresh address space in a disposable realm;
  * transfer its shared Memory wrapper back before terminating that worker.
- * The session allocator still owns admission, copying and lease retirement.
+ * The kernel still decides when one may be made.
  */
 export class BrowserProcessMemoryFactory {
   private scriptUrl: string | undefined;
@@ -99,7 +83,7 @@ export class BrowserProcessMemoryFactory {
         }
         if (retryInOwnerRealm) {
           try {
-            memory = createProcessMemory(descriptor);
+            memory = constructProcessMemory(descriptor);
             error = undefined;
           } catch (ownerError) {
             // Keep a non-Error engine refusal recognizable as one.
@@ -124,7 +108,7 @@ export class BrowserProcessMemoryFactory {
       this.pending.add(cancel);
       try {
         this.scriptUrl ??= URL.createObjectURL(new Blob([
-          `(${allocateMemoryWorkerMain.toString()})(${createProcessMemory.toString()});`,
+          `(${allocateMemoryWorkerMain.toString()})(${constructProcessMemory.toString()});`,
         ], { type: "application/javascript" }));
         worker = new Worker(this.scriptUrl);
         worker.onmessage = (event: MessageEvent) => {
