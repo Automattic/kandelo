@@ -377,7 +377,12 @@ fn check_landings(
                     .calls
                     .iter()
                     .zip(&found.calls)
-                    .all(|(&[restore, _], &landing)| restore == start + u64::from(landing))
+                    .all(|(&[restore, _], landing)| {
+                        [Some(landing.at), landing.unmarked]
+                            .into_iter()
+                            .flatten()
+                            .any(|at| restore == start + u64::from(at))
+                    })
                 && found.constructs.iter().all(|&[landing, opener]| {
                     entry
                         .regions
