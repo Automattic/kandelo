@@ -359,7 +359,6 @@ Key host components:
 | NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
 | Image transport | `vfs/vfs-image-transport.ts`, `vfs/rootfs-lazy-archives.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
-| Default mount spec | `vfs/default-mounts.ts` (+ `default-mounts-node.ts`) | Canonical mount layout + per-host resolvers |
 | SharedPipeBuffer | `shared-pipe-buffer.ts` | Cross-worker pipe ring buffers via SharedArrayBuffer |
 | SharedIpcTable | `shared-ipc-table.ts` | SysV IPC (msg queues, semaphores, shm) |
 | NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
@@ -3566,8 +3565,7 @@ it:
 Node.js and the browser behave the same: both hosts hand the kernel the boot
 image and neither keeps a filesystem of its own for `/` or the scratch
 prefixes. The only host-backed mounts left are on Node: `extraMounts` (host
-directories), session seed trees, and a scratch mount at a path the tmpfs does
-not own; each is a mount of `HostDirectories`
+directories) and session seed trees; each is a mount of `HostDirectories`
 (`host/src/vfs/host-directories.ts`). The browser has none. The kernel routes
 paths to mounts and fails cross-mount operations (`rename`, `link`) with
 `EXDEV`.
@@ -5498,17 +5496,13 @@ transfer observation, independent of native materialization.
 
 ### Default mount layout
 
-The canonical layout lives in `host/src/vfs/default-mounts.ts` as
-`DEFAULT_MOUNT_SPEC: MountSpec[]`: `/` is the writable image, and `/tmp`
-and `/run` are scratch mounts. `/var/run` links to `/run`.
-`resolveForBrowser` and `resolveForNode` validate a spec and
-return only the host-backed mounts that remain after the kernel's share is
-removed. The only image mount a spec may name is `/`. The tmpfs's prefixes,
-their root modes and owners (`/tmp` and `/dev/shm` `1777`, `/run` `0755`)
-and their `nosuid`
-come from `SCRATCH_MOUNTS` in `crates/runtime-core/src/tmpfs.rs`, not from the
-spec; the spec keeps them for the host side
-(`KERNEL_TMPFS_OWNED_PREFIXES` identifies the host-visible scratch entries).
+`/` is the writable image. `SCRATCH_MOUNTS` in
+`crates/runtime-core/src/tmpfs.rs` holds the kernel's scratch mounts, their
+modes and owners (`/tmp` and `/dev/shm` `1777`, `/run` `0755`), and all of them
+are `nosuid`. `/var/run` links to `/run`. Both hosts get this layout; the only
+thing a boot chooses about `/` is `rootfsNosuid`, which makes the kernel ignore
+its set-ID bits. Product manifests may name only scratch mounts the kernel has
+(`xtask` refuses another).
 
 Unlike the rest of the root filesystem, `/var/log` is bounded: the rootfs
 refuses a write or growing `ftruncate` that would take the regular files under
@@ -5537,17 +5531,16 @@ tmpfs, preserving service and user directory permissions without restoring
 files, sockets or symlinks. Nested kernel mounts keep their own layouts.
 See [the filesystem layout](filesystem-layout.md).
 
-Node may also seed a strict descendant of a host-backed scratch mount through
-`NodeKernelHost.sessionSeedTrees`. The worker copies every quiescent source
-tree into opaque staging paths using new regular-file inodes and renames the
-completed trees into the private session before mounting them
-or publishing `ready`. Symlinks,
-special files, overlapping destinations, image destinations, and destinations
-shadowed by another mount are rejected, and guest changes are never written
-back to the source. The kernel learns each host mount's prefix
-(`kernel_rootfs_set_foreign_prefixes`) so the rootfs does not claim it, and a
-directory handle for its root (`kernel_rootfs_set_foreign_mount_roots`) to
-walk from. When a foreign mount supplies a child of a rootfs directory, guest
+On Node, `extraMounts` mounts host directories and
+`NodeKernelHost.sessionSeedTrees` mounts private copies of them. The worker
+copies each tree, which must not change until `init()` resolves, into the
+boot's own session directory and mounts the copy at its destination. A tree
+with a symlink or a special file is refused, and guest changes are never
+written back. Before it loads the image, the host gives the kernel each mount
+point and a handle for its directory (`kernel_rootfs_set_foreign_mount_roots`).
+The kernel refuses a mount point that is not a canonical absolute path, is
+given twice, or that a scratch mount would hide.
+When a foreign mount supplies a child of a rootfs directory, guest
 directory reads and host namespace inspection expose its name even if the
 image has no entry at that mount point.
 

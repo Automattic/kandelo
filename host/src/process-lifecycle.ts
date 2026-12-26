@@ -322,7 +322,6 @@ export function configureRootfsOverlayFromImage(
   options: {
     /** Report lazy transfer progress. The fetch is the host's, so its progress is too. */
     onLazyProgress?: DeferredProgress;
-    foreignPrefixes: string[];
     nosuid: boolean;
     lazyFetcher?: LazyFetch;
     /** Local work before `lazyFetcher` can fetch an address; see `LazyPrepare`. */
@@ -413,7 +412,7 @@ export function configureRootfsOverlayFromImage(
     resourceLimits = undefined;
   };
   if ("standaloneVolume" in options) {
-    kernel.configureRootfsTransport(resolution, store, options.foreignPrefixes, options.nosuid,
+    kernel.configureRootfsTransport(resolution, store, options.nosuid,
       inFlight, close);
     // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
     return () => new Map<string, number>();
@@ -421,7 +420,6 @@ export function configureRootfsOverlayFromImage(
   kernel.configureRootfsOverlay(
     resolution,
     store,
-    options.foreignPrefixes,
     options.nosuid,
     options.imageLength,
     options.imageRead,

@@ -127,7 +127,6 @@ import type {
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
-import type { MountSpec } from "./vfs/default-mounts";
 import type { InputEvent } from "./input/input-source";
 import {
   type BrowserCorsProxyConfig,
@@ -204,8 +203,8 @@ export interface InitMessage {
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
   journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
-  /** Exact image/scratch mount contract. Absent preserves the host default. */
-  rootfsMountSpec?: MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
   /** Base URL for relative lazy file/archive URLs stored in vfsImage. */
   lazyUrlBase?: string;
   /**

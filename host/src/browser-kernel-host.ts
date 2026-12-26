@@ -88,7 +88,6 @@ import {
   type BrowserPersistenceComputerLease,
 } from "./browser-persistence-computer-lease";
 import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLease } from "./browser-persistence-journal-lease";
-import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
@@ -303,8 +302,8 @@ export interface BrowserKernelBootOptions {
    * When set, an unbound URL fails instead of using ambient browser fetch.
    */
   closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Exact image/scratch mount contract for this boot. */
-  rootfsMountSpec?: readonly MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
   /** Argv for the first (and currently only "init") process. argv[0] should
    *  be a path inside the VFS image. */
   argv: string[];
@@ -352,8 +351,8 @@ export interface BrowserKernelOwnedImageInitOptions {
   lazyUrlBase?: string;
   lazyAssetDirectory?: string;
   closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Exact image/scratch mount contract for this boot. */
-  rootfsMountSpec?: readonly MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
+  rootfsNosuid?: boolean;
 }
 
 export interface BrowserKernelOpfsImageInitOptions extends Omit<
@@ -721,7 +720,7 @@ export class BrowserKernel {
     /** See `lazyAssetDirectory` on the init message. */
     lazyAssetDirectory?: string;
     closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsMountSpec?: readonly MountSpec[];
+    rootfsNosuid?: boolean;
   }): Promise<void> {
     const [wasmBytes, vfsImage] = await Promise.all([
       options.kernelWasm
@@ -739,7 +738,7 @@ export class BrowserKernel {
       lazyUrlMap: options.lazyUrlMap,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
@@ -777,7 +776,7 @@ export class BrowserKernel {
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
@@ -809,7 +808,7 @@ export class BrowserKernel {
       lazyUrlMap: options.lazyUrlMap,
       lazyAssetDirectory: options.lazyAssetDirectory,
       closedLazyAssets: options.closedLazyAssets,
-      rootfsMountSpec: options.rootfsMountSpec,
+      rootfsNosuid: options.rootfsNosuid,
       experimentalFixedPersistenceName: options.experimentalFixedPersistenceName,
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
@@ -892,7 +891,7 @@ export class BrowserKernel {
     lazyUrlMap?: Readonly<Record<string, string>>;
     lazyAssetDirectory?: string;
     closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsMountSpec?: readonly MountSpec[];
+    rootfsNosuid?: boolean;
     takeVfsImageOwnership: boolean;
   }): Promise<void> {
     if (this.workerStarted || this.workerStarting || this.persistentJournalQuiescenceUnproven) {
@@ -1089,9 +1088,7 @@ export class BrowserKernel {
             : { ...opts.lazyUrlMap },
           lazyAssetDirectory: opts.lazyAssetDirectory,
           closedLazyAssets,
-          rootfsMountSpec: opts.rootfsMountSpec === undefined
-            ? undefined
-            : opts.rootfsMountSpec.map((mount) => ({ ...mount })),
+          rootfsNosuid: opts.rootfsNosuid,
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
           kifsUpgradeProfile: opts.kifsUpgradeProfile,

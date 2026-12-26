@@ -9,7 +9,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { readGuestJob } from "../../../../host/test/fixtures/guest-job";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
-import { hostMountSpecFromProductMounts, type VfsMountIntentV1 } from "../../../../host/src/vfs/product-mount-contract";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
@@ -60,7 +59,6 @@ async function runGuest(
   let stderr = "";
   const host = new NodeKernelHost({
     rootfsImage: image,
-    rootfsMountSpec: hostMountSpecFromProductMounts(product.mounts as VfsMountIntentV1[]),
     maxWorkers: 12,
     offlineEgressLink: true,
     onStderr: (_pid, data) => {

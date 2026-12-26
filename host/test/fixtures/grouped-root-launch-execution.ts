@@ -28,7 +28,7 @@ export async function execute(options: {
         onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r), onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid), onKernelFatal: e => { fatal = e.message; fatalResolve(); }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
     });
     const image = options.imageBytes;
-    kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), [], false, image.byteLength, (offset, destination) => { const n = Math.min(destination.length, Math.max(0, image.length - offset)); destination.set(image.subarray(offset, offset + n)); return n; });
+    kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), false, image.byteLength, (offset, destination) => { const n = Math.min(destination.length, Math.max(0, image.length - offset)); destination.set(image.subarray(offset, offset + n)); return n; });
     await kernel.init(options.kernelBytes);
     kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
     const adapter: WorkerAdapter = { createWorker: data => { constructionAttempts++; if (['constructor', 'stopped-constructor'].includes(options.stage))

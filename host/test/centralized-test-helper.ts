@@ -25,7 +25,6 @@ import {
   resolveRootfsArtifact,
 } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { DEFAULT_MOUNT_SPEC } from "../src/vfs/default-mounts";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { imageReadFromContainer } from "../src/vfs/rootfs-lazy-archives";
 import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
@@ -199,15 +198,7 @@ export interface RunProgramOptions {
   /** Exact VFS image for tests that stage package runtime files. Overrides
    * `useDefaultRootfs`; omitted means the canonical image. */
   rootfsImage?: "default" | ArrayBuffer | Uint8Array;
-  /**
-   * Whether the `/` image mount is declared `nosuid` (worker-thread mode).
-   * Omitted keeps `DEFAULT_MOUNT_SPEC`'s declaration.
-   *
-   * The kernel owns `/`, so this declaration travels with the boot as a
-   * `rootfsMountSpec` rather than as a mount passed via `io:` (which would
-   * also force main-thread mode). A test asserting set-ID
-   * behaviour can therefore run where the product runs it.
-   */
+  /** Ignore set-ID mode bits on `/` (worker-thread mode). */
   rootfsNosuid?: boolean;
   /** Exact kernel wasm to boot (worker-thread mode). Omitted resolves the
    * kernel through the normal binary resolver. A caller that already holds
@@ -343,13 +334,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
     rootfsImage,
-    rootfsMountSpec: options.rootfsNosuid === undefined
-      ? undefined
-      : DEFAULT_MOUNT_SPEC.map((mount) =>
-        mount.path === "/" && mount.source === "image"
-          ? { ...mount, nosuid: options.rootfsNosuid }
-          : mount
-      ),
+    rootfsNosuid: options.rootfsNosuid,
     enableTcpNetwork: options.enableTcpNetwork,
     // Every machine is a kgpu display machine. A grouped run adds a memory
     // group, whose program gives the GPU worker the group's backing: the
@@ -1257,7 +1242,6 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     configureRootfsOverlayFromImage(kernelWorker, {
       imageRead: imageReadFromContainer(container),
       imageLength: container.byteLength,
-      foreignPrefixes: [],
       nosuid: options.rootfsNosuid ?? false,
     });
   }

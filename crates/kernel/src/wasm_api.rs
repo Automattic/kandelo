@@ -3019,6 +3019,10 @@ pub extern "C" fn kernel_rootfs_cancel_persistence_compaction() {
 /// deferred bytes. Returns the previous state (0/1).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_set_rootfs_enabled(enabled: i32) -> i32 {
+    if enabled != 0 {
+        // The guest must be able to walk to every host directory.
+        crate::rootfs::ensure_foreign_mount_parents();
+    }
     crate::rootfs::set_enabled(enabled != 0) as i32
 }
 
@@ -3069,52 +3073,15 @@ pub extern "C" fn kernel_set_machine_usage(
     0
 }
 
-/// Register the set of *foreign* mount prefixes still mounted under `/` after
-/// the host hands `/` ownership to the overlay (for example `/var/lib/kandelo-tests/runner`
-/// session-seed host mounts and extra host mounts). `ptr..len` is a
-/// NUL-separated list of canonical absolute mount points in kernel Wasm memory. The overlay must not claim paths at or under
-/// these prefixes — they belong to a sibling filesystem and must fall through
-/// to the host mount. The host calls this once at boot, after loading the
-/// image and before enabling rootfs authority. Returns the number of
-/// prefixes registered (>=0). See `rootfs::set_foreign_prefixes`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_set_foreign_prefixes(ptr: *const u8, len: u32) -> i32 {
-    let buf: &[u8] = if len == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(ptr, len as usize) }
-    };
-    i32::try_from(crate::rootfs::set_foreign_prefixes(buf)).unwrap_or(i32::MAX)
-}
-
-/// Attach a host directory handle to each registered foreign mount, naming that
-/// mount's root directory.
+/// Mount the host's directories, before an image is loaded.
 ///
-/// This is the anchor of the handle-only host filesystem contract. Every host
-/// file operation under a foreign mount starts from that mount's root handle and
-/// steps one path component at a time through `host_openat`, so the host resolves
-/// at most a single component and never receives a guest path, a mount prefix, a
-/// `..`, or a symlink chain.
-///
-/// `ptr..len` is a sequence of self-describing records in kernel Wasm memory,
-/// each an 8-byte little-endian `i64` root handle followed by the mount's
-/// canonical prefix bytes and a NUL terminator. Records bind by prefix name
-/// rather than by position: the host's own mount table and the prefix list it
-/// published through `kernel_rootfs_set_foreign_prefixes` are not guaranteed to
-/// share an ordering, so a positional payload would bind two orderings that can
-/// differ.
-///
-/// This is a separate export rather than an extension of
-/// `kernel_rootfs_set_foreign_prefixes` so that the host component which owns
-/// the directory-handle table is also the component that publishes the handles,
-/// and so that the change is visible to the ABI snapshot as a new signature
-/// rather than as a silent reinterpretation of an existing export's payload.
-///
-/// The host calls this after registering prefixes and before enabling rootfs
-/// authority. Returns the number of records that attached to a registered mount
-/// (>=0). A foreign mount left without a root handle has no host directory
-/// capability; operations under it fail with `ENOSYS` rather than falling back
-/// to name resolution. See `rootfs::set_foreign_mount_roots`.
+/// `roots_ptr..roots_len` is a sequence of self-describing records, each an
+/// 8-byte little-endian `i64` directory handle followed by the mount point, a
+/// canonical absolute path, and a NUL. The kernel walks from these handles one
+/// component at a time (`hostdir`) and serves nothing at or below the mount
+/// points itself. A host that serves `/` starts without an image. Returns the
+/// number of mounts, or `-EINVAL` for a mount point that is not canonical, is
+/// given twice, or that a scratch mount would hide.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_set_foreign_mount_roots(
     roots_ptr: *const u8,
@@ -3125,7 +3092,10 @@ pub extern "C" fn kernel_rootfs_set_foreign_mount_roots(
     } else {
         unsafe { core::slice::from_raw_parts(roots_ptr, roots_len as usize) }
     };
-    i32::try_from(crate::rootfs::set_foreign_mount_roots(buf)).unwrap_or(i32::MAX)
+    match crate::rootfs::mount_host_directories(buf) {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Give the directory a host mounted, by the root handle it issued, the mode

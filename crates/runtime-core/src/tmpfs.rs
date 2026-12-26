@@ -20,11 +20,9 @@
 //! `OpenFileDesc::offset` field (like host files), so tmpfs is not a
 //! shared-cursor backing.
 //!
-//! # NOTE on the mount table
-//! The scratch mount layout is currently mirrored from
-//! `host/src/vfs/default-mounts.ts`. The host does not pass mount config to the
-//! kernel, so this list is the single Rust-side source of truth and must be
-//! kept in sync with that file.
+//! # The mount table
+//! `SCRATCH_MOUNTS` is the only list of scratch mounts. No host passes one, and
+//! the build tools read it here ([`scratch_mount_points`]).
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -118,8 +116,6 @@ struct LayoutNode {
 const TMPFS_MAGIC: u32 = 0x0102_1994;
 const NO_LAYOUT: &[LayoutNode] = &[];
 
-/// Mirror of the `scratch` entries in `host/src/vfs/default-mounts.ts`, plus
-/// the kernel-owned exchange mount, which has no host counterpart.
 const SCRATCH_MOUNTS: &[ScratchMount] = &[
     // A host may serve /tmp from its own directory instead, so that tools run
     // natively on the host see the same files (SDK tool delegation requires
@@ -845,6 +841,17 @@ pub fn claims_path(path: &[u8]) -> bool {
 fn claims_path_with(path: &[u8], is_foreign_mount_point: impl Fn(&[u8]) -> bool) -> bool {
     match_mount(path)
         .is_some_and(|(index, _)| !replaced_by_host(&SCRATCH_MOUNTS[index], is_foreign_mount_point))
+}
+
+/// Where the kernel serves its own memory unless the host replaces it.
+pub fn scratch_mount_points() -> impl Iterator<Item = &'static str> {
+    SCRATCH_MOUNTS.iter().map(|mount| core::str::from_utf8(mount.prefix).unwrap_or_default())
+}
+
+/// Whether a mount there would be hidden by a scratch mount, given the host's
+/// mount points.
+pub(crate) fn hides(path: &[u8], is_foreign_mount_point: impl Fn(&[u8]) -> bool) -> bool {
+    claims_path_with(path, is_foreign_mount_point)
 }
 
 /// Whether a host handle names an open tmpfs regular file.

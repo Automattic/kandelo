@@ -761,7 +761,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             }
             try { return await image.saveImage(); } finally { image.reset(); }
           })();
-          kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), [], false, imageBytes.byteLength, (offset, output) => {
+          kernel.configureRootfsOverlay({ resolve: () => -2, cancel() {}, rejected() {} }, memoryResolvedStore(), false, imageBytes.byteLength, (offset, output) => {
             const count = Math.min(output.length, Math.max(0, imageBytes.byteLength - offset));
             output.set(imageBytes.subarray(offset, offset + count)); return count;
           });

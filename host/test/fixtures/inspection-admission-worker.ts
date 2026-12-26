@@ -19,7 +19,7 @@ try {
   { onKernelFatal: error => fatalErrors.push(String(error)) });
   descriptor = openSync(imagePath, "r");
   configureRootfsOverlayFromImage(worker, { imageLength: statSync(imagePath).size,
-    persistentImageBinding: binding, foreignPrefixes: [], nosuid: false,
+    persistentImageBinding: binding, nosuid: false,
     imageRead: (offset, output) => readSync(descriptor!, output, 0, output.length, offset) });
   await worker.init(kernelWasm);
   storage = OverlayStorageFile.open(nodeStorage(directory), "journal", phase === "exercise");

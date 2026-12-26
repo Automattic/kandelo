@@ -69,8 +69,6 @@ import {
 import { createClosedLazyAssetFetcherFromOwnedAssets } from "./vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
 import type { PlatformIO } from "./types";
-import * as rootImage from "./vfs/root-image-facts";
-import { DEFAULT_MOUNT_SPEC } from "./vfs/default-mounts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
 import { OpfsImageReader } from "./vfs/opfs-image-reader";
@@ -83,7 +81,6 @@ import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, UnfinishedDiskError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
-import { restoreBrowserKernelInitMounts } from "./browser-kernel-vfs-init";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
 import {
   BROWSER_MITM_CA_BUNDLE_PATH,
@@ -759,7 +756,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     if (msg.opfsImage === undefined || msg.vfsImage.byteLength !== 0
       || msg.opfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
       || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined
-      || msg.requireExistingRootfsPersistence || msg.rootfsMountSpec !== undefined) {
+      || msg.requireExistingRootfsPersistence || msg.rootfsNosuid !== undefined) {
       throw new Error("KIFS v3 requires a standalone disposable OPFS file with default mounts");
     }
   } else if (msg.opfsImage !== undefined) {
@@ -807,24 +804,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     maxTouchPoints: navigator.maxTouchPoints,
   }).chargesDeclaredCeilings ? new BrowserProcessMemoryFactory() : undefined;
   configureProcessLimits(msg.config, msg.config.forkCopy);
-  // The kernel worker owns the machine's filesystem. The `/` image is parsed
-  // by the kernel itself (configured below, loaded by `init`), and the
-  // in-kernel tmpfs serves the scratch prefixes (`/tmp`, `/var/*`,
-  // `/home/maker`, `/root`, `/srv`) and POSIX shared memory (`/dev/shm`). The
-  // kernel's devfs owns `/dev`. `restoreBrowserKernelInitMounts` validates the
-  // mount spec and returns only the host-backed mounts that remain, which on
-  // the browser is none: a scratch mount outside the kernel's prefixes is
-  // refused there. An imported image's seals are verified by the kernel when
-  // it loads the image.
-  await restoreBrowserKernelInitMounts(
-    msg.vfsImage,
-    msg.rootfsMountSpec,
-  );
-  // What the boot needs from the SPEC is whether `/` is an image and whether
-  // it was declared `nosuid`; there is no host `/` backend to ask.
-  if (!rootImage.record(msg.rootfsMountSpec ?? DEFAULT_MOUNT_SPEC)) {
-    throw new Error("rootfs mount spec missing / mount");
-  }
   // The transport for the image's deferred addresses. Relative addresses are
   // resolved against `lazyUrlBase` at fetch time (see
   // `configureRootfsOverlayFromImage`); the image itself is never rewritten.
@@ -1087,7 +1066,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them. Mirrors the Node entry.
-  let finalizeRootfsTransport: ((standalone?: boolean) => void) | undefined;
   // A new computer's disk is the image it loads from, so both use one handle.
   let installing: import("./vfs/overlay-storage").PersistentOverlayStorage | null = null;
   if (msg.savedDisk?.installImageSha256 !== undefined) {
@@ -1099,31 +1077,28 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     const file = await openOpfsFileReference(msg.opfsImage!);
     const storage = await OpfsOverlayStorageFile.openHandle(file, storageCloseLedger);
     persistentOverlay = storage;
-    kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
+    kernelWorker.configureKifsV3Root(storage, v3Identity, false);
   }
-  if (v3Identity !== undefined || rootImage.has()) {
-    if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
-      resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
-    }
-    finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
-      ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
-        imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
-          ? imageReadFromContainer(msg.vfsImage)
-          : (at, destination) => opfsImageReader!.readAt(at, destination),
-        imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
-        persistentImageBinding: msg.rootfsPersistentImageBinding,
-        integrity: msg.opfsImageIntegrity,
-      }),
-      onLazyProgress: (event) => post({ type: "lazy_download", event }),
-      foreignPrefixes: [],
-      nosuid: rootImage.nosuid(),
-      lazyFetcher: rootfsLazyFetcher,
-      resolvedStore,
-      lazyUrlBase: msg.lazyUrlBase,
-      lazyUrlMap: msg.lazyUrlMap,
-      lazyAssetDirectory: msg.lazyAssetDirectory,
-    });
+  if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
+    resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
   }
+  const finalizeRootfsTransport: (standalone?: boolean) => void = configureRootfsOverlayFromImage(kernelWorker, {
+    ...(v3Identity !== undefined || msg.savedDisk !== undefined && installing === null ? { standaloneVolume: true as const } : {
+      imageRead: installing !== null ? overlayStorageReader(installing) : opfsImageReader === null
+        ? imageReadFromContainer(msg.vfsImage)
+        : (at, destination) => opfsImageReader!.readAt(at, destination),
+      imageLength: installing?.len() ?? opfsImageReader?.length ?? msg.vfsImage.byteLength,
+      persistentImageBinding: msg.rootfsPersistentImageBinding,
+      integrity: msg.opfsImageIntegrity,
+    }),
+    onLazyProgress: (event) => post({ type: "lazy_download", event }),
+    nosuid: msg.rootfsNosuid === true,
+    lazyFetcher: rootfsLazyFetcher,
+    resolvedStore,
+    lazyUrlBase: msg.lazyUrlBase,
+    lazyUrlMap: msg.lazyUrlMap,
+    lazyAssetDirectory: msg.lazyAssetDirectory,
+  });
 
   // Kandelo exchange: range requests for offered sources and the kernel's
   // notifications go to the main thread, which owns the sources and leases.
@@ -1176,7 +1151,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // session is terminated by the MITM, so a guest that does not trust the CA
   // would otherwise fail later with a confusing certificate error.
   const installBrowserCa = () => {
-    if (!rootImage.has() || v3Identity !== undefined) return;
+    if (!kernelWorker?.servesRoot || v3Identity !== undefined) return;
     try {
       if (msg.experimentalResizablePersistenceName !== undefined) {
         kernelWorker.rootfsUnlinkFile(BROWSER_MITM_CA_BUNDLE_PATH);
@@ -1287,7 +1262,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       && msg.experimentalFixedPersistenceName !== undefined) {
       throw new Error("fixed and resizable persistence modes are mutually exclusive");
     }
-    if (!rootImage.has()) throw new Error("rootfs persistence requires a rootfs image");
+    if (!kernelWorker?.servesRoot) throw new Error("rootfs persistence requires a rootfs image");
     const resizable = msg.experimentalResizablePersistenceName !== undefined;
     overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
     const files = {
@@ -3328,7 +3303,7 @@ function handleExit(pid: number, exitStatus: number): void {
 async function handleReadVfsFile(
   msg: Extract<MainToKernelMessage, { type: "read_vfs_file" }>,
 ) {
-  if (!rootImage.has()) { respond(msg.requestId, null); return; }
+  if (!kernelWorker?.servesRoot) { respond(msg.requestId, null); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     // A read can materialize a lazy file and is therefore serialized with
@@ -3364,7 +3339,7 @@ async function handleReadVfsFile(
 async function handleReadVfsFileRange(
   msg: Extract<MainToKernelMessage, { type: "read_vfs_file_range" }>,
 ) {
-  if (!rootImage.has()) { respond(msg.requestId, null); return; }
+  if (!kernelWorker?.servesRoot) { respond(msg.requestId, null); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("read or materialize a rootfs file range");
@@ -3437,7 +3412,7 @@ function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_
 }
 
 async function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>): Promise<void> {
-  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("write a rootfs file");
@@ -3458,7 +3433,7 @@ async function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "wri
 }
 
 function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
-  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
@@ -3473,7 +3448,7 @@ function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "pr
 }
 
 function handleUnlinkVfsFile(msg: Extract<MainToKernelMessage, { type: "unlink_vfs_file" }>) {
-  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("unlink a rootfs file");

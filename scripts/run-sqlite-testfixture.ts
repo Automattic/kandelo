@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { DEFAULT_MOUNT_SPEC } from "../host/src/vfs/default-mounts";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
 
 const sqliteUid = 1000;
@@ -11,18 +12,16 @@ async function main(): Promise<number> {
   if (!source || !library || !testfixture || !test) {
     throw new Error("Usage: run-sqlite-testfixture.ts SOURCE TCL_LIBRARY TESTFIXTURE TEST");
   }
+  // Large sort cases spill multiple gigabytes. Give SQLite a private
+  // disk-backed temporary directory while test DBs stay in guest /tmp.
+  const spill = mkdtempSync(join(tmpdir(), "kandelo-sqlite-"));
   const host = new NodeKernelHost({
     rootfsImage: "default",
     offlineEgressLink: true,
-    // Large sort cases spill multiple gigabytes. Give SQLite a private
-    // disk-backed temporary directory while test DBs stay in guest /tmp.
-    rootfsMountSpec: [...DEFAULT_MOUNT_SPEC, {
-      path: sqliteTempDir, source: "scratch", mode: 0o700,
-      uid: sqliteUid, gid: sqliteGid, nosuid: true, ephemeral: true,
-    }],
     extraMounts: [
       { mountPoint: "/sqlite", hostPath: source, readonly: true },
       { mountPoint: "/tcl", hostPath: library, readonly: true },
+      { mountPoint: sqliteTempDir, hostPath: spill, uid: sqliteUid, gid: sqliteGid },
     ],
     onStdout: (_pid, bytes) => { process.stdout.write(bytes); },
     onStderr: (_pid, bytes) => { process.stderr.write(bytes); },
@@ -43,6 +42,7 @@ async function main(): Promise<number> {
     return await exit;
   } finally {
     await host.destroy();
+    rmSync(spill, { recursive: true, force: true });
   }
 }
 

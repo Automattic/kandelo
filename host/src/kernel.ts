@@ -1655,13 +1655,17 @@ export class WasmPosixKernel {
       offset += 1;
     }
 
-    this.#requireApiScratch().withLease((scratch) => {
+    const mounted = this.#requireApiScratch().withLease((scratch) => {
       scratch.copyFrom(payload, 0, 0, total);
-      scratch.invokeKernelExport("kernel_rootfs_set_foreign_mount_roots", [
+      return scratch.invokeKernelExport("kernel_rootfs_set_foreign_mount_roots", [
         scratch.exportPointer(0, total),
         total,
       ]);
     });
+    if (Number(mounted) !== roots.length) {
+      throw new Error("The kernel refused a host mount. Each needs a canonical absolute path of its own, "
+        + `outside the kernel's scratch directories: ${roots.map((root) => root.prefix).join(", ")}`);
+    }
     const setAttributes = exports.kernel_set_mount_root_attributes as
       ((handle: bigint, mode: number, uid: number, gid: number) => number) | undefined;
     for (const { handle, attributes, prefix } of roots) {

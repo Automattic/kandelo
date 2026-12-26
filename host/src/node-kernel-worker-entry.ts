@@ -64,7 +64,7 @@ import type {
   ForkContinuationContext,
   ResolvedSpawnProgram,
 } from "./kernel-worker";
-import { HostDirectories, NodePlatformIO, type HostMount } from "./vfs/host-directories";
+import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
 import { nodeStorage, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
@@ -73,15 +73,12 @@ import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-acti
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
 import {
   NodeTimeProvider,
-  DEFAULT_MOUNT_SPEC,
 } from "./vfs";
-import * as rootImage from "./vfs/root-image-facts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import type { LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
 import { NodeImageReader } from "./vfs/node-image-reader";
-import { resolveForNodeKernelSession } from "./vfs/default-mounts-node";
-import type { MountSpec } from "./vfs/default-mounts";
+import { copySessionSeedTrees } from "./vfs/session-seed";
 import {
   createClosedLazyAssetFetcherFromOwnedAssets,
   createClosedLazyAssetSourceFetcher,
@@ -251,7 +248,6 @@ let resolvedStore: ResolvedStore | undefined;
 /** Canonical mount points of the host filesystems mounted beneath the
  *  kernel-owned `/` (session-seed trees, extra host mounts). Handed to the
  *  kernel's rootfs so it does not claim their paths. */
-let rootfsForeignPrefixes: string[] = [];
 const vfsChangeSubscriptions = new Map<string, () => void>();
 let initReady = false;
 let kernelFatalReported = false;
@@ -572,72 +568,16 @@ function createRepoLazyAssetFetcher(): LazyFetch {
   };
 }
 
-/**
- * Materialise the default mount spec into `HostDirectories` backed by
- * the rootfs image at `/` and per-boot host scratch directories everywhere
- * else. The session dir is created once per boot and torn down by
- * `cleanupSessionDir` on `destroy`.
- */
-async function mountHostDirectories(
-  rootfsImage: ArrayBuffer | undefined,
-  rootfsMountSpec?: MountSpec[],
-  extraMounts?: Array<{
-    mountPoint: string;
-    hostPath: string;
-    readonly?: boolean;
-    nativePermissions?: boolean;
-    uid?: number;
-    gid?: number;
-  }>,
-  sessionSeedTrees?: InitMessage["sessionSeedTrees"],
-  rootfsLazyAssets?: InitMessage["rootfsLazyAssets"],
-  rootfsLazyAssetSources?: InitMessage["rootfsLazyAssetSources"],
-): Promise<HostDirectories> {
-  const bootSessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
-  sessionDir = bootSessionDir;
-  let specMounts: HostMount[];
+/** The host directories of a machine whose kernel serves `/`. */
+async function mountHostDirectories(msg: InitMessage): Promise<HostDirectories> {
+  sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
   try {
-    specMounts = await resolveForNodeKernelSession(
-      rootfsMountSpec ?? DEFAULT_MOUNT_SPEC,
-      rootfsImage === undefined ? new Uint8Array() : new Uint8Array(rootfsImage),
-      bootSessionDir,
-      sessionSeedTrees,
-      (extraMounts ?? []).map((mount) => mount.mountPoint),
-    );
+    const seeds = copySessionSeedTrees(msg.sessionSeedTrees ?? [], sessionDir);
+    return new HostDirectories([...seeds, ...(msg.extraMounts ?? [])], new NodeTimeProvider());
   } catch (error) {
-    // WHY: imported-seal rejection occurs before scratch setup, but the Node
-    // worker already owns its per-boot session directory. Release that
-    // ownership before surfacing the failed initialization.
     await cleanupSessionDir();
     throw error;
   }
-  const extras: HostMount[] = (extraMounts ?? []).map(
-    ({ mountPoint, hostPath, readonly, nativePermissions, uid, gid }) =>
-      ({ mountPoint, hostPath, readonly, nativePermissions, uid, gid }),
-  );
-  // `/dev/shm` and `/dev` are not host mounts any more: POSIX shared memory is
-  // served by the in-kernel tmpfs, and the kernel's devfs owns `/dev`. A host
-  // backend for either would be a second authority the kernel never consults.
-  // `/` is the kernel's too: `resolveForNodeKernelSession` emits no mount for
-  // an image, so every mount left here sits beneath the kernel-owned `/`.
-  const mounts = [
-    ...specMounts,
-    ...extras,
-  ];
-  if (rootImage.record(rootfsMountSpec ?? DEFAULT_MOUNT_SPEC)) {
-    const fromRepository = rootfsLazyAssets === undefined && rootfsLazyAssetSources === undefined;
-    rootfsLazyFetcher = rootfsLazyAssets !== undefined
-      ? createClosedLazyAssetFetcherFromOwnedAssets(rootfsLazyAssets)
-      : rootfsLazyAssetSources !== undefined
-      ? createClosedLazyAssetSourceFetcher(rootfsLazyAssetSources)
-      : createRepoLazyAssetFetcher();
-    rootfsLazyPrepare = fromRepository ? prepareRepoLazyAsset : undefined;
-  }
-  // The host mounts are exactly the sibling filesystems the kernel's rootfs
-  // must not claim; hand their prefixes over so they keep resolving through
-  // their own backend. (The kernel excludes its own tmpfs prefixes itself.)
-  rootfsForeignPrefixes = mounts.map((m) => m.mountPoint);
-  return new HostDirectories(mounts, new NodeTimeProvider());
 }
 
 let repoLazyAssetResolver: NodeLazyAssetResolver | undefined;
@@ -670,10 +610,8 @@ function cleanupSessionDir(): Promise<void> {
     }
     sessionDir = null;
     vfsExecIO = null;
-    rootImage.forget();
     rootfsLazyFetcher = undefined;
     rootfsLazyPrepare = undefined;
-    rootfsForeignPrefixes = [];
   });
   return sessionCleanup;
 }
@@ -731,7 +669,7 @@ async function handleInit(msg: InitMessage) {
       || msg.rootfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
       || msg.experimentalFixedPersistencePath !== undefined || msg.experimentalResizablePersistencePath !== undefined
       || msg.requireExistingRootfsPersistence || (msg.extraMounts?.length ?? 0) !== 0
-      || msg.rootfsMountSpec !== undefined || (msg.sessionSeedTrees?.length ?? 0) !== 0) {
+      || msg.rootfsNosuid !== undefined || (msg.sessionSeedTrees?.length ?? 0) !== 0) {
       throw new Error("KIFS v3 requires a standalone disposable rootfs file with default mounts");
     }
   } else if (msg.rootfsImageFile !== undefined) {
@@ -772,16 +710,18 @@ async function handleInit(msg: InitMessage) {
   }
 
   const io: PlatformIO = hasRootfsImage
-    ? await mountHostDirectories(
-      msg.rootfsImage,
-      msg.rootfsMountSpec,
-      msg.extraMounts,
-      msg.sessionSeedTrees,
-      msg.rootfsLazyAssets,
-      msg.rootfsLazyAssetSources,
-    )
+    ? await mountHostDirectories(msg)
     : new NodePlatformIO();
   vfsExecIO = hasRootfsImage ? io : null;
+  if (hasRootfsImage) {
+    const fromRepository = msg.rootfsLazyAssets === undefined && msg.rootfsLazyAssetSources === undefined;
+    rootfsLazyFetcher = msg.rootfsLazyAssets !== undefined
+      ? createClosedLazyAssetFetcherFromOwnedAssets(msg.rootfsLazyAssets)
+      : msg.rootfsLazyAssetSources !== undefined
+      ? createClosedLazyAssetSourceFetcher(msg.rootfsLazyAssetSources)
+      : createRepoLazyAssetFetcher();
+    rootfsLazyPrepare = fromRepository ? prepareRepoLazyAsset : undefined;
+  }
   if (msg.enableTcpNetwork && msg.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }
@@ -1015,9 +955,9 @@ async function handleInit(msg: InitMessage) {
     persistentOverlayLock = await acquireRootfsStorageLock(path);
     const storage = openNodeOverlayStorage(dirname(path), basename(path), false, storageCloseLedger);
     persistentOverlay = storage;
-    kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
+    kernelWorker.configureKifsV3Root(storage, v3Identity, false);
   }
-  if (v3Identity !== undefined || rootImage.has()) {
+  if (hasRootfsImage) {
     const reader = nodeImageReader;
     const rootfsContainer = msg.rootfsImage === undefined
       ? null
@@ -1036,8 +976,7 @@ async function handleInit(msg: InitMessage) {
         integrity: msg.rootfsImageIntegrity,
       }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
-      foreignPrefixes: rootfsForeignPrefixes,
-      nosuid: rootImage.nosuid(),
+      nosuid: msg.rootfsNosuid === true,
       lazyFetcher: rootfsLazyFetcher,
       lazyPrepare: rootfsLazyPrepare,
       resolvedStore,
@@ -3506,7 +3445,7 @@ async function handleExportRootfsImageToFile(
 async function handleReadVfsFile(
   msg: Extract<MainToKernelMessage, { type: "read_vfs_file" }>,
 ) {
-  if (!rootImage.has()) {
+  if (!kernelWorker?.servesRoot) {
     respond(msg.requestId, null);
     return;
   }
@@ -3541,7 +3480,7 @@ async function handleReadVfsFile(
 async function handleReadVfsFileRange(
   msg: Extract<MainToKernelMessage, { type: "read_vfs_file_range" }>,
 ) {
-  if (!rootImage.has()) {
+  if (!kernelWorker?.servesRoot) {
     respond(msg.requestId, null);
     return;
   }
@@ -3602,7 +3541,7 @@ async function handleStatVfsPath(
 }
 
 function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
-  if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
@@ -3619,7 +3558,7 @@ function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "pr
 async function handleWriteVfsFile(
   msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>,
 ) {
-  if (!rootImage.has()) {
+  if (!kernelWorker?.servesRoot) {
     respondError(msg.requestId, "VFS is not initialized");
     return;
   }

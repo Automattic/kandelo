@@ -69,7 +69,7 @@ function fakeNativeKernel(limits: Map<string, number>) {
   };
   const native = {
     configureRootfsOverlay: (
-      value: RootfsResolution, _store: unknown, _prefixes: string[], _nosuid: boolean,
+      value: RootfsResolution, _store: unknown, _nosuid: boolean,
       _length: number, _read: unknown, transfers: () => boolean,
     ) => { resolution = value; inFlight = transfers; },
     setRootfsExportLazyResolver: () => {},
@@ -282,7 +282,6 @@ describe("deferred resolution transport", () => {
     configureRootfsOverlayFromImage(native, {
       imageRead: () => 0,
       imageLength: 0,
-      foreignPrefixes: [],
       nosuid: true,
       lazyFetcher: fetcher,
       lazyPrepare: prepare,
@@ -323,7 +322,6 @@ describe("deferred resolution transport", () => {
     configureRootfsOverlayFromImage(native, {
       imageRead: () => 0,
       imageLength: 0,
-      foreignPrefixes: [],
       nosuid: true,
       lazyFetcher: fetcher,
       lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },

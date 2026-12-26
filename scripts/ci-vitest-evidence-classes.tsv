@@ -576,6 +576,7 @@ host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
 host/test/select-signal-outcome.test.ts	source-only
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
+host/test/session-seed.test.ts	source-only
 host/test/setpgid-group.test.ts	prepared-product
 host/test/shared-cxx.test.ts	prepared-product
 host/test/shared-desktop-image.test.ts	prepared-product
@@ -670,7 +671,6 @@ host/test/vfs-image-lazy-references.test.ts	prepared-product
 host/test/vfs-image-transport.test.ts	prepared-product
 host/test/vfs-image-wasm-policy.test.ts	prepared-product
 host/test/vfs-prepared-listing.test.ts	prepared-product
-host/test/vfs/default-mounts.test.ts	source-only
 host/test/vfs/image-helpers.test.ts	source-only
 host/test/vim-input-repaint.test.ts	prepared-product
 host/test/virtual-network-e2e.test.ts	prepared-product
