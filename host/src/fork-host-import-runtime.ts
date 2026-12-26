@@ -1,6 +1,5 @@
 import { isSyscallSubmitModuleExport } from "./syscall-submit";
 import { isForkExceptionReraiseImport } from "./fork-exception-provider";
-import type { ProgramBytes } from "./program-bytes";
 import type { TrapImportFailure } from "./process-import-failure";
 import {
   FORK_TABLES_GC_TRANSIT_GET,
@@ -8,7 +7,6 @@ import {
   FORK_TABLES_MODULE,
 } from "./generated/program-extensions";
 import {
-  readWasmFunctionImports,
   type WasmFunctionImportType,
   type WasmFunctionSignature,
   type WasmValueType,
@@ -484,14 +482,14 @@ export class ForkHostImportWorkerRuntime {
   }
 
   /**
-   * Route every function in a conventional import object. The main Worker
-   * can reuse imports decoded by its policy check of the same bytes.
+   * Route every function in a conventional import object. `functionImports`
+   * are the program's, from the policy check of its bytes if that read them:
+   * reading them again parses the whole program.
    * Dynamic-linker Proxies call routeFunction at property resolution.
    */
   routeImportObject(
-    programBytes: ProgramBytes,
+    functionImports: readonly WasmFunctionImportType[],
     imports: WebAssembly.Imports,
-    functionImports = readWasmFunctionImports(programBytes),
   ): WebAssembly.Imports {
     const grouped = new Map<string, WasmFunctionImportType[]>();
     for (const imported of functionImports) {

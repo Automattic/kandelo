@@ -70,6 +70,7 @@ import {
   inspectWasmArtifactPolicy,
   detectPtrWidth,
   extractAbiVersion,
+  readWasmFunctionImports,
   readWasmFunctionArity,
   readWasmImportDescriptors,
   WASM_PAGE_SIZE,
@@ -5272,9 +5273,8 @@ export async function centralizedWorkerMain(
         },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
-        programBytes,
+        artifactPolicy.functionImports ?? readWasmFunctionImports(programBytes),
         importObject,
-        artifactPolicy.functionImports,
       );
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
       // WHY: reconstruction supplies copied identities; capture wraps that
@@ -7432,7 +7432,7 @@ export async function centralizedThreadWorkerMain(
     );
     const routedThreadImportObject = threadHostImportRuntime
       ? threadHostImportRuntime.routeImportObject(
-          initData.programBytes,
+          initData.programFunctionImports ?? readWasmFunctionImports(initData.programBytes),
           importObject,
         )
       : importObject;

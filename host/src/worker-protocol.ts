@@ -1,4 +1,4 @@
-import type { WasmArtifactPolicyInspection } from "./constants";
+import type { WasmArtifactPolicyInspection, WasmFunctionImportType } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
@@ -247,6 +247,19 @@ export interface CentralizedThreadInitMessage {
   /** Template key for the original program before any thread-specific patch. */
   programTemplateId?: Uint8Array;
   programModule?: WebAssembly.Module;
+  /**
+   * The function imports of `programBytes`, from the kernel host's policy
+   * check of them. That check runs once per module: when the process starts,
+   * or in a memory group when its first thread does. Undefined for a program
+   * with no fork support or other extension: the check reads no list for it,
+   * so the thread does.
+   *
+   * WHY: reading them parses the whole program and leaves about 50 MB of
+   * garbage for a 36 MB one. A thread soon blocks in a syscall, and an engine
+   * collects no garbage in a blocked Worker, so every thread kept that memory
+   * for as long as it lived.
+   */
+  programFunctionImports: readonly WasmFunctionImportType[] | undefined;
   memory: WebAssembly.Memory;
   /** Main process channel offset. The thread reads the process-wide dlopen
    * archive head relative to this live shared-memory anchor before fork. */

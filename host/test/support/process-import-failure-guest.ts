@@ -1,3 +1,4 @@
+import { readWasmFunctionImports } from "../../src/constants";
 import { ForkActivationRegistry } from "../../src/fork-activation-registry";
 import {
   buildForkExceptionImports,
@@ -134,7 +135,7 @@ export function runExceptionReplayGuest(recipeId: number) {
     senderId: 1, ownerImports: [],
   }, 71, 1, tokens, () => {});
   const bytes = guestBytes("env", FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT, [recipeId], { returnsCatchResult: true });
-  const imports = runtime.routeImportObject(bytes, { env });
+  const imports = runtime.routeImportObject(readWasmFunctionImports(bytes), { env });
   const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), imports);
   try {
     return { caught: (instance.exports.run as () => number)() === 1 };
