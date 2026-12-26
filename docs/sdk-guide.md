@@ -453,7 +453,10 @@ main: error while loading shared libraries: symbol not found: greet
 - A program cannot name a library's thread-local variable. The library must
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.
-- `-Wl,--version-script` hides no symbols.
+- `-Wl,--version-script` hides the symbols the script lists as `local`, but
+  Wasm has no symbol versions, so the version names mean nothing.
+- `-Wl,--no-undefined` and `-Wl,-z,defs` check nothing: a symbol that no
+  library has is reported when the program is linked or started.
 
 **C++ libraries** take the C++ runtime from the program, so exceptions,
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline
@@ -561,7 +564,10 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   It binds `RTLD_LAZY` eagerly, as POSIX permits. `dlopen(NULL, ...)` opens
   the executable scope and `RTLD_DEFAULT` searches it without an explicit
   handle. `RTLD_DEFAULT` and `RTLD_NEXT` are extensions. `RTLD_NEXT`
-  reports an unsupported operation.
+  reports an unsupported operation. So are `RTLD_NOLOAD`, which opens only a
+  library that is loaded already, and `RTLD_NODELETE`, which keeps the library
+  loaded after `dlclose`, as linking it with `-Wl,-z,nodelete` does. macOS,
+  Linux and the BSDs have all four.
 - **The adapter maps the selected module.** Libc passes the module bytes
   and its selected providers in batches. The adapter instantiates the
   module, installs its table entries and records the engine mappings to
@@ -1425,7 +1431,12 @@ These flags are common in build systems but irrelevant for Wasm (the
 - `-lrt`, `-lresolv`, `-lm`, `-lcrypt`, `-lutil` (all in musl libc.a)
 - `-Wl,-Bsymbolic`, `-Wl,-z,noexecstack`, `-Wl,-z,text`, `-Wl,-z,relro`,
   `-Wl,-z,now`, `-Wl,-z,nocopyreloc`
-- `-Wl,-rpath,*`, `-Wl,-rpath-link,*`, `-Wl,-soname,*`, `-Wl,--version-script*`
+- `-Wl,-rpath-link,*`, and `-Wl,-soname,*` for a program
+- `-Wl,--no-undefined`, `-Wl,-z,defs`, `-Wl,-z,lazy`,
+  `-Wl,--allow-shlib-undefined`, `-Wl,--no-allow-shlib-undefined`
+- `-Wl,--enable-new-dtags`, `-Wl,--disable-new-dtags`, `-Wl,--eh-frame-hdr`,
+  `-Wl,--sort-common`, `-Wl,--copy-dt-needed-entries`,
+  `-Wl,--no-copy-dt-needed-entries`
 - `-Wl,--start-group`, `-Wl,--end-group` (wasm-ld rejects them; like ELF lld it
   resolves archive members regardless of command-line order)
 - `-lgcc_s` (no shared libgcc; intrinsics come from the compiler runtime)

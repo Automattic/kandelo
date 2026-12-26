@@ -45,6 +45,18 @@ for name in plain plain-user; do
 done
 program "$OUT/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" -L"$OUT/link" -lplain-user -lplain
 program "$OUT/static/program-plain" $STATIC_CC -O2 "$SRC/program-plain.c" "$SRC/plain.c" "$SRC/plain-user.c"
+# What a library's link options ask for. The version script comes in an
+# argument of its own, as krb5 names it.
+value=0
+for name in one two three; do
+    value=$((value + 1))
+    $STATIC_CC -O2 -fPIC -shared "$SRC/option.c" -DLIBRARY=$name -DVALUE=$value -Wl,-soname,"lib$name.so.1" \
+        $([ $name = two ] && echo -Wl,-z,nodelete) -Wl,--no-undefined \
+        -Wl,--version-script "$SRC/option.map" -o "$OUT/link/lib$name.so"
+    instrument --entry env.fork "$OUT/link/lib$name.so" -o "$OUT/lib$name.so.1"
+done
+program "$OUT/program-options" $STATIC_CC -O2 "$SRC/program-options.c" -L"$OUT/link" \
+    -Wl,--push-state,--as-needed -ltwo -Wl,--pop-state -lone -ldl
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)

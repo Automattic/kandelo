@@ -63,6 +63,10 @@ struct guest_module {
     void (*constructors)(void);
     /* Set once they and those of the libraries it needs started to run. */
     int constructed;
+    /* Never unloaded: RTLD_NODELETE, or linked with -Wl,-z,nodelete. */
+    int keep;
+    /* Loaded for a name without a slash. The name finds it again. */
+    int named;
     struct guest_module *next;
 };
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
@@ -168,7 +172,7 @@ static int collect_modules(void)
         for (struct guest_module *module = modules; module; module = module->next)
             module->reachable = 0;
         for (struct guest_module *module = modules; module; module = module->next)
-            if (module->references || module->state != ACTIVE)
+            if (module->references || module->keep || module->state != ACTIVE)
                 retain_module(module);
         struct guest_module *dead = 0;
         for (struct guest_module *module = modules; module; module = module->next)
@@ -300,6 +304,7 @@ static struct guest_module *load_needed(const struct needer *parent, const char 
      * falling through to another file. */
     int beside = access(path, F_OK) == 0;
     struct guest_module *loaded = beside ? load_side(path, parent) : load_searched(name, parent);
+    if (loaded) loaded->named = 1;
     free(path);
     return loaded;
 }
@@ -674,6 +679,8 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     /* Start-up libraries run theirs after all of them are bound. */
     if (!starting) construct(module);
     module->state = ACTIVE;
+    module->keep = __kandelo_loader_index_provides(module->index, module->index_size,
+                                                   "kandelo.nodelete") == 1;
     /* All start-up libraries share one scope. In it already, this library's
      * definition also serves a later library that has its own copy of the
      * same C++ type information or inline variable. */
@@ -889,10 +896,21 @@ static int search_directories(const char *list, const char *holder, const char *
     }
 }
 
+/* A loaded library that was looked for by this name. */
+static struct guest_module *find_named(const char *name)
+{
+    for (struct guest_module *module = modules; module; module = module->next) {
+        const char *slash = strrchr(module->path, '/');
+        if (module->named && !strcmp(slash ? slash + 1 : module->path, name)) return module;
+    }
+    return 0;
+}
+
 /*
  * Load the library a name without a slash names. POSIX leaves the search to
  * the implementation; this is musl's (ldso/dynlink.c, load_library and
- * path_open): LD_LIBRARY_PATH unless the process is set-user-ID or
+ * path_open): a library already loaded for the same name, so that a process
+ * has one of it wherever each user would search, then LD_LIBRARY_PATH unless the process is set-user-ID or
  * set-group-ID, then the run path (-Wl,-rpath) of the library that needs it,
  * of the library that needs that one and so on, then the program's, then
  * /lib:/usr/local/lib:/usr/lib. A directory where the file is missing, not a
@@ -904,7 +922,8 @@ static int search_directories(const char *list, const char *holder, const char *
  */
 static struct guest_module *load_searched(const char *name, const struct needer *by)
 {
-    struct guest_module *loaded;
+    struct guest_module *loaded = find_named(name);
+    if (loaded) return existing_module(loaded, name);
     if (strlen(name) <= NAME_MAX) {
         const char *list = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
         if (list && search_directories(list, 0, name, by, &loaded)) return loaded;
@@ -923,11 +942,30 @@ static struct guest_module *load_searched(const char *name, const struct needer 
     return 0;
 }
 
+/* RTLD_NOLOAD: the library when it is loaded already, and never an error to
+ * the program beyond the null handle. */
+static struct guest_module *find_loaded(const char *path)
+{
+    struct stat status;
+    struct guest_module *found = 0;
+    if (!strchr(path, '/')) {
+        found = find_named(path);
+    } else if (!stat(path, &status)) {
+        for (struct guest_module *module = modules; module && !found; module = module->next)
+            if (module->device == status.st_dev && module->inode == status.st_ino) found = module;
+    }
+    if (found && found->state == ACTIVE) return found;
+    __kandelo_loader_set_error("library not already loaded: ", path);
+    return 0;
+}
+
 static void *open_side(const char *path, int flags)
 {
     if (!lock_modules()) return 0;
-    struct guest_module *module = strchr(path, '/') ?
-        load_side(path, 0) : load_searched(path, 0);
+    int named = !strchr(path, '/');
+    struct guest_module *module = flags & RTLD_NOLOAD ? find_loaded(path) :
+        named ? load_searched(path, 0) : load_side(path, 0);
+    if (module && named) module->named = 1;
     void *handle = 0;
     if (module) {
         if (module->references == UINT32_MAX) {
@@ -941,6 +979,7 @@ static void *open_side(const char *path, int flags)
                 module->handle = (void *)next_handle++;
             }
             if (flags & RTLD_GLOBAL) promote_global(module);
+            if (flags & RTLD_NODELETE) module->keep = 1;
             ++module->references;
             handle = module->handle;
         }
@@ -1026,8 +1065,9 @@ static int close_side(void *handle)
 
 LOADER_PUBLIC void *dlopen(const char *path, int flags)
 {
-    if (flags != RTLD_NOW && flags != RTLD_LAZY &&
-        flags != (RTLD_NOW | RTLD_GLOBAL) && flags != (RTLD_LAZY | RTLD_GLOBAL)) {
+    /* As in glibc: one of the two binding modes, and only known options. */
+    int mode = flags & ~(RTLD_GLOBAL | RTLD_NOLOAD | RTLD_NODELETE);
+    if (mode != RTLD_NOW && mode != RTLD_LAZY) {
         __kandelo_loader_set_error("invalid dlopen flags", 0);
         return 0;
     }
@@ -1075,6 +1115,7 @@ LOADER_INTERNAL void __kandelo_start_libraries(void)
         if (!roots[i]) start_failure();
         /* A reference no dlclose can drop. */
         if (!roots[i]->references++) roots[i]->handle = (void *)next_handle++;
+        roots[i]->named = 1;
         promote_global(roots[i]);
     }
     starting = 0;

@@ -127,6 +127,24 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(machine.diagnostics).toEqual([]);
   });
 
+  it.skipIf(!ready)("does what their link options and dlopen's flags ask", { timeout: 60_000 }, async () => {
+    const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
+    await boot({
+      "/bin/program-options": join(out, "program-options.wasm"),
+      ...Object.fromEntries(["libone", "libtwo", "libthree"].map(library)),
+    });
+    // Each library calls its own helper function, and offers it to no one.
+    expect(await machine.run("/bin/program-options")).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "linked: one=1 two=0 value=11\n" +
+        "nodelete library: value=22 stays=1 by path=1\n" +
+        "ordinary library: value=33 stays=0\n" +
+        "RTLD_NODELETE: value=33 stays=1\n" +
+        "no mode: invalid dlopen flags\n",
+    });
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },
