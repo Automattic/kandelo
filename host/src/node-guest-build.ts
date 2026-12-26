@@ -11,22 +11,26 @@
  * and package builds run on the Node host. See docs/package-management.md,
  * "Building inside Kandelo".
  */
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-
 import { NodeKernelHost } from "./node-kernel-host";
-import { validateGuestBuildRequest, type GuestBuildRequest } from "./guest-build-request";
-import { SDK_DRIVER_PROGRAMS, type SdkToolDecision } from "./sdk-tool-delegation";
+import type { SdkToolDecision } from "./sdk-tool-delegation";
 
-export { GUEST_BUILD_WORKSPACE, validateGuestBuildRequest } from "./guest-build-request";
-export type { GuestBuildInput, GuestBuildRequest, GuestBuildMount, GuestBuildPlan } from "./guest-build-request";
+/** What to run, checked and written by `xtask guest-build` (tools/xtask/src/guest_build.rs). */
+export interface GuestBuildPlan {
+  mounts: { mountPoint: string; hostPath: string; readonly: boolean; exclusiveNativeWriters?: boolean }[];
+  argv: string[];
+  cwd: string;
+  env: string[];
+  timeoutMs: number;
+  /** The native SDK driver, when SDK tool delegation is on. */
+  sdkDriver?: string;
+}
 
 export interface GuestBuildRun {
   /** The kernel Wasm module bytes. */
   kernelWasm: Uint8Array;
   /** The build image (`.vfs` or `.kandelo-disk`) the machine boots as `/`. */
   image: Uint8Array;
-  request: GuestBuildRequest;
+  plan: GuestBuildPlan;
   /** Receives guest stdout and stderr, in the order the host sees them. */
   log: (chunk: Uint8Array) => void;
 }
@@ -46,14 +50,9 @@ function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-/** Boot a machine, run the request's command once, and tear the machine down. */
+/** Boot a machine, run the plan's command once, and tear the machine down. */
 export async function runGuestBuild(run: GuestBuildRun): Promise<GuestBuildResult> {
-  const plan = validateGuestBuildRequest(run.request);
-  // The guest HOME and TMPDIR are inside the workspace; they must exist before
-  // the command starts, because nothing in the guest creates them.
-  mkdirSync(join(run.request.workspace, ".home"), { recursive: true });
-  mkdirSync(join(run.request.workspace, ".tmp"), { recursive: true });
-
+  const { plan } = run;
   const sdkTools = plan.sdkDriver === undefined ? undefined : { native: 0, guest: 0 };
   const encoder = new TextEncoder();
   // Every run that stays in the guest says why, so a build that expected to
@@ -72,7 +71,6 @@ export async function runGuestBuild(run: GuestBuildRun): Promise<GuestBuildResul
     rootfsImage: run.image,
     extraMounts: plan.mounts,
     sdkToolDelegation: plan.sdkDriver === undefined ? undefined : {
-      programs: SDK_DRIVER_PROGRAMS,
       driver: plan.sdkDriver,
       onDecision: decided,
     },

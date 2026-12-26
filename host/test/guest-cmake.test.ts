@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // CMake configures, builds, tests and packages a C/C++ project inside
 // Kandelo: cmake identifies the machine as Kandelo and runs its configure
@@ -44,12 +45,12 @@ describe.skipIf(!available)("CMake inside Kandelo (Node host, build image)", () 
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: ["/bin/sh", "-c", script],
         sourceDateEpoch: 1704067200,
         timeoutMs: 1_500_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     const read = (name: string) => {

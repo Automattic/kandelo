@@ -18,6 +18,7 @@ inputs = [
   # "Building inside Kandelo").
   "scripts/guest-build.sh",
   "scripts/guest-build.ts",
+  "tools/xtask/src/guest_build.rs",
   "host/src",
   "cargo:runtime-core",
   # Ruby's fibers use the continuation provider, a Rust static library that

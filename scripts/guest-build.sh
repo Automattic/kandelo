@@ -84,24 +84,13 @@ kandelo_guest_build() {
         args+=(--delegate-sdk-tools "$repo_root/sdk/.build/bin/kandelo-cc")
     fi
 
-    # tsx opens an IPC socket under TMPDIR; the resolver's content-hashed work
-    # dir is long enough to overflow the macOS unix-socket path limit.
-    local tsx_tmp status
-    tsx_tmp="$(mktemp -d /tmp/kandelo-guest-build.XXXXXX)"
-    # Captured with if/else so a failing build returns its status even when
-    # the calling recipe runs under `set -e`.
-    if TMPDIR="$tsx_tmp" node "$repo_root/node_modules/tsx/dist/cli.mjs" \
-        "$repo_root/scripts/guest-build.ts" \
+    local xtask
+    xtask="$(bash "$repo_root/scripts/prepare-xtask.sh")" || return 2
+    "$xtask" guest-build \
         --kernel "$kernel" \
         --image "$image" \
         --log "$work_dir/guest-build.log" \
         --source-date-epoch "$SOURCE_DATE_EPOCH" \
-        "${args[@]}" \
-        "${forwarded[@]}"; then
-        status=0
-    else
-        status=$?
-    fi
-    rm -rf -- "$tsx_tmp"
-    return "$status"
+        ${args[@]+"${args[@]}"} \
+        "${forwarded[@]}"
 }

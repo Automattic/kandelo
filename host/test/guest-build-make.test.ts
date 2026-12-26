@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { runGuestBuild } from "../src/node-guest-build";
+import { guestBuildPlan } from "./support/guest-build-plan";
 
 // A native build inside Kandelo, with the shape of NetHack's: make builds a
 // helper, runs it to generate a header, then compiles and links the program
@@ -31,7 +32,7 @@ async function buildFixture(): Promise<{ dir: string; exitCode: number; log: str
   const { exitCode } = await runGuestBuild({
     kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
     image: new Uint8Array(readFileSync(imagePath!)),
-    request: {
+    plan: guestBuildPlan({
       workspace: dir,
       // The program runs in the same machine session it was linked in: the
       // execute bit wasm-ld sets lives in the guest's view of the mount, and
@@ -39,7 +40,7 @@ async function buildFixture(): Promise<{ dir: string; exitCode: number; log: str
       argv: ["/bin/sh", "-c", "make -j2 CC=cc && ./hello.wasm > run.txt"],
       sourceDateEpoch: 1704067200,
       timeoutMs: 600_000,
-    },
+    }),
     log: (chunk) => { log += new TextDecoder().decode(chunk); },
   });
   return { dir, exitCode, log };
@@ -73,7 +74,7 @@ describe.skipIf(!available)("make inside Kandelo (Node host, build image)", () =
     const { exitCode } = await runGuestBuild({
       kernelWasm: new Uint8Array(readFileSync(kernelPath!)),
       image: new Uint8Array(readFileSync(imagePath!)),
-      request: {
+      plan: guestBuildPlan({
         workspace: dir,
         argv: [
           "/bin/sh", "-c",
@@ -81,7 +82,7 @@ describe.skipIf(!available)("make inside Kandelo (Node host, build image)", () =
         ],
         sourceDateEpoch: 1704067200,
         timeoutMs: 600_000,
-      },
+      }),
       log: (chunk) => { log += new TextDecoder().decode(chunk); },
     });
     expect(exitCode, log).toBe(0);

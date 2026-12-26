@@ -20,7 +20,6 @@ import { setFlagsFromString } from "node:v8";
 
 import { GuestExecDaemon } from "./guest-exec-daemon";
 import { NodeKernelHost } from "./node-kernel-host";
-import { SDK_DRIVER_PROGRAMS } from "./sdk-tool-delegation";
 
 /** `/etc/opt/kandelo/guest-daemon.json`, written when the image is built. */
 export interface GuestDaemonConfig {
@@ -123,7 +122,6 @@ async function main(): Promise<void> {
       nativePermissions: mount.nativePermissions,
     })),
     sdkToolDelegation: delegation === undefined ? undefined : {
-      programs: SDK_DRIVER_PROGRAMS,
       driver: delegation.driver,
       env: delegation.env,
       onDecision: (decision) => {

@@ -101,7 +101,6 @@ import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import {
   SdkToolDelegationService,
-  validateSdkToolDelegationOptions,
   type SdkToolDelegationOptions,
 } from "./sdk-tool-delegation";
 
@@ -464,9 +463,6 @@ export class NodeKernelHost {
     }
     if (this.options.rootfsImageFile !== undefined && this.options.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
-    }
-    if (this.options.sdkToolDelegation !== undefined) {
-      validateSdkToolDelegationOptions(this.options.sdkToolDelegation);
     }
     if (this.options.rootfsImageFile !== undefined && !isAbsolute(this.options.rootfsImageFile)) {
       throw new Error("rootfs image file path must be absolute");

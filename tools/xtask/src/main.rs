@@ -103,6 +103,7 @@ mod cargo_closure;
 mod deqp_glsl_corpus;
 mod determinism_check;
 mod dump_abi;
+mod guest_build;
 mod host_tool_probe;
 mod image_family;
 mod local_abi_identity;
@@ -190,6 +191,7 @@ fn main() -> ExitCode {
         "package-dependency-artifacts" => package_matrix::run_dependency_artifacts(rest),
         "package-source" => package_source::run(rest),
         "artifact-policy" => artifact_policy::run(rest),
+        "guest-build" => guest_build::run(rest),
         "resolve-artifacts" => resolve_artifacts::run(rest),
         "check-artifact-closures" => resolve_artifacts::run_check(rest),
         "php-test" => php_test::run(rest),

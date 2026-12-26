@@ -143,7 +143,7 @@ that, because `zig build` runs the build runner it links.
 ```bash
 workspace=$(mktemp -d "$PWD/.scratch/guest-zig-smoke.XXXXXX")
 cp sdk/zig/guest/smoke/*.zig "$workspace/"
-npx tsx scripts/guest-build.ts \
+cargo xtask guest-build \
   --kernel target/wasm32-unknown-unknown/release/kandelo_kernel.wasm \
   --image /path/to/kandelo-build-image.kandelo-disk \
   --workspace "$workspace" --input "/opt/zig=$PWD/.scratch/guest-zig" \

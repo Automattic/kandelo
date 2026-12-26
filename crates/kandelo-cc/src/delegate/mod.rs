@@ -26,11 +26,13 @@
 //!   prints (diagnostics, preprocessor line markers, dependency files) back
 //!   to the guest paths the guest tool would have printed.
 //!
-//! The host service in `host/src/sdk-tool-delegation.ts` provides what only
-//! the host can: the connection, a native copy of the guest's SDK read out
-//! of the guest filesystem, the operator's configuration, and cleanup of
-//! native processes when the machine goes away. It passes the connection's
-//! bytes through without reading them.
+//! - `service` (on the build machine): runs for as long as the machine does.
+//!   It copies the guest's SDK out of the guest filesystem, starts a
+//!   supervisor for each connection, and cleans up.
+//!
+//! `host/src/sdk-tool-delegation.ts` provides what only the host has: the
+//! guest's connections, whose bytes it passes through without reading them,
+//! the guest's files, and the operator's configuration.
 
 pub mod mapping;
 pub mod translate;
@@ -39,6 +41,8 @@ pub mod translate;
 pub mod client;
 #[cfg(not(target_os = "kandelo"))]
 pub mod sandbox;
+#[cfg(not(target_os = "kandelo"))]
+pub mod service;
 #[cfg(not(target_os = "kandelo"))]
 pub mod supervisor;
 
@@ -98,6 +102,13 @@ pub enum Tool {
     Ranlib,
     Nm,
 }
+
+/// The driver names a Kandelo SDK image installs in /usr/bin that select a
+/// delegable tool.
+pub const SERVICE_PROGRAMS: &[&str] = &[
+    "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32posix-cc", "wasm32posix-c++",
+    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm",
+];
 
 impl Tool {
     /// The tool a driver name selects, if it may be delegated. Only the
