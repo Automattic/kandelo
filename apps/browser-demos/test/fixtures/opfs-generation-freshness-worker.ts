@@ -1,7 +1,7 @@
 import { digestOverlayStoragePrefix, writeOverlayGenerationSeal } from "../../../../host/src/vfs/overlay-generation-seal";
 import { OverlayActivationControlPair } from "../../../../host/src/vfs/overlay-generation-activation";
-import { enableBestOverlayGeneration, isNoValidOverlayGenerationError, type OverlayGenerationFiles, type OverlayGenerationSlot } from "../../../../host/src/vfs/overlay-generation-selection";
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { overlayGenerationFiles, enableBestOverlayGeneration, isNoValidOverlayGenerationError, type OverlayGenerationFiles, type OverlayGenerationSlot } from "../../../../host/src/vfs/overlay-generation-selection";
+import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { createOverlayActivationCodec } from "../../../../host/src/vfs/overlay-activation-codec";
 import { createOverlaySealCodec } from "../../../../host/src/vfs/overlay-seal-codec";
@@ -60,13 +60,10 @@ self.onmessage = async (event: MessageEvent<{ name: string; scenario: Scenario; 
   const moduleResponse = await fetch(imageModuleUrl);
   if (!moduleResponse.ok) throw new Error("Native activation fixture module is unavailable");
   const filesystem = KandeloImageFs.create(new Uint8Array(await moduleResponse.arrayBuffer()));
-  const files: OverlayGenerationFiles = {
+  const files = overlayGenerationFiles(opfsDiskDirectory(name), {
     activationCodec: createOverlayActivationCodec((operation, input) => filesystem.overlayActivationCodecCall(operation, input)),
     sealCodec: createOverlaySealCodec((operation, input) => filesystem.overlayActivationCodecCall(operation, input)),
-    listSlots: () => OpfsOverlayStorageFile.listSlots(name),
-    open: (slot, kind, create) => OpfsOverlayStorageFile.openFile(name, slot, kind, create),
-    remove: (slot, kind) => OpfsOverlayStorageFile.removeFile(name, slot, kind),
-  };
+  });
   if (scenario === "fingerprint-close") {
     self.postMessage(await fingerprintCleanup(files));
     return;

@@ -31,7 +31,13 @@ unpublished slot requires matching current activation authority and exclusion
 of the active and verified predecessor slots. An uncertain control close
 retains its owner and blocks later generation operations before storage opens.
 
-The host still enumerates files, acquires and closes exclusive handles,
+For a KIFS disk Rust also decides which file is the disk, in what order files
+are written, flushed, named and removed, and what to undo after a failure
+(`crates/runtime-core/src/saved_computer/`). The host opens, lists and removes
+files by name and moves their bytes. The next two paragraphs are about the
+older journals, whose files the host still handles.
+
+The host enumerates files, acquires and closes exclusive handles,
 supplies bounded observed evidence, schedules byte-window reads and writes,
 and sequences publication under its native locks. Mechanical placement among
 the reusable/ring/unused filenames remains host storage-layout policy, but
@@ -357,7 +363,9 @@ from the controls whether one ever finished (`install_unfinished` in
 | An install's files, but no readable control | Error. Nothing is removed |
 
 A repeated install downloads the image again, because the stopped one may have
-changed the bytes in place.
+changed the bytes in place. A computer that starts from an image it keeps
+elsewhere, and whose first record was torn, begins again by itself: nothing was
+on its disk yet.
 
 After it mounts the disk, the page reads the machine that the image describes
 from the disk's own `/etc/kandelo/demo.json`. The computer's Library record,
@@ -553,8 +561,9 @@ fail recovery. Boot with no controls and leftover v3 staging also requires
 recovery.
 
 During use, the runtime requests compaction when the committed file exceeds
-both 32 MiB and three times the live allocation. Node and browser workers
-check periodically. Compaction copies reachable records and verifies them
+both 32 MiB and three times the live allocation. It checks each time the host
+has it write changes back (`kernel_disk_maintain`), which happens every 2
+seconds, and rests 30 seconds after a failure. Compaction copies reachable records and verifies them
 under a new seal. Mutations are held through publication. The running kernel
 keeps open descriptions and mapping pins while switching backing files. Once
 both controls and the mount select the new volume, the worker closes the
@@ -597,6 +606,7 @@ report open workload failures separately from historical evidence.
 | --- | --- |
 | Dirty-cache visibility and failed writeback | `host/test/fixed-rootfs-persistence.test.ts` and `apps/browser-demos/test/fixed-rootfs-persistence.spec.ts` cover write, partial-write, eviction and flush failures, retained dirty reads, sync errors and reopening. Guest write success and sync success remain distinct. |
 | Compaction publication crash cuts | `host/test/overlay-compaction-crash.test.ts` interrupts operations before and after their effects under both flush-only and write-through storage models. It reopens through real seal/selection policy, but its simulated mount callback does not prove native journal replay. Native replay and real OPFS guest cases are separate coverage. |
+| KIFS disks | `crates/runtime-core/tests/saved_computer.rs` installs, opens and compacts a disk once for every call to the host: the call fails, or power is lost there and unflushed bytes and names survive, are lost or are torn. `host/test/persistent-image-writer.test.ts` and its browser counterpart cut the same operations in real files, and replay their storage traces. |
 | OPFS fallback and staging reuse | `apps/browser-demos/test/persistent-inode-capacity.spec.ts` terminates the owner after the journal, index and seal pass storage verification and before activation. It checks native v1 replay, guest inode identities, writes to the source after fallback, and reuse of the abandoned slot when compaction is retried. |
 | Activation and lost acknowledgements | `host/test/overlay-generation-activation.test.ts` covers conflicting/damaged replicas, repaired authority, publication cuts, lost close proof and rollback refusal. `host/test/overlay-generation-seal.test.ts` covers target preparation, source protection and retirement. |
 | Cancellation and uncertain owners | `host/test/storage-close-ledger.test.ts`, the composer/codec client tests and `apps/browser-demos/test/persistent-boot-quarantine.spec.ts` cover draining admitted work, failed close, superseded boots and retained ownership. A timeout never grants reuse authority. |

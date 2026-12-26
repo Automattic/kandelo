@@ -30,7 +30,7 @@ use crate::programs::Programs;
 use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
 use crate::{
-    deferred, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
+    deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_ioctl, stage_raw_request, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
@@ -84,6 +84,8 @@ pub struct Machine {
     waiting: Vec<(u32, i64)>,
     /// Launches of programs that are in a deferred file.
     awaited: Vec<Record>,
+    saved: bool,
+    compact: bool,
     user: User,
 }
 
@@ -113,6 +115,7 @@ impl Machine {
                 image: image.to_vec(),
                 directories: Default::default(),
                 deferred: deferred::Deferred::new(startup.deferred.clone()),
+                disk: disk::Disk::new(startup.saved.clone().unwrap_or_default()),
                 clock_start: Instant::now(),
                 task_cpu: BTreeMap::new(),
             },
@@ -142,9 +145,13 @@ impl Machine {
             let intact = call(&mut store, &kernel, "kernel_rootfs_check_image", words)?;
             ensure!(check("check image", intact)? == 1, "the image is damaged");
         }
-        check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
         check("enable tmpfs", call(&mut store, &kernel, "kernel_set_tmpfs_enabled", 1)?)?;
-        check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
+        if startup.saved.is_some() {
+            disk::open(&mut store, &kernel, scratch)?;
+        } else {
+            check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
+            check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
+        }
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.
@@ -175,6 +182,8 @@ impl Machine {
             parked: 0,
             waiting: Vec::new(),
             awaited: Vec::new(),
+            saved: startup.saved.is_some(),
+            compact: startup.compact,
             user: User::default(),
         })
     }
@@ -484,6 +493,13 @@ impl Machine {
                 let status = self.call("kernel_get_process_exit_status", root)?;
                 ensure!(self.user.is_done(), "the guest exited before the user was done");
                 self.stop()?;
+                if self.saved {
+                    self.checked("kernel_rootfs_sync_persistence", ())?;
+                    disk::pump(&mut self.store, &self.kernel, self.scratch)?;
+                    if self.compact {
+                        disk::compact(&mut self.store, &self.kernel, self.scratch)?;
+                    }
+                }
                 return Ok(GuestExit { status, parked: self.parked });
             }
             let left = deadline.saturating_duration_since(Instant::now());

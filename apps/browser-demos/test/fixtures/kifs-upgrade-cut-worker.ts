@@ -2,7 +2,7 @@ import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser
 import { acquireBrowserPersistenceJournalLease } from "../../../../host/src/browser-persistence-journal-lease";
 import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 import { inspectOpfsJournalBinding } from "../../../../host/src/vfs/opfs-journal-binding";
 import { runUpgradeOwner, type OwnerAction, type StorageBoundary } from "../../../../host/test/fixtures/kifs-upgrade-cuts";
@@ -47,12 +47,7 @@ self.onmessage = async ({ data }: MessageEvent<{
         if (data.action === "recover") {
           await inspectOpfsJournalBinding(data.name, data.identity, worker.overlayActivationCodec(), () => worker.overlaySealCodec());
         }
-        result = await runUpgradeOwner(worker, {
-          activationCodec: worker.overlayActivationCodec(), sealCodec: worker.overlaySealCodec(),
-          listSlots: () => OpfsOverlayStorageFile.listSlots(data.name),
-          open: (slot, file, create) => OpfsOverlayStorageFile.openFile(data.name, slot, file, create),
-          remove: (slot, file) => OpfsOverlayStorageFile.removeFile(data.name, slot, file),
-        }, data.action, message => self.postMessage(message),
+        result = await runUpgradeOwner(worker, opfsDiskDirectory(data.name), data.action, message => self.postMessage(message),
         trigger ? phase => reportBoundary({ phase: `mounted-${phase}.after` }) : undefined,
         trigger ? reportBoundary : undefined);
       } finally { worker.disposeRootfsDeferredTransport(); image.close(); }

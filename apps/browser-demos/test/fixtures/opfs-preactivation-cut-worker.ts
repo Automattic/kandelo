@@ -2,8 +2,8 @@ import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser
 import { acquireBrowserPersistenceJournalLease } from "../../../../host/src/browser-persistence-journal-lease";
 import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
-import { compactOverlayGeneration, enableBestOverlayGeneration, type OverlayGenerationFiles } from "../../../../host/src/vfs/overlay-generation-selection";
-import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
+import { overlayGenerationFiles, compactOverlayGeneration, enableBestOverlayGeneration, type OverlayGenerationFiles } from "../../../../host/src/vfs/overlay-generation-selection";
+import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 
 installBrowserSetImmediatePolyfill();
@@ -28,11 +28,13 @@ self.onmessage = async ({ data }: MessageEvent<{
         });
         await worker.init(kernelWasm);
         const reclaimed: string[] = [];
-        const files: OverlayGenerationFiles = {
+        const disk = overlayGenerationFiles(opfsDiskDirectory(name), {
           activationCodec: worker.overlayActivationCodec(), sealCodec: worker.overlaySealCodec(),
-          listSlots: () => OpfsOverlayStorageFile.listSlots(name),
+        });
+        const files: OverlayGenerationFiles = {
+          ...disk,
           open: async (slot, file, create) => {
-            const storage = await OpfsOverlayStorageFile.openFile(name, slot, file, create);
+            const storage = await disk.open(slot, file, create);
             if (storage !== null && create && slot !== "legacy") {
               const truncate = storage.truncate.bind(storage);
               storage.truncate = length => {
@@ -43,7 +45,6 @@ self.onmessage = async ({ data }: MessageEvent<{
             }
             return storage;
           },
-          remove: (slot, file) => OpfsOverlayStorageFile.removeFile(name, slot, file),
         };
         let selected = await enableBestOverlayGeneration(files, (journal, index, end) => {
           worker.enableResizableRootfsPersistence(journal, index, end);

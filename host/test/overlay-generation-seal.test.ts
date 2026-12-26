@@ -16,7 +16,6 @@ import {
 } from "./fixtures/native-overlay-activation";
 import { parseSealedGenerationSlot } from "../src/vfs/overlay-generation-seal";
 import {
-  bootResizableComputer,
   collectBootOverlayGenerations,
   compactOverlayGeneration,
   compactOverlayGenerationForBoot,
@@ -2493,24 +2492,5 @@ describe("overlay generation boot selection", () => {
     expect(entries["g0.index"]!.len()).toBe(0);
     expect(entries["g0.journal"]!.len()).toBe(source.len());
     expect(source.len()).toBe(72);
-  });
-
-  it("gives back the space of a computer's disk that could not be made", async () => {
-    const entries: Record<string, MemoryStorage> = {};
-    const full = Object.assign(new Error("no space left"), { code: "ENOSPC" });
-    const kernel = {
-      loadConfiguredRootfs: () => {},
-      getRootfsFormatVersion: () => 3,
-      rootfsImageDigest: () => new Uint8Array(32).fill(7),
-      installRootfsImage: (volume: PersistentOverlayStorage, redo: PersistentOverlayStorage) => {
-        volume.writeAllAt(0, new Uint8Array(8192));
-        redo.writeAllAt(0, new Uint8Array(100));
-        throw full;
-      },
-    } as unknown as Parameters<typeof bootResizableComputer>[0];
-    await expect(bootResizableComputer(kernel, files(entries), false, undefined, undefined, () => {}, () => {}))
-      .rejects.toBe(full);
-    expect(entries["g0.volume"]!.len()).toBe(0);
-    expect(entries["g0.volume-redo"]!.len()).toBe(0);
   });
 });

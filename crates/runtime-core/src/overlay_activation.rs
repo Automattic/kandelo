@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
-mod kifs_generation;
+pub(crate) mod kifs_generation;
 
 /// How an activation record and the generation it names are checked.
 ///

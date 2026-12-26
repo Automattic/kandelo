@@ -2124,6 +2124,12 @@ pub fn sync_persistence() -> Result<(), Errno> {
     mounted::sync()
 }
 
+/// Write back what a mounted KIFS volume keeps in memory for a while. An older
+/// journal has each change when the change returns.
+pub fn write_back_volume() -> Result<(), Errno> {
+    if mounted::has_positioned_namespace() { mounted::sync() } else { Ok(()) }
+}
+
 fn reserve_persistent_timestamp_slot(index: u32) -> Result<(), Errno> {
     if crate::prepared_map::writeback_reserve_in_use()
         && !ROOTFS.with(|state| state.dirty_persistent_timestamps.contains(&index)) {
@@ -4365,54 +4371,6 @@ pub fn rotate_kifs_v3_journal(
         let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
         let _no_fill = crate::page_cache::suspend_fill();
         mount.rotate_journal(cached(checkpoint), journal, identity, &state.inodes, publish)
-    })?;
-    revoke_stat_routes();
-    Ok(())
-}
-
-/// Stage the checkpoint before reusing the spare transport for the log.
-/// The owner serializes checkpoint staging, log staging, publication and
-/// activation in one turn so guest operations cannot interleave.
-pub fn prepare_kifs_journal_checkpoint(
-    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
-    identity: [u8; 32],
-    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
-        // Copying the whole volume must not push out the pages programs use.
-        let _no_fill = crate::page_cache::suspend_fill();
-        mount.prepare_journal_checkpoint(checkpoint, identity, Some(cached(active)), &state.inodes).map(|_| ())
-    })
-}
-
-/// Initialize the successor log while the old pair remains authoritative.
-pub fn prepare_kifs_journal_log(
-    log: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
-    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        state.kifs.as_mut().ok_or(Errno::ENODEV)?.prepare_journal_log(log, Some(active))
-    })
-}
-
-/// Abandon staging before the owner attempts to publish the successor.
-pub fn cancel_kifs_journal_handoff() -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
-        mount.cancel_journal_handoff();
-        Ok(())
-    })
-}
-
-/// Switch to a staged pair only after durable authority publication. On
-/// success, both positioned handles must already route to the staged files.
-/// On publication error, the owner must retain both pairs and reopen.
-pub fn finish_kifs_journal_handoff(
-    publication: Result<(), Errno>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        state.kifs.as_mut().ok_or(Errno::ENODEV)?.finish_journal_handoff(publication)
     })?;
     revoke_stat_routes();
     Ok(())
